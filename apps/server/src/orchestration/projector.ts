@@ -15,9 +15,14 @@ import {
   OrchestrationProposedPlanId,
   OrchestrationSession,
   OrchestrationThread,
+  THREAD_DETAIL_ACTIVITY_WINDOW_LIMIT,
   TurnId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
 } from "@cafecode/contracts";
+import {
+  GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
+  GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT,
+} from "@cafecode/shared/providerWorkLog";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -1242,14 +1247,33 @@ export function projectEvent(
             return nextBase;
           }
 
-          const activities = [
+          const ordered = [
             ...thread.activities.filter((entry) => entry.id !== payload.activity.id),
             // Match the SQL projection and renderer: provider-local activity
             // counters are not comparable across sessions or accounts.
             { ...payload.activity, sequence: event.sequence },
-          ]
-            .toSorted(compareThreadActivities)
-            .slice(-500);
+          ].toSorted(compareThreadActivities);
+          const tail = ordered.slice(-THREAD_DETAIL_ACTIVITY_WINDOW_LIMIT);
+          const overflow = ordered.slice(0, -THREAD_DETAIL_ACTIVITY_WINDOW_LIMIT);
+          let activities = tail;
+          // Select the supplemental lane with the same creation/id order as
+          // the indexed snapshot only when the ordinary tail drops a receipt.
+          const isGeminiSettlement = (activity: (typeof ordered)[number]) =>
+            activity.kind === GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND && activity.turnId !== null;
+          if (overflow.some(isGeminiSettlement)) {
+            const retained = new Set(
+              ordered
+                .filter(isGeminiSettlement)
+                .toSorted(
+                  (left, right) =>
+                    left.createdAt.localeCompare(right.createdAt) ||
+                    left.id.localeCompare(right.id),
+                )
+                .slice(-GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT)
+                .map((activity) => activity.id),
+            );
+            activities = [...overflow.filter((activity) => retained.has(activity.id)), ...tail];
+          }
 
           return {
             ...nextBase,

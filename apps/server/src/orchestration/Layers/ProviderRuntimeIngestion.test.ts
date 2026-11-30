@@ -3120,6 +3120,113 @@ describe("ProviderRuntimeIngestion", () => {
     expect(thread.session?.lastError).toBe("turn failed");
   });
 
+  it("keeps an owned Gemini background reply in the transcript without replacing the active turn", async () => {
+    const harness = await createHarness({ serverSettings: { enableAssistantStreaming: true } });
+    const threadId = asThreadId("thread-1");
+    const provider = ProviderDriverKind.make("gemini");
+    const providerInstanceId = ProviderInstanceId.make("gemini");
+    const subagentRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000021");
+    const foreignRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000022");
+    const oldTurnId = asTurnId("gemini-background-origin");
+    const activeTurnId = asTurnId("gemini-background-interleaved-root");
+    const createdAt = "2026-01-01T00:00:01.000Z";
+    const replyAt = "2026-01-01T00:00:06.000Z";
+    const owner = { threadId, provider, providerInstanceId, subagentRuntimeId };
+    harness.setProviderSession({
+      ...owner,
+      status: "ready",
+      runtimeMode: "approval-required",
+      createdAt,
+      updatedAt: createdAt,
+    });
+
+    harness.emit({
+      ...owner,
+      type: "turn.started",
+      eventId: asEventId("gemini-background-origin-start"),
+      turnId: oldTurnId,
+      createdAt,
+    });
+    harness.emit({
+      ...owner,
+      type: "turn.completed",
+      eventId: asEventId("gemini-background-origin-end"),
+      turnId: oldTurnId,
+      createdAt: "2026-01-01T00:00:02.000Z",
+      payload: { state: "completed" },
+    });
+    harness.emit({
+      ...owner,
+      type: "turn.started",
+      eventId: asEventId("gemini-background-new-turn"),
+      turnId: activeTurnId,
+      createdAt: "2026-01-01T00:00:03.000Z",
+    });
+    await waitForThread(
+      harness.readModel,
+      (thread) => thread.session?.activeTurnId === activeTurnId,
+    );
+
+    const writeBackgroundSnapshot = (
+      eventId: string,
+      text: string,
+      runtimeId = subagentRuntimeId,
+    ) =>
+      harness.emit({
+        ...owner,
+        subagentRuntimeId: runtimeId,
+        type: "item.updated",
+        itemId: RuntimeItemId.make("gemini-background:reply-item"),
+        eventId: asEventId(eventId),
+        turnId: oldTurnId,
+        // The adapter timestamps every snapshot of a reply at its first chunk.
+        createdAt: replyAt,
+        payload: {
+          itemType: "assistant_message",
+          detail: text,
+          data: { geminiBackgroundReplyVersion: 1 },
+        },
+      });
+    writeBackgroundSnapshot("gemini-background-first", "The previous job finished.");
+    harness.emit({
+      ...owner,
+      type: "content.delta",
+      eventId: asEventId("gemini-background-new-turn-output"),
+      itemId: RuntimeItemId.make("gemini-background-current-assistant"),
+      turnId: activeTurnId,
+      createdAt: "2026-01-01T00:00:07.000Z",
+      payload: { streamKind: "assistant_text", delta: "Current reply still streaming." },
+    });
+    writeBackgroundSnapshot(
+      "gemini-background-second",
+      "The previous job finished. Its report is ready.",
+    );
+    writeBackgroundSnapshot("gemini-background-retired", "Wrong runtime.", foreignRuntimeId);
+    await harness.drain();
+
+    const thread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+    expect(thread?.messages).toMatchObject([
+      {
+        role: "assistant",
+        turnId: null,
+        createdAt: replyAt,
+        streaming: false,
+        text: "The previous job finished. Its report is ready.",
+      },
+      {
+        role: "assistant",
+        turnId: activeTurnId,
+        streaming: true,
+        text: "Current reply still streaming.",
+      },
+    ]);
+    expect(thread?.session).toMatchObject({ activeTurnId, status: "running", subagentRuntimeId });
+    expect(thread?.latestTurn).toMatchObject({
+      turnId: activeTurnId,
+      assistantMessageId: thread?.messages[1]?.id,
+    });
+  });
+
   it.each([
     "transient",
     "remote-compaction",

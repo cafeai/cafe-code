@@ -11,6 +11,7 @@ import {
   TurnId,
   type ChatAttachment,
   type GeminiSettings,
+  type MessageId,
   type ModelSelection,
   type ProviderApprovalDecision,
   type ProviderInteractionMode,
@@ -112,6 +113,7 @@ const MAX_GEMINI_FOLLOW_UPS_PER_TURN = 64;
 const MAX_OPEN_TOOL_CALLS = 64;
 const MAX_RETIRED_TOOL_IDS = 128;
 const MAX_SEEN_DETACHED_MESSAGES = 16;
+const BACKGROUND_REPLY_TRUNCATION_NOTICE = "\n\n[Gemini background reply truncated by Cafe.]";
 const IMAGE_MIME_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
 const NATIVE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/u;
 const NativeSessionId = Schema.String.check(Schema.isPattern(NATIVE_ID_PATTERN));
@@ -170,6 +172,7 @@ interface GeminiBackgroundReply {
   readonly turnId: TurnId;
   readonly startedAt: string;
   text: string;
+  truncated: boolean;
   published: string | undefined;
   flush: Fiber.Fiber<void> | undefined;
 }
@@ -177,12 +180,18 @@ interface GeminiBackgroundReply {
 interface GeminiPromptGroup {
   readonly turnId: TurnId;
   readonly model: string;
+  readonly steers: Map<number, GeminiSteerAttempt>;
   usageModelConfirmed: boolean;
   pending: number;
   submitted: number;
   rootQueued: boolean;
   latestQueued: boolean;
   latest: { readonly index: number; readonly response: AcpSchema.PromptResponse } | undefined;
+}
+
+interface GeminiSteerAttempt {
+  readonly messageId: MessageId;
+  readonly intentSequence: number;
 }
 
 interface SessionOwner {
@@ -515,14 +524,15 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
 
   const publishBackgroundReply = (ctx: SessionOwner, reply: GeminiBackgroundReply) =>
     Effect.gen(function* () {
+      if (!owns(ctx) || ctx.permissionModeRevoked) return;
+      const eventBase = yield* base(ctx.session.threadId);
       const text = reply.text.trim();
-      if (!owns(ctx) || !text || text === reply.published) return;
-      reply.published = text;
-      // A detached ACP reply has no standalone completion receipt. This is
-      // a bounded work-log snapshot, never a new foreground assistant turn.
+      if (!owns(ctx) || ctx.permissionModeRevoked || !text || text === reply.published) return;
+      // Detached ACP output has no completion receipt. Each bounded snapshot
+      // updates the same standalone chat message without reopening a turn.
       yield* emit(
         {
-          ...(yield* base(ctx.session.threadId)),
+          ...eventBase,
           createdAt: reply.startedAt,
           type: "item.updated",
           turnId: reply.turnId,
@@ -536,6 +546,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         },
         ctx,
       );
+      reply.published = text;
     });
 
   const finishBackgroundReply = (ctx: SessionOwner) =>
@@ -568,10 +579,11 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         yield* finishBackgroundReply(ctx);
         reply = undefined;
       }
-      if (!owns(ctx)) return;
-      const tail = publicReasoningSummaryDisplayText(publicReasoningSummaryTail(event.text));
+      if (!owns(ctx) || ctx.permissionModeRevoked || reply?.truncated) return;
+      const remaining = PUBLIC_REASONING_SUMMARY_CHARS - (reply?.text.length ?? 0);
+      const boundedChunk = publicReasoningSummaryDisplayText(event.text.slice(0, remaining + 1));
       if (!reply) {
-        if (!tail.trim()) return;
+        if (!boundedChunk.trim()) return;
         reply = {
           itemId: RuntimeItemId.make(`gemini-background:${yield* Random.nextUUIDv4}`),
           sourceItemId: event.itemId,
@@ -579,9 +591,11 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           turnId,
           startedAt: yield* now,
           text: "",
+          truncated: false,
           published: undefined,
           flush: undefined,
         };
+        if (!owns(ctx) || ctx.permissionModeRevoked) return;
         ctx.backgroundReply = reply;
         if (nativeMessageId) {
           ctx.detachedMessages.set(nativeMessageId, reply);
@@ -591,7 +605,19 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           }
         }
       }
-      reply.text = publicReasoningSummaryTail(reply.text + tail);
+      const updated = reply.text + boundedChunk;
+      if (updated.length > PUBLIC_REASONING_SUMMARY_CHARS || event.text.length > remaining + 1) {
+        // A reply can outgrow the snapshot budget. Keep the beginning of the
+        // message readable and disclose truncation instead of replacing it
+        // with a sliding tail. Avoid splitting a UTF-16 surrogate pair.
+        reply.truncated = true;
+        reply.text =
+          updated
+            .slice(0, PUBLIC_REASONING_SUMMARY_CHARS - BACKGROUND_REPLY_TRUNCATION_NOTICE.length)
+            .replace(/[\uD800-\uDBFF]$/u, "") + BACKGROUND_REPLY_TRUNCATION_NOTICE;
+      } else {
+        reply.text = updated;
+      }
       if (reply.published === undefined) {
         yield* publishBackgroundReply(ctx, reply);
         return;
@@ -805,6 +831,35 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       }),
     );
 
+  const emitSteerSettlement = (
+    ctx: SessionOwner,
+    turnId: TurnId,
+    attempt: GeminiSteerAttempt,
+    stopReason?: AcpSchema.StopReason,
+  ) =>
+    Effect.gen(function* () {
+      yield* emit(
+        {
+          ...(yield* base(ctx.session.threadId)),
+          type: "turn.steer.gemini-settled",
+          providerInstanceId: instanceId,
+          subagentRuntimeId: ctx.runtimeId,
+          turnId,
+          payload: {
+            ...attempt,
+            outcome:
+              stopReason === undefined
+                ? "unconfirmed"
+                : stopReason === "cancelled"
+                  ? "cancelled"
+                  : "completed",
+            ...(stopReason !== undefined ? { stopReason } : {}),
+          },
+        },
+        ctx,
+      );
+    });
+
   const retire = (
     ctx: SessionOwner,
     failure: boolean,
@@ -835,6 +890,15 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         yield* resolveQuestion(ctx, id, pending, { _tag: "cancelled" });
       }
       yield* Scope.close(ctx.scope, Exit.void);
+      const group = ctx.promptGroup;
+      ctx.promptGroup = undefined;
+      if (group && group.turnId === turnId) {
+        // Native close ends ownership of every outstanding request. Its
+        // result remains unknown, including after a user-requested Stop.
+        for (const attempt of group.steers.values()) {
+          yield* emitSteerSettlement(ctx, group.turnId, attempt);
+        }
+      }
       if (turnId) yield* settle(ctx, turnId, failure ? "failed" : "cancelled");
       sessions.delete(ctx.session.threadId);
       // An intentional idle replacement publishes a new session on the
@@ -1514,6 +1578,13 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         threadId,
         Effect.gen(function* () {
           if (!ownsPromptGroup(ctx, group)) return;
+          const steer = group.steers.get(index);
+          if (steer) {
+            group.steers.delete(index);
+            // Each JSON-RPC response settles its own local steer. Root or
+            // sibling completion and unrelated text cannot settle this row.
+            yield* emitSteerSettlement(ctx, group.turnId, steer, result.stopReason);
+          }
           group.pending -= 1;
           if (!group.latest || group.latest.index < index)
             group.latest = { index, response: result };
@@ -1567,7 +1638,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
               threadId,
               Effect.gen(function* () {
                 if (!ownsPromptGroup(ctx, group)) return;
-                if (index !== 0 || group.submitted > 0) {
+                if ((index !== 0 || group.submitted > 0) && group.steers.size === 0) {
                   yield* emit(
                     {
                       ...(yield* base(threadId)),
@@ -1680,6 +1751,12 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           group.latestQueued = false;
           group.pending += 1;
           group.submitted += 1;
+          if (input.messageId !== undefined && input.intentSequence !== undefined) {
+            group.steers.set(group.submitted, {
+              messageId: input.messageId,
+              intentSequence: input.intentSequence,
+            });
+          }
           yield* launchGroupedPrompt(ctx, group, prompt, group.submitted);
         }).pipe(Effect.uninterruptible);
         return {
@@ -1753,6 +1830,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           const group: GeminiPromptGroup = {
             turnId,
             model: applied.model,
+            steers: new Map(),
             usageModelConfirmed: true,
             pending: 1,
             submitted: 0,

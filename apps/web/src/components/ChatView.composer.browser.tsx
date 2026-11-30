@@ -78,6 +78,7 @@ import {
   CLAUDE_SHORTER_CONTINUATION_PROMPT,
 } from "@cafecode/shared/claudeResponseLimits";
 import { createModelCapabilities, createModelSelection } from "@cafecode/shared/model";
+import { GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND } from "@cafecode/shared/providerWorkLog";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
@@ -7400,6 +7401,196 @@ describe("ChatView full app (composer)", () => {
       }
     },
   );
+
+  it("clears only the settled Gemini steer and preserves both messages in the same running chat", async (testContext) => {
+    const owner = createChatViewCallerOwner(testContext, mountChatView, { label: "pending-steer" });
+    await owner.run(async () => {
+      const activeTurnId = TurnId.make("turn-gemini-steer-disposition");
+      const instanceId = ProviderInstanceId.make("gemini-browser-steer");
+      const driver = ProviderDriverKind.make("gemini");
+      const modelSelection = createModelSelection(instanceId, "gemini-4-carbon");
+      const base = createSnapshotForTargetUser({
+        targetMessageId: MessageId.make("gemini-steer-original"),
+        targetText: "Keep working on this task",
+        sessionStatus: "running",
+        history: "essential",
+      });
+      let thread: OrchestrationReadModel["threads"][number] = {
+        ...base.threads[0]!,
+        modelSelection,
+        latestTurn: {
+          turnId: activeTurnId,
+          state: "running",
+          requestedAt: isoAt(1_000),
+          startedAt: isoAt(1_001),
+          completedAt: null,
+          assistantMessageId: null,
+        },
+        session: {
+          ...base.threads[0]!.session!,
+          providerName: driver,
+          providerInstanceId: instanceId,
+          subagentRuntimeId: SUBAGENT_RUNTIME_ID,
+          activeTurnId,
+        },
+      };
+      let sequence = base.snapshotSequence;
+      const admissions: { messageId: MessageId; text: string; intentSequence: number }[] = [];
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: { ...base, threads: [thread] },
+        configureFixture: (fixture) => {
+          fixture.serverConfig = {
+            ...fixture.serverConfig,
+            keybindings: [
+              {
+                command: "composer.steer",
+                shortcut: {
+                  key: "enter",
+                  modKey: false,
+                  ctrlKey: true,
+                  metaKey: false,
+                  altKey: false,
+                  shiftKey: false,
+                },
+              },
+            ],
+            providers: [
+              {
+                ...fixture.serverConfig.providers[0]!,
+                driver,
+                instanceId,
+                models: [
+                  {
+                    slug: modelSelection.model,
+                    name: "Gemini 4 Carbon",
+                    isCustom: false,
+                    capabilities: createModelCapabilities({ optionDescriptors: [] }),
+                  },
+                ],
+                runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
+              },
+            ],
+          };
+        },
+        resolveRpc: (body) => {
+          if (body._tag !== ORCHESTRATION_WS_METHODS.dispatchCommand) return undefined;
+          const intentSequence = ++sequence;
+          if (body.type === "thread.turn.steer") {
+            const message = body.message as { messageId: MessageId; text: string };
+            admissions.push({ ...message, intentSequence });
+          }
+          return { sequence: intentSequence };
+        },
+      });
+      await owner.own("config", () => waitForServerConfigToApply());
+
+      const steeringRows = () => [
+        ...document.querySelectorAll('[data-cafe-followup-steering="true"]'),
+      ];
+      const prompts = ["Use the latest proof notes", "Check the proof from another angle"];
+      for (const [index, prompt] of prompts.entries()) {
+        const editor = page.getByTestId("composer-editor");
+        await owner.own("editor", () => editor.fill(prompt));
+        await owner.own("input", () => userEvent.keyboard("{Control>}{Enter}{/Control}"));
+        await owner.own("request", () =>
+          vi.waitFor(() => {
+            expect(admissions).toHaveLength(index + 1);
+            expect(steeringRows()).toHaveLength(index + 1);
+            expect(
+              useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "",
+            ).toBe("");
+          }),
+        );
+      }
+
+      const [first, second] = [admissions[0]!, admissions[1]!];
+      thread = {
+        ...thread,
+        messages: [
+          ...thread.messages,
+          ...admissions.map((message) => ({
+            ...createUserMessage({
+              id: message.messageId,
+              text: message.text,
+              offsetSeconds: 1_010,
+            }),
+            turnId: activeTurnId,
+          })),
+        ],
+      };
+      const publishOutcome = (input: {
+        messageId: MessageId;
+        intentSequence: number;
+        outcome: "completed" | "unconfirmed";
+        turnId?: TurnId;
+      }) => {
+        owner.assertActive();
+        const { turnId = activeTurnId, messageId, intentSequence, outcome } = input;
+        sequence += 1;
+        thread = {
+          ...thread,
+          activities: [
+            ...thread.activities,
+            {
+              id: EventId.make(`gemini-steer-outcome-${sequence}`),
+              kind: GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
+              tone: outcome === "completed" ? "info" : "error",
+              summary:
+                outcome === "completed"
+                  ? "Gemini follow-up completed"
+                  : "Gemini could not confirm the follow-up",
+              payload: {
+                provider: driver,
+                providerInstanceId: instanceId,
+                subagentRuntimeId: SUBAGENT_RUNTIME_ID,
+                messageId,
+                intentSequence,
+                outcome,
+              },
+              turnId,
+              sequence,
+              createdAt: isoAt(1_010 + sequence),
+            },
+          ],
+        };
+        chatViewFixture.fixture.snapshot = {
+          ...base,
+          snapshotSequence: sequence,
+          threads: [thread],
+        };
+        rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+          kind: "snapshot",
+          snapshot: { snapshotSequence: sequence, thread },
+        });
+      };
+
+      publishOutcome({ ...first, outcome: "completed", turnId: TurnId.make("foreign-turn") });
+      publishOutcome({ ...first, intentSequence: first.intentSequence - 1, outcome: "completed" });
+      await owner.own("layout", () => waitForLayout());
+      expect(steeringRows()).toHaveLength(2);
+
+      publishOutcome({ ...first, outcome: "completed" });
+      await owner.own("processing", () =>
+        vi.waitFor(() => {
+          expect(steeringRows()).toHaveLength(1);
+          expect(steeringRows()[0]?.textContent).toContain(prompts[1]);
+        }),
+      );
+      publishOutcome({ ...second, outcome: "unconfirmed" });
+      await owner.own("processing", () => vi.waitFor(() => expect(steeringRows()).toHaveLength(0)));
+      expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.session?.activeTurnId).toBe(
+        activeTurnId,
+      );
+      for (const prompt of prompts) {
+        await owner.own("canonical", () =>
+          expect.element(page.getByText(prompt, { exact: true })).toBeVisible(),
+        );
+      }
+      expect(wsRequests.filter((request) => request.type === "thread.turn.steer")).toHaveLength(2);
+      expect(wsRequests.filter((request) => request.type === "thread.turn.start")).toHaveLength(0);
+    });
+  });
 
   it("settles a pending steer only from an exact successful delivery receipt", async () => {
     const activeTurnId = "turn-steer-delivery-receipt" as TurnId;

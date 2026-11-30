@@ -3,6 +3,10 @@ import {
   type WorkLogOperationIdentity,
 } from "@cafecode/contracts";
 
+/** Exact native outcomes can arrive while a Gemini turn continues producing tools. */
+export const GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND = "provider.turn.steer.gemini-settled";
+export const GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT = 64;
+
 /** Match the finite wire identity without admitting accessors or inherited data. */
 function ownValue(value: unknown, key: string): unknown {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;

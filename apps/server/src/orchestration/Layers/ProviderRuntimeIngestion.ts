@@ -100,7 +100,10 @@ import {
 } from "../codexSteerIntentLedger.ts";
 import { sanitizeProviderToolData } from "@cafecode/shared/activityPayloadSanitizer";
 import { readProviderTaskOwnerPayload } from "@cafecode/shared/providerTaskOwnership";
-import { readWorkLogOperationId } from "@cafecode/shared/providerWorkLog";
+import {
+  GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
+  readWorkLogOperationId,
+} from "@cafecode/shared/providerWorkLog";
 import { readMatchingCodexCompactionObservationField } from "@cafecode/shared/codexCompactionDiagnostics";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { isSupersededSessionLifecycle, sessionLifecycleSnapshot } from "../sessionLifecycle.ts";
@@ -2710,6 +2713,46 @@ const make = Effect.gen(function* () {
                 ),
               ));
 
+      if (event.type === "turn.steer.gemini-settled") {
+        // The exact adapter owner produced this outcome for its own local
+        // JSON-RPC request. Record it independently of turn/session state.
+        // This receipt cannot trigger delivery or recover a retired owner.
+        if (sameRuntimeBinding && runtimeGenerationVerified) {
+          const { outcome, stopReason } = event.payload;
+          yield* orchestrationEngine
+            .dispatch({
+              type: "thread.activity.append",
+              expectedSubagentRuntimeId: event.subagentRuntimeId,
+              commandId: providerCommandId(event, "gemini-steer-settled"),
+              threadId: thread.id,
+              activity: {
+                id: event.eventId,
+                createdAt: now,
+                tone: outcome === "unconfirmed" ? "error" : "info",
+                kind: GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
+                summary:
+                  outcome === "unconfirmed"
+                    ? "Gemini steer outcome unconfirmed"
+                    : outcome === "cancelled"
+                      ? "Gemini steer request cancelled"
+                      : stopReason === "refusal"
+                        ? "Gemini declined the steer request"
+                        : "Gemini steer request ended",
+                payload: {
+                  provider: event.provider,
+                  providerInstanceId: event.providerInstanceId,
+                  subagentRuntimeId: event.subagentRuntimeId,
+                  ...event.payload,
+                },
+                turnId: event.turnId,
+              },
+              createdAt: now,
+            })
+            .pipe(Effect.catchIf(isSupersededSessionLifecycle, () => Effect.void));
+        }
+        return;
+      }
+
       if (
         event.type === "item.updated" &&
         event.provider === "gemini" &&
@@ -2723,33 +2766,34 @@ const make = Effect.gen(function* () {
           incomingRuntimeId !== undefined &&
           eventTurnId !== undefined &&
           event.itemId?.startsWith("gemini-background:") &&
+          (thread.session?.status === "starting" ||
+            thread.session?.status === "ready" ||
+            thread.session?.status === "running") &&
           typeof text === "string" &&
           text.length <= PUBLIC_REASONING_SUMMARY_CHARS &&
           text.trim().length > 0 &&
           publicReasoningSummaryDisplayText(text) === text
         ) {
-          yield* orchestrationEngine.dispatch({
-            type: "thread.activity.append",
-            commandId: providerCommandId(event, "gemini-background-reply"),
-            threadId: thread.id,
-            activity: {
-              id: EventId.make(
+          // Detached replies can arrive after a newer foreground turn starts.
+          // The native binding above qualifies the text; a standalone message
+          // keeps the arrival time and leaves both turns' lifecycle and primary
+          // assistant pointers alone. Each snapshot replaces the same reply.
+          yield* orchestrationEngine
+            .dispatch({
+              type: "thread.message.assistant.complete",
+              expectedSubagentRuntimeId: incomingRuntimeId,
+              commandId: providerCommandId(event, "gemini-background-reply"),
+              threadId: thread.id,
+              messageId: MessageId.make(
                 `gemini-background-reply:${Crypto.createHash("sha256")
                   .update(encodeJsonString([incomingRuntimeId, event.itemId]), "utf8")
                   .digest("hex")}`,
               ),
+              finalText: text,
               createdAt: now,
-              tone: "info",
-              kind: "gemini.background.reply",
-              summary: "Gemini background reply",
-              payload: { detail: text },
-              turnId: eventTurnId,
-            },
-            createdAt: now,
-          });
+            })
+            .pipe(Effect.catchIf(isSupersededSessionLifecycle, () => Effect.void));
         }
-        // A background snapshot never enters foreground message buffers or
-        // replaces the current turn/session status.
         return;
       }
 

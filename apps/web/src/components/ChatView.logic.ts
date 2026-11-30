@@ -21,6 +21,7 @@ import { selectThreadByRef, useStore } from "../store";
 import type { DraftThreadEnvMode } from "../composerDraftStore";
 import {
   CLAUDE_STEER_PROCESSING_TASK_PREFIX,
+  GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
   readCodexRoutineWarningStatus,
 } from "@cafecode/shared/providerWorkLog";
 
@@ -218,8 +219,8 @@ export function shouldResolvePendingSteerDispatch(input: {
     return true;
   }
 
-  // Gemini groups the original RPC and its one-shot follow-ups. A reply
-  // fragment can precede follow-up delivery, so wait for grouped settlement.
+  // Legacy Gemini servers report only grouped settlement. Keep this fallback
+  // for those versions, but never infer follow-up delivery from reply prose.
   if (input.provider === "gemini") return input.terminalTurnAfterSteer;
 
   if (input.provider === "codex" || input.provider === "claudeAgent") {
@@ -380,6 +381,50 @@ export function canRetryLegacyCodexRootCompletion(input: {
 function readIntentSequence(payload: Readonly<Record<string, unknown>> | null): number | null {
   const value = payload?.intentSequence;
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/** A Gemini prompt's own terminal receipt settles its row independently of the group. */
+export function doesGeminiSteerSettlementMatchPending(input: {
+  readonly activity: OrchestrationThreadActivity;
+  readonly pendingMessageId: MessageId;
+  readonly pendingTurnId: TurnId | null;
+  readonly pendingProviderInstanceId: string | null;
+  readonly pendingSubagentRuntimeId: string | null;
+  readonly pendingIntentSequence: number | null;
+  readonly requiresIntentSequence: boolean;
+}): boolean {
+  const { activity } = input;
+  if (
+    activity.kind !== GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND ||
+    input.pendingTurnId === null ||
+    activity.turnId !== input.pendingTurnId ||
+    input.pendingProviderInstanceId === null ||
+    input.pendingSubagentRuntimeId === null
+  ) {
+    return false;
+  }
+  const payload = readUnknownRecord(activity.payload);
+  const intentSequence = readIntentSequence(payload);
+  if (
+    payload?.provider !== "gemini" ||
+    payload.messageId !== input.pendingMessageId ||
+    payload.providerInstanceId !== input.pendingProviderInstanceId ||
+    payload.subagentRuntimeId !== input.pendingSubagentRuntimeId ||
+    (payload.outcome !== "completed" &&
+      payload.outcome !== "cancelled" &&
+      payload.outcome !== "unconfirmed") ||
+    intentSequence === null ||
+    activity.sequence === undefined ||
+    !Number.isSafeInteger(activity.sequence) ||
+    activity.sequence <= intentSequence
+  ) {
+    return false;
+  }
+  // Unique messages can receive the terminal receipt before the command ACK.
+  // Reused IDs wait for that ACK so a previous attempt cannot clear the row.
+  return input.pendingIntentSequence === null
+    ? !input.requiresIntentSequence
+    : input.pendingIntentSequence === intentSequence;
 }
 
 /**

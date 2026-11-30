@@ -1818,6 +1818,9 @@ const ThreadMessageAssistantDeltaCommand = Schema.Struct({
 
 const ThreadMessageAssistantCompleteCommand = Schema.Struct({
   type: Schema.Literal("thread.message.assistant.complete"),
+  // A detached reply can be written only while its captured runtime still
+  // owns the chat. Ordinary turn-bound completions keep their existing path.
+  expectedSubagentRuntimeId: Schema.optional(SubagentRuntimeId),
   commandId: CommandId,
   threadId: ThreadId,
   messageId: MessageId,

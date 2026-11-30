@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   ApprovalRequestId,
   GeminiSettings,
+  MessageId,
   ProviderInstanceId,
   ThreadId,
   TurnId,
@@ -291,6 +292,7 @@ it.live(
       const { adapter, threadId, modelSelection, start } = yield* makeFixtureAdapter();
       const initialOutput = yield* Deferred.make<void>();
       const firstFollowUpOutput = yield* Deferred.make<void>();
+      const firstSteerSettled = yield* Deferred.make<void>();
       const approval = yield* Deferred.make<ApprovalRequestId>();
       const terminal = yield* Deferred.make<void>();
       const nextTerminal = yield* Deferred.make<void>();
@@ -314,6 +316,9 @@ it.live(
           if (event.type === "request.opened" && event.requestId) {
             yield* Deferred.succeed(approval, ApprovalRequestId.make(event.requestId));
           }
+          if (event.type === "turn.steer.gemini-settled" && event.payload.intentSequence === 101) {
+            yield* Deferred.succeed(firstSteerSettled, undefined);
+          }
           if (event.type === "turn.completed") {
             const target = (yield* Deferred.isDone(terminal)) ? nextTerminal : terminal;
             yield* Deferred.succeed(target, undefined);
@@ -330,16 +335,23 @@ it.live(
       yield* adapter.startSession(start);
       const root = yield* adapter.sendTurn({ threadId, input: "Start the steering fixture" });
       yield* Deferred.await(initialOutput);
+      const firstMessageId = MessageId.make("gemini-first-steer");
+      const secondMessageId = MessageId.make("gemini-second-steer");
       const followUp = yield* adapter.steerTurn({
         threadId,
         expectedTurnId: root.turnId,
+        messageId: firstMessageId,
+        intentSequence: 101,
         input: "Deliver this follow-up",
       });
       assert.equal(followUp.turnId, root.turnId);
       yield* Deferred.await(firstFollowUpOutput);
+      assert.isFalse(events.some((event) => event.type === "turn.steer.gemini-settled"));
       const secondFollowUp = yield* adapter.steerTurn({
         threadId,
         expectedTurnId: root.turnId,
+        messageId: secondMessageId,
+        intentSequence: 109,
         input: "Deliver a second follow-up",
       });
       assert.equal(secondFollowUp.turnId, root.turnId);
@@ -347,9 +359,36 @@ it.live(
       // The follow-up's actual native callback holds its RPC open after the
       // earlier RPCs have ended. No clock or mock of the adapter decides ordering.
       const request = yield* Deferred.await(approval);
+      yield* Deferred.await(firstSteerSettled);
       assert.isFalse(yield* Deferred.isDone(terminal));
+      // The cancelled first request has its own outcome while the newest
+      // request and the grouped turn remain active at the native approval.
+      const steerOutcomes = () =>
+        events.flatMap((event) =>
+          event.type === "turn.steer.gemini-settled"
+            ? [{ turnId: event.turnId, ...event.payload }]
+            : [],
+        );
+      const firstOutcome = {
+        turnId: root.turnId,
+        messageId: firstMessageId,
+        intentSequence: 101,
+        outcome: "cancelled",
+        stopReason: "cancelled",
+      };
+      assert.deepEqual(steerOutcomes(), [firstOutcome]);
       yield* adapter.respondToRequest(threadId, request, "accept");
       yield* Deferred.await(terminal);
+      assert.deepEqual(steerOutcomes(), [
+        firstOutcome,
+        {
+          turnId: root.turnId,
+          messageId: secondMessageId,
+          intentSequence: 109,
+          outcome: "completed",
+          stopReason: "end_turn",
+        },
+      ]);
 
       const next = yield* adapter.sendTurn({
         threadId,

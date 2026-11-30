@@ -45,6 +45,8 @@ import {
   CODEX_STEER_PROGRESS_TASK_PREFIXES,
   CODEX_STEER_WAIT_MESSAGE,
   CODEX_TURN_RUNNING_MESSAGE,
+  GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
+  GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT,
   HIDDEN_PROVIDER_WARNING_MESSAGES,
   PUBLIC_REASONING_SUMMARY_PROVIDERS,
 } from "@cafecode/shared/providerWorkLog";
@@ -2927,6 +2929,22 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           ORDER BY created_at DESC, activity_id DESC
           LIMIT 16
         ),
+        retained_gemini_steer_settlement_ids AS (
+          -- An exact native prompt result can settle while the same Gemini
+          -- turn continues generating unrelated work. Select the bounded
+          -- receipt lane by the existing thread/kind/creation index before
+          -- inspecting any bodies, independent of the ordinary activity tail.
+          SELECT activity_id FROM (
+            SELECT activity_id, turn_id, payload_json
+            FROM projection_thread_activities
+              INDEXED BY idx_projection_thread_activities_thread_kind_created_id
+            WHERE thread_id = ${threadId} AND kind = ${GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND}
+            ORDER BY created_at DESC, activity_id DESC
+            LIMIT ${GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT}
+          ) WHERE turn_id IS NOT NULL
+            AND length(CAST(payload_json AS BLOB)) <= 8192
+            AND json_valid(payload_json)
+        ),
         latest_task_plan_activity_id AS (
           SELECT activity_id
           FROM projection_thread_activities
@@ -3330,6 +3348,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           SELECT activity_id FROM retained_mcp_question_notice_ids
           UNION
           SELECT activity_id FROM retained_subagent_limit_notice_ids
+          UNION
+          SELECT activity_id FROM retained_gemini_steer_settlement_ids
           UNION
           SELECT work.activity_id
           FROM current_live_work_heads AS work WHERE work.active = 1

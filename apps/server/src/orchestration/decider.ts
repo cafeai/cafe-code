@@ -2311,11 +2311,24 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.message.assistant.complete": {
-      yield* requireThread({
+      const thread = yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
       });
+      if (
+        command.expectedSubagentRuntimeId !== undefined &&
+        (!thread.session ||
+          command.expectedSubagentRuntimeId !== thread.session.subagentRuntimeId ||
+          (thread.session.status !== "starting" &&
+            thread.session.status !== "ready" &&
+            thread.session.status !== "running"))
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: SESSION_LIFECYCLE_SUPERSEDED,
+        });
+      }
       return {
         ...withEventBase({
           aggregateKind: "thread",

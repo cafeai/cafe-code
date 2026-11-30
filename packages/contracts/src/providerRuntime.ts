@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import {
   EventId,
   IsoDateTime,
+  MessageId,
   NonNegativeInt,
   ProviderItemId,
   PositiveInt,
@@ -191,6 +192,7 @@ const ProviderRuntimeEventType = Schema.Literals([
   "turn.started",
   "turn.completed",
   "turn.aborted",
+  "turn.steer.gemini-settled",
   "turn.plan.updated",
   "turn.proposed.delta",
   "turn.proposed.completed",
@@ -245,6 +247,7 @@ const ThreadRealtimeClosedType = Schema.Literal("thread.realtime.closed");
 const TurnStartedType = Schema.Literal("turn.started");
 const TurnCompletedType = Schema.Literal("turn.completed");
 const TurnAbortedType = Schema.Literal("turn.aborted");
+const GeminiSteerSettledType = Schema.Literal("turn.steer.gemini-settled");
 const TurnPlanUpdatedType = Schema.Literal("turn.plan.updated");
 const TurnProposedDeltaType = Schema.Literal("turn.proposed.delta");
 const TurnProposedCompletedType = Schema.Literal("turn.proposed.completed");
@@ -1257,6 +1260,27 @@ const ProviderRuntimeTurnAbortedEvent = Schema.Struct({
 });
 export type ProviderRuntimeTurnAbortedEvent = typeof ProviderRuntimeTurnAbortedEvent.Type;
 
+// The exact local request identity stays inside Cafe. Even a successful ACP
+// response reports a request outcome, without proving model consumption.
+const ProviderRuntimeGeminiSteerSettledEvent = Schema.Struct({
+  ...ProviderRuntimeEventBase.fields,
+  type: GeminiSteerSettledType,
+  provider: ProviderDriverKind.check(Schema.makeFilter((provider) => provider === "gemini")),
+  providerInstanceId: ProviderInstanceId,
+  subagentRuntimeId: SubagentRuntimeId,
+  turnId: TurnId,
+  payload: Schema.Struct({
+    messageId: MessageId,
+    intentSequence: NonNegativeInt.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER)),
+    outcome: Schema.Literals(["completed", "cancelled", "unconfirmed"]),
+    stopReason: Schema.optional(
+      Schema.Literals(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]),
+    ),
+  }),
+});
+export type ProviderRuntimeGeminiSteerSettledEvent =
+  typeof ProviderRuntimeGeminiSteerSettledEvent.Type;
+
 const ProviderRuntimeTurnPlanUpdatedEvent = Schema.Struct({
   ...ProviderRuntimeEventBase.fields,
   type: TurnPlanUpdatedType,
@@ -1509,6 +1533,7 @@ export const ProviderRuntimeEventV2 = Schema.Union([
   ProviderRuntimeTurnStartedEvent,
   ProviderRuntimeTurnCompletedEvent,
   ProviderRuntimeTurnAbortedEvent,
+  ProviderRuntimeGeminiSteerSettledEvent,
   ProviderRuntimeTurnPlanUpdatedEvent,
   ProviderRuntimeTurnProposedDeltaEvent,
   ProviderRuntimeTurnProposedCompletedEvent,

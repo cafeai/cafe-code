@@ -275,6 +275,7 @@ import {
   deriveRetryableSteerReplayCandidates,
   deriveSteeringDeliveryStatus,
   deriveComposerSendState,
+  doesGeminiSteerSettlementMatchPending,
   doesSteerFailureActivityMatchPending,
   doesSteerActivityMatchPendingAttempt,
   doesRetryableSteerFailureMatchPendingAttempt,
@@ -910,8 +911,27 @@ function threadHasConfirmedStopForPendingClaudeSteer(
 
 function threadHasResolvedPendingSteer(thread: Thread, pending: PendingSteerDispatch) {
   if (threadHasConfirmedStopForPendingClaudeSteer(thread, pending)) return true;
+  // Match the captured Gemini turn even when the visible session has moved on.
+  // Settling a row is presentation only, including cancellation or uncertainty.
+  const isGemini = pending.snapshot.provider === "gemini";
+  if (
+    isGemini &&
+    thread.activities.some((activity) =>
+      doesGeminiSteerSettlementMatchPending({
+        activity,
+        pendingMessageId: pending.messageId,
+        pendingTurnId: pending.turnId,
+        pendingProviderInstanceId: pending.providerInstanceId,
+        pendingSubagentRuntimeId: pending.subagentRuntimeId,
+        pendingIntentSequence: pending.intentSequence,
+        requiresIntentSequence: pending.requiresIntentSequence,
+      }),
+    )
+  ) {
+    return true;
+  }
   return shouldResolvePendingSteerDispatch({
-    provider: thread.session?.provider,
+    provider: isGemini ? "gemini" : thread.session?.provider,
     terminalTurnAfterSteer: threadHasTerminalTurnAfterSteer(thread, pending),
     steerProcessingStarted: threadHasSteerProcessingStarted(thread, pending),
     steerFailureRecorded: threadHasSteerFailureForPending(thread, pending),
