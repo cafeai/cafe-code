@@ -42,6 +42,10 @@ Provider-specific native schedulers would create incompatible ownership and dupl
 
 ## Verification
 
+### Gemini schedules
+
+The Tasks editor can create a schedule for a Gemini chat in the current Full access workflow. Save, resume, and due dispatch qualify the exact configured account and model through the provider catalog. Gemini's ordinary provider preparation resolves the native interaction mode after identifying that account. The scheduler binds its pre-submission check to the saved chat interaction observed at admission, alongside the existing account, permission, revision, and attempt checks. The session-scoped scheduling MCP is still used by Codex, Claude, and Grok.
+
 ### Optional provider availability consistency
 
 Updated: 2026-10-08 02:19:15 JST (UTC+0900). Scheduled dispatch now uses the canonical `isProviderAvailable` helper rather than requiring a literal optional field. Normal Codex, Claude and Grok snapshots omit `availability`; the established contract interprets omission as available, while explicit unavailable shadows remain blocked. The previous literal comparison incorrectly failed an otherwise installed, enabled, model-qualified account before admission. Isolated migrated-SQLite regressions reproduce this mismatch for all three drivers and retain explicit unavailable, missing, disabled, uninstalled and model-mismatch refusal. All existing writer-locked account/revision/permission/idle and pre-I/O immutable-attempt fences remain unchanged. This restores existing contract behavior, not a new authentication or execution authority.

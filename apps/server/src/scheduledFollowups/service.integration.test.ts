@@ -64,7 +64,7 @@ function provider(driver: string): ServerProvider {
     status: "ready",
     auth: { status: "authenticated" },
     checkedAt: INITIAL,
-    // Built-in Codex, Claude and Grok snapshots omit this optional field.
+    // Built-in Codex, Claude, Grok and Gemini snapshots omit this optional field.
     // Match those production producers here so successful scheduling cannot
     // depend on a synthetic explicit "available" value that they never send.
     models: ["test-model", "test-override"].map((slug) => ({
@@ -97,7 +97,12 @@ const draft: ScheduledFollowupDraft = {
  */
 async function harness(persistence?: { readonly dbPath: string; readonly baseDir: string }) {
   let milliseconds = Date.parse(INITIAL);
-  let providers = [provider("codex"), provider("claudeAgent"), provider("grok")];
+  let providers = [
+    provider("codex"),
+    provider("claudeAgent"),
+    provider("grok"),
+    provider("gemini"),
+  ];
   const liveClock = Effect.runSync(Effect.service(Clock.Clock));
   let sleep: Clock.Clock["sleep"] = liveClock.sleep.bind(liveClock);
   const clock: Clock.Clock = {
@@ -173,6 +178,7 @@ async function harness(persistence?: { readonly dbPath: string; readonly baseDir
     threadId: ThreadId,
     turnId: TurnId | null,
     status: "running" | "ready" | "error" = "running",
+    driver = "codex",
   ) => {
     await run(
       engine.dispatch({
@@ -182,8 +188,8 @@ async function harness(persistence?: { readonly dbPath: string; readonly baseDir
         session: {
           threadId,
           status,
-          providerName: "codex",
-          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerName: ProviderDriverKind.make(driver),
+          providerInstanceId: ProviderInstanceId.make(driver),
           runtimeMode: "full-access",
           activeTurnId: turnId,
           lastError: status === "error" ? "Synthetic failure" : null,
@@ -673,7 +679,7 @@ describe("scheduled follow-up real-SQL service", () => {
     expect((await h.shell(threadId)).runtimeMode).toBe(before.runtimeMode);
   });
 
-  it.each(["codex", "claudeAgent", "grok"])(
+  it.each(["codex", "claudeAgent", "grok", "gemini"])(
     "admits a scheduled %s turn through real receipts without altering chat defaults",
     async (driver) => {
       const h = await harness();
@@ -705,6 +711,85 @@ describe("scheduled follow-up real-SQL service", () => {
       );
       expect(receipt?.status).toBe("accepted");
       expect((await h.shell(threadId)).modelSelection).toEqual(before.modelSelection);
+    },
+  );
+
+  it.each(["default", "plan"] as const)(
+    "waits for the exact standalone Gemini root before admission and rechecks raw %s intent before I/O",
+    async (interactionMode) => {
+      const h = await harness();
+      const threadId = await h.createThread(`gemini-busy-${interactionMode}`, "gemini");
+      const rootTurnId = TurnId.make(`gemini-root-${interactionMode}`);
+      await h.session(threadId, rootTurnId, "running", "gemini");
+      const before = await h.shell(threadId);
+      const schedule = await h.run(h.service.save({ ...draft, threadId }));
+      expect(schedule).toMatchObject({
+        state: "active",
+        authorizedInstanceId: "gemini",
+        permissionCeiling: "full-access",
+      });
+
+      // Saving an owner-approved rule is permitted during native work, but its
+      // due occurrence must wait without obtaining a command or paid attempt.
+      h.setTime(FIVE_MINUTES);
+      await h.run(h.service.tick);
+      const waiting = (await h.history(schedule)).runs[0]!;
+      expect(waiting).toMatchObject({
+        state: "waiting",
+        intentSequence: null,
+        dueAt: FIVE_MINUTES,
+      });
+      expect((await h.read(threadId)).schedules[0]?.runCount).toBe(0);
+      expect((await h.shell(threadId)).session).toMatchObject({
+        providerName: "gemini",
+        providerInstanceId: "gemini",
+        status: "running",
+        activeTurnId: rootTurnId,
+      });
+
+      // Use the ordinary exact native-session transition through the engine.
+      // Final-looking assistant prose or a fabricated schedule receipt cannot
+      // stand in for completion of the root that actually held the chat busy.
+      const completedAt = "2026-10-04T00:05:01.000Z";
+      h.setTime(completedAt);
+      await h.session(threadId, null, "ready", "gemini");
+      expect((await h.shell(threadId)).latestTurn).toMatchObject({
+        turnId: rootTurnId,
+        state: "completed",
+        completedAt,
+      });
+      await h.run(h.service.tick);
+      const occurrence = (await h.history(schedule)).runs[0]!;
+      expect(occurrence).toMatchObject({
+        id: waiting.id,
+        state: "dispatching",
+        modelSelection: before.modelSelection,
+      });
+      expect(occurrence.intentSequence).toBeGreaterThan(0);
+      expect((await h.history(schedule)).runs).toHaveLength(1);
+
+      if (interactionMode !== "default") {
+        // Bypass the ordinary settings command's revocation path deliberately:
+        // this isolates the last writer-locked raw interaction-mode comparison
+        // after durable admission, rather than passing through a prior guard.
+        await h.run(h.sql`UPDATE projection_threads SET interaction_mode = ${interactionMode}
+          WHERE thread_id = ${threadId}`);
+      }
+      expect(await h.attempt(occurrence)).toBe(interactionMode === "default");
+      // The admitted identity can never mint a second paid attempt, including
+      // when an unconfirmed current workflow keeps the first attempt refused.
+      expect(await h.attempt(occurrence)).toBe(false);
+      const [ledger] = await h.run(h.sql<{ attempt_at: string | null }>`
+        SELECT attempt_at FROM scheduled_followup_runs WHERE id = ${occurrence.id}`);
+      expect(ledger?.attempt_at).toBe(interactionMode === "default" ? completedAt : null);
+      expect((await h.read(threadId)).schedules[0]?.runCount).toBe(
+        interactionMode === "default" ? 1 : 0,
+      );
+      const after = await h.shell(threadId);
+      expect(after.projectId).toBeNull();
+      expect(after.modelSelection).toEqual(before.modelSelection);
+      expect(after.runtimeMode).toBe(before.runtimeMode);
+      expect(after.interactionMode).toBe(interactionMode);
     },
   );
 

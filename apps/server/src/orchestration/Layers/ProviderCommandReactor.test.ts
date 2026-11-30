@@ -1317,7 +1317,7 @@ describe("ProviderCommandReactor", () => {
       return row;
     }
 
-    it.each(["codex", "claudeAgent", "grok"] as const)(
+    it.each(["codex", "claudeAgent", "grok", "gemini"] as const)(
       "submits an authorized %s occurrence once without live-steer fallback",
       async (provider) => {
         const modelSelection = {
@@ -1348,6 +1348,8 @@ describe("ProviderCommandReactor", () => {
           threadId,
           messageId: command.message.messageId,
           modelSelection,
+          interactionMode:
+            provider === "gemini" ? "gemini-bypass" : DEFAULT_PROVIDER_INTERACTION_MODE,
           allowActiveTurnSteerFallback: false,
           inputOrigin: "scheduled",
         });

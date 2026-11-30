@@ -162,6 +162,7 @@ export const isScheduledFollowUpAuthorized = (event: StartEvent) =>
         AND s.authorized_instance_id = json_extract(t.model_selection_json,'$.instanceId')
         AND s.authorized_instance_id = ${event.payload.modelSelection?.instanceId ?? ""}
         AND t.runtime_mode = s.permission_ceiling AND t.runtime_mode = ${event.payload.runtimeMode}
+        AND t.interaction_mode = ${guard.expectedInteractionMode}
         AND e.event_type = 'thread.turn-start-requested' AND e.actor_kind = 'server'
         AND e.stream_id = r.thread_id AND json_extract(e.payload_json,'$.scheduledFollowUp.runId') = r.id
         AND json_extract(e.payload_json,'$.scheduledFollowUp.scheduleId') = s.id

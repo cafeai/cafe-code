@@ -1,6 +1,8 @@
 import * as Crypto from "node:crypto";
 import {
   CommandId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
   MessageId,
   ScheduledFollowupDraft,
   ScheduledFollowupError,
@@ -239,9 +241,21 @@ export const makeScheduledFollowups = Effect.gen(function* () {
       if (
         !provider ||
         !provider.enabled ||
-        !["codex", "claudeAgent", "grok"].includes(provider.driver)
+        !["codex", "claudeAgent", "grok", "gemini"].includes(provider.driver)
       ) {
-        return yield* failure("Choose an enabled Codex, Claude or Grok account for this chat.");
+        return yield* failure(
+          "Choose an enabled Codex, Claude, Grok or Gemini account for this chat.",
+        );
+      }
+      // Gemini schedules are authorized for the current Cafe workflow. A
+      // retired saved interaction mode must not become unattended native bypass
+      // just because it shares the same runtime permission ceiling.
+      if (
+        provider.driver === "gemini" &&
+        (thread.runtimeMode !== DEFAULT_RUNTIME_MODE ||
+          thread.interactionMode !== DEFAULT_PROVIDER_INTERACTION_MODE)
+      ) {
+        return yield* failure("Gemini follow-ups require the current Full access chat workflow.");
       }
       if (!provider.models.some((model) => model.slug === selection.model)) {
         return yield* failure(

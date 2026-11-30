@@ -1,8 +1,8 @@
 # Scheduled follow-ups
 
-Scheduled follow-ups run instructions in an existing Cafe chat using **Codex, Claude, or Grok**. Open **Tasks → Scheduled → New follow-up**. The Tasks button is available even before the chat has a plan or subagents. Chats without a project are supported too.
+Scheduled follow-ups run instructions in an existing Cafe chat using **Codex, Claude, Grok, or Gemini**. Open **Tasks → Scheduled → New follow-up**. The Tasks button is available even before the chat has a plan or subagents. Chats without a project are supported too. Gemini schedules use the current Full access workflow and the chat's configured Gemini account.
 
-You can also ask the model, for example, “Check this build every ten minutes.” Cafe automatically connects scheduling tools to each session, including separate account profiles. **No MCP installation is needed for chats inside Cafe.** Review the proposal in Tasks and the account that will execute and pay for it, then choose **Approve & enable**. Connectivity is automatic; recurring paid execution still needs your approval.
+In Codex, Claude, or Grok, you can also ask the model to propose a follow-up. Cafe automatically connects the scheduling tools to those sessions, including separate account profiles. Review the proposal and paying account in Tasks, then choose **Approve & enable**. Use the Tasks editor to set up a Gemini schedule.
 
 Saved follow-ups also appear as cards at the bottom of the conversation, even when Tasks is closed. Proposals are shown first with **Needs your approval** and **Won’t run until you approve**. Choose **Review schedule** to open the same review form used by Tasks, already filled with the saved instructions and timing. Opening a card does not approve, enable or run anything. You must still review the paying account and choose **Approve & enable** yourself.
 
