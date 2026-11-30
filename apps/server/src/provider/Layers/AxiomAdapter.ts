@@ -326,14 +326,15 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
   const stamp = Effect.gen(function* () {
     return { eventId: EventId.make(randomUUID()), createdAt: yield* now };
   });
-  const emit = (event: ProviderRuntimeEvent) =>
-    PubSub.publish(events, {
-      ...event,
-      providerInstanceId: instanceId,
-      ...(sessions.get(event.threadId)?.session.subagentRuntimeId
-        ? { subagentRuntimeId: sessions.get(event.threadId)!.session.subagentRuntimeId }
-        : {}),
-    }).pipe(Effect.asVoid);
+  const emit = (event: ProviderRuntimeEvent) => {
+    const subagentRuntimeId = sessions.get(event.threadId)?.session.subagentRuntimeId;
+    const boundEvent = { ...event, providerInstanceId: instanceId };
+    // Only an observed generation may override the event's existing binding.
+    return PubSub.publish(
+      events,
+      subagentRuntimeId ? { ...boundEvent, subagentRuntimeId } : boundEvent,
+    ).pipe(Effect.asVoid);
+  };
   const lock = <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) =>
     Effect.gen(function* () {
       let semaphore = locks.get(id);

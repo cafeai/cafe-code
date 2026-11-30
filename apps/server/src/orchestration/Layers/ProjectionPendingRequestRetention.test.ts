@@ -100,7 +100,8 @@ snapshotLayer("ProjectionSnapshotQuery pending interaction retention", (it) => {
       const otherThreadId = ThreadId.make("gemini-steer-retention-unrelated");
       yield* insertThread(sql, threadId);
       yield* insertThread(sql, otherThreadId);
-      const receiptId = (index: number) => `gemini-steer-receipt-${String(index).padStart(3, "0")}`;
+      const receiptId = (index: number) =>
+        EventId.make(`gemini-steer-receipt-${String(index).padStart(3, "0")}`);
       const payload = (index: number) => ({
         provider: "gemini",
         providerInstanceId: "gemini-account",

@@ -133,7 +133,7 @@ const runtimeRows = (sql: SqlClient.SqlClient) => sql<{
    FROM provider_session_runtime WHERE thread_id=${identity.threadId}`;
 const eventFor = (
   patch: Partial<Pick<ProviderRuntimeEvent, "subagentRuntimeId" | "providerInstanceId">> = {},
-): ProviderRuntimeEvent => ({
+): Extract<ProviderRuntimeEvent, { type: "session.started" }> => ({
   eventId: EventId.make("runtime-event"),
   provider: original.provider,
   providerInstanceId: original.providerInstanceId!,

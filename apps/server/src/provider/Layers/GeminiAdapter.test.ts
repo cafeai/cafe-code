@@ -375,7 +375,7 @@ it.live(
         intentSequence: 101,
         outcome: "cancelled",
         stopReason: "cancelled",
-      };
+      } as const;
       assert.deepEqual(steerOutcomes(), [firstOutcome]);
       yield* adapter.respondToRequest(threadId, request, "accept");
       yield* Deferred.await(terminal);
