@@ -89,6 +89,43 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
 
         let reapReason = "inactivity_threshold";
         let noSubscriberDurationMs: number | null = null;
+        let reapIdleSession = Effect.suspend(() =>
+          providerService.stopSession({ threadId: binding.threadId }).pipe(Effect.as(true)),
+        );
+        if (binding.provider === "gemini") {
+          const session = thread?.session;
+          const runtimeId = session?.subagentRuntimeId;
+          const instanceId = binding.providerInstanceId;
+          const payload = binding.runtimePayload;
+          // A ready root turn may still own native background work. Check the
+          // exact projected generation and current attention before asking the
+          // native owner to decide under its own lifecycle lock.
+          if (
+            !providerService.reapIdleGeminiSession ||
+            !thread ||
+            !session ||
+            !runtimeId ||
+            !instanceId ||
+            session.status !== "ready" ||
+            session.providerName !== "gemini" ||
+            session.providerInstanceId !== instanceId ||
+            !payload ||
+            typeof payload !== "object" ||
+            Object.getOwnPropertyDescriptor(payload, "subagentRuntimeId")?.value !== runtimeId ||
+            thread.hasPendingApprovals ||
+            thread.hasPendingUserInput ||
+            (thread.liveWork?.runtimeId === runtimeId &&
+              (thread.liveWork.taskCount > 0 || thread.liveWork.agentCount > 0))
+          ) {
+            continue;
+          }
+          reapReason = "gemini_confirmed_idle";
+          reapIdleSession = providerService.reapIdleGeminiSession({
+            threadId: binding.threadId,
+            providerInstanceId: instanceId,
+            runtimeId,
+          });
+        }
         if (String(binding.provider) === "codex") {
           const subscription = yield* threadDetailSubscriptionRegistry.snapshot(binding.threadId);
           if (subscription.subscriberCount > 0) {
@@ -125,17 +162,18 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
           reapReason = "codex_no_subscribers_inactive_threshold";
         }
 
-        const reaped = yield* providerService.stopSession({ threadId: binding.threadId }).pipe(
-          Effect.tap(() =>
-            Effect.logInfo("provider.session.reaped", {
-              threadId: binding.threadId,
-              provider: binding.provider,
-              idleDurationMs,
-              noSubscriberDurationMs,
-              reason: reapReason,
-            }),
+        const reaped = yield* reapIdleSession.pipe(
+          Effect.tap((stopped) =>
+            stopped
+              ? Effect.logInfo("provider.session.reaped", {
+                  threadId: binding.threadId,
+                  provider: binding.provider,
+                  idleDurationMs,
+                  noSubscriberDurationMs,
+                  reason: reapReason,
+                })
+              : Effect.void,
           ),
-          Effect.as(true),
           Effect.catchCause((cause) =>
             Effect.logWarning("provider.session.reaper.stop-failed", {
               threadId: binding.threadId,

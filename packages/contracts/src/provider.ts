@@ -519,6 +519,14 @@ export const ProviderStopSessionInput = Schema.Struct({
 });
 export type ProviderStopSessionInput = typeof ProviderStopSessionInput.Type;
 
+/** Private maintenance request bound to one routed Gemini process. */
+export const ProviderReapIdleGeminiSessionInput = Schema.Struct({
+  threadId: ThreadId,
+  providerInstanceId: ProviderInstanceId,
+  runtimeId: SubagentRuntimeId,
+});
+export type ProviderReapIdleGeminiSessionInput = typeof ProviderReapIdleGeminiSessionInput.Type;
+
 export const ProviderRespondToRequestInput = Schema.Struct({
   threadId: ThreadId,
   requestId: ApprovalRequestId,

@@ -44,6 +44,8 @@ Expand **Gemini thinking** in the work log to read the text Antigravity streams 
 
 With Antigravity CLI 1.5.10 or newer, Cafe shows background replies in the main chat and keeps reported running tools visible in **Tasks** and **Atrium** when the foreground turn ends. Each tool stays active until Antigravity reports that exact tool finished or its session closes. A workflow can represent several internal streams under one reported tool call. [Antigravity changelog](https://antigravity.google/docs/changelog#v1510)
 
+Cafe checks the current Gemini process for foreground work, open tools, and pending input before closing a chat for inactivity. A finished foreground response can leave those tools active. Explicit Stop still cancels the session. A fresh Gemini session gets a new Cafe management MCP connection, even when it resumes the same conversation.
+
 **Settings → Usage** and **Atrium → Usage & Cost** include Gemini tokens from qualifying Antigravity CLI prompt responses. A response reports input, output, and, when present, cached reads and thinking tokens. Cached reads count toward input, and thinking counts toward output. Reports from overlapping steering requests cover the final response only, so Cafe marks that accounting as partial. Context-window occupancy remains in the chat’s Context window panel.
 
 The context meter uses usage reports from the current Antigravity session during setup, between turns, and while streaming. An empty context is shown as zero when that session supplies its capacity. [Antigravity CLI 1.5.8 release notes](https://antigravity.google/docs/changelog#v158)

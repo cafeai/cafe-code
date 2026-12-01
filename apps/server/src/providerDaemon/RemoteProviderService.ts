@@ -107,6 +107,7 @@ const MUTATING_RPC_METHODS = new Set<ProviderDaemonRpcRequest["method"]>([
   "respondToUserInput",
   "snoozeUserInput",
   "stopSession",
+  "reapIdleGeminiSession",
   "quiesceThreadForHardDelete",
   "restartProviderRuntime",
   "setGoal",
@@ -1072,6 +1073,8 @@ const makeRemoteProviderService = Effect.gen(function* () {
       guardedRpc({ method: "resolveInteractionUrl", payload: input }),
     snoozeUserInput: (input) => guardedRpc({ method: "snoozeUserInput", payload: input }),
     stopSession: (input) => guardedRpc({ method: "stopSession", payload: input }),
+    reapIdleGeminiSession: (input) =>
+      guardedRpc({ method: "reapIdleGeminiSession", payload: input }),
     quiesceThreadForHardDelete: (input) =>
       Effect.sync(() => {
         hardDeleteRetiredThreadIds.add(String(input.threadId));

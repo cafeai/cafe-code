@@ -8,6 +8,7 @@ import {
   GeminiSettings,
   MessageId,
   ProviderInstanceId,
+  SubagentRuntimeId,
   ThreadId,
   TurnId,
   type ProviderRuntimeEvent,
@@ -588,6 +589,42 @@ it.live(
       assert.isTrue(yield* adapter.hasSession(threadId));
       yield* adapter.stopSession(threadId);
     }).pipe(Effect.provide(configLayer)),
+);
+
+it.live("reaps only the exact Gemini owner after its detached workflow has ended", () =>
+  Effect.gen(function* () {
+    const { adapter, threadId, start } = yield* makeFixtureAdapter({
+      CAFE_GEMINI_FIXTURE_BACKGROUND_WORKFLOW: "true",
+      CAFE_GEMINI_FIXTURE_ONLY_RUNNING_WORKFLOW: "true",
+    });
+    const rootCompleted = yield* Deferred.make<void>();
+    const nextCompleted = yield* Deferred.make<void>();
+    yield* Stream.runForEach(adapter.streamEvents, (event) =>
+      Effect.gen(function* () {
+        if (event.type !== "turn.completed") return;
+        const completed = (yield* Deferred.isDone(rootCompleted)) ? nextCompleted : rootCompleted;
+        yield* Deferred.succeed(completed, undefined);
+      }),
+    ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+    const { subagentRuntimeId } = yield* adapter.startSession(start);
+    if (subagentRuntimeId === undefined) throw new Error("Expected the exact workflow owner.");
+    yield* adapter.sendTurn({ threadId, input: "Start the background workflow" });
+    yield* Deferred.await(rootCompleted);
+    // The native workflow is now the sole live work. The idle reaper must
+    // keep its process available to receive the workflow's eventual result.
+    assert.isFalse(yield* adapter.reapIdleSession(threadId, subagentRuntimeId));
+
+    // The fixture completes the old tool during the next foreground prompt.
+    // Reaping becomes eligible again once that exact terminal is observed.
+    yield* adapter.sendTurn({ threadId, input: "Continue the foreground" });
+    yield* Deferred.await(nextCompleted);
+    const staleOwner = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000018");
+    assert.isFalse(yield* adapter.reapIdleSession(threadId, staleOwner));
+    assert.isTrue(yield* adapter.hasSession(threadId));
+    assert.isTrue(yield* adapter.reapIdleSession(threadId, subagentRuntimeId));
+    assert.isFalse(yield* adapter.hasSession(threadId));
+  }).pipe(Effect.provide(configLayer)),
 );
 
 it.live(

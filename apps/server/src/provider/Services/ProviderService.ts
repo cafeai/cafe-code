@@ -50,6 +50,7 @@ import type {
   ServerProviderRuntimeRestartInput,
   ProviderSteerTurnInput,
   ProviderStopSessionInput,
+  ProviderReapIdleGeminiSessionInput,
   ThreadId,
   TurnId,
   ProviderTurnSteerResult,
@@ -183,6 +184,11 @@ export interface ProviderServiceShape {
   readonly stopSession: (
     input: ProviderStopSessionInput,
   ) => Effect.Effect<void, ProviderServiceError>;
+
+  /** True only after the exact Gemini owner joined idle retirement. */
+  readonly reapIdleGeminiSession?: (
+    input: ProviderReapIdleGeminiSessionInput,
+  ) => Effect.Effect<boolean, ProviderServiceError>;
 
   /**
    * Permanently retire every provider session for one Cafe thread.

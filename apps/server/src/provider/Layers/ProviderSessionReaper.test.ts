@@ -5,6 +5,8 @@ import {
   TurnId,
   ProviderDriverKind,
   ProviderInstanceId,
+  SubagentRuntimeId,
+  type OrchestrationLiveWork,
 } from "@cafecode/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -39,10 +41,15 @@ const unsupported = () => Effect.die(new Error("Unsupported provider call in tes
 function makeReadModel(
   threads: ReadonlyArray<{
     readonly id: ThreadId;
+    readonly liveWork?: OrchestrationLiveWork;
+    readonly hasPendingApprovals?: boolean;
+    readonly hasPendingUserInput?: boolean;
     readonly session: {
       readonly threadId: ThreadId;
       readonly status: "starting" | "running" | "ready" | "interrupted" | "stopped" | "error";
-      readonly providerName: "codex" | "claudeAgent";
+      readonly providerName: "codex" | "claudeAgent" | "gemini";
+      readonly providerInstanceId?: ProviderInstanceId;
+      readonly subagentRuntimeId?: SubagentRuntimeId;
       readonly runtimeMode: "approval-required" | "full-access" | "auto-accept-edits";
       readonly activeTurnId: TurnId | null;
       readonly lastError: string | null;
@@ -81,8 +88,9 @@ function makeReadModel(
       updatedAt: now,
       archivedAt: null,
       latestUserMessageAt: null,
-      hasPendingApprovals: false,
-      hasPendingUserInput: false,
+      hasPendingApprovals: thread.hasPendingApprovals ?? false,
+      hasPendingUserInput: thread.hasPendingUserInput ?? false,
+      ...(thread.liveWork ? { liveWork: thread.liveWork } : {}),
       hasActionableProposedPlan: false,
       latestTurn: null,
       messages: [],
@@ -116,6 +124,9 @@ describe("ProviderSessionReaper", () => {
     readonly stopSessionImplementation?: (input: {
       readonly threadId: ThreadId;
     }) => ReturnType<ProviderServiceShape["stopSession"]>;
+    readonly reapIdleGeminiSessionImplementation?: NonNullable<
+      ProviderServiceShape["reapIdleGeminiSession"]
+    >;
   }) {
     const stoppedThreadIds = new Set<ThreadId>();
     const stopSession = vi.fn<ProviderServiceShape["stopSession"]>(
@@ -126,7 +137,6 @@ describe("ProviderSessionReaper", () => {
               stoppedThreadIds.add(request.threadId);
             })) as ReturnType<ProviderServiceShape["stopSession"]>,
     );
-
     const providerService: ProviderServiceShape = {
       startSession: () => unsupported(),
       forkSession: () => unsupported(),
@@ -138,6 +148,9 @@ describe("ProviderSessionReaper", () => {
       respondToUserInput: () => unsupported(),
       snoozeUserInput: () => unsupported(),
       stopSession,
+      ...(input.reapIdleGeminiSessionImplementation
+        ? { reapIdleGeminiSession: input.reapIdleGeminiSessionImplementation }
+        : {}),
       quiesceThreadForHardDelete: () => unsupported(),
       restartProviderRuntime: () => unsupported(),
       listSessions: () => Effect.succeed([]),
@@ -328,6 +341,82 @@ describe("ProviderSessionReaper", () => {
     expect(harness.stopSession).not.toHaveBeenCalled();
     const remaining = await runtime!.runPromise(repository.getByThreadId({ threadId }));
     expect(Option.isSome(remaining)).toBe(true);
+  });
+
+  it("keeps a quiet Gemini root while its exact background work, pending input, or newer owner is present", async () => {
+    const now = "2026-01-01T00:00:00.000Z";
+    const providerInstanceId = ProviderInstanceId.make("gemini-reaper");
+    const runtimeId = SubagentRuntimeId.make("be87bfb6-1802-48d4-898a-f0d4fe976a00");
+    const replacementId = SubagentRuntimeId.make("71b4bd8e-305d-46d2-b1ce-6f1960147856");
+    const liveWork = { runtimeId, taskCount: 1, agentCount: 0 };
+    const live = ThreadId.make("thread-gemini-detached");
+    const pendingApproval = ThreadId.make("thread-gemini-pending-approval");
+    const pendingQuestion = ThreadId.make("thread-gemini-pending-question");
+    const replaced = ThreadId.make("thread-gemini-replaced");
+    const otherAccount = ThreadId.make("thread-gemini-other-account");
+    const idle = ThreadId.make("thread-gemini-idle");
+    const readModel = makeReadModel(
+      [live, pendingApproval, pendingQuestion, replaced, otherAccount, idle].map((threadId) => ({
+        id: threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "gemini",
+          providerInstanceId:
+            threadId === otherAccount
+              ? ProviderInstanceId.make("gemini-new-account")
+              : providerInstanceId,
+          subagentRuntimeId: threadId === replaced ? replacementId : runtimeId,
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: now,
+        },
+        ...(threadId === live ? { liveWork } : {}),
+        hasPendingApprovals: threadId === pendingApproval,
+        hasPendingUserInput: threadId === pendingQuestion,
+      })),
+    );
+    const retired = new Set<ThreadId>();
+    let nativeIdle = false;
+    const harness = await createHarness({
+      readModel,
+      reapIdleGeminiSessionImplementation: (request) =>
+        Effect.sync(() => {
+          expect(request.providerInstanceId).toBe(providerInstanceId);
+          expect(request.runtimeId).toBe(runtimeId);
+          if (!nativeIdle) return false;
+          retired.add(request.threadId);
+          return true;
+        }),
+    });
+    const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
+    await runtime!.runPromise(
+      Effect.forEach(readModel.threads, ({ id }) =>
+        repository.upsert({
+          threadId: id,
+          providerName: "gemini",
+          providerInstanceId,
+          adapterKey: "gemini",
+          runtimeMode: "full-access",
+          status: "running",
+          lastSeenAt: "2026-04-14T00:00:00.000Z",
+          resumeCursor: null,
+          runtimePayload: { subagentRuntimeId: runtimeId },
+        }),
+      ),
+    );
+    const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
+
+    // The projection can precede newly started native work. A decline leaves
+    // the owner available for future sweeps, with no force-stop fallback.
+    await runtime!.runPromise(reaper.runSweepOnce);
+    expect(retired.size).toBe(0);
+    nativeIdle = true;
+    await runtime!.runPromise(reaper.runSweepOnce);
+
+    expect(retired).toEqual(new Set([idle]));
+    expect(harness.stoppedThreadIds.size).toBe(0);
   });
 
   it("keeps stale Codex sessions while a thread detail subscriber is attached", async () => {

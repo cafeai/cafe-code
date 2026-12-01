@@ -1173,6 +1173,8 @@ const executeRpcRequest = (
       return providerService.snoozeUserInput(request.payload);
     case "stopSession":
       return providerService.stopSession(request.payload);
+    case "reapIdleGeminiSession":
+      return providerService.reapIdleGeminiSession?.(request.payload) ?? Effect.succeed(false);
     case "quiesceThreadForHardDelete":
       // Provider quiescence installs the in-memory runtime fence first. Only
       // then may daemon-owned journals be fenced and purged, ensuring a late

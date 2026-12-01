@@ -34,6 +34,7 @@ import type {
   ProviderThreadGoal,
   ProviderThreadGoalClearResult,
   ProviderThreadGoalSetInput,
+  SubagentRuntimeId,
   ThreadId,
   ProviderTurnSteerResult,
   ProviderTurnStartResult,
@@ -272,6 +273,12 @@ export interface ProviderAdapterShape<TError> {
    * Stop one provider session.
    */
   readonly stopSession: (threadId: ThreadId) => Effect.Effect<void, TError>;
+
+  /** Native owner admission for a conditional Gemini idle sweep. */
+  readonly reapIdleSession?: (
+    threadId: ThreadId,
+    expectedRuntimeId: SubagentRuntimeId,
+  ) => Effect.Effect<boolean, TError>;
 
   /**
    * Read the provider-owned goal for a materialized thread.

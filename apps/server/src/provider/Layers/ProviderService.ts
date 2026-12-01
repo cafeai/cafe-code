@@ -44,6 +44,7 @@ import {
   ProviderSteerTurnInput,
   ProviderTaskControlInput,
   ProviderStopSessionInput,
+  ProviderReapIdleGeminiSessionInput,
   TurnId,
   type ProviderSessionRuntimeStatus,
   type ProviderInstanceId,
@@ -3332,6 +3333,41 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     },
   );
 
+  const reapIdleGeminiSession = Effect.fn("reapIdleGeminiSession")(function* (
+    rawInput: ProviderReapIdleGeminiSessionInput,
+  ) {
+    const operation = "ProviderService.reapIdleGeminiSession";
+    const input = yield* decodeInputOrValidationError({
+      operation,
+      schema: ProviderReapIdleGeminiSessionInput,
+      payload: rawInput,
+    });
+    const routed = yield* resolveRoutableSession({
+      threadId: input.threadId,
+      operation,
+      allowRecovery: false,
+    });
+    if (
+      !routed.isActive ||
+      routed.adapter.provider !== "gemini" ||
+      routed.instanceId !== input.providerInstanceId ||
+      !routed.adapter.reapIdleSession
+    )
+      return false;
+
+    // Only the exact native owner can admit retirement. The service's thread
+    // lifecycle lock excludes a replacement through the directory update.
+    if (!(yield* routed.adapter.reapIdleSession(routed.threadId, input.runtimeId))) return false;
+    yield* directory.upsert({
+      threadId: input.threadId,
+      provider: routed.adapter.provider,
+      providerInstanceId: routed.instanceId,
+      status: "stopped",
+      runtimePayload: { activeTurnId: null },
+    });
+    return true;
+  });
+
   const restartProviderRuntime: ProviderServiceShape["restartProviderRuntime"] = Effect.fn(
     "restartProviderRuntime",
   )(function* (rawInput) {
@@ -4471,6 +4507,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         operation: "ProviderService.stopSession",
         threadId: input.threadId,
         effect: stopSession(input),
+      }),
+    reapIdleGeminiSession: (input) =>
+      whileThreadAcceptsProviderWork({
+        operation: "ProviderService.reapIdleGeminiSession",
+        threadId: input.threadId,
+        effect: reapIdleGeminiSession(input),
       }),
     quiesceThreadForHardDelete,
     restartProviderRuntime,

@@ -215,6 +215,7 @@ interface SessionOwner {
   readonly toolLifecycle: Semaphore.Semaphore;
   readonly retiredToolIds: Set<string>;
   readonly detachedMessages: Map<string, GeminiBackgroundReply>;
+  toolWorkUncertain: boolean;
   session: ProviderSession;
   promptGroup: GeminiPromptGroup | undefined;
   lastSettledTurnId: TurnId | undefined;
@@ -671,7 +672,12 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       // Waiting for the foreground handoff may have retired this exact owner.
       if (!owns(ctx) || ctx.permissionModeRevoked) return;
       const id = event.toolCall.toolCallId;
-      if (!NATIVE_ID_PATTERN.test(id) || ctx.retiredToolIds.has(id)) return;
+      const terminal = event.toolCall.status === "completed" || event.toolCall.status === "failed";
+      if (!NATIVE_ID_PATTERN.test(id)) {
+        if (!terminal) ctx.toolWorkUncertain = true;
+        return;
+      }
+      if (ctx.retiredToolIds.has(id)) return;
       const foregroundTurn = foregroundTurnFor(ctx);
       const detachedTurn =
         ctx.supportsDetachedWake && !foregroundTurn ? ctx.lastSettledTurnId : undefined;
@@ -690,9 +696,13 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         };
         ctx.toolBindings.set(id, binding);
       }
+      if (!binding && !terminal) {
+        // A real native operation that did not fit the per-turn identity
+        // projection may still be open. Do not infer idle from that omission.
+        ctx.toolWorkUncertain = true;
+      }
       const turnId = binding?.turnId ?? foregroundTurn;
       if (!turnId) return;
-      const terminal = event.toolCall.status === "completed" || event.toolCall.status === "failed";
       if (binding && detachedTurn && !terminal) binding.detached = true;
       if (binding && ctx.supportsDetachedWake) {
         const { kind, title, status } = event.toolCall;
@@ -883,14 +893,12 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       );
     });
 
-  const retire = (
+  const closeReservedOwner = (
     ctx: SessionOwner,
     failure: boolean,
     options?: { readonly suppressExitEvent?: boolean },
   ) =>
     Effect.gen(function* () {
-      if (!owns(ctx)) return;
-      ctx.retiring = true;
       const turnId = ctx.session.activeTurnId;
       if (
         (turnId || ctx.approvals.size > 0 || ctx.questions.size > 0 || hasDetachedTools(ctx)) &&
@@ -938,6 +946,61 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         ctx,
       );
     }).pipe(Effect.uninterruptible);
+
+  const retire = (
+    ctx: SessionOwner,
+    failure: boolean,
+    options?: { readonly suppressExitEvent?: boolean },
+  ) =>
+    Effect.suspend(() => {
+      if (!owns(ctx)) return Effect.void;
+      ctx.retiring = true;
+      return closeReservedOwner(ctx, failure, options);
+    }).pipe(Effect.uninterruptible);
+
+  const reapIdleSession = (threadId: ThreadId, expectedRuntimeId: SubagentRuntimeId) =>
+    locked(
+      threadId,
+      Effect.gen(function* () {
+        const ctx = sessions.get(threadId);
+        if (!ctx || ctx.runtimeId !== expectedRuntimeId) return false;
+        const canRetire = () =>
+          owns(ctx) &&
+          ctx.session.status === "ready" &&
+          !ctx.permissionModeRevoked &&
+          ctx.session.activeTurnId === undefined &&
+          ctx.promptGroup === undefined &&
+          ctx.approvals.size === 0 &&
+          ctx.questions.size === 0 &&
+          ctx.toolBindings.size === 0 &&
+          !ctx.toolWorkUncertain &&
+          ctx.backgroundReply?.flush === undefined;
+        if (!canRetire()) return false;
+
+        // A queued native update can disclose fresh detached work after the
+        // server's sweep decides this chat is idle. Drain the exact adapter
+        // queue without holding its tool permit, so its consumer can advance.
+        const drained = yield* ctx.runtime.drainEvents.pipe(Effect.timeoutOption("2 seconds"));
+        if (Option.isNone(drained)) return false;
+
+        return yield* Effect.gen(function* () {
+          const reserved = yield* ctx.toolLifecycle.withPermitsIfAvailable(1)(
+            Effect.sync(() => {
+              if (!canRetire()) return false;
+              // The last work check and the withdrawal of native/callback
+              // ownership are one synchronous operation at the admission edge.
+              ctx.retiring = true;
+              return true;
+            }),
+          );
+          if (Option.isNone(reserved) || !reserved.value) return false;
+          // Native-close joins the event consumer. Release its permit before
+          // joining the scope to avoid waiting on a fiber that cannot advance.
+          yield* closeReservedOwner(ctx, false);
+          return true;
+        }).pipe(Effect.uninterruptible);
+      }),
+    );
 
   const projectEvent = (ctx: SessionOwner, event: AcpSessionRuntimeEvent) =>
     Effect.gen(function* () {
@@ -1518,6 +1581,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           toolLifecycle: Semaphore.makeUnsafe(1),
           retiredToolIds: new Set(),
           detachedMessages: new Map(),
+          toolWorkUncertain: false,
           session,
           promptGroup: undefined,
           lastSettledTurnId: undefined,
@@ -2037,6 +2101,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           return ctx ? retire(ctx, false) : Effect.void;
         }),
       ),
+    reapIdleSession,
     stopAll,
     listSessions: () =>
       Effect.sync(() => [...sessions.values()].filter(owns).map((ctx) => ctx.session)),

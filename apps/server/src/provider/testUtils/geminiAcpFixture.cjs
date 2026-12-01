@@ -398,6 +398,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
             ["fixture-workflow-pending", "pending"],
             ["fixture-workflow-finished", "in_progress"],
           ]) {
+            if (
+              status === "pending" &&
+              process.env.CAFE_GEMINI_FIXTURE_ONLY_RUNNING_WORKFLOW === "true"
+            )
+              continue;
             update({
               sessionUpdate: "tool_call",
               toolCallId,
