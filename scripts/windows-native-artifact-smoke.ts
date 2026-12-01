@@ -8,14 +8,15 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 // Native checkout/fixture IO retains its existing descriptor, identity and lifetime semantics.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
-import { mkdtemp, readFile, readdir, rm, stat, statfs } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, readdir, rm, stat, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 // Host-native path spelling must agree with the existing native file and tool boundary.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { join, resolve } from "node:path";
 
 import { runNativeDesktopRuntimeSmoke } from "./native-desktop-runtime-smoke.ts";
-import { readJsonFile } from "./json-file.ts";
+import { parseJsonText, readJsonFile } from "./json-file.ts";
+import { inventoryManagedBundle } from "./lib/managed-provider-bundle.ts";
 import { REPOSITORY_NODE_VERSION } from "./lib/node-version.ts";
 
 const PROCESS_TIMEOUT_MS = 15 * 60_000;
@@ -221,6 +222,93 @@ async function readManagedBootstrapFailure(): Promise<string> {
   }
 }
 
+function managedSmokeBundleRoot(installDir: string): string {
+  return join(installDir, "resources", "managed-runtime", "x64");
+}
+
+/** Examine only the smoke-owned installed tree after the installer refuses it.
+ * Manifest paths are comparison keys, never filesystem read targets. Report
+ * fixed outcomes and counts without exposing paths, digests, or native errors. */
+export async function inspectManagedSourceInventory(installDir: string) {
+  const bundle = managedSmokeBundleRoot(installDir);
+  const manifestPath = join(bundle, "inventory.json");
+  const content = join(bundle, "content");
+  const receiptLimit = 4 * 1024 * 1024;
+  let receipt: Buffer;
+  try {
+    const info = await lstat(manifestPath);
+    if (!info.isFile() || info.size > receiptLimit) return { status: "invalid-receipt" } as const;
+    receipt = await readFile(manifestPath);
+  } catch {
+    return { status: "unreadable-receipt" } as const;
+  }
+  let rows: unknown;
+  try {
+    if (receipt.byteLength > receiptLimit) return { status: "invalid-receipt" } as const;
+    rows = parseJsonText(receipt.toString("utf8"));
+  } catch {
+    return { status: "invalid-receipt" } as const;
+  }
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 30_000)
+    return { status: "invalid-receipt" } as const;
+
+  const expected = new Map<string, { bytes: number; sha256: string }>();
+  for (const value of rows) {
+    const row = readRecord(value);
+    if (
+      !row ||
+      typeof row.path !== "string" ||
+      /[\\:\x00-\x1f]/u.test(row.path) ||
+      row.path.split("/").some((part) => !part || part === "." || part === "..") ||
+      expected.has(row.path) ||
+      typeof row.bytes !== "number" ||
+      !Number.isSafeInteger(row.bytes) ||
+      row.bytes < 0 ||
+      typeof row.sha256 !== "string" ||
+      !/^[0-9a-f]{64}$/u.test(row.sha256)
+    )
+      return { status: "invalid-receipt" } as const;
+    expected.set(row.path, { bytes: row.bytes, sha256: row.sha256 });
+  }
+
+  try {
+    // Use the same root/file ownership checks and byte inventory as installer
+    // preparation. An advisory scan cannot authorize another install attempt.
+    const current = await inventoryManagedBundle(content);
+    const actual = new Map(current.map((entry) => [entry.path, entry]));
+    let missing = 0;
+    let changed = 0;
+    let missingOver259 = 0;
+    let longestMissingPathLength = 0;
+    for (const [path, admitted] of expected) {
+      const observed = actual.get(path);
+      if (observed) {
+        actual.delete(path);
+        if (observed.bytes !== admitted.bytes || observed.sha256 !== admitted.sha256) changed++;
+      } else {
+        missing++;
+        // Each inventory slash maps to one native path separator. Windows
+        // MAX_PATH counts UTF-16 code units and includes the terminating NUL.
+        const length = content.length + 1 + path.length;
+        longestMissingPathLength = Math.max(longestMissingPathLength, length);
+        if (length > 259) missingOver259++;
+      }
+    }
+    return {
+      status: "compared",
+      expected: expected.size,
+      observed: current.length,
+      missing,
+      extra: actual.size,
+      changed,
+      missingOver259,
+      longestMissingPathLength,
+    } as const;
+  } catch {
+    return { status: "unreadable-payload" } as const;
+  }
+}
+
 /** Fixed presence receipts survive the owned install-directory cleanup without
  * publishing installer output, paths, provider data or arbitrary log contents. */
 export function inspectWindowsInstallFailure(
@@ -234,16 +322,7 @@ export function inspectWindowsInstallFailure(
       join(installDir, "resources", "managed-runtime", "install-managed-provider-runtime.ps1"),
     ),
     managedNode: pathExists(
-      join(
-        installDir,
-        "resources",
-        "managed-runtime",
-        "providers",
-        "win-x64",
-        "content",
-        "node",
-        "node.exe",
-      ),
+      join(managedSmokeBundleRoot(installDir), "content", "node", "node.exe"),
     ),
     installerOptions: pathExists(join(cafeRoot, "installer-options.json")),
     bootstrapLog: pathExists(join(cafeRoot, "installer-managed-runtime.log")),
@@ -392,12 +471,17 @@ export async function runWindowsNativeArtifactSmoke(
     });
     if (install.exitCode !== 0) {
       const filesystem = await statfs(smokeRoot).catch(() => undefined);
+      const bootstrapFailure = await readManagedBootstrapFailure();
+      const sourceInventory = bootstrapFailure.includes(" phase=prepare nativeExit=42 ")
+        ? await inspectManagedSourceInventory(installDir)
+        : undefined;
       const receipt = {
         ...inspectWindowsInstallFailure(installDir, join(managedRoot, "..")),
         availableDiskBytes: filesystem ? filesystem.bavail * filesystem.bsize : null,
+        ...(sourceInventory === undefined ? {} : { sourceInventory }),
       };
       throw new Error(
-        `NSIS install exited nonzero (${install.exitCode}). ${await readManagedBootstrapFailure()} Installation phase: ${JSON.stringify(receipt)}`,
+        `NSIS install exited nonzero (${install.exitCode}). ${bootstrapFailure} Installation phase: ${JSON.stringify(receipt)}`,
       );
     }
     assertSuccessful(install, "NSIS install");

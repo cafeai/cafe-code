@@ -1,4 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
+import { createHash } from "node:crypto";
+// The advisory reads a real smoke-owned directory and must not leak its names or bytes.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 // Host-native path spelling must agree with the existing native file and tool boundary.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { join } from "node:path";
@@ -8,6 +13,7 @@ import {
   buildWindowsCmdCommand,
   buildWindowsCmdInvocation,
   buildManagedProviderProbeEnvironment,
+  inspectManagedSourceInventory,
   inspectWindowsInstallFailure,
   removePathWithRetries,
   selectInstalledWindowsExecutables,
@@ -24,8 +30,7 @@ describe("Windows native artifact smoke", () => {
       install,
       "resources",
       "managed-runtime",
-      "providers",
-      "win-x64",
+      "x64",
       "content",
       "node",
       "node.exe",
@@ -72,6 +77,47 @@ describe("Windows native artifact smoke", () => {
     });
     assert.equal(inspected.length, 7);
     assert.equal(JSON.stringify(receipt).includes("private-"), false);
+  });
+
+  it("reports only counts and lengths for a damaged installed source inventory", async (context) => {
+    const install = mkdtempSync(join(tmpdir(), "cafecode-source-inventory-"));
+    let inspection: ReturnType<typeof inspectManagedSourceInventory> | undefined;
+    context.onTestFinished(async () => {
+      await inspection?.catch(() => undefined);
+      rmSync(install, { recursive: true, force: true });
+    });
+    const bundle = join(install, "resources", "managed-runtime", "x64");
+    const content = join(bundle, "content");
+    const missing = `private/${"x".repeat(120)}/${"y".repeat(120)}/missing.bin`;
+    const row = (path: string, bytes: string) => ({
+      path,
+      bytes: Buffer.byteLength(bytes),
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    mkdirSync(content, { recursive: true });
+    writeFileSync(join(content, "same.bin"), "same bytes");
+    writeFileSync(join(content, "changed.bin"), "new bytes");
+    writeFileSync(join(content, "extra.bin"), "extra bytes");
+    writeFileSync(
+      join(bundle, "inventory.json"),
+      JSON.stringify([
+        row(missing, "missing bytes"),
+        row("same.bin", "same bytes"),
+        row("changed.bin", "old bytes"),
+      ]),
+    );
+
+    inspection = inspectManagedSourceInventory(install);
+    assert.deepEqual(await inspection, {
+      status: "compared",
+      expected: 3,
+      observed: 3,
+      missing: 1,
+      extra: 1,
+      changed: 1,
+      missingOver259: 1,
+      longestMissingPathLength: join(content, ...missing.split("/")).length,
+    });
   });
 
   it("retains only bounded fixed bootstrap failure receipts", () => {

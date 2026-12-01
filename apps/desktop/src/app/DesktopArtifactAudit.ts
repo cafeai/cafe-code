@@ -205,7 +205,7 @@ export async function auditPackagedDesktopArtifact(
       artifactPath !== "app.asar" &&
       !artifactPath.startsWith("app.asar.unpacked/node_modules/") &&
       !artifactPath.startsWith("managed-runtime/node/") &&
-      !/^managed-runtime\/providers\/win-(?:x64|arm64)\/content\/(?:node\/|providers\/(?:codex|claude)\/node_modules\/)/u.test(
+      !/^managed-runtime\/(?:providers\/win-)?(?:x64|arm64)\/content\/(?:node\/|providers\/(?:codex|claude)\/node_modules\/)/u.test(
         artifactPath,
       )
     );

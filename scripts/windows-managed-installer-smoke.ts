@@ -119,13 +119,8 @@ async function run() {
   const managed = join(local, "CafeCode", "managed");
   const settings = join(profile, ".cafe-code", "userdata", "settings.json");
   const resource = join(installDir, "resources", "managed-runtime");
-  const nativeNode = join(
-    resource,
-    "providers",
-    process.arch === "arm64" ? "win-arm64" : "win-x64",
-    "content",
-    "node",
-  );
+  const runtimeBundle = join(resource, process.arch === "arm64" ? "arm64" : "x64");
+  const nativeNode = join(runtimeBundle, "content", "node");
   const script = join(resource, "install-managed-provider-runtime.ps1");
   const powershell = join(
     process.env.SystemRoot!,
@@ -279,7 +274,7 @@ async function run() {
       fs.writeFileSync(process.env.CAFE_CODE_INSTALLER_FIXTURE_RECEIPT,JSON.stringify({
         argc:process.argv.length-2,
         operationMatches:operation==='--prepare',
-        bundleMatches:bundle===${JSON.stringify(join(resource, "providers", process.arch === "arm64" ? "win-arm64" : "win-x64"))},
+        bundleMatches:bundle===${JSON.stringify(runtimeBundle)},
         rootMatches:root===${JSON.stringify(managed)},
       }),{flag:'wx'});
       if(operation!=='--prepare'||fs.existsSync(path.join(root,'fixture-fail')))process.exit(11);

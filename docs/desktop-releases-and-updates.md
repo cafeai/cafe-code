@@ -235,7 +235,8 @@ source paths (41), source inventory (42), generation copy (43), generation inven
 The bootstrap log records these bounded failure codes without native output or exceptions.
 
 The packaged Node distribution lives once under
-`resources/managed-runtime/providers/win-<arch>/content/node`. The installer uses
+`resources/managed-runtime/<arch>/content/node`. The compact resource prefix keeps
+deeply nested provider paths shorter during the NSIS shell copy. The installer uses
 that same sealed bundle copy to prepare the new generation; there is no second
 bootstrap Node distribution. Generation preparation still verifies the complete
 inventory and exact runtime/provider versions before activation. This changes

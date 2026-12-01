@@ -52,15 +52,15 @@ function Write-JsonFile {
 function Resolve-ManagedBundleSource {
   param([string]$InstallDir)
 
-  $providersRoot = Join-Path $InstallDir "resources\managed-runtime\providers"
+  $providersRoot = Join-Path $InstallDir "resources\managed-runtime"
   $processorArchitecture = [Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITECTURE")
   $processorArchitecture6432 = [Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITEW6432")
   $architecture = "$processorArchitecture $processorArchitecture6432"
 
   $candidateNames = if ($architecture -match "ARM64") {
-    @("win-arm64", "win-x64")
+    @("arm64", "x64")
   } else {
-    @("win-x64", "win-arm64")
+    @("x64", "arm64")
   }
 
   foreach ($candidateName in $candidateNames) {

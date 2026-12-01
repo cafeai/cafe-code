@@ -818,12 +818,9 @@ const stageWindowsManagedRuntime = Effect.fn("stageWindowsManagedRuntime")(funct
     options.verbose,
   );
 
-  const providersRoot = path.join(
-    stageResourcesDir,
-    "managed-runtime",
-    "providers",
-    `win-${archive.arch}`,
-  );
+  // NSIS copies the whole resource tree through the Windows shell. Keep the
+  // installer-owned prefix short for deeply nested provider and Node files.
+  const providersRoot = path.join(stageResourcesDir, "managed-runtime", archive.arch);
   const contentRoot = path.join(providersRoot, "content");
   const manifest = (yield* Schema.decodeUnknownEffect(Schema.UnknownFromJsonString)(
     yield* fs.readFileString(path.join(repoRoot, "packaging/managed-providers/manifest.json")),
