@@ -8977,6 +8977,7 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
         method: "warning",
         turnId: asTurnId("turn-1"),
         payload: {
+          threadId: "provider-thread-1",
           message: "Codex runtime is retrying a transient provider transport failure.",
         },
       } satisfies ProviderEvent);
@@ -8996,6 +8997,8 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
         firstEvent.value.payload.message,
         "Codex runtime is retrying a transient provider transport failure.",
       );
+      assert.equal(firstEvent.value.payload.detail, undefined);
+      assert.deepEqual(firstEvent.value.raw?.payload, {});
     }),
   );
 
@@ -10337,13 +10340,27 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
     }),
   );
 
-  it.effect("maps Codex MCP startup status updates to visible work-log diagnostics", () =>
+  it.effect("maps thread-wide Codex MCP startup status to visible work-log diagnostics", () =>
     Effect.gen(function* () {
       const { adapter, runtime } = yield* startLifecycleRuntime();
       const eventsFiber = yield* Stream.runCollect(Stream.take(adapter.streamEvents, 3)).pipe(
         Effect.forkChild,
       );
 
+      yield* runtime.emit({
+        id: asEventId("evt-mcp-environment"),
+        kind: "notification",
+        provider: ProviderDriverKind.make("codex"),
+        threadId: asThreadId("thread-1"),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        method: "mcpServer/startupStatus/updated",
+        payload: {
+          name: "github",
+          environmentId: "other-environment",
+          status: "ready",
+          threadId: "provider-thread-1",
+        },
+      } satisfies ProviderEvent);
       yield* runtime.emit({
         id: asEventId("evt-mcp-starting"),
         kind: "notification",
@@ -10366,6 +10383,7 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
         method: "mcpServer/startupStatus/updated",
         payload: {
           name: "github",
+          environmentId: null,
           status: "failed",
           error: "OAuth token expired.",
           failureReason: "reauthenticationRequired",

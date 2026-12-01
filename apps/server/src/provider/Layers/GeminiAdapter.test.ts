@@ -119,6 +119,69 @@ it.live(
     }).pipe(Effect.provide(configLayer)),
 );
 
+it.live("publishes exact Gemini context on opening and idle model configuration", () =>
+  Effect.gen(function* () {
+    const { adapter, threadId, modelSelection, start } = yield* makeFixtureAdapter({
+      CAFE_GEMINI_FIXTURE_CONTEXT_SAMPLES: "true",
+    });
+    const events: ProviderRuntimeEvent[] = [];
+    const approval = yield* Deferred.make<ApprovalRequestId>();
+    const completed = yield* Deferred.make<void>();
+    yield* Stream.runForEach(adapter.streamEvents, (event) =>
+      Effect.gen(function* () {
+        events.push(event);
+        if (event.type === "request.opened" && event.requestId) {
+          yield* Deferred.succeed(approval, ApprovalRequestId.make(event.requestId));
+        }
+        if (event.type === "turn.completed") yield* Deferred.succeed(completed, undefined);
+      }),
+    ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+    const opened = yield* adapter.startSession(start);
+    const foreground = yield* adapter.sendTurn({
+      threadId,
+      input: "Hello Gemini",
+      modelSelection: { ...modelSelection, options: [{ id: "reasoningEffort", value: "high" }] },
+    });
+    yield* adapter.respondToRequest(threadId, yield* Deferred.await(approval), "accept");
+    yield* Deferred.await(completed);
+
+    const observations = events.filter((event) => event.type === "thread.token-usage.updated");
+    assert.deepEqual(
+      observations.map(({ turnId, payload, subagentRuntimeId }) => ({
+        turnId,
+        subagentRuntimeId,
+        ...payload.usage,
+      })),
+      [
+        {
+          turnId: undefined,
+          subagentRuntimeId: opened.subagentRuntimeId,
+          usedTokens: 0,
+          maxTokens: 1_000,
+        },
+        {
+          turnId: undefined,
+          subagentRuntimeId: opened.subagentRuntimeId,
+          usedTokens: 8,
+          maxTokens: 1_000,
+        },
+        {
+          turnId: foreground.turnId,
+          subagentRuntimeId: opened.subagentRuntimeId,
+          usedTokens: 23,
+          maxTokens: 1_000,
+        },
+      ],
+    );
+    const readyIndex = events.findIndex(
+      (event) => event.type === "session.state.changed" && event.payload.state === "ready",
+    );
+    assert.isAtLeast(readyIndex, 0);
+    assert.isAbove(events.indexOf(observations[0]!), readyIndex);
+  }).pipe(Effect.provide(configLayer)),
+);
+
 it.live(
   "delivers a qualified Gemini prompt, permits only its one-time approval, and stops the resumed owner",
   () =>

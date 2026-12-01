@@ -2481,6 +2481,27 @@ describe("deriveWorkLogEntries", () => {
     });
   });
 
+  it("displays an older Codex warning once without its native routing envelope", () => {
+    const message =
+      "Codex reported an old subagent setting. " +
+      "Review the active configuration. ".repeat(6).trim();
+    const entries = deriveWorkLogEntries(
+      [
+        makeActivity({
+          kind: "runtime.warning",
+          summary: "Runtime warning",
+          tone: "info",
+          payload: {
+            message: `${message.slice(0, 177)}...`,
+            detail: { threadId: "native-routing-id", message },
+          },
+        }),
+      ],
+      undefined,
+    );
+    expect(entries[0]?.detail).toBe(message);
+  });
+
   it("renders native retry observations as finite fixed copy without provider prose or JSON", () => {
     const retry = (payload: Record<string, unknown>) =>
       deriveWorkLogEntries(

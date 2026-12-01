@@ -151,9 +151,10 @@ function validateMcpServers(servers, generation) {
 }
 
 const sessionId = "gemini-fixture-session";
+const contextSamples = process.env.CAFE_GEMINI_FIXTURE_CONTEXT_SAMPLES === "true";
 let resumed = false;
 let mode = "auto";
-let effort = "high";
+let effort = contextSamples ? "low" : "high";
 let permissionPromptId;
 let questionPromptId;
 let steeringRootId;
@@ -196,6 +197,15 @@ const write = (message) =>
 const result = (id, value) => write({ id, result: value });
 const update = (message, owner = sessionId) =>
   write({ method: "session/update", params: { sessionId: owner, update: message } });
+const contextUsage = (used, owner = sessionId, replay = false) =>
+  write({
+    method: "session/update",
+    params: {
+      sessionId: owner,
+      ...(replay ? { _meta: { isReplay: true } } : {}),
+      update: { sessionUpdate: "usage_update", used, size: 1_000 },
+    },
+  });
 const text = (value, owner, messageId) =>
   update(
     {
@@ -330,6 +340,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         });
         break;
       }
+      if (contextSamples) {
+        // Antigravity may publish context before its setup acknowledgement.
+        contextUsage(0);
+        contextUsage(999, "foreign-session");
+        contextUsage(998, sessionId, true);
+      }
       result(id, { sessionId, configOptions: config() });
       break;
     }
@@ -345,6 +361,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         mode = "default";
       } else if (params.configId === "native-thinking" && mode === "default") {
         effort = params.value;
+        if (contextSamples && effort === "high") contextUsage(8);
         // The next native config request gives the fixture a deterministic
         // idle window on the same child following the first foreground turn.
         if (steeringCompleted && effort === "high") {

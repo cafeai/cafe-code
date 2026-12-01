@@ -3252,11 +3252,14 @@ export function isCodexPrivateMetadataNotification(method: string): boolean {
   // item, goal, user request or liveness edge. Cafe has no authenticated
   // prediction surface or retention contract; discard it before observers,
   // logging and child ownership can treat it as ordinary conversation work.
+  // 0.172 adds provisional search results with conversation metadata and
+  // snippets. Cafe never requests partial search, so those rows stay private.
   return (
     method === "thread/attachment/updated" ||
     method === "account/gatewayOAuth/changed" ||
     method === "thread/section/changed" ||
-    method === "thread/prediction/updated"
+    method === "thread/prediction/updated" ||
+    method === "thread/search/partial"
   );
 }
 
@@ -5326,7 +5329,8 @@ export function sanitizeCodexProtocolDiagnosticPayload(input: {
   if (
     method === "thread/prediction/updated" ||
     method === "thread/attachment/updated" ||
-    method === "thread/section/changed"
+    method === "thread/section/changed" ||
+    method === "thread/search/partial"
   ) {
     // This defense also covers typed-client decode failures, whose schema
     // issue can embed private attachment values or speculative text before the

@@ -68,12 +68,18 @@ function label(value: unknown): string | null {
 /** Provider adapters have already normalized native context occupancy. Codex
  * last.totalTokens includes reasoning; cumulative processed tokens, a saved
  * context override and requested compaction policy must never replace/add to
- * usedTokens or the native maxTokens. Zero occupancy is not a usable snapshot,
- * matching the existing ingestion and renderer contract. */
+ * usedTokens or the native maxTokens. Only the exact-owner Gemini projection
+ * records zero as known occupancy, with the capacity it observed. */
 export function deriveContextWindowUsage(payload: unknown): ThreadContextWindowUsage | null {
-  const usedTokens = positiveCounter(field(payload, "usedTokens"));
-  if (usedTokens === null) return null;
   const maxTokens = positiveCounter(field(payload, "maxTokens"));
+  const reportedUsedTokens = field(payload, "usedTokens");
+  const usedTokens =
+    field(payload, "geminiContextWindowVersion") === 1 &&
+    maxTokens !== null &&
+    reportedUsedTokens === 0
+      ? 0
+      : positiveCounter(reportedUsedTokens);
+  if (usedTokens === null) return null;
   const usedPercentage = maxTokens === null ? null : Math.min(100, (usedTokens / maxTokens) * 100);
   const compacting = field(payload, "compactsAutomatically");
   return {

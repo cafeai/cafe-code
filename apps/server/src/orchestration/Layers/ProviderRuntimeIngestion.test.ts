@@ -10709,6 +10709,65 @@ describe("ProviderRuntimeIngestion", () => {
     });
   });
 
+  it("keeps a zero-token Gemini context sample from the current idle owner", async () => {
+    const harness = await createHarness();
+    const createdAt = "2026-01-01T00:00:01.000Z";
+    const threadId = asThreadId("thread-1");
+    const owner = {
+      threadId,
+      provider: ProviderDriverKind.make("gemini"),
+      providerInstanceId: ProviderInstanceId.make("gemini-context"),
+      subagentRuntimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000031"),
+    };
+    const staleRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000032");
+    harness.setProviderSession({
+      ...owner,
+      status: "ready",
+      runtimeMode: "approval-required",
+      createdAt,
+      updatedAt: createdAt,
+    });
+    harness.emit({
+      ...owner,
+      type: "session.state.changed",
+      eventId: asEventId("gemini-context-session-ready"),
+      createdAt,
+      payload: { state: "ready" },
+    });
+    const initial = await waitForThread(
+      harness.readModel,
+      (thread) => thread.session?.subagentRuntimeId === owner.subagentRuntimeId,
+    );
+    harness.emit({
+      ...owner,
+      type: "thread.token-usage.updated",
+      eventId: asEventId("gemini-context-empty"),
+      createdAt: "2026-01-01T00:00:02.000Z",
+      payload: { usage: { usedTokens: 0, maxTokens: 512_000 } },
+    });
+    harness.emit({
+      ...owner,
+      subagentRuntimeId: staleRuntimeId,
+      type: "thread.token-usage.updated",
+      eventId: asEventId("gemini-context-stale"),
+      createdAt: "2026-01-01T00:00:03.000Z",
+      payload: { usage: { usedTokens: 102, maxTokens: 1_000 } },
+    });
+    await harness.drain();
+    const thread = (await harness.readModel()).threads[0]!;
+    expect(thread.session).toEqual(initial.session);
+    expect(thread.latestTurn).toEqual(initial.latestTurn);
+    expect(
+      thread.activities.filter((activity) => activity.kind === "context-window.updated"),
+    ).toEqual([
+      expect.objectContaining({
+        id: "gemini-context-empty",
+        turnId: null,
+        payload: { usedTokens: 0, maxTokens: 512_000, geminiContextWindowVersion: 1 },
+      }),
+    ]);
+  });
+
   it("projects Claude usage snapshots with context window into normalized thread activities", async () => {
     const harness = await createHarness();
     const now = "2026-01-01T00:00:00.000Z";

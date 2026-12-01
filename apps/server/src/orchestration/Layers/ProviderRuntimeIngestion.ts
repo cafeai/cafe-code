@@ -828,6 +828,11 @@ function runtimeEventToActivities(
 
     case "runtime.warning": {
       const detail = event.payload.detail;
+      // Ordinary Codex notifications carry the complete warning as prose.
+      // Their routing envelope adds no display detail, so keep the bounded
+      // text even when the adapter no longer attaches that envelope.
+      const messageLimit =
+        event.provider === "codex" && event.raw?.method === "warning" ? 1_024 : 180;
       const isRetrying =
         detail !== null &&
         typeof detail === "object" &&
@@ -842,7 +847,7 @@ function runtimeEventToActivities(
           kind: "runtime.warning",
           summary: isRetrying ? "Provider transport retrying" : "Runtime warning",
           payload: {
-            message: truncateDetail(event.payload.message),
+            message: truncateDetail(event.payload.message, messageLimit),
             ...(event.payload.detail !== undefined ? { detail: event.payload.detail } : {}),
             ...(isRetrying ? { retrying: true } : {}),
             ...(event.payload.nativeRetry !== undefined
@@ -2712,6 +2717,47 @@ const make = Effect.gen(function* () {
                   Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(false),
                 ),
               ));
+
+      if (event.type === "thread.token-usage.updated" && event.provider === "gemini") {
+        const { usedTokens, maxTokens } = event.payload.usage;
+        if (
+          sameRuntimeBinding &&
+          runtimeGenerationVerified &&
+          incomingRuntimeId !== undefined &&
+          (thread.session?.status === "starting" ||
+            thread.session?.status === "running" ||
+            thread.session?.status === "ready" ||
+            thread.session?.status === "idle") &&
+          Number.isSafeInteger(usedTokens) &&
+          usedTokens >= 0 &&
+          maxTokens !== undefined &&
+          Number.isSafeInteger(maxTokens) &&
+          maxTokens > 0
+        ) {
+          // Context occupancy is an observation, even at zero or between
+          // turns. Exact-owner admission prevents a retired process replacing
+          // the meter; a context update never advances work or usage totals.
+          yield* orchestrationEngine
+            .dispatch({
+              type: "thread.activity.append",
+              commandId: providerCommandId(event, "gemini-context-window"),
+              threadId: thread.id,
+              expectedSubagentRuntimeId: incomingRuntimeId,
+              activity: {
+                id: event.eventId,
+                createdAt: now,
+                tone: "info",
+                kind: "context-window.updated",
+                summary: "Context window updated",
+                payload: { usedTokens, maxTokens, geminiContextWindowVersion: 1 },
+                turnId: eventTurnId ?? null,
+              },
+              createdAt: now,
+            })
+            .pipe(Effect.catchIf(isSupersededSessionLifecycle, () => Effect.void));
+        }
+        return;
+      }
 
       if (event.type === "turn.steer.gemini-settled") {
         // The exact adapter owner produced this outcome for its own local

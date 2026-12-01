@@ -117,6 +117,26 @@ describe("verified managed provider generations", () => {
       expect(await readdir(root)).not.toContain("escape");
     });
   });
+
+  it("requires an exact reviewed tar length before writing archive entries", async () => {
+    await fixture(async ({ root }) => {
+      const bytes = tar("package/bin/cli.js");
+      // One 512-byte header, one padded data block, and two end blocks.
+      const tarLength = 2_048;
+      const verified = join(root, "verified");
+      await extractVerifiedProviderArchive(bytes, integrity(bytes), verified, tarLength);
+      expect(await readFile(join(verified, "bin/cli.js"), "utf8")).toBe("fixture");
+
+      const refused = join(root, "refused");
+      for (const declaredLength of [tarLength - 1, tarLength + 1, 545 * 1024 ** 2]) {
+        await expect(
+          extractVerifiedProviderArchive(bytes, integrity(bytes), refused, declaredLength),
+        ).rejects.toThrow();
+      }
+      expect(await readdir(root)).not.toContain("refused");
+    });
+  });
+
   it("prepares verified exclusive generations without changing activation or settings", async () => {
     await fixture(async (input) => {
       await mkdir(input.managedRoot);

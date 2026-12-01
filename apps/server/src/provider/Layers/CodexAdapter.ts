@@ -4923,7 +4923,9 @@ function mapToRuntimeEvents(
       EffectCodexSchema.V2McpServerStatusUpdatedNotification,
       event.payload,
     );
-    if (!payload) {
+    // The startup row is keyed by server name. An environment registration
+    // with the same name has a separate lifecycle and cannot update this row.
+    if (!payload || (payload.environmentId !== undefined && payload.environmentId !== null)) {
       return [];
     }
 
@@ -5241,10 +5243,16 @@ function mapToRuntimeEvents(
     return [
       {
         type: "runtime.warning",
-        ...runtimeEventBase(event, canonicalThreadId),
+        ...runtimeEventBase(
+          event,
+          canonicalThreadId,
+          event.method === "warning" ? { rawPayload: {} } : undefined,
+        ),
         payload: {
           message,
-          ...(event.payload !== undefined ? { detail: event.payload } : {}),
+          ...(event.method === "guardianWarning" && event.payload !== undefined
+            ? { detail: event.payload }
+            : {}),
         },
       },
     ];

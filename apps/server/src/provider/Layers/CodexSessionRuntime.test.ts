@@ -4071,6 +4071,7 @@ describe("Codex protocol diagnostic redaction", () => {
       "thread/prediction/updated",
       "thread/attachment/updated",
       "thread/section/changed",
+      "thread/search/partial",
     ]) {
       for (const stage of ["decoded", "decode_failed"] as const) {
         const redacted = sanitizeCodexProtocolDiagnosticPayload({
@@ -4083,13 +4084,14 @@ describe("Codex protocol diagnostic redaction", () => {
               authUrl: "https://example.com/?token=private",
               error: "private-gateway-error",
               requestedSchema: { default: "private-default" },
+              data: [{ snippets: ["private-search-snippet"] }],
             },
             cause: "private-answer",
           },
         });
         assert.doesNotMatch(
           JSON.stringify(redacted),
-          /token=private|private-default|private-answer|private-gateway-error/u,
+          /token=private|private-default|private-answer|private-gateway-error|private-search-snippet/u,
         );
         assert.equal((redacted as { method: string }).method, method);
       }
@@ -6787,6 +6789,7 @@ describe("Codex child conversation routing", () => {
     assert.equal(isCodexPrivateMetadataNotification("account/gatewayOAuth/changed"), true);
     assert.equal(isCodexPrivateMetadataNotification("thread/prediction/updated"), true);
     assert.equal(isCodexPrivateMetadataNotification("thread/section/changed"), true);
+    assert.equal(isCodexPrivateMetadataNotification("thread/search/partial"), true);
     assert.equal(isCodexPrivateMetadataNotification("item/agentMessage/delta"), false);
     assert.equal(
       isCodexChildConversationWorkNotification({

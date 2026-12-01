@@ -13,6 +13,8 @@ interface PackageArchive {
   arch: string;
   url: string;
   integrity: string;
+  /** Exact gzip-decoded tar length, including headers and padding, reviewed with the digest. */
+  expandedBytes?: number;
 }
 export interface ManagedProviderManifest {
   version: 1;
@@ -21,7 +23,8 @@ export interface ManagedProviderManifest {
   packages: PackageArchive[];
 }
 const MAX_ARCHIVE_BYTES = 200 * 1024 * 1024;
-const MAX_EXPANDED_BYTES = 512 * 1024 * 1024;
+const DEFAULT_MAX_EXPANDED_BYTES = 512 * 1024 * 1024;
+const MAX_REVIEWED_EXPANDED_BYTES = 544 * 1024 * 1024;
 
 /** Parse only regular npm tar files/directories; links and extensions are
  * refused. Verification precedes extraction, which always targets a fresh tree. */
@@ -29,6 +32,7 @@ export async function extractVerifiedProviderArchive(
   bytes: Uint8Array,
   integrity: string,
   destination: string,
+  reviewedExpandedBytes?: number,
 ) {
   if (
     bytes.byteLength > MAX_ARCHIVE_BYTES ||
@@ -36,7 +40,21 @@ export async function extractVerifiedProviderArchive(
     `sha512-${createHash("sha512").update(bytes).digest("base64")}` !== integrity
   )
     throw new Error("Managed provider archive integrity failed.");
-  const tar = gunzipSync(bytes, { maxOutputLength: MAX_EXPANDED_BYTES });
+  // Only the checked-in archive record can supply a reviewed byte count.
+  // Authenticate the compressed bytes first, then bound decompression to
+  // that exact length. Registry metadata and gzip trailers grant no budget.
+  if (
+    reviewedExpandedBytes !== undefined &&
+    (!Number.isSafeInteger(reviewedExpandedBytes) ||
+      reviewedExpandedBytes <= 0 ||
+      reviewedExpandedBytes > MAX_REVIEWED_EXPANDED_BYTES)
+  )
+    throw new Error("Invalid reviewed managed provider archive size.");
+  const tar = gunzipSync(bytes, {
+    maxOutputLength: reviewedExpandedBytes ?? DEFAULT_MAX_EXPANDED_BYTES,
+  });
+  if (reviewedExpandedBytes !== undefined && tar.byteLength !== reviewedExpandedBytes)
+    throw new Error("Managed provider archive size verification failed.");
   const seen = new Set<string>();
   let count = 0;
   for (let offset = 0; offset + 512 <= tar.length;) {
@@ -124,6 +142,7 @@ export async function stageManagedProviders(
       Buffer.concat(chunks),
       archive.integrity,
       path.join(destination, "providers", slug, "node_modules", archive.installPath),
+      archive.expandedBytes,
     );
   }
   await fs.writeFile(

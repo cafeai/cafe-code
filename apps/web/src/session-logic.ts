@@ -2437,6 +2437,23 @@ function extractActivityDetail(
 ): string | null {
   if (activityKind === "runtime.warning" || activityKind === "runtime.error") {
     const message = asTrimmedString(payload?.message);
+    const warningEnvelope = activityKind === "runtime.warning" ? asRecord(payload?.detail) : null;
+    const fullWarning = asTrimmedString(warningEnvelope?.message);
+    // Older Codex records repeated the warning in a routing envelope. Keep
+    // the bounded original prose without displaying its native thread ID.
+    if (
+      warningEnvelope &&
+      message &&
+      fullWarning &&
+      fullWarning.length <= 1_024 &&
+      Object.keys(warningEnvelope).every((key) => key === "message" || key === "threadId") &&
+      (message === fullWarning ||
+        (message.length === 180 &&
+          message.endsWith("...") &&
+          fullWarning.startsWith(message.slice(0, -3))))
+    ) {
+      return fullWarning;
+    }
     const detail = safeJsonPreview(payload?.detail);
     const normalizedMessage = normalizePreviewForComparison(message);
     const normalizedDetail = normalizePreviewForComparison(detail);

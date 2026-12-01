@@ -71,6 +71,9 @@ import {
 import {
   collectSessionConfigOptionValues,
   parsePermissionRequest,
+  parseSessionUpdateEvent,
+  sessionUpdateIsReplay,
+  type AcpParsedSessionEvent,
   type AcpPermissionRequest,
   type AcpToolCallState,
 } from "../acp/AcpRuntimeModel.ts";
@@ -113,6 +116,7 @@ const MAX_GEMINI_FOLLOW_UPS_PER_TURN = 64;
 const MAX_OPEN_TOOL_CALLS = 64;
 const MAX_RETIRED_TOOL_IDS = 128;
 const MAX_SEEN_DETACHED_MESSAGES = 16;
+const MAX_OPENING_CONTEXT_SESSIONS = 4;
 const BACKGROUND_REPLY_TRUNCATION_NOTICE = "\n\n[Gemini background reply truncated by Cafe.]";
 const IMAGE_MIME_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
 const NATIVE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/u;
@@ -129,6 +133,7 @@ const decodeResume = Schema.decodeUnknownEffect(
   }),
 );
 type Runtime = AcpSessionRuntime["Service"];
+type GeminiContextUsage = Extract<AcpParsedSessionEvent, { readonly _tag: "ContextUsageUpdated" }>;
 type NativePermissionMode = "default" | "accept-edits" | "auto" | "plan";
 
 interface PendingApproval {
@@ -640,6 +645,24 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
   const foregroundTurnFor = (ctx: SessionOwner) =>
     ctx.promptGroup?.rootQueued === false ? undefined : ctx.session.activeTurnId;
 
+  const publishContextUsage = (ctx: SessionOwner, usage: GeminiContextUsage) =>
+    Effect.gen(function* () {
+      const turnId = foregroundTurnFor(ctx);
+      const eventBase = yield* base(ctx.session.threadId);
+      if (!owns(ctx) || ctx.permissionModeRevoked || foregroundTurnFor(ctx) !== turnId) return;
+      // ACP measures current context occupancy, including an empty context.
+      // Neither occupancy nor optional cost data establishes account usage.
+      yield* emit(
+        {
+          ...eventBase,
+          type: "thread.token-usage.updated",
+          ...(turnId ? { turnId } : {}),
+          payload: { usage: { usedTokens: usage.usedTokens, maxTokens: usage.maxTokens } },
+        },
+        ctx,
+      );
+    });
+
   const projectTool = (
     ctx: SessionOwner,
     event: Extract<AcpSessionRuntimeEvent, { readonly _tag: "ToolCallUpdated" }>,
@@ -1010,19 +1033,6 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
             ctx,
           );
           break;
-        case "ContextUsageUpdated":
-          // ACP reports current context occupancy. Treat neither occupancy
-          // nor its optional cost metadata as cumulative account usage.
-          yield* emit(
-            {
-              ...(yield* base(threadId)),
-              type: "thread.token-usage.updated",
-              turnId,
-              payload: { usage: { usedTokens: event.usedTokens, maxTokens: event.maxTokens } },
-            },
-            ctx,
-          );
-          break;
       }
     });
 
@@ -1227,6 +1237,41 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           }).pipe(Effect.provideService(Scope.Scope, scope)),
         );
         let owner: SessionOwner | undefined;
+        let contextReady = false;
+        const openingContext = new Map<string, GeminiContextUsage>();
+        const contextPublication = Semaphore.makeUnsafe(1);
+        yield* runtime.handleSessionUpdate((notification) =>
+          Effect.gen(function* () {
+            if (
+              notification.update.sessionUpdate !== "usage_update" ||
+              sessionUpdateIsReplay(notification) ||
+              !NATIVE_ID_PATTERN.test(notification.sessionId)
+            )
+              return;
+            const usage = parseSessionUpdateEvent(notification).events[0];
+            if (usage?._tag !== "ContextUsageUpdated") return;
+            yield* contextPublication.withPermits(1)(
+              Effect.gen(function* () {
+                const expectedId = owner?.nativeId ?? resume?.sessionId;
+                const observedId = notification.sessionId;
+                if (expectedId !== undefined && expectedId !== observedId) return;
+                if (owner && contextReady) {
+                  yield* publishContextUsage(owner, usage);
+                  return;
+                }
+                // New-session notifications can precede the RPC response. Until
+                // the response identifies this chat, retain only bounded numeric
+                // candidates, keep the newest per ID, and publish nothing.
+                if (
+                  openingContext.size < MAX_OPENING_CONTEXT_SESSIONS ||
+                  openingContext.has(observedId)
+                ) {
+                  openingContext.set(observedId, usage);
+                }
+              }),
+            );
+          }),
+        );
         // The runtime receives no client-side filesystem or terminal
         // capabilities. No callback before exact session/turn admission grants
         // anything, even if the peer claims it belongs to this conversation.
@@ -1401,6 +1446,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
             invalid("startSession", "Gemini returned an invalid session identity."),
           ),
         );
+        const openingSelection = readGeminiAcpSelection(yield* runtime.getConfigOptions);
         const applied = yield* native(
           input.threadId,
           "session/configure",
@@ -1515,6 +1561,21 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
               payload: { state: "ready" },
             },
             ctx,
+          );
+          yield* contextPublication.withPermits(1)(
+            Effect.gen(function* () {
+              const usage = openingContext.get(nativeId);
+              openingContext.clear();
+              contextReady = true;
+              // A pre-configuration reading cannot attest the capacity of a
+              // newly selected model or effort. Wait for its own native sample.
+              if (
+                usage &&
+                openingSelection.model === applied.model &&
+                openingSelection.reasoningEffort === applied.reasoningEffort
+              )
+                yield* publishContextUsage(ctx, usage);
+            }),
           );
           if (runtime.awaitExit) {
             yield* runtime.awaitExit.pipe(

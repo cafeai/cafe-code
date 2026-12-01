@@ -395,6 +395,13 @@ function readClaudePermissionMode(value: unknown): PermissionMode | undefined {
   }
 }
 
+function readClaudePermissionModeAcknowledgement(value: unknown): PermissionMode | undefined {
+  if (!value || typeof value !== "object" || nodeUtilTypes.isProxy(value) || Array.isArray(value)) {
+    return undefined;
+  }
+  return readClaudePermissionMode(ownClaudeData(value, "mode"));
+}
+
 /**
  * Capture authority before ordinary message normalization may adopt a legacy
  * conversation id. A primary init seeds one independent owner per query; a
@@ -981,7 +988,8 @@ interface ClaudeSessionContext {
   credentialExpiryExpectedInitSessionId: string | undefined;
   /** Native result_index belongs to the run, including conversation resets. */
   credentialExpiryLastResultIndex: number;
-  currentPermissionMode: PermissionMode;
+  /** No mode is inferred when a legacy/native host omits the effective mode. */
+  currentPermissionMode: PermissionMode | undefined;
   currentApiModelId: string | undefined;
   /** Requested flag state only; native eligibility and managed policy remain authoritative. */
   currentEffort: ClaudeSdkEffort | null;
@@ -1106,7 +1114,7 @@ interface ClaudeQueryRuntime extends AsyncIterable<SDKMessage> {
   readonly setModel: (model?: string) => Promise<void>;
   /** Public streaming SDK interface; never a private control RPC or settings-file write. */
   readonly applyFlagSettings: ClaudeSdkQuery["applyFlagSettings"];
-  readonly setPermissionMode: (mode: PermissionMode) => Promise<void>;
+  readonly setPermissionMode: (mode: PermissionMode) => Promise<unknown>;
   readonly setMaxThinkingTokens: (
     maxThinkingTokens: number | null,
     thinkingDisplay?: ClaudeSdkThinkingDisplay,
@@ -12525,7 +12533,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       context.permissionModeIntent = permissionModeIntent;
       context.adoptedPermissionModeIntent = undefined;
       const priorObservation = context.latestPermissionModeObservation;
-      yield* Effect.tryPromise({
+      const acknowledgement = yield* Effect.tryPromise({
         try: () => context.query.setPermissionMode(desiredPermissionMode),
         catch: (cause) => toRequestError(input.threadId, "turn/setPermissionMode", cause),
       });
@@ -12542,11 +12550,46 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
       }
       // A status received during the request is newer native evidence than the
-      // ACK. Its exact processing owns adoption, including a native downgrade.
-      if (context.latestPermissionModeObservation === priorObservation) {
-        context.currentPermissionMode = desiredPermissionMode;
-        context.adoptedPermissionModeIntent = permissionModeIntent;
+      // ACK. Its exact processing owns adoption. A conflicting observation
+      // can veto the prompt even while its downstream publication is pending.
+      const latestObservation = context.latestPermissionModeObservation;
+      const observedMode =
+        latestObservation !== priorObservation && latestObservation?.intent === permissionModeIntent
+          ? latestObservation.mode
+          : undefined;
+      const acknowledgedMode = readClaudePermissionModeAcknowledgement(acknowledgement);
+      if (observedMode === undefined) {
+        context.currentPermissionMode = acknowledgedMode;
+        if (acknowledgedMode === desiredPermissionMode) {
+          context.adoptedPermissionModeIntent = permissionModeIntent;
+        }
       }
+      const effectiveMode = observedMode ?? acknowledgedMode;
+      if (
+        effectiveMode !== undefined &&
+        effectiveMode !== desiredPermissionMode &&
+        desiredPermissionMode !== "bypassPermissions"
+      ) {
+        // A known mismatch could run a stricter request with broader native
+        // access. Full access can continue with a native restriction, but it
+        // does not authorize Cafe to auto-approve native confirmations.
+        return yield* new ProviderAdapterRequestError({
+          provider: PROVIDER,
+          method: "turn/setPermissionMode",
+          detail:
+            "Claude kept a different permission mode. Check the chat's access mode before sending again.",
+        });
+      }
+      if (effectiveMode === undefined && acknowledgement !== undefined) {
+        return yield* new ProviderAdapterRequestError({
+          provider: PROVIDER,
+          method: "turn/setPermissionMode",
+          detail: "Claude returned an invalid permission-mode confirmation.",
+        });
+      }
+      // A legacy host can acknowledge without naming its effective mode.
+      // Keep the ordinary send path, but grant no extra callback authority and
+      // retain unknown state for reconciliation on a later explicit request.
     }
 
     const turnId = continuation?.prepared?.turnId ?? TurnId.make(yield* Random.nextUUIDv4);

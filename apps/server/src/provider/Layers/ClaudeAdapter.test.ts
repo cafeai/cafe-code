@@ -202,8 +202,9 @@ class FakeClaudeQuery implements AsyncIterable<SDKMessage> {
     if (this.flagSettingsFailure !== undefined) throw this.flagSettingsFailure;
   };
 
-  readonly setPermissionMode = async (mode: PermissionMode): Promise<void> => {
+  readonly setPermissionMode = async (mode: PermissionMode): Promise<unknown> => {
     this.setPermissionModeCalls.push(mode);
+    return { mode };
   };
 
   readonly setMaxThinkingTokens = async (
@@ -16595,6 +16596,172 @@ describe("ClaudeAdapterLive", () => {
     }).pipe(Effect.provide(harness.layer));
   });
 
+  it.effect.each(["conflicting ACK", "malformed ACK", "newer conflicting native status"] as const)(
+    "fails before prompt admission on %s",
+    (caseName) => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        yield* Stream.take(adapter.streamEvents, 3).pipe(Stream.runDrain);
+        const first = yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "First turn",
+          interactionMode: "default",
+        });
+        yield* Stream.take(adapter.streamEvents, 1).pipe(Stream.runDrain);
+        const nativeSession = "71000000-0000-4000-8000-000000000290";
+        emitWorkflowFixtureInit(harness.query, "2.1.332", nativeSession, [], "bypassPermissions");
+        yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.type === "session.configured"),
+          Stream.runHead,
+        );
+        harness.query.emit(makeSuccessfulClaudeResult(nativeSession));
+        yield* adapter.streamEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "turn.completed" && event.turnId === first.turnId,
+          ),
+          Stream.runHead,
+        );
+        let getterCalls = 0;
+        const getter = Object.defineProperty({}, "mode", {
+          get: () => {
+            getterCalls += 1;
+            return "plan";
+          },
+        });
+        const setter = vi.spyOn(harness.query, "setPermissionMode");
+        yield* Effect.addFinalizer(() => Effect.sync(() => void setter.mockRestore()));
+        const attempt = Effect.flip(
+          adapter.sendTurn({ threadId: THREAD_ID, input: "Plan only", interactionMode: "plan" }),
+        );
+        let failure: Effect.Success<typeof attempt>;
+        if (caseName === "newer conflicting native status") {
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          setter.mockImplementation(() =>
+            Effect.runPromise(
+              Deferred.succeed(entered, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.as({ mode: "plan" }),
+              ),
+            ),
+          );
+          failure = yield* Effect.gen(function* () {
+            const pending = yield* attempt.pipe(Effect.forkChild);
+            yield* Deferred.await(entered);
+            harness.query.emit({
+              type: "system",
+              subtype: "status",
+              status: null,
+              permissionMode: "bypassPermissions",
+              session_id: nativeSession,
+              uuid: "71000000-0000-4000-8000-000000000292",
+            });
+            yield* adapter.streamEvents.pipe(
+              Stream.filter((event) => event.type === "session.state.changed"),
+              Stream.runHead,
+            );
+            yield* Deferred.succeed(release, undefined);
+            return yield* Fiber.join(pending);
+          }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)));
+        } else {
+          setter.mockResolvedValue(
+            caseName === "malformed ACK" ? getter : { mode: "bypassPermissions" },
+          );
+          failure = yield* attempt;
+        }
+        assert.equal(getterCalls, 0);
+        assert.equal(failure._tag, "ProviderAdapterRequestError");
+        if (failure._tag !== "ProviderAdapterRequestError") return;
+        assert.equal(failure.method, "turn/setPermissionMode");
+        assert.equal((yield* adapter.listSessions())[0]?.activeTurnId, undefined);
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
+  it.effect.each(["matching", "legacy missing", "native downgrade"] as const)(
+    "uses a %s mode ACK only as exact callback evidence",
+    (caseName) => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          runtimeMode: "full-access",
+          interactionMode: "plan",
+        });
+        yield* Stream.take(adapter.streamEvents, 3).pipe(Stream.runDrain);
+        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "Plan", interactionMode: "plan" });
+        yield* Stream.take(adapter.streamEvents, 1).pipe(Stream.runDrain);
+        const nativeSession = "71000000-0000-4000-8000-000000000291";
+        emitWorkflowFixtureInit(harness.query, "2.1.332", nativeSession, [], "plan");
+        yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.type === "session.configured"),
+          Stream.runHead,
+        );
+        harness.query.emit(makeSuccessfulClaudeResult(nativeSession));
+        yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.type === "turn.completed"),
+          Stream.runHead,
+        );
+        const response =
+          caseName === "matching"
+            ? { mode: "bypassPermissions" }
+            : caseName === "native downgrade"
+              ? { mode: "default" }
+              : undefined;
+        const setter = vi.spyOn(harness.query, "setPermissionMode").mockResolvedValue(response);
+        yield* Effect.addFinalizer(() => Effect.sync(() => void setter.mockRestore()));
+        yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "Continue with Full access selected",
+          interactionMode: "default",
+        });
+        const controller = new AbortController();
+        yield* Effect.addFinalizer(() => Effect.sync(() => controller.abort()));
+        const input = { command: "pwd" };
+        const permission = harness.getLastCreateQueryInput()!.options.canUseTool!("Bash", input, {
+          signal: controller.signal,
+          toolUseID: "permission-mode-ack-action",
+          requestId: "permission-mode-ack-request",
+        });
+        const outcome = yield* Effect.raceFirst(
+          adapter.streamEvents.pipe(
+            Stream.filter((event) => event.type === "request.opened"),
+            Stream.runHead,
+            Effect.map((requested) => ({ kind: "requested" as const, requested })),
+          ),
+          Effect.promise(() => permission).pipe(
+            Effect.map((result) => ({ kind: "settled" as const, result })),
+          ),
+        );
+        if (caseName === "matching") {
+          if (outcome.kind !== "settled")
+            return assert.fail("Matching ACK should allow the action");
+          assert.deepEqual(outcome.result, { behavior: "allow", updatedInput: input });
+          return;
+        }
+        if (
+          outcome.kind !== "requested" ||
+          outcome.requested._tag !== "Some" ||
+          outcome.requested.value.requestId === undefined
+        )
+          return assert.fail("Unconfirmed ACK should retain explicit approval");
+        yield* adapter.respondToRequest(
+          THREAD_ID,
+          ApprovalRequestId.make(outcome.requested.value.requestId),
+          "decline",
+        );
+        assert.equal((yield* Effect.promise(() => permission))?.behavior, "deny");
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
   it.effect(
     "withdraws Bypass during mode changes and rejects late retired-query acknowledgements",
     () =>
@@ -16779,6 +16946,7 @@ describe("ClaudeAdapterLive", () => {
             Effect.runPromise(
               Deferred.succeed(enteredSetter, undefined).pipe(
                 Effect.andThen(Deferred.await(releaseSetter)),
+                Effect.as({ mode: "bypassPermissions" }),
               ),
             ),
           );
@@ -16793,7 +16961,7 @@ describe("ClaudeAdapterLive", () => {
           yield* adapter.sendTurn({ threadId: THREAD_ID, input: "plan", interactionMode: "plan" });
           yield* Stream.take(adapter.streamEvents, 1).pipe(Stream.runDrain);
           const nativeSession = "71000000-0000-4000-8000-000000000246";
-          emitWorkflowFixtureInit(harness.query, "2.1.318", nativeSession, [], "plan");
+          emitWorkflowFixtureInit(harness.query, "2.1.332", nativeSession, [], "plan");
           harness.query.emit(makeSuccessfulClaudeResult(nativeSession));
           yield* adapter.streamEvents.pipe(
             Stream.filter((event) => event.type === "turn.completed"),

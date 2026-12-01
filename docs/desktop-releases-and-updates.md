@@ -219,6 +219,15 @@ First-run bundled preferences publish only after successful preparation and acti
 preferences remain intact. Failures return nonzero to NSIS and preserve the prior generation
 and recovery records. An interrupted preparation child cannot activate its files.
 
+Each managed provider download is limited to 200 MiB and checked against its pinned
+SHA-512 before decompression. Archives normally have a 512 MiB expanded limit.
+The reviewed Codex `0.172.0` x64 archive needs exactly 548,597,248 decoded bytes,
+including tar headers and padding. Its manifest entry pins that length alongside the
+digest. The extractor uses the exact length as its decompression limit and checks the
+result before writing any entry. Reviewed lengths have an absolute 544 MiB ceiling.
+Record a new length only after verifying the full archive and counting the decoded
+bytes. Keep the ordinary extraction, inventory, and native runtime version checks.
+
 The packaged Node distribution lives once under
 `resources/managed-runtime/providers/win-<arch>/content/node`. The installer uses
 that same sealed bundle copy to prepare the new generation; there is no second

@@ -58,6 +58,18 @@ describe("reported thread resource usage", () => {
     expect(deriveLatestContextWindowUsage([activity("context-window.updated", {})])).toBeNull();
   });
 
+  it("shows reported empty Gemini context with its known capacity", () => {
+    const empty = { usedTokens: 0, maxTokens: 512_000, geminiContextWindowVersion: 1 };
+    expect(deriveContextWindowUsage(empty)).toMatchObject({
+      usedTokens: 0,
+      maxTokens: 512_000,
+      usedPercentage: 0,
+      remainingTokens: 512_000,
+      totalProcessedTokens: null,
+    });
+    expect(deriveContextWindowUsage({ ...empty, maxTokens: undefined })).toBeNull();
+  });
+
   it("keeps missing capacity and policy unknown while preserving reported zero counters", () => {
     expect(
       deriveContextWindowUsage({
