@@ -154,78 +154,86 @@ describe("application build version", () => {
     );
   });
 
-  it("admits a realistic split web closure larger than the legacy256-file bound", (context) => {
-    // A synchronous outer timeout reports no internal blocked phase. Retain
-    // only bounded passive call-site/return observations on failure; these are
-    // not readiness proofs and do not identify an earlier timeout's cause.
-    type Phase =
-      | "files-prepared"
-      | "fixture-start"
-      | "fixture-file-written"
-      | "fixture-returned"
-      | "publish-start"
-      | "publish-returned"
-      | "verify-start"
-      | "verify-returned";
-    const start = performance.now();
-    const observations: {
-      readonly phase: Phase;
-      readonly elapsedMs: number;
-      readonly written: number;
-      readonly opens: number;
-      readonly hashes: number;
-    }[] = [];
-    let written = 0;
-    let recording = true;
-    const bounded = (count: number) => Math.max(0, Math.min(4096, count));
-    const record = (phase: Phase) => {
-      if (!recording || observations.length >= 16) return;
-      const elapsed = performance.now() - start;
-      observations.push({
-        phase,
-        elapsedMs: Number.isFinite(elapsed)
-          ? Math.max(0, Math.min(86_400_000, Math.round(elapsed)))
-          : 0,
-        written: bounded(written),
-        opens: bounded(vi.mocked(openSync).mock.calls.length),
-        hashes: bounded(vi.mocked(createHash).mock.calls.length),
+  // The Windows runner measured 5.28 seconds for the intact 301-file fixture.
+  const splitClosureTimeout = process.platform === "win32" ? 15_000 : undefined;
+  it(
+    "admits a realistic split web closure larger than the legacy256-file bound",
+    (context) => {
+      // A synchronous outer timeout reports no internal blocked phase. Retain
+      // only bounded passive call-site/return observations on failure; these are
+      // not readiness proofs and do not identify an earlier timeout's cause.
+      type Phase =
+        | "files-prepared"
+        | "fixture-start"
+        | "fixture-file-written"
+        | "fixture-returned"
+        | "publish-start"
+        | "publish-returned"
+        | "verify-start"
+        | "verify-returned";
+      const start = performance.now();
+      const observations: {
+        readonly phase: Phase;
+        readonly elapsedMs: number;
+        readonly written: number;
+        readonly opens: number;
+        readonly hashes: number;
+      }[] = [];
+      let written = 0;
+      let recording = true;
+      const bounded = (count: number) => Math.max(0, Math.min(4096, count));
+      const record = (phase: Phase) => {
+        if (!recording || observations.length >= 16) return;
+        const elapsed = performance.now() - start;
+        observations.push({
+          phase,
+          elapsedMs: Number.isFinite(elapsed)
+            ? Math.max(0, Math.min(86_400_000, Math.round(elapsed)))
+            : 0,
+          written: bounded(written),
+          opens: bounded(vi.mocked(openSync).mock.calls.length),
+          hashes: bounded(vi.mocked(createHash).mock.calls.length),
+        });
+      };
+      const retire = () => {
+        recording = false;
+      };
+      // Registration precedes all fixture IO. Do not retain filenames, file
+      // contents, hashes, mock arguments, environment or received error objects.
+      context.signal.addEventListener("abort", retire, { once: true });
+      context.onTestFinished(() => {
+        retire();
+        context.signal.removeEventListener("abort", retire);
       });
-    };
-    const retire = () => {
-      recording = false;
-    };
-    // Registration precedes all fixture IO. Do not retain filenames, file
-    // contents, hashes, mock arguments, environment or received error objects.
-    context.signal.addEventListener("abort", retire, { once: true });
-    context.onTestFinished(() => {
-      retire();
-      context.signal.removeEventListener("abort", retire);
-    });
-    onTestFailed(() => {
-      // Print only snapshots captured before mock cleanup, never reread mock
-      // arguments or cleared histories from a later lifecycle phase.
-      Effect.runSync(
-        Effect.logError("Synthetic build-version closure passive phases", { observations }),
-      );
-    });
-    if (context.signal.aborted) retire();
-    const files: Record<string, string> = { "index.html": "<h1>Cafe</h1>" };
-    for (let index = 0; index < 300; index++)
-      files[`assets/part-${index}.js`] = `export const part = ${index};\n`;
-    record("files-prepared");
-    record("fixture-start");
-    const fixture = output(files, () => {
-      written += 1;
-      if (written % 64 === 0 || written === 301) record("fixture-file-written");
-    });
-    record("fixture-returned");
-    record("publish-start");
-    publishApplicationBuildVersionManifest(fixture.root, "web", "0.2.2", files);
-    record("publish-returned");
-    record("verify-start");
-    expect(() => verifyApplicationBuildVersionManifest(fixture.root, "web", "0.2.2")).not.toThrow();
-    record("verify-returned");
-  });
+      onTestFailed(() => {
+        // Print only snapshots captured before mock cleanup, never reread mock
+        // arguments or cleared histories from a later lifecycle phase.
+        Effect.runSync(
+          Effect.logError("Synthetic build-version closure passive phases", { observations }),
+        );
+      });
+      if (context.signal.aborted) retire();
+      const files: Record<string, string> = { "index.html": "<h1>Cafe</h1>" };
+      for (let index = 0; index < 300; index++)
+        files[`assets/part-${index}.js`] = `export const part = ${index};\n`;
+      record("files-prepared");
+      record("fixture-start");
+      const fixture = output(files, () => {
+        written += 1;
+        if (written % 64 === 0 || written === 301) record("fixture-file-written");
+      });
+      record("fixture-returned");
+      record("publish-start");
+      publishApplicationBuildVersionManifest(fixture.root, "web", "0.2.2", files);
+      record("publish-returned");
+      record("verify-start");
+      expect(() =>
+        verifyApplicationBuildVersionManifest(fixture.root, "web", "0.2.2"),
+      ).not.toThrow();
+      record("verify-returned");
+    },
+    splitClosureTimeout,
+  );
 
   it.each(["0.2.2", "0.2.3-nightly.20261019.1"])(
     "verifies the exact preferred gzip and Brotli HTTP bytes for %s",

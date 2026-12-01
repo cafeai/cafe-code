@@ -104,33 +104,44 @@ describe("Debug storage admission", () => {
     await expect(fs.stat(path.join(root, "late"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("keeps real SQLite histories, WAL ownership and schema versions independent", async () => {
-    await fs.mkdir(path.join(root, "userdata"));
-    const production = new DatabaseSync(path.join(root, "userdata", "state.sqlite"));
-    let debug: DatabaseSync | undefined;
-    try {
-      production.exec(
-        "PRAGMA journal_mode=WAL; PRAGMA user_version=7; CREATE TABLE history(value TEXT); INSERT INTO history VALUES ('production');",
-      );
-      await prepareDebugDataProfile(root);
-      debug = new DatabaseSync(path.join(root, ".debug", "userdata", "state.sqlite"));
-      debug.exec(
-        "PRAGMA journal_mode=WAL; PRAGMA user_version=9; CREATE TABLE history(value TEXT); INSERT INTO history VALUES ('debug');",
-      );
-      await prepareDebugDataProfile(root);
-      expect(production.prepare("SELECT value FROM history").get()?.value).toBe("production");
-      expect(debug.prepare("SELECT value FROM history").get()?.value).toBe("debug");
-      expect(production.prepare("PRAGMA user_version").get()?.user_version).toBe(7);
-      expect(debug.prepare("PRAGMA user_version").get()?.user_version).toBe(9);
-      expect(await fs.stat(path.join(root, "userdata", "state.sqlite-wal"))).toBeDefined();
-      expect(
-        await fs.stat(path.join(root, ".debug", "userdata", "state.sqlite-wal")),
-      ).toBeDefined();
-    } finally {
-      debug?.close();
-      production.close();
-    }
-  });
+  // Windows CI timed out during the real profile/WAL fixture. The owner
+  // still joins both database closes if the enclosing test deadline expires.
+  it(
+    "keeps real SQLite histories, WAL ownership and schema versions independent",
+    (context) =>
+      runOwned(context, async (root, step) => {
+        await step(() => fs.mkdir(path.join(root, "userdata")));
+        const production = new DatabaseSync(path.join(root, "userdata", "state.sqlite"));
+        try {
+          production.exec(
+            "PRAGMA journal_mode=WAL; PRAGMA user_version=7; CREATE TABLE history(value TEXT); INSERT INTO history VALUES ('production');",
+          );
+          await step(() => prepareDebugDataProfile(root));
+          const debug = new DatabaseSync(path.join(root, ".debug", "userdata", "state.sqlite"));
+          try {
+            debug.exec(
+              "PRAGMA journal_mode=WAL; PRAGMA user_version=9; CREATE TABLE history(value TEXT); INSERT INTO history VALUES ('debug');",
+            );
+            await step(() => prepareDebugDataProfile(root));
+            expect(production.prepare("SELECT value FROM history").get()?.value).toBe("production");
+            expect(debug.prepare("SELECT value FROM history").get()?.value).toBe("debug");
+            expect(production.prepare("PRAGMA user_version").get()?.user_version).toBe(7);
+            expect(debug.prepare("PRAGMA user_version").get()?.user_version).toBe(9);
+            expect(
+              await step(() => fs.stat(path.join(root, "userdata", "state.sqlite-wal"))),
+            ).toBeDefined();
+            expect(
+              await step(() => fs.stat(path.join(root, ".debug", "userdata", "state.sqlite-wal"))),
+            ).toBeDefined();
+          } finally {
+            debug.close();
+          }
+        } finally {
+          production.close();
+        }
+      }),
+    process.platform === "win32" ? 15_000 : undefined,
+  );
 
   it("refuses a hard-linked production DB without changing either entry", async () => {
     await fs.mkdir(path.join(root, "userdata"));
