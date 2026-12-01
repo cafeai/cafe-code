@@ -118,11 +118,25 @@ async function runSafeStorageRoundTrip(): Promise<boolean> {
   return encrypted.length > 0 && Electron.safeStorage.decryptString(encrypted) === value;
 }
 
+export function packagedWindowsManagedRuntimePresent(resourcesPath: string, arch: string) {
+  if (arch !== "x64" && arch !== "arm64") return false;
+  const managedRoot = join(resourcesPath, "managed-runtime");
+  const bundle = join(managedRoot, arch);
+  // The installer uses the sealed Node distribution itself to prepare the
+  // generation. There is no separate copy in a bootstrap-only directory.
+  const node = join(bundle, "content", "node");
+  return [
+    join(managedRoot, "install-managed-provider-runtime.ps1"),
+    join(managedRoot, "install-runtime.mjs"),
+    join(bundle, "inventory.json"),
+    join(node, "node.exe"),
+    join(node, "npm.cmd"),
+  ].every(existsSync);
+}
+
 function makeRealDependencies(): DesktopRuntimeSelfTestDependencies {
   const isPackaged = Electron.app.isPackaged;
   const resourcesPath = process.resourcesPath;
-  const managedRuntimeRoot = join(resourcesPath, "managed-runtime");
-  const managedRuntimeArch = process.arch === "arm64" ? "win-arm64" : "win-x64";
 
   return {
     platform: process.platform,
@@ -142,13 +156,7 @@ function makeRealDependencies(): DesktopRuntimeSelfTestDependencies {
       existsSync(join(resourcesPath, "app-update.yml")),
     managedRuntimePresent: async () => {
       if (!isPackaged || process.platform !== "win32") return null;
-      return [
-        join(managedRuntimeRoot, "install-managed-provider-runtime.ps1"),
-        join(managedRuntimeRoot, "install-runtime.mjs"),
-        join(managedRuntimeRoot, "providers", managedRuntimeArch, "inventory.json"),
-        join(managedRuntimeRoot, "node", managedRuntimeArch, "node.exe"),
-        join(managedRuntimeRoot, "node", managedRuntimeArch, "npm.cmd"),
-      ].every(existsSync);
+      return packagedWindowsManagedRuntimePresent(resourcesPath, process.arch);
     },
   };
 }
