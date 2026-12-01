@@ -1,9 +1,21 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { stripTypeScriptTypes } from "node:module";
 import { gzipSync } from "node:zlib";
-import { realpath, mkdtemp, mkdir, writeFile, readFile, rm, readdir } from "node:fs/promises";
+import {
+  realpath,
+  mkdtemp,
+  mkdir,
+  writeFile,
+  readFile,
+  rm,
+  readdir,
+  symlink,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
   extractVerifiedProviderArchive,
@@ -62,6 +74,49 @@ async function fixture(
 }
 
 describe("verified managed provider generations", () => {
+  it(
+    "runs the packaged installer entry point when invoked through a directory alias",
+    async () => {
+      await fixture(async ({ root, managedRoot }) => {
+        const runtime = join(root, "installed runtime");
+        const alias = join(root, "installer path alias");
+        await mkdir(runtime);
+        const source = await readFile(
+          new URL("./managed-provider-bundle.ts", import.meta.url),
+          "utf8",
+        );
+        await writeFile(join(runtime, "install-runtime.mjs"), stripTypeScriptTypes(source));
+        await symlink(runtime, alias, process.platform === "win32" ? "junction" : "dir");
+
+        // A skipped main module exits successfully with no output. Run the
+        // actual Windows preparation path with incomplete bundle files, or
+        // require the platform guard when executing on a different system.
+        const run = promisify(execFile);
+        const entry = join(alias, "install-runtime.mjs");
+        const options = {
+          timeout: process.platform === "win32" ? 8_000 : 3_000,
+          windowsHide: true,
+        };
+        if (process.platform === "win32") {
+          const sourceWithoutInventory = join(root, "bundle without inventory");
+          await expect(
+            run(
+              process.execPath,
+              [entry, "--prepare", sourceWithoutInventory, managedRoot],
+              options,
+            ),
+          ).rejects.toMatchObject({ code: 42, stdout: "", stderr: "" });
+        } else {
+          await expect(run(process.execPath, [entry], options)).rejects.toMatchObject({
+            code: 1,
+            stderr: expect.stringContaining("Invalid managed installer invocation."),
+          });
+        }
+      });
+    },
+    process.platform === "win32" ? 15_000 : undefined,
+  );
+
   it("probes the reviewed native bin layout on both Windows architectures", () => {
     const root = join(tmpdir(), "owned-generation");
     expect(managedCodexExecutable(root, "x64")).toBe(

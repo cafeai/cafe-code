@@ -83,10 +83,12 @@ describe("Windows native artifact smoke", () => {
       ),
       receipt,
     );
+    assert.equal(summarizeManagedBootstrapFailure(`\uFEFF${receipt}\r\n`), receipt);
     for (const invalid of [
       receipt.replace("phase=prepare", "phase=private"),
       `${receipt} private`,
       receipt.replace("nativeExit=1", "nativeExit=private"),
+      `unrelated line\r\n\uFEFF${receipt}`,
       "private contents",
     ]) {
       assert.equal(

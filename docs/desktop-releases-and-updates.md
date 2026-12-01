@@ -228,6 +228,12 @@ result before writing any entry. Reviewed lengths have an absolute 544 MiB ceili
 Record a new length only after verifying the full archive and counting the decoded
 bytes. Keep the ordinary extraction, inventory, and native runtime version checks.
 
+The preparation child uses Node's entry-module identity when Windows supplies an
+alternate path spelling. If preparation fails, its numeric exit code identifies
+source paths (41), source inventory (42), generation copy (43), generation inventory
+(44), runtime policy (45), or the Node (46), Codex (47), and Claude (48) probes.
+The bootstrap log records these bounded failure codes without native output or exceptions.
+
 The packaged Node distribution lives once under
 `resources/managed-runtime/providers/win-<arch>/content/node`. The installer uses
 that same sealed bundle copy to prepare the new generation; there is no second

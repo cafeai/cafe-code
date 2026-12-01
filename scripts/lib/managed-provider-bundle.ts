@@ -4,7 +4,6 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { spawn } from "node:child_process";
-import { pathToFileURL } from "node:url";
 
 interface PackageArchive {
   name: string;
@@ -230,13 +229,30 @@ async function ensureManagedDirectory(directory: string) {
     throw new Error("Managed runtime directory changed.");
 }
 
+// PowerShell records the child exit as a bounded number. Fixed phases make
+// installation failures diagnosable without logging exceptions or native output.
+const preparationExitCode = {
+  "source-paths": 41,
+  "source-inventory": 42,
+  "copy-generation": 43,
+  "generation-inventory": 44,
+  "runtime-policy": 45,
+  "node-version": 46,
+  "codex-version": 47,
+  "claude-version": 48,
+} as const;
+type RecordPreparationPhase = (phase: keyof typeof preparationExitCode) => void;
+
 /** Preparation has no authority to select a runtime or change settings. If the
  * guard-owning installer dies, this child can leave only an unselected tree. */
-export async function prepareManagedBundle(input: {
-  source: string;
-  managedRoot: string;
-  probe?: (generation: string) => Promise<void>;
-}) {
+export async function prepareManagedBundle(
+  input: {
+    source: string;
+    managedRoot: string;
+    probe?: (generation: string) => Promise<void>;
+  },
+  recordPhase?: RecordPreparationPhase,
+) {
   const { source, managedRoot } = input;
   if (![source, managedRoot].every((value) => path.isAbsolute(value)))
     throw new Error("Managed runtime paths must be absolute.");
@@ -244,6 +260,7 @@ export async function prepareManagedBundle(input: {
   await ensureManagedDirectory(managedRoot);
   const generation = randomUUID().replaceAll("-", "");
   const target = path.join(managedRoot, "generations", generation);
+  recordPhase?.("source-inventory");
   const record = path.join(source, "inventory.json");
   const entry = await fs.lstat(record);
   if (!entry.isFile() || entry.isSymbolicLink() || entry.size > 4 * 1024 * 1024)
@@ -252,8 +269,10 @@ export async function prepareManagedBundle(input: {
   const content = path.join(source, "content");
   await ensureManagedDirectory(content);
   await verifyManagedBundle(content, inventory);
+  recordPhase?.("copy-generation");
   await ensureManagedDirectory(path.dirname(target));
   await fs.cp(content, target, { recursive: true, errorOnExist: true, force: false });
+  recordPhase?.("generation-inventory");
   await verifyManagedBundle(target, inventory);
   if (input.probe) await input.probe(target);
   return generation;
@@ -265,18 +284,21 @@ export const managedCodexExecutable = (generation: string, arch: "x64" | "arm64"
     `providers/codex/node_modules/@openai/codex-win32-${arch}/vendor/${arch === "arm64" ? "aarch64" : "x86_64"}-pc-windows-msvc/bin/codex.exe`,
   );
 
-async function probeWindowsGeneration(generation: string) {
+async function probeWindowsGeneration(generation: string, recordPhase: RecordPreparationPhase) {
+  recordPhase("runtime-policy");
   const policy = JSON.parse(
     await fs.readFile(path.join(generation, "runtime-policy.json"), "utf8"),
   ) as { node: string; arch: "x64" | "arm64"; providers: { codex: string; claude: string } };
   const probes = [
-    [path.join(generation, "node", "node.exe"), ["--version"], `v${policy.node}`],
+    ["node-version", path.join(generation, "node", "node.exe"), ["--version"], `v${policy.node}`],
     [
+      "codex-version",
       managedCodexExecutable(generation, policy.arch),
       ["--version"],
       `codex-cli ${policy.providers.codex}`,
     ],
     [
+      "claude-version",
       path.join(
         generation,
         "providers/claude/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
@@ -285,7 +307,8 @@ async function probeWindowsGeneration(generation: string) {
       `${policy.providers.claude} (Claude Code)`,
     ],
   ] as const;
-  for (const [command, args, expected] of probes)
+  for (const [phase, command, args, expected] of probes) {
+    recordPhase(phase);
     await new Promise<void>((resolve, reject) => {
       const child = spawn(command, [...args], {
         shell: false,
@@ -320,16 +343,30 @@ async function probeWindowsGeneration(generation: string) {
           : reject(new Error("Managed runtime version probe failed."));
       });
     });
+  }
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+// Node resolves the entry module even when NSIS passes an alternate spelling
+// of its path. Its entry-point identity remains valid across that resolution.
+if (import.meta.main) {
   const [operation, source, managedRoot] = process.argv.slice(2);
   if (process.platform !== "win32" || operation !== "--prepare" || !source || !managedRoot)
     throw new Error("Invalid managed installer invocation.");
-  const generation = await prepareManagedBundle({
-    source,
-    managedRoot,
-    probe: probeWindowsGeneration,
-  });
-  process.stdout.write(`${generation}\n`);
+  let failedPhase: keyof typeof preparationExitCode = "source-paths";
+  const recordPhase: RecordPreparationPhase = (phase) => {
+    failedPhase = phase;
+  };
+  try {
+    const generation = await prepareManagedBundle(
+      {
+        source,
+        managedRoot,
+        probe: (generation) => probeWindowsGeneration(generation, recordPhase),
+      },
+      recordPhase,
+    );
+    process.stdout.write(`${generation}\n`);
+  } catch {
+    process.exitCode = preparationExitCode[failedPhase];
+  }
 }

@@ -195,7 +195,10 @@ function assertSuccessful(result: ProcessResult, operation: string): void {
 }
 
 export function summarizeManagedBootstrapFailure(source: string): string {
-  const receipts = source
+  // Windows PowerShell can prefix a freshly created UTF-8 log with a BOM.
+  // Admit that encoding marker only at the file start, before the bounded scan.
+  const log = source.startsWith("\uFEFF") ? source.slice(1) : source;
+  const receipts = log
     .slice(-16_384)
     .split(/\r?\n/)
     .filter((line) =>
