@@ -31,6 +31,7 @@ export function providerDaemonRequestThreadIds(
     case "snoozeUserInput":
     case "stopSession":
     case "reapIdleGeminiSession":
+    case "reapIdleClaudeSession":
     case "quiesceThreadForHardDelete":
     case "compactThread":
     case "getGoal":

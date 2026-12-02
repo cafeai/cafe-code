@@ -50,7 +50,7 @@ import type {
   ServerProviderRuntimeRestartInput,
   ProviderSteerTurnInput,
   ProviderStopSessionInput,
-  ProviderReapIdleGeminiSessionInput,
+  ProviderReapIdleSessionInput,
   ThreadId,
   TurnId,
   ProviderTurnSteerResult,
@@ -187,7 +187,12 @@ export interface ProviderServiceShape {
 
   /** True only after the exact Gemini owner joined idle retirement. */
   readonly reapIdleGeminiSession?: (
-    input: ProviderReapIdleGeminiSessionInput,
+    input: ProviderReapIdleSessionInput,
+  ) => Effect.Effect<boolean, ProviderServiceError>;
+
+  /** True only after the exact Claude owner joined idle retirement. */
+  readonly reapIdleClaudeSession?: (
+    input: ProviderReapIdleSessionInput,
   ) => Effect.Effect<boolean, ProviderServiceError>;
 
   /**

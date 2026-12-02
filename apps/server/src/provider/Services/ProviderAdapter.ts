@@ -274,7 +274,7 @@ export interface ProviderAdapterShape<TError> {
    */
   readonly stopSession: (threadId: ThreadId) => Effect.Effect<void, TError>;
 
-  /** Native owner admission for a conditional Gemini idle sweep. */
+  /** Native owner admission for conditional idle cleanup. */
   readonly reapIdleSession?: (
     threadId: ThreadId,
     expectedRuntimeId: SubagentRuntimeId,

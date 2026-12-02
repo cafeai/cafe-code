@@ -54,6 +54,7 @@ import {
   ProviderItemId,
   ProviderRuntimeEvent,
   RuntimeTaskId,
+  SubagentRuntimeId,
   ThreadId,
   TurnId,
   type ProviderSession,
@@ -3830,6 +3831,72 @@ describe("ClaudeAdapterLive", () => {
       );
     },
   );
+
+  it.effect("keeps the exact Claude query until its post-turn native shell task completes", () => {
+    const harness = makeHarness({ nativeVersion: "2.1.295" });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      assert.ok(adapter.reapIdleSession);
+      const rootFinished = yield* Deferred.make<void>();
+      const taskFinished = yield* Deferred.make<void>();
+      const taskId = RuntimeTaskId.make("idle-reaper-background-bash");
+      yield* adapter.streamEvents.pipe(
+        Stream.runForEach((event) => {
+          if (event.type === "turn.completed") return Deferred.succeed(rootFinished, undefined);
+          if (event.type === "task.completed" && event.payload.taskId === taskId) {
+            return Deferred.succeed(taskFinished, undefined);
+          }
+          return Effect.void;
+        }),
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        runtimeMode: "full-access",
+      });
+      assert.ok(session.subagentRuntimeId);
+      const runtimeId = SubagentRuntimeId.make(session.subagentRuntimeId);
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Start a synthetic background shell task.",
+      });
+      emitWorkflowFixtureInit(harness.query, "2.1.295");
+      const task = {
+        task_id: taskId,
+        tool_use_id: "idle-reaper-bash-tool",
+        run_id: "idle-reaper-bash-run",
+        task_type: "local_bash",
+        description: "Synthetic background shell task",
+      };
+      emitWorkflowFixtureSystemMessage(harness.query, "task_started", task);
+      harness.query.emit(makeSuccessfulClaudeResult(WORKFLOW_FIXTURE_SESSION_ID));
+      yield* Deferred.await(rootFinished);
+      yield* Effect.yieldNow;
+      assert.equal((yield* adapter.listSessions())[0]?.status, "ready");
+      assert.equal(yield* adapter.reapIdleSession(THREAD_ID, runtimeId), false);
+      assert.equal(harness.query.closeCalls, 0);
+
+      emitWorkflowFixtureSystemMessage(harness.query, "task_notification", {
+        ...task,
+        status: "completed",
+        summary: "Synthetic shell task finished.",
+        output_file: "",
+      });
+      yield* Deferred.await(taskFinished);
+      yield* Effect.yieldNow;
+      const otherRuntimeId = SubagentRuntimeId.make("82ab59a2-37e0-4eb1-a0d5-6b5c3e3edd07");
+      assert.equal(yield* adapter.reapIdleSession(THREAD_ID, otherRuntimeId), false);
+      assert.equal(harness.query.closeCalls, 0);
+      assert.equal(yield* adapter.reapIdleSession(THREAD_ID, runtimeId), true);
+      assert.equal(harness.query.closeCalls, 1);
+      assert.equal(harness.query.waitForExitCalls, 1);
+      assert.deepEqual(yield* adapter.listSessions(), []);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
 
   it.effect(
     "refuses retirement while a consumed SDK child message is blocked before native status binding",

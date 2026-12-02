@@ -44,7 +44,7 @@ import {
   ProviderSteerTurnInput,
   ProviderTaskControlInput,
   ProviderStopSessionInput,
-  ProviderReapIdleGeminiSessionInput,
+  ProviderReapIdleSessionInput,
   TurnId,
   type ProviderSessionRuntimeStatus,
   type ProviderInstanceId,
@@ -3333,13 +3333,14 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     },
   );
 
-  const reapIdleGeminiSession = Effect.fn("reapIdleGeminiSession")(function* (
-    rawInput: ProviderReapIdleGeminiSessionInput,
+  const reapIdleSession = Effect.fn("reapIdleSession")(function* (
+    rawInput: ProviderReapIdleSessionInput,
+    provider: "gemini" | "claudeAgent",
+    operation: string,
   ) {
-    const operation = "ProviderService.reapIdleGeminiSession";
     const input = yield* decodeInputOrValidationError({
       operation,
-      schema: ProviderReapIdleGeminiSessionInput,
+      schema: ProviderReapIdleSessionInput,
       payload: rawInput,
     });
     const routed = yield* resolveRoutableSession({
@@ -3349,7 +3350,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     });
     if (
       !routed.isActive ||
-      routed.adapter.provider !== "gemini" ||
+      routed.adapter.provider !== provider ||
       routed.instanceId !== input.providerInstanceId ||
       !routed.adapter.reapIdleSession
     )
@@ -4512,7 +4513,13 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       whileThreadAcceptsProviderWork({
         operation: "ProviderService.reapIdleGeminiSession",
         threadId: input.threadId,
-        effect: reapIdleGeminiSession(input),
+        effect: reapIdleSession(input, "gemini", "ProviderService.reapIdleGeminiSession"),
+      }),
+    reapIdleClaudeSession: (input) =>
+      whileThreadAcceptsProviderWork({
+        operation: "ProviderService.reapIdleClaudeSession",
+        threadId: input.threadId,
+        effect: reapIdleSession(input, "claudeAgent", "ProviderService.reapIdleClaudeSession"),
       }),
     quiesceThreadForHardDelete,
     restartProviderRuntime,

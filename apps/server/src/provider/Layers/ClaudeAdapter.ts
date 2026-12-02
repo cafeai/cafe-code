@@ -143,6 +143,7 @@ import {
   type RuntimeSubagentPresentation,
   type RuntimeTaskVisibility,
   type RuntimeWorkflowPresentation,
+  SubagentRuntimeId,
   ThreadId,
   TurnId,
   type UserInputQuestion,
@@ -932,7 +933,7 @@ interface ClaudeSessionContext {
   /** Cached actual executable version; SDK package identity is not runtime authority. */
   taskControlVersion: string | null | undefined;
   /** Immutable native query generation, independent of resumable history. */
-  readonly subagentRuntimeId: string;
+  readonly subagentRuntimeId: SubagentRuntimeId;
   /** Frozen per-query environment; never shared or mutated by a sibling chat. */
   readonly environment: NodeJS.ProcessEnv;
   /** A forgotten live child cannot later authorize destructive idle retirement. */
@@ -949,8 +950,8 @@ interface ClaudeSessionContext {
   sdkResultRevision: number;
   /** Query close or reader retirement is uncertain; never admit a competing owner. */
   queryClosureUncertain: boolean;
-  /** A rewind's exact-exit requirement survives later explicit stop attempts. */
-  rewindRetirementUncertain: boolean;
+  /** Exact native exit remains required during recovery from an inconclusive close. */
+  exactNativeExitRequired: boolean;
   readonly promptQueue: Queue.Queue<PromptQueueItem>;
   readonly query: ClaudeQueryRuntime;
   /** A push supersedes initialization even while that cached SDK read awaits init. */
@@ -10567,6 +10568,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       readonly interruptStreamFiber?: boolean;
       readonly retirementReserved?: boolean;
       readonly queryAlreadyClosed?: boolean;
+      readonly nativeExitConfirmed?: boolean;
     },
   ) {
     if (context.stopped && !options?.retirementReserved && !context.queryClosureUncertain) return;
@@ -10665,9 +10667,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       yield* Effect.tryPromise({
         try: async () => {
           if (!options?.queryAlreadyClosed) context.query.close();
-          if (context.rewindRetirementUncertain && !options?.queryAlreadyClosed) {
+          if (context.exactNativeExitRequired && !options?.nativeExitConfirmed) {
             if (!context.query.waitForExit)
-              throw new Error("Claude rewind has no exit observation.");
+              throw new Error("Claude runtime has no exit observation.");
             await context.query.waitForExit();
           }
         },
@@ -10691,7 +10693,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       }
       if (context.streamFiber === streamFiber) context.streamFiber = undefined;
       context.queryClosureUncertain = false;
-      context.rewindRetirementUncertain = false;
+      context.exactNativeExitRequired = false;
     }).pipe(
       Effect.timeoutOrElse({
         duration: 10_000,
@@ -11814,7 +11816,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : {}),
             }
           : undefined;
-      const subagentRuntimeId = randomUUID();
+      const subagentRuntimeId = SubagentRuntimeId.make(randomUUID());
       const session: ProviderSession = {
         threadId,
         provider: PROVIDER,
@@ -11858,7 +11860,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         sdkMessageRevision: 0,
         sdkResultRevision: 0,
         queryClosureUncertain: false,
-        rewindRetirementUncertain: false,
+        exactNativeExitRequired: false,
         promptQueue,
         query: queryRuntime,
         commandCatalogPushRevision: 0,
@@ -13138,7 +13140,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     if (sessions.get(threadId) !== context || !reserveClaudeIdleRetirement(context))
       return yield* refused();
     context.queryClosureUncertain = true;
-    context.rewindRetirementUncertain = true;
+    context.exactNativeExitRequired = true;
     context.session = { ...context.session, status: "error" };
     const retire = Effect.tryPromise({
       try: async () => {
@@ -13166,6 +13168,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     yield* stopSessionInternal(context, {
       retirementReserved: true,
       queryAlreadyClosed: true,
+      nativeExitConfirmed: true,
       emitExitEvent: false,
     });
     const {
@@ -13366,6 +13369,48 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       });
     },
   );
+
+  const reapIdleSession: NonNullable<ClaudeAdapterShape["reapIdleSession"]> = (
+    threadId,
+    runtimeId,
+  ) =>
+    Effect.suspend(() => {
+      const context = sessions.get(threadId);
+      if (
+        !context ||
+        context.subagentRuntimeId !== runtimeId ||
+        context.sdkStreamEnded ||
+        !context.query.waitForExit ||
+        !reserveClaudeIdleRetirement(context)
+      ) {
+        return Effect.succeed(false);
+      }
+      // This is an inactivity sweep, so only the exact idle query can be
+      // closed. Invoke its synchronous close in the same admission edge as
+      // the whole-tree check, before teardown can yield to a native callback.
+      // A cancelled or inconclusive join keeps this owner fenced in sessions.
+      context.queryClosureUncertain = true;
+      context.exactNativeExitRequired = true;
+      try {
+        context.query.close();
+      } catch {
+        context.session = { ...context.session, status: "error" };
+        return Effect.fail(
+          new ProviderAdapterProcessError({
+            provider: PROVIDER,
+            threadId,
+            detail: "The idle Claude runtime could not be closed.",
+          }),
+        );
+      }
+      return stopSessionInternal(context, {
+        retirementReserved: true,
+        queryAlreadyClosed: true,
+        emitExitEvent: true,
+      }).pipe(
+        Effect.map(() => !context.queryClosureUncertain && sessions.get(threadId) !== context),
+      );
+    });
 
   const listSessions: ClaudeAdapterShape["listSessions"] = () =>
     Effect.sync(() => Array.from(sessions.values(), ({ session }) => ({ ...session })));
@@ -13731,6 +13776,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     respondToUserInput,
     resolveInteractionUrl,
     stopSession,
+    reapIdleSession,
     listSessions,
     hasSession,
     stopAll,

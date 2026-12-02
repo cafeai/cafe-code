@@ -92,7 +92,11 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
         let reapIdleSession = Effect.suspend(() =>
           providerService.stopSession({ threadId: binding.threadId }).pipe(Effect.as(true)),
         );
-        if (binding.provider === "gemini") {
+        if (binding.provider === "gemini" || binding.provider === "claudeAgent") {
+          const reapNativeIdleSession =
+            binding.provider === "gemini"
+              ? providerService.reapIdleGeminiSession
+              : providerService.reapIdleClaudeSession;
           const session = thread?.session;
           const runtimeId = session?.subagentRuntimeId;
           const instanceId = binding.providerInstanceId;
@@ -101,13 +105,13 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
           // exact projected generation and current attention before asking the
           // native owner to decide under its own lifecycle lock.
           if (
-            !providerService.reapIdleGeminiSession ||
+            !reapNativeIdleSession ||
             !thread ||
             !session ||
             !runtimeId ||
             !instanceId ||
             session.status !== "ready" ||
-            session.providerName !== "gemini" ||
+            session.providerName !== binding.provider ||
             session.providerInstanceId !== instanceId ||
             !payload ||
             typeof payload !== "object" ||
@@ -119,8 +123,9 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
           ) {
             continue;
           }
-          reapReason = "gemini_confirmed_idle";
-          reapIdleSession = providerService.reapIdleGeminiSession({
+          reapReason =
+            binding.provider === "gemini" ? "gemini_confirmed_idle" : "claude_confirmed_idle";
+          reapIdleSession = reapNativeIdleSession({
             threadId: binding.threadId,
             providerInstanceId: instanceId,
             runtimeId,
