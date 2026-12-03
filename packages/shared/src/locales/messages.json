@@ -1974,7 +1974,7 @@
   },
   "Certificate review is available only for saved HTTPS servers in the desktop app.": {
     "message": "Certificate review is available only for saved HTTPS servers in the desktop app.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1947"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1973"]
   },
   "Change": {
     "message": "Change",
@@ -2353,7 +2353,7 @@
   },
   "Choose one remote sign-in method.": {
     "message": "Choose one remote sign-in method.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:2061"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2087"]
   },
   "Choose question": {
     "message": "Choose question",
@@ -5573,7 +5573,7 @@
   },
   "Enter the server admin password.": {
     "message": "Enter the server admin password.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:2055"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2081"]
   },
   "Enter {source} repository ({pathHint})": {
     "message": "Enter {source} repository ({pathHint})",
@@ -5916,7 +5916,7 @@
   },
   "Failed to fetch remote environment.": {
     "message": "Failed to fetch remote environment.",
-    "locations": ["apps/web/src/environments/remote/api.ts:258"]
+    "locations": ["apps/web/src/environments/remote/api.ts:273"]
   },
   "Failed to force remove \"{value0}\"": {
     "message": "Failed to force remove \"{value0}\"",
@@ -8590,7 +8590,7 @@
   },
   "No websocket client registered for environment {environmentId}.": {
     "message": "No websocket client registered for environment {environmentId}.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1882"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1908"]
   },
   "No workspace directory is available.": {
     "message": "No workspace directory is available.",
@@ -10569,11 +10569,11 @@
   },
   "Remote WebSocket URLs cannot contain embedded credentials.": {
     "message": "Remote WebSocket URLs cannot contain embedded credentials.",
-    "locations": ["apps/web/src/environments/remote/api.ts:283"]
+    "locations": ["apps/web/src/environments/remote/api.ts:298"]
   },
   "Remote WebSocket URLs must use WS or WSS.": {
     "message": "Remote WebSocket URLs must use WS or WSS.",
-    "locations": ["apps/web/src/environments/remote/api.ts:280"]
+    "locations": ["apps/web/src/environments/remote/api.ts:295"]
   },
   "Remote auth request failed ({status}).": {
     "message": "Remote auth request failed ({status}).",
@@ -11489,28 +11489,28 @@
   },
   "Saved environment connection closed unexpectedly.": {
     "message": "Saved environment connection closed unexpectedly.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1448"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1449"]
   },
   "Saved environment connection failed.": {
     "message": "Saved environment connection failed.",
     "locations": [
-      "apps/web/src/environments/runtime/service.ts:1001",
-      "apps/web/src/environments/runtime/service.ts:1435"
+      "apps/web/src/environments/runtime/service.ts:1002",
+      "apps/web/src/environments/runtime/service.ts:1436"
     ]
   },
   "Saved environment connection heartbeat timed out.": {
     "message": "Saved environment connection heartbeat timed out.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1459"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1460"]
   },
   "Saved environment credential is missing or expired. Add it again to sign in.": {
     "message": "Saved environment credential is missing or expired. Add it again to sign in.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1000"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1001"]
   },
   "Saved environment not found.": {
     "message": "Saved environment not found.",
     "locations": [
-      "apps/web/src/environments/runtime/service.ts:1912",
-      "apps/web/src/environments/runtime/service.ts:1996"
+      "apps/web/src/environments/runtime/service.ts:1938",
+      "apps/web/src/environments/runtime/service.ts:2022"
     ]
   },
   "Saved environment order": {
@@ -11519,13 +11519,13 @@
   },
   "Saved environment {environmentId} connection was cancelled.": {
     "message": "Saved environment {environmentId} connection was cancelled.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:136"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:137"]
   },
   "Saved environment {environmentId} not found.": {
     "message": "Saved environment {environmentId} not found.",
     "locations": [
-      "apps/web/src/environments/runtime/service.ts:1379",
-      "apps/web/src/environments/runtime/service.ts:1482"
+      "apps/web/src/environments/runtime/service.ts:1380",
+      "apps/web/src/environments/runtime/service.ts:1483"
     ]
   },
   "Saved environments": {
@@ -13538,7 +13538,7 @@
   },
   "The remote server returned an invalid socket token.": {
     "message": "The remote server returned an invalid socket token.",
-    "locations": ["apps/web/src/environments/remote/api.ts:296"]
+    "locations": ["apps/web/src/environments/remote/api.ts:311"]
   },
   "The repair request failed.": {
     "message": "The repair request failed.",
@@ -13586,7 +13586,7 @@
   },
   "The saved server changed during certificate review. Review its current address before reconnecting.": {
     "message": "The saved server changed during certificate review. Review its current address before reconnecting.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1953"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1979"]
   },
   "The secret could not be copied. Try again.": {
     "message": "The secret could not be copied. Try again.",
@@ -13830,7 +13830,7 @@
   },
   "This address now belongs to a different Cafe Code server. Add it separately to sign in.": {
     "message": "This address now belongs to a different Cafe Code server. Add it separately to sign in.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1970"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1996"]
   },
   "This attachment is unavailable. Remove it and attach the file again.": {
     "message": "This attachment is unavailable. Remove it and attach the file again.",
@@ -14514,8 +14514,8 @@
   "Unable to persist saved environment credentials.": {
     "message": "Unable to persist saved environment credentials.",
     "locations": [
-      "apps/web/src/environments/runtime/service.ts:2044",
-      "apps/web/src/environments/runtime/service.ts:2115"
+      "apps/web/src/environments/runtime/service.ts:2070",
+      "apps/web/src/environments/runtime/service.ts:2144"
     ]
   },
   "Unable to remove keybinding": {
@@ -14532,11 +14532,11 @@
   },
   "Unable to resolve the primary environment.": {
     "message": "Unable to resolve the primary environment.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1539"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1541"]
   },
   "Unable to resolve websocket URL for {value1}.": {
     "message": "Unable to resolve websocket URL for {value1}.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1347"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1348"]
   },
   "Unable to reveal file.": {
     "message": "Unable to reveal file.",

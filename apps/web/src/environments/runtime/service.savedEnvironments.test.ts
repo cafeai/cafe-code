@@ -13,6 +13,8 @@ import { RemoteEnvironmentCertificateError } from "../remote/certificate";
 const mockCreateEnvironmentConnection = vi.fn();
 const mockCreateWsRpcClient = vi.fn();
 const mockFetchRemoteSessionState = vi.fn();
+const mockRenewRemoteSavedSession = vi.fn();
+const mockResolveRemoteWebSocketConnectionUrl = vi.fn(() => "wss://remote.example.test");
 const mockWaitForSavedEnvironmentRegistryHydration = vi.fn();
 const mockListSavedEnvironmentRecords = vi.fn();
 const mockSavedEnvironmentRegistrySubscribe = vi.fn();
@@ -27,8 +29,10 @@ const mockPatchSavedRuntime = vi.fn((environmentId: string, patch: Record<string
 });
 
 let mockSavedSocketHandlers: WsProtocolLifecycleHandlers | undefined;
-function MockWsTransport(_url: unknown, handlers: WsProtocolLifecycleHandlers) {
+let mockSavedSocketUrl: (() => Promise<string>) | undefined;
+function MockWsTransport(url: unknown, handlers: WsProtocolLifecycleHandlers) {
   mockSavedSocketHandlers = handlers;
+  mockSavedSocketUrl = typeof url === "function" ? (url as () => Promise<string>) : undefined;
   return undefined;
 }
 
@@ -49,8 +53,9 @@ vi.mock("../remote/api", () => ({
   bootstrapRemoteBearerSession: vi.fn(),
   fetchRemoteEnvironmentDescriptor: vi.fn(),
   fetchRemoteSessionState: mockFetchRemoteSessionState,
+  renewRemoteSavedSession: mockRenewRemoteSavedSession,
   isRemoteEnvironmentAuthHttpError: vi.fn(() => false),
-  resolveRemoteWebSocketConnectionUrl: vi.fn(() => "ws://remote.example.test"),
+  resolveRemoteWebSocketConnectionUrl: mockResolveRemoteWebSocketConnectionUrl,
   isRetryableRemoteWebSocketUrlError: vi.fn(() => false),
 }));
 
@@ -255,6 +260,7 @@ describe("saved environment startup", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSavedSocketHandlers = undefined;
+    mockSavedSocketUrl = undefined;
     for (const environmentId of Object.keys(mockSavedRuntimeById)) {
       delete mockSavedRuntimeById[environmentId];
     }
@@ -325,6 +331,72 @@ describe("saved environment startup", () => {
 
     stop();
     await resetEnvironmentServiceForTests();
+  });
+
+  it("uses a renewed bearer for reconnection only after encrypted storage accepts it", async () => {
+    const { startEnvironmentConnectionService, readEnvironmentConnection } =
+      await import("./service");
+    let finishPersist!: (accepted: boolean) => void;
+    const save = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishPersist = resolve;
+        }),
+    );
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.stubGlobal("window", { desktopBridge: { replaceSavedEnvironmentSecret: save } });
+    mockFetchRemoteSessionState.mockResolvedValue({
+      authenticated: true,
+      renewable: true,
+      role: "owner",
+      expiresAt: new Date(Date.now() + (6 * 24 * 60 + 30) * 60_000).toISOString(),
+    });
+    mockRenewRemoteSavedSession.mockResolvedValue({
+      authenticated: true,
+      role: "owner",
+      sessionMethod: "bearer-session-token",
+      sessionToken: "renewed-bearer-token",
+      expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1_000).toISOString(),
+    });
+    const stop = startEnvironmentConnectionService(new QueryClient());
+    try {
+      await savedConnectionCreated;
+      await vi.waitFor(() =>
+        expect(readEnvironmentConnection(savedRecord.environmentId)).toBeDefined(),
+      );
+      expect(mockRenewRemoteSavedSession).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1_000);
+      await vi.waitFor(() =>
+        expect(save).toHaveBeenCalledWith({
+          environmentId: savedRecord.environmentId,
+          httpBaseUrl: savedRecord.httpBaseUrl,
+          expectedSecret: "saved-bearer-token",
+          secret: "renewed-bearer-token",
+        }),
+      );
+      const connection = readEnvironmentConnection(savedRecord.environmentId);
+      expect(connection?.reconnect).not.toHaveBeenCalled();
+      await mockSavedSocketUrl?.();
+      expect(mockResolveRemoteWebSocketConnectionUrl).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          bearerToken: "saved-bearer-token",
+        }),
+      );
+      finishPersist(true);
+      await vi.waitFor(() => expect(connection?.reconnect).toHaveBeenCalledTimes(1));
+      await mockSavedSocketUrl?.();
+      expect(mockResolveRemoteWebSocketConnectionUrl).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          bearerToken: "renewed-bearer-token",
+        }),
+      );
+      expect(mockRenewRemoteSavedSession).toHaveBeenCalledTimes(1);
+    } finally {
+      finishPersist?.(false);
+      stop();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("publishes a terminal certificate warning and preserves the saved credential", async () => {

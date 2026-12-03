@@ -137,6 +137,34 @@ const withSavedEnvironments = <A, E, R>(
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
 
 describe("DesktopSavedEnvironments", () => {
+  it.effect("replaces only the current encrypted credential for the exact saved origin", () =>
+    withSavedEnvironments(
+      Effect.gen(function* () {
+        const saved = yield* DesktopSavedEnvironments.DesktopSavedEnvironments;
+        const { environmentId, httpBaseUrl } = savedRegistryRecord;
+        yield* saved.setRegistry([savedRegistryRecord]);
+        assert.isTrue(yield* saved.setSecret({ environmentId, secret: "old" }));
+        const replace = (secret: string) =>
+          saved.setSecret({ environmentId, secret, expected: { httpBaseUrl, secret: "old" } });
+        const results = yield* Effect.all([replace("first"), replace("second")], {
+          concurrency: 2,
+        });
+        assert.lengthOf(results.filter(Boolean), 1);
+        const current = results[0] ? "first" : "second";
+        assert.deepEqual(yield* saved.getSecret(environmentId), Option.some(current));
+        yield* saved.setRegistry([{ ...savedRegistryRecord, httpBaseUrl: "https://other.test/" }]);
+        assert.isFalse(
+          yield* saved.setSecret({
+            environmentId,
+            secret: "late",
+            expected: { httpBaseUrl, secret: current },
+          }),
+        );
+        yield* saved.setRegistry([]);
+        assert.isFalse(yield* replace("removed"));
+      }),
+    ),
+  );
   it.effect(
     "retains relay transport metadata while keeping its device credential in encrypted storage",
     () =>

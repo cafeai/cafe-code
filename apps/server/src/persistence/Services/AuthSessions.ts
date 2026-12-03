@@ -21,6 +21,7 @@ export const AuthSessionRecord = Schema.Struct({
   subject: Schema.String,
   role: Schema.Literals(["owner", "client"]),
   method: Schema.Literals(["browser-session-cookie", "bearer-session-token"]),
+  renewable: Schema.Boolean,
   client: AuthSessionClientMetadataRecord,
   issuedAt: Schema.DateTimeUtcFromString,
   expiresAt: Schema.DateTimeUtcFromString,
@@ -34,6 +35,7 @@ export const CreateAuthSessionInput = Schema.Struct({
   subject: Schema.String,
   role: Schema.Literals(["owner", "client"]),
   method: Schema.Literals(["browser-session-cookie", "bearer-session-token"]),
+  renewable: Schema.Boolean,
   client: AuthSessionClientMetadataRecord,
   issuedAt: Schema.DateTimeUtcFromString,
   expiresAt: Schema.DateTimeUtcFromString,
@@ -68,6 +70,14 @@ export const SetAuthSessionLastConnectedAtInput = Schema.Struct({
 });
 export type SetAuthSessionLastConnectedAtInput = typeof SetAuthSessionLastConnectedAtInput.Type;
 
+export const RenewAuthSessionInput = Schema.Struct({
+  sessionId: AuthSessionId,
+  credentialExpiresAt: Schema.DateTimeUtcFromString,
+  renewedExpiresAt: Schema.DateTimeUtcFromString,
+  now: Schema.DateTimeUtcFromString,
+});
+export type RenewAuthSessionInput = typeof RenewAuthSessionInput.Type;
+
 export interface AuthSessionRepositoryShape {
   readonly create: (
     input: CreateAuthSessionInput,
@@ -75,6 +85,12 @@ export interface AuthSessionRepositoryShape {
   readonly getById: (
     input: GetAuthSessionByIdInput,
   ) => Effect.Effect<Option.Option<AuthSessionRecord>, AuthSessionRepositoryError>;
+  readonly renew: (
+    input: RenewAuthSessionInput,
+  ) => Effect.Effect<
+    Option.Option<Pick<AuthSessionRecord, "issuedAt" | "expiresAt">>,
+    AuthSessionRepositoryError
+  >;
   readonly listActive: (
     input: ListActiveAuthSessionsInput,
   ) => Effect.Effect<ReadonlyArray<AuthSessionRecord>, AuthSessionRepositoryError>;

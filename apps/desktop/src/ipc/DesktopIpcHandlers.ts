@@ -6,6 +6,7 @@ import {
   getSavedEnvironmentRegistry,
   getSavedEnvironmentSecret,
   removeSavedEnvironmentSecret,
+  replaceSavedEnvironmentSecret,
   setSavedEnvironmentRegistry,
   setSavedEnvironmentSecret,
 } from "./methods/savedEnvironments.ts";
@@ -69,6 +70,7 @@ export const installDesktopIpcHandlers = Effect.gen(function* () {
   yield* ipc.handle(setSavedEnvironmentRegistry);
   yield* ipc.handle(getSavedEnvironmentSecret);
   yield* ipc.handle(setSavedEnvironmentSecret);
+  yield* ipc.handle(replaceSavedEnvironmentSecret);
   yield* ipc.handle(removeSavedEnvironmentSecret);
   yield* ipc.handle(prepareRemoteCertificate);
   yield* ipc.handle(inspectRemoteCertificate);

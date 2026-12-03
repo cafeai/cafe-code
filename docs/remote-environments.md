@@ -12,7 +12,20 @@ automatically retried, or forwarded through redirects. Desktop saves only the
 resulting bearer encrypted with Electron safeStorage in its private registry.
 Browser local storage contains connection metadata; bearer sessions live in
 session storage. Reconnect uses the bearer and mints a fresh short-lived WS token.
-An expired or revoked session requires signing in again.
+
+Cafe desktop renews an eligible saved, direct HTTPS sign-in when fewer than
+six days remain on its 30-day credential. It checks when the connection is
+established and hourly while the app is running. The server requires the
+current unexpired bearer and renews the same device session. Revoking that
+device also revokes its renewed credentials. The desktop saves the replacement
+in its encrypted registry before using it to reconnect.
+
+If a renewal response is lost, the existing credential can recover the same
+replacement until its own expiry. Pairing codes and passwords are used only
+at sign-in. Existing direct desktop bearer sign-ins that are still valid can
+renew after updating both sides. Expired or revoked sign-ins require signing
+in again. Browser sessions, CLI grants, relay sessions and explicit HTTP
+connections retain their existing expiry behavior.
 
 Owners can optionally enable **Two-factor authentication** in Settings →
 Connections on the selected server. Scan the QR code in an

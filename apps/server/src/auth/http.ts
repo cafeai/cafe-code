@@ -59,7 +59,7 @@ export const authSessionRouteLayer = HttpRouter.add(
     const session = yield* serverAuth.getSessionState(request);
     return HttpServerResponse.jsonUnsafe(session, {
       status: 200,
-      headers: browserApiCorsHeaders,
+      headers: { ...browserApiCorsHeaders, "cache-control": "no-store" },
     });
   }),
 );
@@ -156,6 +156,7 @@ export const authBearerBootstrapRouteLayer = HttpRouter.add(
       payload.credential,
       deriveAuthClientMetadata({ request }),
       payload.secondFactor,
+      payload.rememberDevice,
     );
     return HttpServerResponse.jsonUnsafe(result satisfies AuthBearerBootstrapResult, {
       status: 200,
@@ -251,6 +252,19 @@ export const authWebSocketTokenRouteLayer = HttpRouter.add(
     return HttpServerResponse.jsonUnsafe(result satisfies AuthWebSocketTokenResult, {
       status: 200,
       headers: browserApiCorsHeaders,
+    });
+  }).pipe(Effect.catchTag("AuthError", (error) => respondToAuthError(error))),
+);
+
+export const authRenewSavedSessionRouteLayer = HttpRouter.add(
+  "POST",
+  "/api/auth/session/renew",
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const serverAuth = yield* ServerAuth;
+    const result = yield* serverAuth.renewSavedSession(request);
+    return HttpServerResponse.jsonUnsafe(result, {
+      headers: { ...browserApiCorsHeaders, "cache-control": "no-store" },
     });
   }).pipe(Effect.catchTag("AuthError", (error) => respondToAuthError(error))),
 );

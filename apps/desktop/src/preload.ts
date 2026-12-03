@@ -74,6 +74,8 @@ if (process.isMainFrame === true) {
         environmentId,
         secret,
       }),
+    replaceSavedEnvironmentSecret: (input) =>
+      ipcRenderer.invoke(IpcChannels.REPLACE_SAVED_ENVIRONMENT_SECRET_CHANNEL, input),
     removeSavedEnvironmentSecret: (environmentId) =>
       ipcRenderer.invoke(IpcChannels.REMOVE_SAVED_ENVIRONMENT_SECRET_CHANNEL, environmentId),
     prepareRemoteCertificate: (httpBaseUrl) =>

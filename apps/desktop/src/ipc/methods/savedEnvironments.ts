@@ -65,6 +65,30 @@ export const setSavedEnvironmentSecret = makeIpcMethod({
   }),
 });
 
+export const replaceSavedEnvironmentSecret = makeIpcMethod({
+  channel: IpcChannels.REPLACE_SAVED_ENVIRONMENT_SECRET_CHANNEL,
+  payload: Schema.Struct({
+    environmentId: EnvironmentId,
+    httpBaseUrl: NonBlankString,
+    expectedSecret: NonBlankString,
+    secret: NonBlankString,
+  }),
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.savedEnvironments.replaceSecret")(function* ({
+    environmentId,
+    httpBaseUrl,
+    expectedSecret,
+    secret,
+  }) {
+    const savedEnvironments = yield* DesktopSavedEnvironments.DesktopSavedEnvironments;
+    return yield* savedEnvironments.setSecret({
+      environmentId,
+      secret,
+      expected: { httpBaseUrl, secret: expectedSecret },
+    });
+  }),
+});
+
 export const removeSavedEnvironmentSecret = makeIpcMethod({
   channel: IpcChannels.REMOVE_SAVED_ENVIRONMENT_SECRET_CHANNEL,
   payload: EnvironmentId,

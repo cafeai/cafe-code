@@ -178,6 +178,7 @@ export async function bootstrapRemoteBearerSession(input: {
   readonly httpBaseUrl: string;
   readonly credential: string;
   readonly secondFactor?: string;
+  readonly rememberDevice?: boolean;
 }): Promise<AuthBearerBootstrapResult> {
   return fetchRemoteJson<AuthBearerBootstrapResult>({
     httpBaseUrl: input.httpBaseUrl,
@@ -186,6 +187,7 @@ export async function bootstrapRemoteBearerSession(input: {
     body: {
       credential: input.credential,
       ...(input.secondFactor ? { secondFactor: input.secondFactor } : {}),
+      ...(input.rememberDevice ? { rememberDevice: true } : {}),
     },
   });
 }
@@ -194,6 +196,7 @@ export async function bootstrapRemotePasswordBearerSession(input: {
   readonly password: string;
   readonly httpBaseUrl: string;
   readonly secondFactor?: string;
+  readonly rememberDevice?: boolean;
 }): Promise<AuthBearerBootstrapResult> {
   // Use the bearer endpoint rather than the primary server's cookie login.
   // Only the resulting session is retained; passwords never enter saved metadata.
@@ -204,6 +207,7 @@ export async function bootstrapRemotePasswordBearerSession(input: {
     body: {
       password: input.password,
       ...(input.secondFactor ? { secondFactor: input.secondFactor } : {}),
+      ...(input.rememberDevice ? { rememberDevice: true } : {}),
     },
   });
 }
@@ -216,6 +220,17 @@ export async function fetchRemoteSessionState(input: {
     httpBaseUrl: input.httpBaseUrl,
     pathname: "/api/auth/session",
     bearerToken: input.bearerToken,
+  });
+}
+
+export async function renewRemoteSavedSession(input: {
+  readonly httpBaseUrl: string;
+  readonly bearerToken: string;
+}): Promise<AuthBearerBootstrapResult | null> {
+  return fetchRemoteJson<AuthBearerBootstrapResult | null>({
+    ...input,
+    pathname: "/api/auth/session/renew",
+    method: "POST",
   });
 }
 

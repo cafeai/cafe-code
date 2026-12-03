@@ -57,6 +57,32 @@ const requestMetadata = {
 };
 
 it.layer(NodeServices.layer)("ServerAuthLive", (it) => {
+  it.effect("renews a remembered pairing using the exact bearer and never a cookie", () =>
+    Effect.gen(function* () {
+      const auth = yield* ServerAuth;
+      const pairing = yield* auth.issuePairingCredential();
+      const remembered = yield* auth.exchangeBootstrapCredentialForBearerSession(
+        pairing.credential,
+        requestMetadata,
+        undefined,
+        true,
+      );
+      const cookieRequest = makeCookieRequest(remembered.sessionToken);
+      const request = {
+        ...cookieRequest,
+        headers: Headers.fromInput({ authorization: `Bearer ${remembered.sessionToken}` }),
+      };
+      expect((yield* auth.getSessionState(request)).renewable).toBe(true);
+      expect(yield* auth.renewSavedSession(request)).toBeNull();
+      yield* TestClock.adjust("25 days");
+      expect((yield* Effect.flip(auth.renewSavedSession(cookieRequest))).status).toBe(401);
+      const renewed = yield* auth.renewSavedSession(request);
+      expect(renewed?.role).toBe(remembered.role);
+      expect(renewed?.sessionToken).not.toBe(remembered.sessionToken);
+      expect(renewed).not.toBeNull();
+    }).pipe(Effect.provide(Layer.merge(makeServerAuthLayer(), TestClock.layer()))),
+  );
+
   it.effect("authenticates the exact management bearer without substituting a browser cookie", () =>
     Effect.gen(function* () {
       const auth = yield* ServerAuth;

@@ -12,6 +12,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
@@ -100,7 +101,11 @@ export interface DesktopSavedEnvironmentsShape {
   readonly setSecret: (input: {
     readonly environmentId: string;
     readonly secret: string;
-  }) => Effect.Effect<boolean, DesktopSavedEnvironmentsSetSecretError>;
+    readonly expected?: { readonly httpBaseUrl: string; readonly secret: string };
+  }) => Effect.Effect<
+    boolean,
+    DesktopSavedEnvironmentsSetSecretError | DesktopSavedEnvironmentsGetSecretError
+  >;
   readonly removeSecret: (
     environmentId: string,
   ) => Effect.Effect<void, DesktopSavedEnvironmentsWriteError>;
@@ -190,10 +195,10 @@ const writeRegistryDocument = Effect.fn("desktop.savedEnvironments.writeRegistry
     const tempPath = `${input.registryPath}.${process.pid}.${suffix}.tmp`;
     const encoded = yield* encodeSavedEnvironmentRegistryDocumentJson(input.document);
     yield* input.fileSystem.makeDirectory(directory, { recursive: true });
-    yield* input.fileSystem.writeFileString(tempPath, `${encoded}\n`);
-    yield* input.fileSystem.chmod(tempPath, 0o600);
-    yield* input.fileSystem.rename(tempPath, input.registryPath);
-    yield* input.fileSystem.chmod(input.registryPath, 0o600);
+    yield* input.fileSystem.writeFileString(tempPath, `${encoded}\n`, { flag: "wx", mode: 0o600 });
+    yield* input.fileSystem
+      .rename(tempPath, input.registryPath)
+      .pipe(Effect.ensuring(input.fileSystem.remove(tempPath).pipe(Effect.ignore)));
   },
 );
 
@@ -233,6 +238,7 @@ export const layer = Layer.effect(
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+    const writer = (yield* Semaphore.make(1)).withPermits(1);
 
     const writeDocument = (document: SavedEnvironmentRegistryDocument) =>
       writeRegistryDocument({
@@ -255,7 +261,7 @@ export const layer = Layer.effect(
           environment.savedEnvironmentRegistryPath,
         );
         yield* writeDocument(preserveExistingSecrets(currentDocument, records));
-      }),
+      }, writer),
       getSecret: Effect.fn("desktop.savedEnvironments.getSecret")(function* (environmentId) {
         yield* Effect.annotateCurrentSpan({ environmentId });
         const document = yield* readRegistryDocument(
@@ -274,7 +280,7 @@ export const layer = Layer.effect(
         return Option.some(yield* safeStorage.decryptString(secretBytes));
       }),
       setSecret: Effect.fn("desktop.savedEnvironments.setSecret")(function* (input) {
-        const { environmentId, secret } = input;
+        const { environmentId, secret, expected } = input;
         yield* Effect.annotateCurrentSpan({ environmentId });
         const document = yield* readRegistryDocument(
           fileSystem,
@@ -284,28 +290,34 @@ export const layer = Layer.effect(
         if (!(yield* safeStorage.isEncryptionAvailable)) {
           return false;
         }
+        const record = document.records.find(
+          (candidate) => candidate.environmentId === environmentId,
+        );
+        if (!record) return false;
+        if (expected) {
+          if (
+            record.transport === "relay" ||
+            record.httpBaseUrl !== expected.httpBaseUrl ||
+            !record.encryptedBearerToken
+          )
+            return false;
+          const bytes = yield* decodeSecretBytes(record.encryptedBearerToken);
+          if ((yield* safeStorage.decryptString(bytes)) !== expected.secret) return false;
+        }
 
         const encryptedBearerToken = Encoding.encodeBase64(
           yield* safeStorage.encryptString(secret),
         );
-        let found = false;
-        const nextDocument: SavedEnvironmentRegistryDocument = {
+        yield* writeDocument({
           version: document.version,
-          records: document.records.map((record) => {
-            if (record.environmentId !== environmentId) {
-              return record;
-            }
-
-            found = true;
-            return toSavedEnvironmentStorageRecord(record, Option.some(encryptedBearerToken));
-          }),
-        };
-
-        if (found) {
-          yield* writeDocument(nextDocument);
-        }
-        return found;
-      }),
+          records: document.records.map((current) =>
+            current === record
+              ? toSavedEnvironmentStorageRecord(record, Option.some(encryptedBearerToken))
+              : current,
+          ),
+        });
+        return true;
+      }, writer),
       removeSecret: Effect.fn("desktop.savedEnvironments.removeSecret")(function* (environmentId) {
         yield* Effect.annotateCurrentSpan({ environmentId });
         const document = yield* readRegistryDocument(
@@ -330,7 +342,7 @@ export const layer = Layer.effect(
             return toPersistedSavedEnvironmentRecord(record);
           }),
         });
-      }),
+      }, writer),
     });
   }),
 );
@@ -352,17 +364,25 @@ export const layerTest = (input?: {
           Ref.get(secretsRef).pipe(
             Effect.map((secrets) => Option.fromNullishOr(secrets.get(environmentId))),
           ),
-        setSecret: ({ environmentId, secret }) =>
+        setSecret: ({ environmentId, secret, expected }) =>
           Ref.get(recordsRef).pipe(
             Effect.flatMap((records) => {
-              if (!records.some((record) => record.environmentId === environmentId)) {
+              const record = records.find((candidate) => candidate.environmentId === environmentId);
+              if (
+                !record ||
+                (expected &&
+                  (record.transport === "relay" || record.httpBaseUrl !== expected.httpBaseUrl))
+              ) {
                 return Effect.succeed(false);
               }
-              return Ref.update(secretsRef, (secrets) => {
+              return Ref.modify(secretsRef, (secrets) => {
+                if (expected && secrets.get(environmentId) !== expected.secret) {
+                  return [false, secrets];
+                }
                 const nextSecrets = new Map(secrets);
                 nextSecrets.set(environmentId, secret);
-                return nextSecrets;
-              }).pipe(Effect.as(true));
+                return [true, nextSecrets];
+              });
             }),
           ),
         removeSecret: (environmentId) =>

@@ -122,6 +122,7 @@ export const makeServerAuth = Effect.gen(function* () {
         ? `admin-password:${requestMetadata.username}`
         : "admin-password",
       role: "owner",
+      renewable: method === "bearer-session-token" && requestMetadata.rememberDevice === true,
       client: {
         ...clientMetadata,
         ...(requestMetadata.username ? { label: requestMetadata.username } : {}),
@@ -193,6 +194,7 @@ export const makeServerAuth = Effect.gen(function* () {
         method: session.method,
         role: session.role,
         ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
+        ...(session.renewable ? { renewable: true as const } : {}),
         ...(session.managementLaunchContext
           ? { managementLaunchContext: session.managementLaunchContext }
           : {}),
@@ -239,6 +241,7 @@ export const makeServerAuth = Effect.gen(function* () {
                 role: session.role,
                 sessionMethod: session.method,
                 ...(session.expiresAt ? { expiresAt: DateTime.toUtc(session.expiresAt) } : {}),
+                ...(session.renewable ? { renewable: true } : {}),
               }) satisfies AuthSessionState,
           ),
           Effect.catchTag("AuthError", () =>
@@ -309,12 +312,13 @@ export const makeServerAuth = Effect.gen(function* () {
     );
 
   const exchangeBootstrapCredentialForBearerSession: ServerAuthShape["exchangeBootstrapCredentialForBearerSession"] =
-    (credential, requestMetadata, secondFactor) =>
+    (credential, requestMetadata, secondFactor, rememberDevice) =>
       verifyAndConsumeBootstrap(credential, secondFactor).pipe(
         Effect.flatMap((grant) =>
           sessions
             .issue({
               method: "bearer-session-token",
+              renewable: rememberDevice === true && grant.method === "one-time-token",
               subject: grant.subject,
               role: grant.role,
               client: {
@@ -594,22 +598,56 @@ export const makeServerAuth = Effect.gen(function* () {
     );
 
   const issueWebSocketToken: ServerAuthShape["issueWebSocketToken"] = (session) =>
-    sessions.issueWebSocketToken(session.sessionId).pipe(
-      Effect.mapError(
-        (cause) =>
-          new AuthError({
-            message: "Failed to issue websocket token.",
-            cause,
-          }),
-      ),
-      Effect.map(
-        (issued) =>
-          ({
-            token: issued.token,
-            expiresAt: DateTime.toUtc(issued.expiresAt),
-          }) satisfies AuthWebSocketTokenResult,
-      ),
-    );
+    sessions
+      .issueWebSocketToken(
+        session.sessionId,
+        session.expiresAt ? { sessionExpiresAt: session.expiresAt } : undefined,
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new AuthError({
+              message: "Failed to issue websocket token.",
+              cause,
+            }),
+        ),
+        Effect.map(
+          (issued) =>
+            ({
+              token: issued.token,
+              expiresAt: DateTime.toUtc(issued.expiresAt),
+            }) satisfies AuthWebSocketTokenResult,
+        ),
+      );
+
+  const renewSavedSession: ServerAuthShape["renewSavedSession"] = Effect.fnUntraced(
+    function* (request) {
+      const token = parseBearerToken(request);
+      if (!token) {
+        return yield* new AuthError({ message: "Authentication required.", status: 401 });
+      }
+      const session = yield* sessions
+        .verify(token)
+        .pipe(
+          Effect.mapError(() => new AuthError({ message: "Unauthorized request.", status: 401 })),
+        );
+      yield* validateRelayRequestSession(session);
+      const renewed = yield* sessions
+        .renew(session)
+        .pipe(
+          Effect.mapError(() => new AuthError({ message: "Could not renew the saved sign-in." })),
+        );
+      return renewed
+        ? ({
+            authenticated: true,
+            role: renewed.role,
+            sessionMethod: "bearer-session-token",
+            expiresAt: DateTime.toUtc(renewed.expiresAt),
+            sessionToken: renewed.token,
+          } satisfies AuthBearerBootstrapResult)
+        : null;
+    },
+  );
 
   const authenticateWebSocketUpgrade: ServerAuthShape["authenticateWebSocketUpgrade"] = (request) =>
     Effect.gen(function* () {
@@ -659,6 +697,7 @@ export const makeServerAuth = Effect.gen(function* () {
     authenticateHttpRequest: authenticateRequest,
     authenticateWebSocketUpgrade,
     issueWebSocketToken,
+    renewSavedSession,
     issueStartupPairingUrl,
   } satisfies ServerAuthShape;
 });

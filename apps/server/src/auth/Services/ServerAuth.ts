@@ -29,6 +29,7 @@ export interface AuthenticatedSession {
   readonly method: ServerAuthSessionMethod;
   readonly role: SessionRole;
   readonly expiresAt?: DateTime.DateTime;
+  readonly renewable?: true;
   readonly managementLaunchContext?: ManagementLaunchContext;
 }
 
@@ -60,6 +61,7 @@ export interface ServerAuthShape {
     credential: string,
     requestMetadata: AuthClientMetadata,
     secondFactor?: string,
+    rememberDevice?: boolean,
   ) => Effect.Effect<AuthBearerBootstrapResult, AuthError>;
   readonly exchangePasswordCredential: (
     input: AuthPasswordBootstrapInput,
@@ -107,6 +109,9 @@ export interface ServerAuthShape {
   readonly issueWebSocketToken: (
     session: AuthenticatedSession,
   ) => Effect.Effect<AuthWebSocketTokenResult, AuthError>;
+  readonly renewSavedSession: (
+    request: HttpServerRequest.HttpServerRequest,
+  ) => Effect.Effect<AuthBearerBootstrapResult | null, AuthError>;
   readonly issueStartupPairingUrl: (baseUrl: string) => Effect.Effect<string, AuthError>;
 }
 

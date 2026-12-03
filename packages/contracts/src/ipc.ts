@@ -506,6 +506,12 @@ export interface DesktopBridge extends VisualizationDesktopBridge {
   ) => Promise<void>;
   getSavedEnvironmentSecret: (environmentId: EnvironmentId) => Promise<string | null>;
   setSavedEnvironmentSecret: (environmentId: EnvironmentId, secret: string) => Promise<boolean>;
+  replaceSavedEnvironmentSecret?: (input: {
+    readonly environmentId: EnvironmentId;
+    readonly httpBaseUrl: string;
+    readonly expectedSecret: string;
+    readonly secret: string;
+  }) => Promise<boolean>;
   removeSavedEnvironmentSecret: (environmentId: EnvironmentId) => Promise<void>;
   /** Read-only TLS inspection. Never grants trust or displays a dialog. */
   inspectRemoteCertificate?: (httpBaseUrl: string) => Promise<RemoteCertificateInspection>;

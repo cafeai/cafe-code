@@ -68,6 +68,7 @@ import {
 } from "./catalog";
 import { createEnvironmentConnection, type EnvironmentConnection } from "./connection";
 import { applySavedEnvironmentEdit, type SavedEnvironmentEdit } from "./savedEnvironmentEdit";
+import { createSavedSessionRenewal, savedSessionReplacement } from "./savedSessionRenewal";
 import {
   useStore,
   selectProjectsAcrossEnvironments,
@@ -1362,7 +1363,7 @@ function createPrimaryEnvironmentClient(
 
 function createSavedEnvironmentClient(
   environmentId: EnvironmentId,
-  bearerToken: string,
+  getBearerToken: () => string,
 ): WsRpcClient {
   useSavedEnvironmentRuntimeStore.getState().ensure(environmentId);
   // Retain only our finite, sanitized certificate classification. The protocol's
@@ -1384,7 +1385,7 @@ function createSavedEnvironmentClient(
         return await resolveRemoteWebSocketConnectionUrl({
           wsBaseUrl: record.wsBaseUrl,
           httpBaseUrl: record.httpBaseUrl,
-          bearerToken,
+          bearerToken: getBearerToken(),
         });
       },
       {
@@ -1475,7 +1476,7 @@ async function refreshSavedEnvironmentMetadata(
   roleHint?: AuthSessionRole | null,
   configHint?: ServerConfig | null,
   isRetired: () => boolean = () => false,
-): Promise<void> {
+) {
   const record = getSavedEnvironmentRecord(environmentId);
   if (!record) {
     throw new Error(
@@ -1505,6 +1506,7 @@ async function refreshSavedEnvironmentMetadata(
       .getState()
       .rename(record.environmentId, serverConfig.environment.label);
   }
+  return sessionState;
 }
 
 function registerConnection(connection: EnvironmentConnection): EnvironmentConnection {
@@ -1583,6 +1585,7 @@ async function ensureSavedEnvironmentConnection(
       const activeRecord = record;
       let relayOwner: ActiveRelay | undefined;
       let connectionOwner: EnvironmentConnection | undefined;
+      let renewal: ReturnType<typeof createSavedSessionRenewal> | undefined;
       let disposal: Promise<void> | undefined;
       const dispose = () => {
         relayOwner?.retire();
@@ -1592,6 +1595,7 @@ async function ensureSavedEnvironmentConnection(
           const results = await Promise.allSettled([
             connectionOwner?.dispose(),
             relayOwner?.close(),
+            renewal?.close(),
           ]);
           if (results.some((result) => result.status === "rejected"))
             throw new Error("Saved environment transport could not close.");
@@ -1645,10 +1649,48 @@ async function ensureSavedEnvironmentConnection(
           }
         }
         relayOwner = relayTransport?.relay;
-        const activeBearerToken = relayTransport?.bearerToken ?? bearerToken;
+        let activeBearerToken = relayTransport?.bearerToken ?? bearerToken;
+        const replaceSecret =
+          !activeRecord.transport && savedSessionReplacement(activeRecord.httpBaseUrl);
+        if (replaceSecret) {
+          renewal = createSavedSessionRenewal({
+            record: activeRecord,
+            replaceSecret,
+            isCurrent: () => {
+              const current = getSavedEnvironmentRecord(activeRecord.environmentId);
+              return (
+                !pendingEntry.cancelled &&
+                current?.httpBaseUrl === activeRecord.httpBaseUrl &&
+                current.wsBaseUrl === activeRecord.wsBaseUrl &&
+                !current.transport
+              );
+            },
+            getBearerToken: () => activeBearerToken,
+            onRenewed: (token) => {
+              activeBearerToken = token;
+              // Adopt the new lifetime on the socket through its normal reconnect.
+              void connectionOwner?.reconnect().catch(() => undefined);
+            },
+          });
+        }
         const client =
           options?.client ??
-          createSavedEnvironmentClient(activeRecord.environmentId, activeBearerToken);
+          createSavedEnvironmentClient(activeRecord.environmentId, () => activeBearerToken);
+        const refreshMetadata = async (
+          role?: AuthSessionRole | null,
+          config?: ServerConfig | null,
+        ) => {
+          const token = activeBearerToken;
+          const state = await refreshSavedEnvironmentMetadata(
+            activeRecord.environmentId,
+            token,
+            client,
+            role,
+            config,
+            () => pendingEntry.cancelled,
+          );
+          if (state && token === activeBearerToken) renewal?.observe(state);
+        };
         const initialConfigSnapshot = createDeferredPromise<ServerConfig>();
         const knownEnvironment = createKnownEnvironment({
           id: activeRecord.environmentId,
@@ -1666,16 +1708,7 @@ async function ensureSavedEnvironmentConnection(
             environmentId: activeRecord.environmentId,
           },
           client,
-          refreshMetadata: async () => {
-            await refreshSavedEnvironmentMetadata(
-              activeRecord.environmentId,
-              activeBearerToken,
-              client,
-              undefined,
-              undefined,
-              () => pendingEntry.cancelled,
-            );
-          },
+          refreshMetadata: () => refreshMetadata(),
           onConfigSnapshot: (config) => {
             if (pendingEntry.cancelled) return;
             initialConfigSnapshot.resolve(config);
@@ -1721,14 +1754,7 @@ async function ensureSavedEnvironmentConnection(
                 initialConfigSnapshot.promise,
                 INITIAL_SERVER_CONFIG_SNAPSHOT_WAIT_MS,
               ));
-            await refreshSavedEnvironmentMetadata(
-              activeRecord.environmentId,
-              activeBearerToken,
-              client,
-              roleHint,
-              initialServerConfig,
-              () => pendingEntry.cancelled,
-            );
+            await refreshMetadata(roleHint, initialServerConfig);
           } catch (error) {
             assertCurrent();
             const isAuthError = isRemoteEnvironmentAuthHttpError(error) && error.status === 401;
@@ -2069,6 +2095,7 @@ export async function addSavedEnvironment(
         })
       : null;
   const resolvedTarget = pairingTarget ?? resolveRemoteServerTarget(input.host ?? "");
+  const rememberDevice = Boolean(savedSessionReplacement(resolvedTarget.httpBaseUrl));
   const descriptor = await fetchRemoteEnvironmentDescriptor({
     httpBaseUrl: resolvedTarget.httpBaseUrl,
     approveCertificate: true,
@@ -2086,11 +2113,13 @@ export async function addSavedEnvironment(
         ? bootstrapRemoteBearerSession({
             httpBaseUrl: resolvedTarget.httpBaseUrl,
             credential: pairingTarget.credential,
+            ...(rememberDevice ? { rememberDevice: true } : {}),
             ...(secondFactor ? { secondFactor } : {}),
           })
         : bootstrapRemotePasswordBearerSession({
             httpBaseUrl: resolvedTarget.httpBaseUrl,
             password: password!,
+            ...(rememberDevice ? { rememberDevice: true } : {}),
             ...(secondFactor ? { secondFactor } : {}),
           }),
     input,

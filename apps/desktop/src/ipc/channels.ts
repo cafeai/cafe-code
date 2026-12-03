@@ -48,6 +48,7 @@ export const SET_MAC_KEEP_AWAKE_INTENT_CHANNEL = "desktop:set-mac-keep-awake-int
 export const GET_SAVED_ENVIRONMENT_REGISTRY_CHANNEL = "desktop:get-saved-environment-registry";
 export const SET_SAVED_ENVIRONMENT_REGISTRY_CHANNEL = "desktop:set-saved-environment-registry";
 export const GET_SAVED_ENVIRONMENT_SECRET_CHANNEL = "desktop:get-saved-environment-secret";
+export const REPLACE_SAVED_ENVIRONMENT_SECRET_CHANNEL = "desktop:replace-saved-environment-secret";
 export const SET_SAVED_ENVIRONMENT_SECRET_CHANNEL = "desktop:set-saved-environment-secret";
 export const REMOVE_SAVED_ENVIRONMENT_SECRET_CHANNEL = "desktop:remove-saved-environment-secret";
 export const PREPARE_REMOTE_CERTIFICATE_CHANNEL = "desktop:prepare-remote-certificate";

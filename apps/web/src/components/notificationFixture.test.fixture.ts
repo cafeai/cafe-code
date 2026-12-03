@@ -34,7 +34,7 @@ export function ownNotificationFixture({ signal, onTestFinished }: TestContext) 
   return {
     cleanup,
     onRetire: (release: () => void) => releases.add(release),
-    async mount(element: ReactElement) {
+    async mount(element: ReactElement): ReturnType<typeof render> {
       assertActive();
       const pending = render(element).then((view) => {
         let unmount: Promise<void> | undefined;

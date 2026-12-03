@@ -40,6 +40,7 @@ import {
 
 const SIGNING_SECRET_NAME = "server-signing-key";
 const DEFAULT_SESSION_TTL = Duration.days(30);
+const SESSION_RENEWAL_WINDOW_MS = Duration.toMillis(Duration.days(7));
 const DEFAULT_WEBSOCKET_TOKEN_TTL = Duration.minutes(5);
 
 const SessionClaims = Schema.Struct({
@@ -61,6 +62,7 @@ const WebSocketClaims = Schema.Struct({
   sid: AuthSessionId,
   iat: Schema.Number,
   exp: Schema.Number,
+  sessionExp: Schema.optionalKey(Schema.Number),
 });
 type WebSocketClaims = typeof WebSocketClaims.Type;
 
@@ -219,6 +221,16 @@ export const makeSessionCredentialService = Effect.gen(function* () {
     );
 
   const encodeClaims = Schema.encodeEffect(Schema.fromJsonString(SessionClaims));
+  const signSession = (claims: SessionClaims) =>
+    encodeClaims(claims).pipe(
+      Effect.map((payload) => {
+        const encoded = base64UrlEncode(payload);
+        return `${encoded}.${signPayload(encoded, signingSecret)}`;
+      }),
+      Effect.mapError(
+        (cause) => new SessionCredentialError({ message: "Failed to encode claims", cause }),
+      ),
+    );
   const issue: SessionCredentialServiceShape["issue"] = (input) =>
     Effect.gen(function* () {
       // Only internally issued owner bearers can carry a launch default.
@@ -258,19 +270,17 @@ export const makeSessionCredentialService = Effect.gen(function* () {
         ...(boundedLaunchContext ? { managementLaunchContext: boundedLaunchContext } : {}),
       };
 
-      const encodedPayload = yield* encodeClaims(claims).pipe(
-        Effect.map(base64UrlEncode),
-        Effect.mapError(
-          (cause) => new SessionCredentialError({ message: "Failed to encode claims", cause }),
-        ),
-      );
-      const signature = signPayload(encodedPayload, signingSecret);
+      const token = yield* signSession(claims);
       const client = input?.client ?? createDefaultClientMetadata();
       yield* authSessions.create({
         sessionId,
         subject: claims.sub,
         role: claims.role,
         method: claims.method,
+        renewable:
+          input?.renewable === true &&
+          claims.method === "bearer-session-token" &&
+          managementLaunchContext === undefined,
         client: {
           label: client.label ?? null,
           ipAddress: client.ipAddress ?? null,
@@ -298,7 +308,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
 
       return {
         sessionId,
-        token: `${encodedPayload}.${signature}`,
+        token,
         method: claims.method,
         client,
         expiresAt: expiresAt,
@@ -358,6 +368,11 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           message: "Session token revoked.",
         });
       }
+      if (row.value.expiresAt.epochMilliseconds < claims.exp) {
+        return yield* new SessionCredentialError({
+          message: "Session credential exceeds the persisted expiry.",
+        });
+      }
 
       const expiresAt = DateTime.make(claims.exp);
       if (Option.isNone(expiresAt)) {
@@ -374,6 +389,9 @@ export const makeSessionCredentialService = Effect.gen(function* () {
         expiresAt: expiresAt.value,
         subject: claims.sub,
         role: claims.role,
+        ...(row.value.renewable && !claims.managementLaunchContext
+          ? { renewable: true as const }
+          : {}),
         ...(claims.managementLaunchContext
           ? { managementLaunchContext: claims.managementLaunchContext }
           : {}),
@@ -387,6 +405,50 @@ export const makeSessionCredentialService = Effect.gen(function* () {
               cause,
             }),
       ),
+    );
+
+  const renew: SessionCredentialServiceShape["renew"] = (session) =>
+    Effect.gen(function* () {
+      if (
+        !session.renewable ||
+        session.method !== "bearer-session-token" ||
+        session.managementLaunchContext ||
+        !session.expiresAt
+      ) {
+        return null;
+      }
+      const now = yield* DateTime.now;
+      const remaining = session.expiresAt.epochMilliseconds - now.epochMilliseconds;
+      if (remaining <= 0 || remaining > SESSION_RENEWAL_WINDOW_MS) return null;
+
+      const updated = yield* authSessions.renew({
+        sessionId: session.sessionId,
+        credentialExpiresAt: DateTime.toUtc(session.expiresAt),
+        renewedExpiresAt: DateTime.add(now, {
+          milliseconds: Duration.toMillis(DEFAULT_SESSION_TTL),
+        }),
+        now,
+      });
+      if (Option.isNone(updated)) return null;
+
+      const { issuedAt, expiresAt } = updated.value;
+      const token = yield* signSession({
+        v: 1,
+        kind: "session",
+        sid: session.sessionId,
+        sub: session.subject,
+        role: session.role,
+        method: session.method,
+        iat: issuedAt.epochMilliseconds,
+        exp: expiresAt.epochMilliseconds,
+      });
+      const active = yield* loadActiveSession(session.sessionId);
+      if (Option.isNone(active)) return null;
+      yield* emitUpsert(active.value);
+      return { ...session, token, expiresAt } satisfies IssuedSession;
+    }).pipe(
+      Effect.mapError(toSessionCredentialError("Failed to renew session credential.")),
+      withSessionAdmission,
     );
 
   const encodeWsClaims = Schema.encodeEffect(Schema.fromJsonString(WebSocketClaims));
@@ -405,6 +467,9 @@ export const makeSessionCredentialService = Effect.gen(function* () {
         sid: sessionId,
         iat: issuedAt.epochMilliseconds,
         exp: expiresAt.epochMilliseconds,
+        ...(input?.sessionExpiresAt
+          ? { sessionExp: input.sessionExpiresAt.epochMilliseconds }
+          : {}),
       };
       const encodedPayload = yield* encodeWsClaims(claims).pipe(
         Effect.map(base64UrlEncode),
@@ -458,7 +523,12 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           message: "Unknown websocket session.",
         });
       }
-      if (row.value.expiresAt.epochMilliseconds <= now) {
+      const sessionExpiresAt = Math.min(
+        row.value.expiresAt.epochMilliseconds,
+        claims.sessionExp ??
+          (row.value.renewable ? claims.exp : row.value.expiresAt.epochMilliseconds),
+      );
+      if (sessionExpiresAt <= now) {
         return yield* new SessionCredentialError({
           message: "Websocket session expired.",
         });
@@ -474,7 +544,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
         token,
         method: row.value.method,
         client: toClientMetadata(row.value.client),
-        expiresAt: row.value.expiresAt,
+        expiresAt: DateTime.makeUnsafe(sessionExpiresAt),
         subject: row.value.subject,
         role: row.value.role,
       } satisfies VerifiedSession;
@@ -508,7 +578,10 @@ export const makeSessionCredentialService = Effect.gen(function* () {
         row.value.method !== identity.method ||
         row.value.role !== identity.role ||
         identity.expiresAt === undefined ||
-        row.value.expiresAt.epochMilliseconds !== identity.expiresAt.epochMilliseconds
+        identity.expiresAt.epochMilliseconds <= now ||
+        row.value.expiresAt.epochMilliseconds < identity.expiresAt.epochMilliseconds ||
+        (!row.value.renewable &&
+          row.value.expiresAt.epochMilliseconds !== identity.expiresAt.epochMilliseconds)
       ) {
         return yield* new SessionCredentialError({
           message: "The authenticated session is no longer active.",
@@ -604,6 +677,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
     httpsCookieName,
     issue,
     verify,
+    renew,
     issueWebSocketToken,
     verifyWebSocketToken,
     validateActiveSession,

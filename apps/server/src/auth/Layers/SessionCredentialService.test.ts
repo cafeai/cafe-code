@@ -278,6 +278,61 @@ it.layer(NodeServices.layer)("SessionCredentialServiceLive", (it) => {
     }).pipe(Effect.provide(Layer.merge(makeSessionCredentialLayer(), TestClock.layer()))),
   );
 
+  it.effect("renews once for concurrent requests and retains exact device revocation", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionCredentialService;
+      const first = yield* sessions.issue({ method: "bearer-session-token", renewable: true });
+      const predecessor = yield* sessions.verify(first.token);
+      expect(yield* sessions.renew(predecessor)).toBeNull();
+      yield* TestClock.adjust(Duration.days(25));
+      const [one, two] = yield* Effect.all(
+        [sessions.renew(predecessor), sessions.renew(predecessor)],
+        { concurrency: 2 },
+      );
+      expect(one?.token).not.toBe(first.token);
+      expect(one?.token).toBe(two?.token);
+      expect(one?.expiresAt.epochMilliseconds).toBe(
+        DateTime.add(first.expiresAt, { days: 25 }).epochMilliseconds,
+      );
+      const successor = yield* sessions.verify(one!.token);
+      expect(successor.sessionId).toBe(predecessor.sessionId);
+      expect(successor.role).toBe(predecessor.role);
+      expect((yield* sessions.listActive()).map((session) => session.sessionId)).toEqual([
+        first.sessionId,
+      ]);
+      expect(yield* sessions.revoke(first.sessionId)).toBe(true);
+      expect(yield* sessions.renew(predecessor)).toBeNull();
+      expect((yield* Effect.exit(sessions.verify(one!.token)))._tag).toBe("Failure");
+    }).pipe(Effect.provide(Layer.merge(makeSessionCredentialLayer(), TestClock.layer()))),
+  );
+
+  it.effect("keeps predecessor bearers and socket authority bounded by their own expiry", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionCredentialService;
+      const first = yield* sessions.issue({
+        method: "bearer-session-token",
+        renewable: true,
+        ttl: Duration.minutes(1),
+      });
+      const ticket = yield* sessions.issueWebSocketToken(first.sessionId, {
+        sessionExpiresAt: first.expiresAt,
+      });
+      const socket = yield* sessions.verifyWebSocketToken(ticket.token);
+      const predecessor = yield* sessions.verify(first.token);
+      const renewed = yield* sessions.renew(predecessor);
+      expect(renewed).not.toBeNull();
+      yield* sessions.validateActiveSession(socket);
+      yield* TestClock.adjust(Duration.minutes(1));
+      expect(yield* sessions.renew(predecessor)).toBeNull();
+      expect((yield* Effect.exit(sessions.verify(first.token)))._tag).toBe("Failure");
+      expect((yield* Effect.exit(sessions.verifyWebSocketToken(ticket.token)))._tag).toBe(
+        "Failure",
+      );
+      expect((yield* Effect.exit(sessions.validateActiveSession(socket)))._tag).toBe("Failure");
+      yield* sessions.verify(renewed!.token);
+    }).pipe(Effect.provide(Layer.merge(makeSessionCredentialLayer(), TestClock.layer()))),
+  );
+
   it.effect("validates only the exact still-active persisted upgrade identity", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionCredentialService;

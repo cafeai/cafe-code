@@ -26,6 +26,7 @@ export interface VerifiedSession {
   readonly expiresAt?: DateTime.DateTime;
   readonly subject: string;
   readonly role: SessionRole;
+  readonly renewable?: true;
   /** Signed internal provider launch intent; absent on ordinary/manual grants. */
   readonly managementLaunchContext?: ManagementLaunchContext;
 }
@@ -54,14 +55,19 @@ export interface SessionCredentialServiceShape {
     readonly method?: AuthContracts.ServerAuthSessionMethod;
     readonly role?: SessionRole;
     readonly client?: AuthContracts.AuthClientMetadata;
+    readonly renewable?: boolean;
     // Deliberately absent from the public CLI/AuthControlPlane issuance input.
     readonly managementLaunchContext?: ManagementLaunchContext;
   }) => Effect.Effect<IssuedSession, SessionCredentialError>;
   readonly verify: (token: string) => Effect.Effect<VerifiedSession, SessionCredentialError>;
+  readonly renew: (
+    session: VerifiedSession,
+  ) => Effect.Effect<IssuedSession | null, SessionCredentialError>;
   readonly issueWebSocketToken: (
     sessionId: AuthContracts.AuthSessionId,
     input?: {
       readonly ttl?: Duration.Duration;
+      readonly sessionExpiresAt?: DateTime.DateTime;
     },
   ) => Effect.Effect<
     {

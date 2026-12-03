@@ -109,6 +109,7 @@ export type ServerAuthDescriptor = typeof ServerAuthDescriptor.Type;
 export const AuthBootstrapInput = Schema.Struct({
   credential: TrimmedNonEmptyString,
   secondFactor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  rememberDevice: Schema.optionalKey(Schema.Boolean),
 });
 export type AuthBootstrapInput = typeof AuthBootstrapInput.Type;
 
@@ -116,6 +117,7 @@ export const AuthPasswordBootstrapInput = Schema.Struct({
   username: Schema.optionalKey(TrimmedNonEmptyString),
   password: TrimmedNonEmptyString,
   secondFactor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  rememberDevice: Schema.optionalKey(Schema.Boolean),
 });
 export type AuthPasswordBootstrapInput = typeof AuthPasswordBootstrapInput.Type;
 
@@ -308,5 +310,6 @@ export const AuthSessionState = Schema.Struct({
   role: Schema.optionalKey(AuthSessionRole),
   sessionMethod: Schema.optionalKey(ServerAuthSessionMethod),
   expiresAt: Schema.optionalKey(Schema.DateTimeUtc),
+  renewable: Schema.optionalKey(Schema.Boolean),
 });
 export type AuthSessionState = typeof AuthSessionState.Type;

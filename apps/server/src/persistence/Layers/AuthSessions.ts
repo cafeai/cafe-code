@@ -18,6 +18,7 @@ import {
   CreateAuthSessionInput,
   GetAuthSessionByIdInput,
   ListActiveAuthSessionsInput,
+  RenewAuthSessionInput,
   RevokeAuthSessionInput,
   RevokeOtherAuthSessionsInput,
   SetAuthSessionLastConnectedAtInput,
@@ -28,6 +29,7 @@ const AuthSessionDbRow = Schema.Struct({
   subject: Schema.String,
   role: Schema.Literals(["owner", "client"]),
   method: Schema.Literals(["browser-session-cookie", "bearer-session-token"]),
+  renewable: Schema.Literals([0, 1]),
   clientLabel: Schema.NullOr(Schema.String),
   clientIpAddress: Schema.NullOr(Schema.String),
   clientUserAgent: Schema.NullOr(Schema.String),
@@ -46,6 +48,7 @@ function toAuthSessionRecord(row: typeof AuthSessionDbRow.Type): typeof AuthSess
     subject: row.subject,
     role: row.role,
     method: row.method,
+    renewable: row.renewable === 1,
     client: {
       label: row.clientLabel,
       ipAddress: row.clientIpAddress,
@@ -80,6 +83,7 @@ const makeAuthSessionRepository = Effect.gen(function* () {
           subject,
           role,
           method,
+          renewable,
           client_label,
           client_ip_address,
           client_user_agent,
@@ -95,6 +99,7 @@ const makeAuthSessionRepository = Effect.gen(function* () {
           ${input.subject},
           ${input.role},
           ${input.method},
+          ${input.renewable ? 1 : 0},
           ${input.client.label},
           ${input.client.ipAddress},
           ${input.client.userAgent},
@@ -118,6 +123,7 @@ const makeAuthSessionRepository = Effect.gen(function* () {
           subject AS "subject",
           role AS "role",
           method AS "method",
+          renewable,
           client_label AS "clientLabel",
           client_ip_address AS "clientIpAddress",
           client_user_agent AS "clientUserAgent",
@@ -143,6 +149,7 @@ const makeAuthSessionRepository = Effect.gen(function* () {
           subject AS "subject",
           role AS "role",
           method AS "method",
+          renewable,
           client_label AS "clientLabel",
           client_ip_address AS "clientIpAddress",
           client_user_agent AS "clientUserAgent",
@@ -168,6 +175,31 @@ const makeAuthSessionRepository = Effect.gen(function* () {
         SET last_connected_at = ${lastConnectedAt}
         WHERE session_id = ${sessionId}
           AND revoked_at IS NULL
+      `,
+  });
+
+  // A still-valid predecessor can recover the already-issued successor if
+  // the response or encrypted client write failed. It cannot extend it again.
+  const renewSessionRow = SqlSchema.findOneOption({
+    Request: RenewAuthSessionInput,
+    Result: Schema.Struct({
+      issuedAt: Schema.DateTimeUtcFromString,
+      expiresAt: Schema.DateTimeUtcFromString,
+    }),
+    execute: ({ sessionId, credentialExpiresAt, renewedExpiresAt, now }) =>
+      sql`
+        UPDATE auth_sessions
+        SET expires_at = CASE
+          WHEN expires_at = ${credentialExpiresAt} THEN ${renewedExpiresAt}
+          ELSE expires_at
+        END
+        WHERE session_id = ${sessionId}
+          AND method = 'bearer-session-token'
+          AND renewable = 1
+          AND revoked_at IS NULL
+          AND expires_at >= ${credentialExpiresAt}
+          AND ${credentialExpiresAt} > ${now}
+        RETURNING issued_at AS "issuedAt", expires_at AS "expiresAt"
       `,
   });
 
@@ -269,6 +301,15 @@ const makeAuthSessionRepository = Effect.gen(function* () {
   return {
     create,
     getById,
+    renew: (input) =>
+      renewSessionRow(input).pipe(
+        Effect.mapError(
+          toPersistenceSqlOrDecodeError(
+            "AuthSessionRepository.renew:query",
+            "AuthSessionRepository.renew:decodeRow",
+          ),
+        ),
+      ),
     listActive,
     revoke,
     revokeAllExcept,
