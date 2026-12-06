@@ -6,11 +6,6 @@ import * as os from "node:os";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import * as path from "node:path";
 import { describe, expect, it, vi, type TestContext } from "vitest";
-import {
-  GLIDE_CATALOGUE_MAX_BYTES,
-  GlideCatalogueCapacityError,
-  makeGlideCatalogueBudget,
-} from "../glide/catalogueBudget.ts";
 import { makeSessionMcpFiles, type SessionMcpFiles } from "./sessionFiles.ts";
 
 // Native ESM namespace descriptors cannot be replaced by a scoped spy. Expose
@@ -31,9 +26,7 @@ async function withFiles(
     readonly ownRetire: (retire: () => void) => void;
     readonly ownRestore: (restore: () => void) => void;
     readonly run: <T>(operation: () => Promise<T>) => Promise<T>;
-    readonly create: (
-      input?: Partial<Parameters<typeof makeSessionMcpFiles>[0]>,
-    ) => Promise<SessionMcpFiles>;
+    readonly create: () => Promise<SessionMcpFiles>;
   }) => Promise<void>,
 ) {
   let retired = false;
@@ -98,14 +91,13 @@ async function withFiles(
       ownRetire: (release) => retirements.push(release),
       ownRestore: (restore) => restores.push(restore),
       run,
-      create: (input = {}) =>
+      create: () =>
         run(async () => {
           const owned = await makeSessionMcpFiles({
             bridgeSource: source,
             port: 12345,
             token: "a".repeat(64),
-            audience: "cafe-glide",
-            ...input,
+            audience: "cafe-code",
           });
           files.add(owned);
           roots.add(path.dirname(owned.bridgePath));
@@ -117,100 +109,58 @@ async function withFiles(
   }
 }
 
-describe("private MCP catalogue file reservations", () => {
-  it("charges exact UTF-8 files, bounds reserved rotation and releases only after native removal", async (context) => {
+describe("private MCP session files", () => {
+  it("applies concurrent token renewals in order before removing the exact namespace", async (context) => {
     await withFiles(context, async (f) => {
-      const budget = makeGlideCatalogueBudget();
-      let charged = 0;
-      const release = vi.fn();
-      const owned = await f.create({
-        reserveBytes: (bytes) => {
-          charged = bytes;
-          const retire = budget.reserve(bytes);
-          return () => {
-            release();
-            retire();
-          };
-        },
-      });
-      const sizes = await f.run(() =>
-        Promise.all([fs.stat(owned.bridgePath), fs.stat(owned.connectionPath)]),
+      const owned = await f.create();
+      await f.run(() =>
+        Promise.all([owned.replaceToken("d".repeat(65)), owned.replaceToken("e".repeat(66))]),
       );
-      expect(charged).toBe(sizes[0].size + sizes[1].size);
-      expect(release).not.toHaveBeenCalled();
-      const remaining = budget.reserve(GLIDE_CATALOGUE_MAX_BYTES - charged);
-      expect(() => budget.reserve(1)).toThrow(GlideCatalogueCapacityError);
-      remaining();
-
-      await f.run(() => owned.replaceToken("b".repeat(64)));
-      const before = await f.run(() => fs.readFile(owned.connectionPath, "utf8"));
-      await expect(f.run(() => owned.replaceToken("c".repeat(65)))).rejects.toThrow(
-        "The private MCP session files are unavailable.",
+      expect(JSON.parse(await f.run(() => fs.readFile(owned.connectionPath, "utf8"))).token).toBe(
+        "e".repeat(66),
       );
-      expect(await f.run(() => fs.readFile(owned.connectionPath, "utf8"))).toBe(before);
       await f.run(() => Promise.all([owned.remove(), owned.remove()]));
       await f.run(() => owned.remove());
-      expect(release).toHaveBeenCalledTimes(1);
       await expect(f.run(() => fs.lstat(path.dirname(owned.bridgePath)))).rejects.toMatchObject({
         code: "ENOENT",
       });
-      const full = budget.reserve(GLIDE_CATALOGUE_MAX_BYTES);
-      full();
-
-      // Management sessions do not opt into a fixed catalogue extent and keep
-      // their existing variable-length and concurrently admitted renewals.
-      const ordinary = await f.create();
-      await f.run(() =>
-        Promise.all([ordinary.replaceToken("d".repeat(65)), ordinary.replaceToken("e".repeat(66))]),
-      );
-      expect(
-        JSON.parse(await f.run(() => fs.readFile(ordinary.connectionPath, "utf8"))).token,
-      ).toBe("e".repeat(66));
     });
   });
 
-  it("retains a charge across refused replacement cleanup and releases after the exact file returns", async (context) => {
+  it("preserves a replacement file and can clean up after the exact file returns", async (context) => {
     await withFiles(context, async (f) => {
-      const release = vi.fn();
-      const owned = await f.create({ reserveBytes: () => release });
+      const owned = await f.create();
       const saved = path.join(path.dirname(f.source), "saved-connection.json");
       await f.run(() => fs.rename(owned.connectionPath, saved));
       await f.run(() => fs.writeFile(owned.connectionPath, "foreign replacement"));
       await expect(f.run(() => owned.remove())).rejects.toThrow(
         "The private MCP session files are unavailable.",
       );
-      expect(release).not.toHaveBeenCalled();
       expect(await f.run(() => fs.readFile(owned.connectionPath, "utf8"))).toBe(
         "foreign replacement",
       );
       await f.run(() => fs.unlink(owned.connectionPath));
       await f.run(() => fs.rename(saved, owned.connectionPath));
       await f.run(() => owned.remove());
-      expect(release).toHaveBeenCalledTimes(1);
     });
   });
 
-  it("refuses a known oversized trusted source before reading or reserving private files", async (context) => {
+  it("refuses a known oversized trusted source before reading or allocating private files", async (context) => {
     await withFiles(context, async (f) => {
       await f.run(() => fs.truncate(f.source, 4 * 1024 * 1024 + 1));
       const read = vi.spyOn(fs, "readFile");
       f.ownRestore(() => read.mockRestore());
       const allocate = vi.spyOn(fs, "mkdtemp");
       f.ownRestore(() => allocate.mockRestore());
-      const reserve = vi.fn(() => () => undefined);
-      await expect(f.create({ reserveBytes: reserve })).rejects.toThrow(
-        "The private MCP session files are unavailable.",
-      );
+      await expect(f.create()).rejects.toThrow("The private MCP session files are unavailable.");
       expect(read).not.toHaveBeenCalled();
       expect(allocate).not.toHaveBeenCalled();
-      expect(reserve).not.toHaveBeenCalled();
     });
   });
 
   it("drains admitted native token writes before removal and refuses later renewals", async (context) => {
     await withFiles(context, async (f) => {
-      const release = vi.fn();
-      const owned = await f.create({ reserveBytes: () => release });
+      const owned = await f.create();
       let releaseWrite!: () => void;
       const heldWrite = new Promise<void>((resolve) => {
         releaseWrite = resolve;
@@ -258,11 +208,9 @@ describe("private MCP catalogue file reservations", () => {
         "The private MCP session files are unavailable.",
       );
       expect(writes).toBe(1);
-      expect(release).not.toHaveBeenCalled();
       releaseWrite();
       await f.run(() => Promise.all([first, second, removal]));
       expect(writes).toBe(2);
-      expect(release).toHaveBeenCalledTimes(1);
       await expect(f.run(() => fs.lstat(path.dirname(owned.bridgePath)))).rejects.toMatchObject({
         code: "ENOENT",
       });
@@ -273,10 +221,9 @@ describe("private MCP catalogue file reservations", () => {
   });
 
   it.for([false, true])(
-    "retains partial-publication charges exactly when cleanup is uncertain: %s",
+    "preserves partially published files only when exact cleanup is refused: %s",
     async (uncertain, context) => {
       await withFiles(context, async (f) => {
-        const release = vi.fn();
         const open = fs.open;
         const unlink = fs.unlink;
         let partialRoot: string | undefined;
@@ -300,11 +247,8 @@ describe("private MCP catalogue file reservations", () => {
           return unlink(filePath);
         });
         f.ownRestore(() => cleanupFailure.mockRestore());
-        await expect(f.create({ reserveBytes: () => release })).rejects.toThrow(
-          "The private MCP session files are unavailable.",
-        );
+        await expect(f.create()).rejects.toThrow("The private MCP session files are unavailable.");
         expect(partialRoot).toBeDefined();
-        expect(release).toHaveBeenCalledTimes(uncertain ? 0 : 1);
         if (uncertain) {
           expect(
             await f.run(() => fs.readFile(path.join(partialRoot!, "bridge.mjs"), "utf8")),

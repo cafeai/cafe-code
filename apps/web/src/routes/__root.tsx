@@ -64,6 +64,7 @@ import { syncBrowserChromeTheme, useTheme } from "../hooks/useTheme";
 import {
   applyAppAccentColor,
   applySidebarAccentColor,
+  applySidebarStarMotion,
   applySidebarStarSpeed,
 } from "../themeAccent";
 import { applyInterfaceScalePercent } from "../interfaceScale";
@@ -75,12 +76,13 @@ import {
   startEnvironmentConnectionService,
 } from "../environments/runtime";
 import { configureClientTracing } from "../observability/clientTracing";
-import { GlideTrayNavigation } from "../components/GlideTrayNavigation";
 import {
   applyCafeBackgroundAnimations,
   clearCafeBackgroundAnimations,
   startCafeDocumentVisibilitySync,
 } from "../documentVisibility";
+import { startCafePowerSourceSync } from "../lib/powerSource";
+import { startStatusAnimationBeat } from "../lib/statusAnimationBeat";
 import {
   ensurePrimaryEnvironmentReady,
   getPrimaryKnownEnvironment,
@@ -142,6 +144,10 @@ function RootRouteView() {
   }, [pathname]);
 
   useEffect(() => startCafeDocumentVisibilitySync(), []);
+  // Presentation only: which power source this device reports, and one shared
+  // beat for every looping status indicator.
+  useEffect(() => startCafePowerSourceSync(), []);
+  useEffect(() => startStatusAnimationBeat(), []);
 
   useEffect(() => {
     const onMenuAction = window.desktopBridge?.onMenuAction;
@@ -191,7 +197,6 @@ function RootRouteView() {
       <PowerSaveBlockerSync />
       {primaryEnvironmentAuthenticated ? <ProviderUpdateLaunchNotification /> : null}
       {primaryEnvironmentAuthenticated ? <DesktopNotificationWatcher /> : null}
-      {primaryEnvironmentAuthenticated ? <GlideTrayNavigation /> : null}
       <CommandPalette>
         <AppSidebarLayout>
           <Outlet />
@@ -442,6 +447,7 @@ function AppearanceSettingsSync() {
     (settings) => settings.continueBackgroundAnimations,
   );
   const sidebarStarSpeed = useSettings((settings) => settings.sidebarStarSpeed);
+  const sidebarStarMotion = useSettings((settings) => settings.sidebarStarMotion);
 
   // Drawn a little brighter in light mode and deeper in dark mode (themeAccent.ts).
   useEffect(() => {
@@ -479,6 +485,13 @@ function AppearanceSettingsSync() {
       applySidebarStarSpeed(undefined);
     };
   }, [sidebarStarSpeed]);
+
+  useEffect(() => {
+    applySidebarStarMotion(sidebarStarMotion);
+    return () => {
+      applySidebarStarMotion(undefined);
+    };
+  }, [sidebarStarMotion]);
 
   return null;
 }

@@ -33,8 +33,8 @@ import * as Schema from "effect/Schema";
 import { resolveModelSlugForProvider } from "@cafecode/shared/model";
 import { derivePendingRequestRetention } from "@cafecode/shared/pendingRequestRetention";
 import {
-  GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
-  GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT,
+  GEMINI_STEER_RECEIPT_ACTIVITY_KINDS,
+  GEMINI_STEER_RECEIPT_RETENTION_LIMIT,
 } from "@cafecode/shared/providerWorkLog";
 import { create } from "zustand";
 import {
@@ -1573,15 +1573,17 @@ function retainThreadActivityWindow(
 
   // Mirror the indexed snapshot membership order. These receipts retain their
   // durable sequence order in the final window, independently of the tool tail.
-  const geminiSteerSettlements = ordered
-    .filter((activity) => activity.kind === GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND)
-    .toSorted((left, right) => {
-      if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1;
-      if (left.id === right.id) return 0;
-      return left.id < right.id ? -1 : 1;
-    })
-    .slice(-GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT);
-  for (const receipt of geminiSteerSettlements) retainedIds.add(receipt.id);
+  for (const kind of GEMINI_STEER_RECEIPT_ACTIVITY_KINDS) {
+    const receipts = ordered
+      .filter((activity) => activity.kind === kind && activity.turnId !== null)
+      .toSorted((left, right) => {
+        if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1;
+        if (left.id === right.id) return 0;
+        return left.id < right.id ? -1 : 1;
+      })
+      .slice(-GEMINI_STEER_RECEIPT_RETENTION_LIMIT);
+    for (const receipt of receipts) retainedIds.add(receipt.id);
+  }
 
   const retainedSubagentIdentities = new Set<string>();
   const latestSubagentLifecycleByKey = new Map<string, OrchestrationThreadActivity>();

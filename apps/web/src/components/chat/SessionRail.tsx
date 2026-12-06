@@ -12,6 +12,7 @@ import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { ContextWindowDetails } from "./ContextWindowDetails";
 import { useProviderQuota, type ProviderQuotaContext } from "./useProviderQuota";
+import type { GeminiQuotaTarget } from "./useGeminiQuotaRefresh";
 import type { SubagentConcurrencyPresentation } from "../../subagentConcurrency";
 import type { CodexContextWindowPresentation } from "../../codexContextWindow";
 import { codexRecoveryLabel, type CodexRecoveryPresentation } from "../../codexRecovery";
@@ -163,6 +164,7 @@ interface SessionRailProps {
   readonly rateLimits?: ServerProviderAccountRateLimits | null | undefined;
   readonly showAntigravityQuotaStatus?: boolean | undefined;
   readonly quotaContext?: ProviderQuotaContext | undefined;
+  readonly geminiQuotaTarget?: GeminiQuotaTarget | undefined;
   readonly usageResetAction?: ReactNode;
   readonly subagentConcurrency?: SubagentConcurrencyPresentation | null;
   readonly codexContextWindow?: CodexContextWindowPresentation | null;
@@ -286,6 +288,7 @@ export const SessionRail = memo(
             rateLimits={props.rateLimits}
             showAntigravityQuotaStatus={props.showAntigravityQuotaStatus}
             sessionQuota={sessionQuota}
+            geminiQuotaTarget={props.geminiQuotaTarget}
             selectedModel={props.quotaContext?.selectedModel}
             usageResetAction={props.usageResetAction}
             layout="panel"

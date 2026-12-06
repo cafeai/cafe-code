@@ -986,7 +986,6 @@ export function resolveMacDesktopBuildConfig(
         from: "apps/desktop/resources/mac-dictation-target",
         to: "mac-dictation-target",
       },
-      { from: "apps/desktop/resources/mac-glide-tray", to: "mac-glide-tray" },
       { from: "apps/desktop/resources/mac-keep-awake", to: "mac-keep-awake" },
       {
         from: "apps/desktop/resources/mac-provider-daemon-control",
@@ -1227,6 +1226,17 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     });
   }
 
+  for (const retiredOutput of [
+    path.join(distDirs.serverDist, "glide-mcp.mjs"),
+    path.join(distDirs.serverDist, "glide-mcp-bridge.mjs"),
+    path.join(distDirs.desktopResources, "mac-glide-tray"),
+  ]) {
+    if (yield* fs.exists(retiredOutput)) {
+      return yield* new BuildScriptError({
+        message: "Build output still contains retired Glide assets. Rebuild without --skip-build.",
+      });
+    }
+  }
   yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
   yield* Effect.try({
     try: () => verifyDesktopApplicationBuildVersions(distDirs.serverDist, appVersion),
@@ -1299,20 +1309,6 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
           ...commandOutputOptions(options.verbose),
           shell: false,
         },
-      ),
-    );
-    yield* runCommand(
-      ChildProcess.make(
-        process.execPath,
-        [
-          path.join(repoRoot, "apps/desktop/scripts/build-mac-glide-tray.mjs"),
-          "--arch",
-          options.arch,
-          "--output",
-          path.join(stageResourcesDir, "mac-glide-tray"),
-          "--force",
-        ],
-        { cwd: repoRoot, ...commandOutputOptions(options.verbose), shell: false },
       ),
     );
     yield* runCommand(

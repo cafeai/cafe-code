@@ -71,7 +71,7 @@ function ThreadMoveDialogContent({
       currentTarget.current = null;
     };
   }, [target]);
-  const idle = canMoveThread(thread);
+  const movable = canMoveThread(thread);
   const associationUnchanged = thread !== undefined && thread.projectId === sourceProjectId;
   const supported = thread?.projectId !== null || supportsStandaloneChats(threadRef.environmentId);
 
@@ -189,12 +189,12 @@ function ThreadMoveDialogContent({
             uiLocale,
           )}
         </p>
-        {!idle || !associationUnchanged || !supported || candidates.length === 0 || error ? (
+        {!movable || !associationUnchanged || !supported || candidates.length === 0 || error ? (
           <p role="status" className="text-xs text-muted-foreground">
             {error ??
-              (!idle
+              (!movable
                 ? uiText(
-                    "Wait until this chat is idle before moving it.",
+                    "The chat or destination changed. Close this dialog and try again.",
                     undefined,
                     undefined,
                     uiLocale,
@@ -227,7 +227,7 @@ function ThreadMoveDialogContent({
           {uiText("Cancel", undefined, undefined, uiLocale)}
         </Button>
         <Button
-          disabled={submitting || !selected || !idle || !associationUnchanged || !supported}
+          disabled={submitting || !selected || !movable || !associationUnchanged || !supported}
           onClick={() => void submit()}
         >
           {submitting

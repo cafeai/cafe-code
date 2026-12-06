@@ -93,7 +93,8 @@ export interface AcpPatchedProtocol {
 
 export interface AcpRequestQueueAdmission {
   readonly isCurrent: () => boolean;
-  readonly onQueued: () => void;
+  /** Reserve synchronously, then run any observation before waiting for the response. */
+  readonly onQueued: () => Effect.Effect<void>;
 }
 
 interface AcpPendingRequest {
@@ -236,7 +237,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
           return yield* AcpError.AcpRequestError.invalidRequest("ACP request owner retired.");
         if (!Queue.offerUnsafe(outgoing, encoded))
           return yield* AcpError.AcpRequestError.overloaded("The ACP send queue is full.");
-        admission.onQueued();
+        yield* admission.onQueued();
       } else {
         yield* Queue.offer(outgoing, encoded).pipe(Effect.asVoid);
       }

@@ -1,4 +1,3 @@
-import type { GlideControlInput, GlideControlResult } from "./glide.ts";
 import type {
   ProviderTaskControlInput,
   ProviderTaskControlResult,
@@ -660,7 +659,6 @@ export interface LocalApi {
 export interface EnvironmentApi {
   /** Missing on older backends; callers must refuse secret-bearing sends. */
   threadSecrets?: import("./threadSecrets.ts").ThreadSecretsApi;
-  glide?: { control: (input: GlideControlInput) => Promise<GlideControlResult> };
   /** App actions retain fresh one-operation consent, separate from provider approvals. */
   mcpApps?: {
     prepare: (input: McpAppPrepareInput) => Promise<McpAppPrepareResult>;

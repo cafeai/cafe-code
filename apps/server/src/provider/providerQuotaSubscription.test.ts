@@ -11,6 +11,7 @@ import * as TestClock from "effect/testing/TestClock";
 import {
   readBoundProviderQuota,
   readBoundInstanceQuota,
+  subscribeGeminiQuotaRefresh,
   subscribeProviderQuota,
   UNAVAILABLE_SESSION_QUOTA,
   unavailableProviderQuotaStream,
@@ -48,6 +49,41 @@ const authority: ProviderQuotaAuthority = {
   snapshotSequence: 1,
   sessions: [{ ...input.session, cwd: session.cwd! }],
 };
+
+it.effect(
+  "checks visible Gemini quota again a minute after settlement and stops on revocation",
+  () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const firstPublished = yield* Deferred.make<void>();
+      const refused = yield* Deferred.make<void>();
+      let checks = 0;
+      const subscription = yield* subscribeGeminiQuotaRefresh(
+        Effect.suspend(() => {
+          if (++checks === 1) {
+            return Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Effect.sleep(8_000)),
+              Effect.as(true),
+            );
+          }
+          return Deferred.succeed(refused, undefined).pipe(Effect.as(false));
+        }),
+      ).pipe(
+        Stream.runForEach(() => Deferred.succeed(firstPublished, undefined)),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(entered);
+      yield* TestClock.adjust(8_000);
+      yield* Deferred.await(firstPublished);
+      yield* TestClock.adjust(59_999);
+      assert.equal(checks, 1);
+      yield* TestClock.adjust(1);
+      yield* Deferred.await(refused);
+      yield* TestClock.adjust(120_000);
+      assert.equal(checks, 2);
+      yield* Fiber.interrupt(subscription);
+    }),
+);
 
 describe("passive session quota subscriptions", () => {
   it.effect("reads native allowances without a chat and retains passive compatibility", () =>

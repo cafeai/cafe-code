@@ -20,8 +20,8 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
 } from "@cafecode/contracts";
 import {
-  GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
-  GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT,
+  GEMINI_STEER_RECEIPT_ACTIVITY_KINDS,
+  GEMINI_STEER_RECEIPT_RETENTION_LIMIT,
 } from "@cafecode/shared/providerWorkLog";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -1255,25 +1255,25 @@ export function projectEvent(
           ].toSorted(compareThreadActivities);
           const tail = ordered.slice(-THREAD_DETAIL_ACTIVITY_WINDOW_LIMIT);
           const overflow = ordered.slice(0, -THREAD_DETAIL_ACTIVITY_WINDOW_LIMIT);
-          let activities = tail;
-          // Select the supplemental lane with the same creation/id order as
-          // the indexed snapshot only when the ordinary tail drops a receipt.
-          const isGeminiSettlement = (activity: (typeof ordered)[number]) =>
-            activity.kind === GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND && activity.turnId !== null;
-          if (overflow.some(isGeminiSettlement)) {
-            const retained = new Set(
-              ordered
-                .filter(isGeminiSettlement)
-                .toSorted(
-                  (left, right) =>
-                    left.createdAt.localeCompare(right.createdAt) ||
-                    left.id.localeCompare(right.id),
-                )
-                .slice(-GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT)
-                .map((activity) => activity.id),
-            );
-            activities = [...overflow.filter((activity) => retained.has(activity.id)), ...tail];
+          const retained = new Set<string>();
+          // Each lane keeps the same creation/id order as the indexed snapshot.
+          for (const kind of GEMINI_STEER_RECEIPT_ACTIVITY_KINDS) {
+            const isReceipt = (activity: (typeof ordered)[number]) =>
+              activity.kind === kind && activity.turnId !== null;
+            if (!overflow.some(isReceipt)) continue;
+            const receipts = ordered
+              .filter(isReceipt)
+              .toSorted(
+                (left, right) =>
+                  left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
+              )
+              .slice(-GEMINI_STEER_RECEIPT_RETENTION_LIMIT);
+            for (const receipt of receipts) retained.add(receipt.id);
           }
+          const activities =
+            retained.size > 0
+              ? [...overflow.filter((activity) => retained.has(activity.id)), ...tail]
+              : tail;
 
           return {
             ...nextBase,

@@ -121,6 +121,16 @@ export type SidebarBrandImageAsset = typeof SidebarBrandImageAsset.Type;
 export const SidebarImageSource = Schema.Literals(["auto", "match", "custom"]);
 export type SidebarImageSource = typeof SidebarImageSource.Type;
 export const DEFAULT_SIDEBAR_IMAGE_SOURCE: SidebarImageSource = "auto";
+/**
+ * Whether the decorative stars behind the sidebar drift.
+ * - `drift`: always.
+ * - `plugged-in`: only while this device reports external power. A device that
+ *   cannot report its power source counts as plugged in.
+ * - `still`: never. A still star field lets an idle window stop drawing.
+ */
+export const SidebarStarMotion = Schema.Literals(["drift", "plugged-in", "still"]);
+export type SidebarStarMotion = typeof SidebarStarMotion.Type;
+export const DEFAULT_SIDEBAR_STAR_MOTION: SidebarStarMotion = "plugged-in";
 export const SidebarStarSpeed = Schema.Number.check(
   Schema.isBetween({
     minimum: MIN_SIDEBAR_STAR_SPEED,
@@ -397,6 +407,9 @@ export const ClientSettingsSchema = Schema.Struct({
   ).pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_BRAND_IMAGE_DATA_URL))),
   sidebarStarSpeed: SidebarStarSpeed.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_STAR_SPEED)),
+  ),
+  sidebarStarMotion: SidebarStarMotion.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_STAR_MOTION)),
   ),
   ambianceEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_AMBIANCE_ENABLED)),
@@ -1247,6 +1260,7 @@ export const ClientSettingsPatch = Schema.Struct({
   sidebarBrandImage: Schema.optionalKey(Schema.NullOr(SidebarBrandImageAsset)),
   sidebarImageSource: Schema.optionalKey(SidebarImageSource),
   sidebarStarSpeed: Schema.optionalKey(SidebarStarSpeed),
+  sidebarStarMotion: Schema.optionalKey(SidebarStarMotion),
   ambianceEnabled: Schema.optionalKey(Schema.Boolean),
   ambianceEffect: Schema.optionalKey(AmbianceEffect),
   ambianceIntensity: Schema.optionalKey(AmbianceIntensity),

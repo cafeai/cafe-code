@@ -16,6 +16,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useUiLocale } from "~/i18n";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { copyTextToClipboard } from "../../lib/copyToClipboard";
+import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import type { SidebarThreadSummary } from "../../types";
 import { useUiStateStore } from "../../uiStateStore";
@@ -92,10 +93,18 @@ export function SidebarThreadGroupButton({
           expanded ? "rotate-90" : ""
         }`}
       />
-      <BotIcon
-        aria-hidden="true"
-        className={`size-3.5 shrink-0 ${working ? "animate-thread-group-pulse text-primary motion-reduce:animate-none" : ""}`}
-      />
+      {/* While a chat in the group works, an accent copy of the icon fades in
+          and out over the muted one. Fading opacity on an HTML wrapper runs on
+          the GPU; animating the icon's colour would recalculate styles on
+          every display refresh. Reduced motion shows the accent icon still. */}
+      <span aria-hidden="true" className="relative inline-flex size-3.5 shrink-0">
+        <BotIcon className={cn("size-full", working && "motion-reduce:text-primary")} />
+        {working ? (
+          <span className="absolute inset-0 animate-thread-group-pulse text-primary motion-reduce:hidden">
+            <BotIcon className="size-full" />
+          </span>
+        ) : null}
+      </span>
       <span className="min-w-0 flex-1 truncate">{title}</span>
       <span className="shrink-0 text-subtle-foreground tabular-nums">
         {uiText("{count, plural, one {# chat} other {# chats}}", { count }, undefined, uiLocale)}

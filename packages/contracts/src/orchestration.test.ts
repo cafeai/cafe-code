@@ -917,7 +917,7 @@ it.effect("decodes thread.turn.steer for client upload and normalized command pa
   }),
 );
 
-it.effect("accepts bootstrap metadata in thread.turn.start", () =>
+it.effect("accepts first-send bootstrap metadata and discards retired computer-use flags", () =>
   Effect.gen(function* () {
     const parsed = yield* decodeThreadTurnStartCommand({
       type: "thread.turn.start",
@@ -933,6 +933,8 @@ it.effect("accepts bootstrap metadata in thread.turn.start", () =>
         createThread: {
           projectId: "project-1",
           title: "Bootstrap thread",
+          computerUseEnabled: true,
+          computerUseRevision: "7",
           modelSelection: {
             provider: "codex",
             model: "gpt-5.4",
@@ -952,7 +954,11 @@ it.effect("accepts bootstrap metadata in thread.turn.start", () =>
       },
       createdAt: "2026-01-01T00:00:00.000Z",
     });
-    assert.strictEqual(parsed.bootstrap?.createThread?.projectId, "project-1");
+    const thread = parsed.bootstrap?.createThread;
+    assert.ok(thread);
+    assert.strictEqual(thread.projectId, "project-1");
+    assert.strictEqual(Object.hasOwn(thread, "computerUseEnabled"), false);
+    assert.strictEqual(Object.hasOwn(thread, "computerUseRevision"), false);
     assert.strictEqual(parsed.bootstrap?.prepareWorktree?.baseBranch, "main");
     assert.strictEqual(parsed.bootstrap?.runSetupScript, true);
   }),

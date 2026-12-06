@@ -5,6 +5,7 @@ import { UiMessage } from "~/i18n";
 import { providerSkillsScopeRevision, useProviderSkills } from "./useProviderSkills";
 import { useProviderCommands } from "./useProviderCommands";
 import type { ProviderQuotaContext } from "./useProviderQuota";
+import { geminiQuotaTarget, type GeminiQuotaTarget } from "./useGeminiQuotaRefresh";
 import { claudeChatQuotaScope } from "../../lib/claudeSessionQuota";
 import { useWsConnectionStatus } from "../../rpc/wsConnectionState";
 import { usePrimaryEnvironmentId } from "../../environments/primary";
@@ -27,7 +28,6 @@ import type {
   ProviderDeliveryPriority,
   ResolvedKeybindingsConfig,
   RuntimeMode,
-  GlideThreadActivity,
   ScopedThreadRef,
   ServerProvider,
   SubagentLimits,
@@ -94,7 +94,6 @@ import { ProviderModelPicker } from "./ProviderModelPicker";
 import { type ComposerCommandItem, ComposerCommandMenu } from "./ComposerCommandMenu";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
-import { GlideControl } from "./GlideControl";
 import { NativeCodexReview } from "./NativeCodexReview";
 import { ClaudeDeliveryPriorityPicker } from "./ClaudeDeliveryPriorityPicker";
 import { AxiomSecurityControl } from "./AxiomSecurityControl";
@@ -148,11 +147,11 @@ import { resolveShortcutCommand } from "../../keybindings";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
+import { Spinner } from "../ui/spinner";
 import {
   ChevronRightIcon,
   CircleAlertIcon,
   ImageIcon,
-  LoaderCircleIcon,
   FileSearchIcon,
   PencilIcon,
   Trash2Icon,
@@ -269,6 +268,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   accountRateLimits: ServerProvider["accountRateLimits"] | null;
   showAntigravityQuotaStatus: boolean;
   quotaContext?: ProviderQuotaContext | undefined;
+  geminiQuotaTarget?: GeminiQuotaTarget | undefined;
   usageResetAction: ReactNode;
   subagentConcurrency?: SubagentConcurrencyPresentation | null;
   codexContextWindow?: CodexContextWindowPresentation | null;
@@ -312,6 +312,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
           accountRateLimits={props.accountRateLimits}
           showAntigravityQuotaStatus={props.showAntigravityQuotaStatus}
           quotaContext={props.quotaContext}
+          geminiQuotaTarget={props.geminiQuotaTarget}
           subagentConcurrency={props.subagentConcurrency}
           codexContextWindow={props.codexContextWindow}
           {...(props.onShowSessionRail ? { onShowOnSide: props.onShowSessionRail } : {})}
@@ -401,8 +402,6 @@ export interface ChatComposerHandle {
     codexContextWindowOverride?: number | null;
     deliveryPriority?: ProviderDeliveryPriority;
     axiomWebEnabled?: boolean;
-    computerUseEnabled?: boolean;
-    computerUseRevision?: string;
     axiomMcpRevision?: number | undefined;
     axiomCommand?: AxiomCommand | undefined;
   };
@@ -634,7 +633,7 @@ export function FollowUpQueueShelf(props: {
                   className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground"
                   aria-hidden="true"
                 >
-                  <LoaderCircleIcon className="size-4 animate-spin" />
+                  <Spinner aria-hidden="true" className="size-4" />
                 </span>
                 <div
                   className="min-w-0 truncate text-left text-muted-foreground"
@@ -1042,7 +1041,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onShowSessionRail,
     scheduledFollowups,
     providerTasks,
-    activity: providerActivity,
+    activity,
     activityStartedAt,
     onFocusSessionRail,
     goalControlsSupported,
@@ -1323,10 +1322,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // Eligibility still binds dispatch to the exact account and session above.
   const showNativeReviewControl = selectedProvider === "codex";
   const showAxiomSecurityControl = selectedProvider === "axiom";
-  const supportsGlide =
-    selectedProvider === "codex" ||
-    selectedProvider === "claudeAgent" ||
-    selectedProvider === "grok";
   const axiomInspectorKey = JSON.stringify([
     environmentId,
     activeThreadId,
@@ -1718,42 +1713,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         : null,
     [activeThreadActivities, activityStartedAt],
   );
-  const [computerUseActivity, setComputerUseActivity] = useState<GlideThreadActivity>();
-  useEffect(() => {
-    setComputerUseActivity(undefined);
-  }, [environmentId, activeThreadId]);
-  const computerUseLabel =
-    computerUseActivity?.state === "working"
-      ? uiText("Working", undefined, undefined, uiLocale)
-      : computerUseActivity?.state === "capturing"
-        ? uiText("Taking screenshot", undefined, undefined, uiLocale)
-        : computerUseActivity?.state === "reading"
-          ? uiText("Reading text", undefined, undefined, uiLocale)
-          : computerUseActivity?.state === "acting"
-            ? uiText("Controlling window", undefined, undefined, uiLocale)
-            : computerUseActivity?.state === "stopping"
-              ? uiText("Stopping computer use…", undefined, undefined, uiLocale)
-              : computerUseActivity?.state === "unavailable"
-                ? uiText("Computer use status unavailable", undefined, undefined, uiLocale)
-                : null;
-  // A removed control or an unavailable status cannot own the chat's live
-  // activity line. Connection/refresh errors remain on the Computer use button.
-  const activity =
-    environmentUnavailable === null &&
-    supportsGlide &&
-    computerUseActivity?.state !== "unavailable" &&
-    computerUseLabel
-      ? {
-          ...(providerActivity ?? { taskCount: 0, agentCount: 0, canInspect: false }),
-          attention: false,
-          label:
-            computerUseLabel +
-            (computerUseActivity?.appName
-              ? ` · ${computerUseActivity.appName}${computerUseActivity.windowTitle ? ` — ${computerUseActivity.windowTitle}` : ""}`
-              : ""),
-        }
-      : providerActivity;
-
   // ------------------------------------------------------------------
   // Composer-local state
   // ------------------------------------------------------------------
@@ -3563,21 +3522,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         selectedProvider,
         selectedModel,
         selectedProviderModels,
-        ...(!isServerThread && supportsGlide
-          ? {
-              computerUseEnabled:
-                useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)
-                  ?.computerUseEnabled === true,
-              ...(useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)
-                ?.computerUseRevision !== undefined
-                ? {
-                    computerUseRevision: useComposerDraftStore
-                      .getState()
-                      .getComposerDraft(composerDraftTarget)!.computerUseRevision!,
-                  }
-                : {}),
-            }
-          : {}),
         ...(selectedProvider === "axiom"
           ? (() => {
               const currentDraft = useComposerDraftStore
@@ -3632,7 +3576,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       selectedProviderModels,
       desiredSubagentLimits,
       desiredContextOverride,
-      supportsGlide,
       isServerThread,
       deliveryPriority,
       axiomInspectorKey,
@@ -4504,27 +4447,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   open={isComposerControlsMenuOpen}
                   onOpenChange={setIsComposerControlsMenuOpen}
                 />
-                {supportsGlide ? (
-                  <GlideControl
-                    key={`${environmentId}:${activeThreadId}`}
-                    environmentId={environmentId}
-                    threadId={isServerThread ? activeThreadId : null}
-                    runtimeMode={activeThread?.runtimeMode ?? runtimeMode}
-                    draftEnabled={composerDraft.computerUseEnabled === true}
-                    draftRevision={composerDraft.computerUseRevision}
-                    onActivityChange={setComputerUseActivity}
-                    onDraftEnabledChange={(enabled, revision) =>
-                      useComposerDraftStore
-                        .getState()
-                        .setComputerUseEnabled(composerDraftTarget, enabled, revision)
-                    }
-                    refreshKey={`${isSendBusy}:${activeThread?.session?.createdAt ?? ""}:${environmentUnavailable === null}`}
-                    disabled={
-                      environmentUnavailable !== null ||
-                      (!isServerThread && (isSendBusy || isConnecting || isPreparingWorktree))
-                    }
-                  />
-                ) : null}
                 {selectedProvider === "axiom" ? (
                   <AxiomWebSearchControl
                     enabled={composerDraft.axiomWebEnabled === true}
@@ -4577,6 +4499,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     selectedProviderStatus,
                   )}
                   quotaContext={quotaContext}
+                  geminiQuotaTarget={
+                    commandsConnected
+                      ? geminiQuotaTarget(environmentId, selectedProviderStatus)
+                      : undefined
+                  }
                   usageResetAction={
                     <ProviderUsageResetButton
                       key={`${environmentId}:${selectedProviderStatus?.instanceId ?? ""}`}

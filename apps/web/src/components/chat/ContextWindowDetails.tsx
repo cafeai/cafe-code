@@ -10,6 +10,7 @@ import { formatTokensPerSecond } from "~/lib/generationRate";
 import { formatCodexRateLimitPresentation } from "~/lib/codexRateLimits";
 import { ProviderAccountQuotaDetails, UsageMeterBar } from "../ProviderAccountQuotaDetails";
 import type { ProviderQuotaState } from "./useProviderQuota";
+import type { GeminiQuotaTarget } from "./useGeminiQuotaRefresh";
 import { SubagentConcurrencyDetails } from "./SubagentConcurrencyControl";
 import { CodexContextWindowDetails } from "./CodexContextWindowControl";
 import {
@@ -45,6 +46,7 @@ export function ContextWindowDetails(props: {
   readonly rateLimits?: ServerProviderAccountRateLimits | null | undefined;
   readonly showAntigravityQuotaStatus?: boolean | undefined;
   readonly sessionQuota?: ProviderQuotaState | undefined;
+  readonly geminiQuotaTarget?: GeminiQuotaTarget | undefined;
   readonly selectedModel?: string | null | undefined;
   readonly layout?: "popover" | "panel";
   readonly headerAction?: ReactNode;
@@ -204,6 +206,7 @@ export function ContextWindowDetails(props: {
             presentation={quota}
             showAntigravityQuotaStatus={props.showAntigravityQuotaStatus}
             sessionQuota={props.sessionQuota}
+            geminiQuotaTarget={props.geminiQuotaTarget}
             selectedModel={props.selectedModel}
             layout={layout}
             action={props.usageResetAction}

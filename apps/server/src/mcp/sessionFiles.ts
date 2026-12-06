@@ -24,11 +24,7 @@ export async function makeSessionMcpFiles(input: {
   readonly bridgeSource: string;
   readonly port: number;
   readonly token: string;
-  readonly audience?: "cafe-code" | "cafe-scheduling" | "cafe-visualizations" | "cafe-glide";
-  /** Production catalogue owners may charge the exact prepared private-file
-   * extent before any directory allocation. Retirement is permitted only after
-   * confirmed cleanup; an uncertain namespace intentionally retains its charge. */
-  readonly reserveBytes?: (bytes: number) => () => void;
+  readonly audience?: "cafe-code" | "cafe-scheduling" | "cafe-visualizations";
 }): Promise<SessionMcpFiles> {
   if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535) throw unavailable();
   // Keep the bundled-asset filesystem semantics used by Electron's ASAR reader
@@ -47,17 +43,14 @@ export async function makeSessionMcpFiles(input: {
     if (typeof token !== "string" || token.length > MAX_CONNECTION_BYTES) throw unavailable();
     const contents = JSON.stringify({
       audience: input.audience ?? "cafe-scheduling",
-      url: `http://127.0.0.1:${input.port}${input.audience === "cafe-code" ? "/mcp" : input.audience === "cafe-visualizations" ? "/mcp/visualizations" : input.audience === "cafe-glide" ? "/mcp/glide" : "/mcp/scheduling"}`,
+      url: `http://127.0.0.1:${input.port}${input.audience === "cafe-code" ? "/mcp" : input.audience === "cafe-visualizations" ? "/mcp/visualizations" : "/mcp/scheduling"}`,
       token,
     });
     const bytes = Buffer.byteLength(contents, "utf8");
     if (bytes > MAX_CONNECTION_BYTES) throw unavailable();
-    return { contents, bytes };
+    return contents;
   };
   const initialConnection = connection(input.token);
-  // Keep capacity errors outside the publication catch: the owning runtime
-  // needs their finite category, rather than an opaque filesystem failure.
-  const releaseBytes = input.reserveBytes?.(source.length + initialConnection.bytes);
   let remove: (() => Promise<void>) | undefined;
   try {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "cafe-mcp-")));
@@ -85,7 +78,7 @@ export async function makeSessionMcpFiles(input: {
     const removeOwned = async () => {
       // Removal fences new renewals synchronously before joining every admitted
       // one. Otherwise writeMcpFile's recursive mkdir/rename could recreate a
-      // namespace after rmdir had released this catalogue's byte reservation.
+      // namespace after the exact owner retired it.
       await rotationTail;
       // Never recursively remove a path that might now name someone else's
       // directory. Only exact files created here may be removed; replacements,
@@ -102,14 +95,12 @@ export async function makeSessionMcpFiles(input: {
       await assertRoot();
       await fs.rmdir(root);
       removed = true;
-      releaseBytes?.();
     };
     remove = () => {
       removalAdmitted = true;
       if (removed) return Promise.resolve();
       // Dispose and shutdown may meet at the same exact owner. Join removal,
-      // but permit a later explicit cleanup attempt after a refused namespace;
-      // neither a partial failure nor its catch may release the held extent.
+      // and permit a later explicit cleanup attempt after a refused namespace.
       removing ??= removeOwned().finally(() => {
         removing = undefined;
       });
@@ -139,17 +130,11 @@ export async function makeSessionMcpFiles(input: {
       }
     };
     const bridgePath = await publish("bridge.mjs", source);
-    const connectionPath = await publish("connection.json", initialConnection.contents);
+    const connectionPath = await publish("connection.json", initialConnection);
     const replaceToken = async (token: string) => {
       if (removalAdmitted || removed) throw unavailable();
       const next = connection(token);
-      // Reserved catalogues cannot grow their private-file footprint through
-      // rotation. Glide's fixed-size minted tokens retain this exact extent;
-      // ordinary unreserved management sessions keep their existing rotation.
-      if (releaseBytes && next.bytes > initialConnection.bytes) throw unavailable();
-      // Publish the queue ownership before the first await. Legitimate
-      // concurrent unreserved renewals retain their order and original result;
-      // cleanup can neither overtake them nor release their private extent.
+      // Own the queued write before removal can join it.
       const rotation = rotationTail.then(async () => {
         await assertRoot();
         const current = await fs.lstat(connectionPath, { bigint: true });
@@ -163,7 +148,7 @@ export async function makeSessionMcpFiles(input: {
           private: true,
           maxBytes: MAX_CONNECTION_BYTES,
         });
-        await writeMcpFile(connectionPath, next.contents, previous);
+        await writeMcpFile(connectionPath, next, previous);
         await assertRoot();
         files.set(connectionPath, await fs.lstat(connectionPath, { bigint: true }));
       });
@@ -172,9 +157,6 @@ export async function makeSessionMcpFiles(input: {
     };
     return { bridgePath, connectionPath, replaceToken, remove };
   } catch {
-    // A missing remover means allocation never established an exact private
-    // namespace owner. Preserve its charge rather than claiming that unknown
-    // native allocation or cleanup has certainly retired.
     await remove?.().catch(() => undefined);
     throw unavailable();
   }

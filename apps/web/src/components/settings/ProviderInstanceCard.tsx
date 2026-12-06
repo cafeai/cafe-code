@@ -35,6 +35,7 @@ import { cn } from "../../lib/utils";
 import { ProviderUsageResetButton } from "../ProviderUsageResetButton";
 import { ProviderAccountQuotaDetails } from "../ProviderAccountQuotaDetails";
 import { useProviderQuota, type ProviderQuotaContext } from "../chat/useProviderQuota";
+import type { GeminiQuotaTarget } from "../chat/useGeminiQuotaRefresh";
 import { ensureWorkspaceApi } from "../../environments/workspaceApi";
 import {
   formatCodexRateLimitPresentation,
@@ -1009,6 +1010,7 @@ function ProviderAdvancedSection(props: {
 
 interface ProviderInstanceCardProps {
   readonly quotaContext?: ProviderQuotaContext | undefined;
+  readonly geminiQuotaTarget?: GeminiQuotaTarget | undefined;
   readonly instanceId: ProviderInstanceId;
   readonly instance: ProviderInstanceConfig;
   readonly driverOption: DriverOption | undefined;
@@ -1080,6 +1082,7 @@ interface ProviderInstanceCardProps {
  */
 export function ProviderInstanceCard({
   quotaContext,
+  geminiQuotaTarget,
   instanceId,
   instance,
   driverOption,
@@ -1728,6 +1731,7 @@ export function ProviderInstanceCard({
                 presentation={accountQuota}
                 showAntigravityQuotaStatus={showAntigravityQuotaStatus}
                 sessionQuota={sessionQuota}
+                geminiQuotaTarget={geminiQuotaTarget}
                 selectedModel={quotaContext?.selectedModel}
                 layout="settings"
               />

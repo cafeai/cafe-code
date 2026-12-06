@@ -274,6 +274,15 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       uiText("background animation, pause, battery", undefined, "settings search keywords", locale),
   },
   {
+    id: "appearance.sidebarStarMotion",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("Sidebar stars", undefined, undefined, locale),
+    section: section.motion,
+    keywords: (locale) =>
+      uiText("stars, drift, still, battery, power", undefined, "settings search keywords", locale),
+  },
+  {
     id: "appearance.sidebarStarSpeed",
     path: "/settings/appearance",
     kind: "setting",

@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk";
 import { describe, it, assert } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -653,6 +654,105 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
     });
 
     describe("ProviderRegistryLive", () => {
+      it.effect(
+        "shares the Gemini quota refresh allowance across views and turn ends by exact account",
+        () =>
+          Effect.gen(function* () {
+            const gemini = ProviderDriverKind.make("gemini");
+            const now = DateTime.toEpochMillis(yield* DateTime.now);
+            const reads: ProviderInstanceId[] = [];
+            const makeInstance = (
+              id: string,
+              driverKind: ProviderDriverKind,
+              receivedAt: number,
+            ) => {
+              const instanceId = ProviderInstanceId.make(id);
+              let snapshot: ServerProvider = {
+                instanceId,
+                driver: driverKind,
+                enabled: true,
+                installed: true,
+                version: "1.5.25",
+                status: "ready",
+                auth: { status: "authenticated" },
+                checkedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+                models: [],
+                slashCommands: [],
+                skills: [],
+                accountRateLimits: {
+                  checkedAt: DateTime.formatIso(DateTime.makeUnsafe(receivedAt)),
+                  rateLimits: { primary: { usedPercent: 20, windowDurationMins: 300 } },
+                },
+              };
+              const read = Effect.sync(() => snapshot);
+              return {
+                instanceId,
+                driverKind,
+                continuationIdentity: { driverKind, continuationKey: id },
+                displayName: undefined,
+                enabled: true,
+                snapshot: {
+                  maintenanceCapabilities: makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driverKind,
+                    packageName: null,
+                  }),
+                  getSnapshot: read,
+                  getCurrentSnapshot: read,
+                  refresh: read,
+                  refreshAccountUsage: Effect.gen(function* () {
+                    reads.push(instanceId);
+                    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+                    snapshot = {
+                      ...snapshot,
+                      accountRateLimits: { ...snapshot.accountRateLimits!, checkedAt },
+                    };
+                    return snapshot;
+                  }),
+                  streamChanges: Stream.empty,
+                },
+                adapter: {} as ProviderInstance["adapter"],
+                textGeneration: {} as ProviderInstance["textGeneration"],
+              } satisfies ProviderInstance;
+            };
+            const work = makeInstance("gemini-work", gemini, now - 120_000);
+            const personal = makeInstance("gemini-personal", gemini, now);
+            const foreign = makeInstance("codex", ProviderDriverKind.make("codex"), now - 120_000);
+            const instances = [work, personal, foreign];
+            const changes = yield* PubSub.unbounded<void>();
+            const instanceRegistry = Layer.succeed(ProviderInstanceRegistry, {
+              getInstance: (id) =>
+                Effect.succeed(instances.find((instance) => instance.instanceId === id)),
+              listInstances: Effect.succeed(instances),
+              listUnavailable: Effect.succeed([]),
+              streamChanges: Stream.fromPubSub(changes),
+              subscribeChanges: PubSub.subscribe(changes),
+            });
+            const services = yield* Layer.build(
+              makeProviderRegistryLive({ statusCache: "disabled" }).pipe(
+                Layer.provideMerge(instanceRegistry),
+                Layer.provideMerge(
+                  ServerConfig.layerTest(process.cwd(), {
+                    prefix: "cafe-visible-gemini-quota-",
+                  }),
+                ),
+                Layer.provideMerge(NodeServices.layer),
+              ),
+            );
+            const registry = Context.get(services, ProviderRegistry);
+            yield* registry.refreshInstanceAccountUsage(foreign.instanceId, gemini);
+            yield* registry.refreshInstanceAccountUsage(personal.instanceId, gemini);
+            yield* registry.refreshInstanceAccountUsage(work.instanceId, gemini);
+            yield* registry.refreshInstanceAccountUsage(work.instanceId);
+            yield* TestClock.adjust(59_999);
+            yield* registry.refreshInstanceAccountUsage(work.instanceId, gemini);
+            assert.deepEqual(reads, [work.instanceId]);
+            yield* TestClock.adjust(1);
+            yield* registry.refreshInstanceAccountUsage(work.instanceId, gemini);
+            yield* registry.refreshInstanceAccountUsage(personal.instanceId, gemini);
+            assert.deepEqual(reads, [work.instanceId, work.instanceId, personal.instanceId]);
+          }).pipe(Effect.scoped),
+      );
+
       it("does not union proven fallback or native catalogues with retired rows", () => {
         const pending = catalogProvider({
           auth: { status: "unknown" },

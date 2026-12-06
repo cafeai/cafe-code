@@ -84,6 +84,7 @@ import { usePrimaryEnvironmentId } from "../environments/primary";
 import { getWsConnectionStatus, useWsConnectionStatus } from "../rpc/wsConnectionState";
 import { providerSkillsScopeRevision } from "./chat/useProviderSkills";
 import type { ProviderQuotaContext } from "./chat/useProviderQuota";
+import { geminiQuotaTarget } from "./chat/useGeminiQuotaRefresh";
 import { claudeChatQuotaScope, selectedQuotaDriver } from "../lib/claudeSessionQuota";
 import { readEnvironmentApi } from "../environmentApi";
 import { deskTabKey } from "../deskModel";
@@ -275,7 +276,7 @@ import {
   deriveRetryableSteerReplayCandidates,
   deriveSteeringDeliveryStatus,
   deriveComposerSendState,
-  doesGeminiSteerSettlementMatchPending,
+  doesGeminiSteerReceiptMatchPending,
   doesSteerFailureActivityMatchPending,
   doesSteerActivityMatchPendingAttempt,
   doesRetryableSteerFailureMatchPendingAttempt,
@@ -576,8 +577,6 @@ function chatInteractionModeForServer(
 
 interface ComposerSendSnapshot {
   readonly axiomCommand?: import("@cafecode/contracts").AxiomCommand | undefined;
-  readonly computerUseEnabled?: boolean;
-  readonly computerUseRevision?: string;
   readonly axiomWebEnabled?: boolean;
   readonly axiomMcpRevision?: number;
   readonly deliveryPriority?: import("@cafecode/contracts").ProviderDeliveryPriority;
@@ -911,13 +910,13 @@ function threadHasConfirmedStopForPendingClaudeSteer(
 
 function threadHasResolvedPendingSteer(thread: Thread, pending: PendingSteerDispatch) {
   if (threadHasConfirmedStopForPendingClaudeSteer(thread, pending)) return true;
-  // Match the captured Gemini turn even when the visible session has moved on.
-  // Settling a row is presentation only, including cancellation or uncertainty.
+  // Submission or a terminal outcome can clear its own Gemini shelf row even
+  // when the visible session has moved on. The message stays in the transcript.
   const isGemini = pending.snapshot.provider === "gemini";
   if (
     isGemini &&
     thread.activities.some((activity) =>
-      doesGeminiSteerSettlementMatchPending({
+      doesGeminiSteerReceiptMatchPending({
         activity,
         pendingMessageId: pending.messageId,
         pendingTurnId: pending.turnId,
@@ -4760,12 +4759,6 @@ export default function ChatView(props: ChatViewProps) {
       providerModels: sendCtx.selectedProviderModels,
       promptEffort: sendCtx.selectedPromptEffort,
       modelSelection: sendCtx.selectedModelSelection,
-      ...(sendCtx.computerUseEnabled !== undefined
-        ? { computerUseEnabled: sendCtx.computerUseEnabled }
-        : {}),
-      ...(sendCtx.computerUseRevision !== undefined
-        ? { computerUseRevision: sendCtx.computerUseRevision }
-        : {}),
       ...(sendCtx.selectedProvider === "axiom"
         ? {
             ...(sendCtx.axiomCommand ? { axiomCommand: sendCtx.axiomCommand } : {}),
@@ -5982,8 +5975,6 @@ export default function ChatView(props: ChatViewProps) {
           context.subagentLimits,
           context.codexContextWindowOverride,
           context.deliveryPriority,
-          context.computerUseEnabled,
-          context.computerUseRevision,
           context.axiomWebEnabled,
           context.axiomCommand,
           context.axiomMcpRevision,
@@ -6453,10 +6444,6 @@ export default function ChatView(props: ChatViewProps) {
               ...(isLocalDraftThread
                 ? {
                     createThread: {
-                      ...(snapshot.computerUseEnabled === true ? { computerUseEnabled: true } : {}),
-                      ...(snapshot.computerUseRevision !== undefined
-                        ? { computerUseRevision: snapshot.computerUseRevision }
-                        : {}),
                       projectId: activeThread.projectId,
                       title,
                       modelSelection: threadCreateModelSelection,
@@ -8517,6 +8504,10 @@ export default function ChatView(props: ChatViewProps) {
   const sessionRailRateLimits = shouldSurfaceProviderAccountRateLimits(activeProviderStatus)
     ? (activeProviderStatus?.accountRateLimits ?? null)
     : null;
+  const quotaConnected =
+    environmentId === primaryEnvironmentId
+      ? quotaConnectionStatus.phase === "connected"
+      : savedRuntime?.connectionState === "connected";
   const sessionRailQuotaContext: ProviderQuotaContext | undefined =
     selectedQuotaDriver({
       instanceId: activeThread.modelSelection.instanceId,
@@ -8540,10 +8531,7 @@ export default function ChatView(props: ChatViewProps) {
             settings,
             snapshot: activeProviderStatus ?? null,
           }),
-          connected:
-            environmentId === primaryEnvironmentId
-              ? quotaConnectionStatus.phase === "connected"
-              : savedRuntime?.connectionState === "connected",
+          connected: quotaConnected,
         }
       : undefined;
   const shouldRenderRightColumn =
@@ -8916,6 +8904,11 @@ export default function ChatView(props: ChatViewProps) {
                 rateLimits={sessionRailRateLimits}
                 showAntigravityQuotaStatus={shouldShowAntigravityQuotaStatus(activeProviderStatus)}
                 quotaContext={sessionRailQuotaContext}
+                geminiQuotaTarget={
+                  quotaConnected
+                    ? geminiQuotaTarget(environmentId, activeProviderStatus)
+                    : undefined
+                }
                 subagentConcurrency={sessionRailSubagentConcurrency}
                 codexContextWindow={sessionRailContextOverride}
                 usageResetAction={

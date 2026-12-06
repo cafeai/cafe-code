@@ -35,18 +35,24 @@ import {
 import * as Cause from "effect/Cause";
 import { makeProviderUsageReset } from "../ProviderUsageReset.ts";
 import { discoverBoundProviderSkills } from "../providerSkillsDiscovery.ts";
-import { readBoundInstanceQuota } from "../providerQuotaSubscription.ts";
+import {
+  GEMINI_QUOTA_REFRESH_INTERVAL_MS,
+  readBoundInstanceQuota,
+} from "../providerQuotaSubscription.ts";
 import {
   loginBoundProviderAccount,
   loginBoundProviderDeviceAccount,
   submitBoundProviderLoginCode,
 } from "../providerAccountLogin.ts";
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
@@ -83,6 +89,8 @@ import {
  * multi-instance configuration cannot create a CPU/I/O thundering herd.
  */
 export const INITIAL_PROVIDER_REFRESH_CONCURRENCY = 2;
+const GEMINI_DRIVER = ProviderDriverKind.make("gemini");
+const VISIBLE_GEMINI_REFRESH_CONCURRENCY = 2;
 
 const loadProviders = (
   providerSources: ReadonlyArray<ProviderSnapshotSource>,
@@ -348,6 +356,9 @@ interface ProviderRegistryOptions {
 const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
   Effect.gen(function* () {
     const instanceRegistry = yield* ProviderInstanceRegistry;
+    const registryScope = yield* Effect.scope;
+    const geminiUsageRequestedAt = new WeakMap<ProviderInstance, number>();
+    const visibleGeminiRefreshSlots = yield* Semaphore.make(VISIBLE_GEMINI_REFRESH_CONCURRENCY);
     const usageReset = yield* makeProviderUsageReset;
     const config = yield* ServerConfig;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -896,6 +907,7 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
 
     const refreshInstanceAccountUsage = Effect.fn("refreshInstanceAccountUsage")(function* (
       instanceId: ProviderInstanceId,
+      expectedDriver?: ProviderDriverKind,
     ) {
       const sources = yield* getLiveSources;
       const providerSource = sources.find((candidate) => candidate.instanceId === instanceId);
@@ -905,9 +917,35 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
       const instance = yield* instanceRegistry.getInstance(instanceId);
       if (
         !instance ||
+        (expectedDriver !== undefined && instance.driverKind !== expectedDriver) ||
         instance.snapshot.refreshAccountUsage !== providerSource.refreshAccountUsage
       ) {
         return yield* Ref.get(providersRef);
+      }
+      if (instance.driverKind === GEMINI_DRIVER) {
+        const now = yield* Clock.currentTimeMillis;
+        if (expectedDriver === GEMINI_DRIVER) {
+          const snapshot = yield* instance.snapshot.getCurrentSnapshot ?? Effect.succeed(undefined);
+          const received = Date.parse(snapshot?.accountRateLimits?.checkedAt ?? "");
+          if (
+            !instance.enabled ||
+            snapshot?.auth.status !== "authenticated" ||
+            (received <= now && now - received < GEMINI_QUOTA_REFRESH_INTERVAL_MS) ||
+            (yield* instanceRegistry.getInstance(instanceId)) !== instance
+          ) {
+            return yield* Ref.get(providersRef);
+          }
+        }
+        const requestedAt = geminiUsageRequestedAt.get(instance);
+        if (
+          requestedAt !== undefined &&
+          requestedAt <= now &&
+          now - requestedAt < GEMINI_QUOTA_REFRESH_INTERVAL_MS
+        ) {
+          return yield* Ref.get(providersRef);
+        }
+        // Terminal turns and every visible view share this exact owner's budget.
+        geminiUsageRequestedAt.set(instance, now);
       }
       return yield* providerSource.refreshAccountUsage.pipe(
         Effect.flatMap((nextProvider) => syncOwnedProvider(instance, nextProvider)),
@@ -1321,8 +1359,27 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
         refreshInstance(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
-      refreshInstanceAccountUsage: (instanceId: ProviderInstanceId) =>
-        refreshInstanceAccountUsage(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
+      refreshInstanceAccountUsage: (instanceId, expectedDriver) => {
+        const refresh = refreshInstanceAccountUsage(instanceId, expectedDriver);
+        const admitted =
+          expectedDriver === GEMINI_DRIVER
+            ? visibleGeminiRefreshSlots
+                .withPermitsIfAvailable(1)(refresh)
+                .pipe(
+                  // The renderer can stop waiting while the shared native
+                  // read still owns its process and admission slot.
+                  Effect.forkIn(registryScope, { startImmediately: true }),
+                  Effect.flatMap(Fiber.join),
+                  Effect.flatMap(
+                    Option.match({
+                      onNone: () => Ref.get(providersRef),
+                      onSome: Effect.succeed,
+                    }),
+                  ),
+                )
+            : refresh;
+        return admitted.pipe(Effect.catchCause(recoverRefreshFailure));
+      },
       refreshInstanceModels: (instanceId: ProviderInstanceId) =>
         refreshInstanceModels(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
       observeInstanceAuthenticationRefusal: (instanceId: ProviderInstanceId) =>

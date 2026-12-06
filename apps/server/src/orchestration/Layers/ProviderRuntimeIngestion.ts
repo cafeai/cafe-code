@@ -102,6 +102,7 @@ import { sanitizeProviderToolData } from "@cafecode/shared/activityPayloadSaniti
 import { readProviderTaskOwnerPayload } from "@cafecode/shared/providerTaskOwnership";
 import {
   GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
+  GEMINI_STEER_SUBMISSION_ACTIVITY_KIND,
   readWorkLogOperationId,
 } from "@cafecode/shared/providerWorkLog";
 import { readMatchingCodexCompactionObservationField } from "@cafecode/shared/codexCompactionDiagnostics";
@@ -2759,25 +2760,35 @@ const make = Effect.gen(function* () {
         return;
       }
 
-      if (event.type === "turn.steer.gemini-settled") {
-        // The exact adapter owner produced this outcome for its own local
-        // JSON-RPC request. Record it independently of turn/session state.
-        // This receipt cannot trigger delivery or recover a retired owner.
+      if (
+        event.type === "turn.steer.gemini-submitted" ||
+        event.type === "turn.steer.gemini-settled"
+      ) {
+        // These receipts observe one exact adapter request independently of
+        // the turn's lifecycle. Neither can trigger delivery or owner recovery.
         if (sameRuntimeBinding && runtimeGenerationVerified) {
-          const { outcome, stopReason } = event.payload;
+          const submitted = event.type === "turn.steer.gemini-submitted";
+          const outcome = submitted ? undefined : event.payload.outcome;
+          const stopReason = submitted ? undefined : event.payload.stopReason;
           yield* orchestrationEngine
             .dispatch({
               type: "thread.activity.append",
               expectedSubagentRuntimeId: event.subagentRuntimeId,
-              commandId: providerCommandId(event, "gemini-steer-settled"),
+              commandId: providerCommandId(
+                event,
+                submitted ? "gemini-steer-submitted" : "gemini-steer-settled",
+              ),
               threadId: thread.id,
               activity: {
                 id: event.eventId,
                 createdAt: now,
                 tone: outcome === "unconfirmed" ? "error" : "info",
-                kind: GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
-                summary:
-                  outcome === "unconfirmed"
+                kind: submitted
+                  ? GEMINI_STEER_SUBMISSION_ACTIVITY_KIND
+                  : GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
+                summary: submitted
+                  ? "Steer accepted"
+                  : outcome === "unconfirmed"
                     ? "Gemini steer outcome unconfirmed"
                     : outcome === "cancelled"
                       ? "Gemini steer request cancelled"

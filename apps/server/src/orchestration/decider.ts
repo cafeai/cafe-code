@@ -1075,16 +1075,6 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       });
       const associationChanged =
         command.projectId !== undefined && existingThread.projectId !== command.projectId;
-      if (
-        associationChanged &&
-        (threadHasUnsettledTurnStart(existingThread) ||
-          existingThread.latestTurn?.state === "running")
-      ) {
-        return yield* new OrchestrationCommandInvariantError({
-          commandType: command.type,
-          detail: "A chat must be idle before its project association can change.",
-        });
-      }
       const destinationProjectId =
         command.projectId === undefined ? existingThread.projectId : command.projectId;
       if (

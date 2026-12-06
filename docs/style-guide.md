@@ -251,6 +251,16 @@ The entrance utilities `animate-enter-rise`, `animate-enter-fade`,
   entrances become plain fades. Don't override that.
 - No new infinite animations outside the stepped status tokens; respect the
   background-animation pause.
+- Looping status animations step 24 times a second on one shared beat, so the
+  window redraws at most 24 times a second however many are visible. Use the
+  tokens as they are. A custom duration needs a step count that keeps every
+  step a whole number of beats (1/24 s), and a new looping keyframe belongs in
+  `STATUS_BEAT_ANIMATION_NAMES`. See [status animation cost](status-animation-cost.md).
+- Never put `animate-spin` on an `<svg>` or on anything inside one. Use
+  `Spinner`, or wrap another icon in `Spin`, so an HTML element does the
+  turning. On a high-density display the browser runs a rotation on an svg on
+  the main thread and recalculates styles on every screen refresh. For the
+  same reason, loop `opacity` or `transform` rather than colour.
 
 ## 9. Loading and waiting
 

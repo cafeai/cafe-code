@@ -1,8 +1,9 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { memo, type PointerEventHandler } from "react";
-import { ArrowUpIcon, ChevronLeftIcon, LoaderCircleIcon } from "lucide-react";
+import { ArrowUpIcon, ChevronLeftIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
+import { Spinner } from "../ui/spinner";
 import { Button } from "../ui/button";
 
 interface PendingActionState {
@@ -273,7 +274,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       }
     >
       {isConnecting || isSendBusy ? (
-        <LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />
+        <Spinner aria-hidden="true" className="size-4" />
       ) : (
         <ArrowUpIcon aria-hidden="true" className="size-4" strokeWidth={2.25} />
       )}

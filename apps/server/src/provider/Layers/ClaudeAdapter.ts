@@ -1,11 +1,4 @@
 import {
-  bindGlideSession,
-  activateGlideSession,
-  cancelGlideSession,
-  disposeGlideSession,
-  type GlideSessionBinding,
-} from "../../glide/providerBinding.ts";
-import {
   makeManagementMcpSession,
   type ManagementMcpBinding,
 } from "../../mcp/sessionConnection.ts";
@@ -968,7 +961,6 @@ interface ClaudeSessionContext {
   readonly secretRunner?: SecretRunnerSession;
   readonly secretHooks?: ReturnType<typeof makeClaudeSecretHooks>;
   readonly visualizationBinding: VisualizationSessionBinding | undefined;
-  readonly glideBinding?: GlideSessionBinding | undefined;
   readonly archivedToolPrivacy?: ArchivedToolPayloadRedactor | undefined;
   readonly visualizationCompletion?: ClaudeVisualizationCompletionObserver | undefined;
   readonly runFork: RuntimeFork;
@@ -5302,7 +5294,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     context: ClaudeSessionContext,
     event: ProviderRuntimeEvent,
   ): ProviderRuntimeEvent => {
-    context.glideBinding?.observeTurn?.(event);
     const binding =
       event.type === "task.started" ||
       event.type === "task.progress" ||
@@ -10600,7 +10591,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         Effect.logWarning("Private Cafe Secrets runner cleanup remains incomplete."),
       ),
     );
-    yield* disposeGlideSession(context.glideBinding);
     yield* Effect.promise(() => context.schedulingBinding?.dispose() ?? Promise.resolve()).pipe(
       Effect.catchCause(() => Effect.logWarning("Claude scheduling cleanup remains pending.")),
     );
@@ -10771,7 +10761,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     let schedulingBinding: SchedulingSessionBinding | undefined;
     let managementBinding: ManagementMcpBinding | undefined;
     let visualizationBinding: VisualizationSessionBinding | undefined;
-    let glideBinding: GlideSessionBinding | undefined;
     let startedQuery: ClaudeQueryRuntime | undefined;
     let startedContext: ClaudeSessionContext | undefined;
     let sessionTransferred = false;
@@ -11579,22 +11568,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               }),
           }),
         );
-      yield* Effect.uninterruptible(
-        Effect.gen(function* () {
-          glideBinding = yield* bindGlideSession({
-            threadId,
-            providerInstanceId: boundInstanceId,
-            provider: "claudeAgent",
-            runtimeMode: input.runtimeMode,
-          });
-          yield* activateGlideSession(glideBinding, { threadId, provider: "claudeAgent" });
-        }),
-      );
       const providerMcpBindings = [
         managementBinding,
         schedulingBinding,
         visualizationBinding,
-        glideBinding,
       ].filter((binding) => binding !== undefined);
       secretRunner = yield* Effect.tryPromise({
         try: () => makeSecretRunnerSession({ threadId, secretsDir: serverConfig.secretsDir }),
@@ -11873,7 +11850,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         secretHooks,
         visualizationBinding,
         archivedToolPrivacy: new ArchivedToolPayloadRedactor(),
-        glideBinding,
         visualizationCompletion: new ClaudeVisualizationCompletionObserver(),
         runFork,
         streamFiber: undefined,
@@ -12045,7 +12021,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ),
           );
           yield* managementBinding?.dispose ?? Effect.void;
-          yield* disposeGlideSession(glideBinding);
           yield* Effect.promise(() => schedulingBinding?.dispose() ?? Promise.resolve()).pipe(
             Effect.catchCause(() =>
               Effect.logWarning("Claude scheduling cleanup remains pending."),
@@ -12662,9 +12637,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       }
       context.completedForeground = undefined;
       Queue.offerUnsafe(runtimeEventQueue, decorateRuntimeEvent(context, startedEvent));
-      context.glideBinding?.resume();
     } else {
-      context.glideBinding?.resume();
       yield* Queue.offer(context.promptQueue, prompt).pipe(
         Effect.mapError((cause) => toRequestError(input.threadId, "turn/start", cause)),
         Effect.tapError(() =>
@@ -12708,8 +12681,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       }
       if (context.turnState && (_turnId === undefined || context.turnState.turnId === _turnId))
         retireClaudeSteerTurn(context, context.turnState);
-      if (_turnId === undefined || context.turnState?.turnId === _turnId)
-        yield* cancelGlideSession(context.glideBinding);
       const interruptedTurn =
         _turnId === undefined || context.turnState?.turnId === _turnId
           ? context.turnState

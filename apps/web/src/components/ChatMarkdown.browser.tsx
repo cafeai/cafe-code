@@ -163,12 +163,29 @@ describe("ChatMarkdown", () => {
     document.body.innerHTML = "";
   });
 
-  it("preserves emoji text and paints the chat fallback in color", async ({
+  it("paints the emoji fallback in color and keeps code digits monospace", async ({
     signal,
     onTestFinished,
   }) => {
     const hearts = ["💜", "❤️", "🩵", "🤍", "🩷", "💛", "💚"];
     const text = `Seven colour hearts (${hearts.join("")}). Text: ❤︎ Emoji: ❤️ Joined: 👩‍💻. English 日本語`;
+    const letters = "abcdefghij";
+    const digits = "0123456789";
+    const markdown = `${text}\n\n\`${letters}\` \`${digits}\``;
+    // Shadow the named desktop fonts with faces that do not cover the sample.
+    // This exercises the fallback that mobile browsers use without those fonts.
+    const desktopFontOverrides = [
+      "SF Mono",
+      "SFMono-Regular",
+      "Consolas",
+      "Liberation Mono",
+      "Menlo",
+    ]
+      .map(
+        (family) =>
+          `@font-face { font-family: "${family}"; src: url("/unused-font.woff2"); unicode-range: U+E000; }`,
+      )
+      .join("\n");
     let retired = false;
     let view: Awaited<ReturnType<typeof render>> | undefined;
     let pendingRender: ReturnType<typeof render> | undefined;
@@ -208,7 +225,14 @@ describe("ChatMarkdown", () => {
     if (signal?.aborted) retire();
     let bodyFailed = false;
     try {
-      pendingRender = own(() => render(<ChatMarkdown text={text} cwd="/repo/project" />));
+      pendingRender = own(() =>
+        render(
+          <>
+            <style>{desktopFontOverrides}</style>
+            <ChatMarkdown text={markdown} cwd="/repo/project" />
+          </>,
+        ),
+      );
       view = await pendingRender;
       if (retired) throw new Error("Emoji fixture retired");
       const faces = await own(() => document.fonts.load('32px "Cafe Emoji"', text));
@@ -216,8 +240,8 @@ describe("ChatMarkdown", () => {
       expect(faces.length).toBeGreaterThan(0);
       expect(faces.every((face) => face.status === "loaded")).toBe(true);
       const host = document.querySelector<HTMLElement>(".chat-markdown");
-      expect(host?.textContent).toBe(text);
       if (!host) throw new Error("Emoji fixture host unavailable");
+      expect(host.querySelector("p")?.textContent).toBe(text);
       const canvas = document.createElement("canvas");
       canvas.width = 64;
       canvas.height = 64;
@@ -243,6 +267,15 @@ describe("ChatMarkdown", () => {
         expect(ink, `${heart} has native rendered ink`).toBeGreaterThan(0);
         if (heart !== "🤍") expect(colored, `${heart} has native color ink`).toBeGreaterThan(0);
       }
+      const [letterCode, digitCode] = host.querySelectorAll("code");
+      if (!letterCode || !digitCode) throw new Error("Expected inline code samples");
+      expect(letterCode.textContent).toBe(letters);
+      expect(digitCode.textContent).toBe(digits);
+      const range = document.createRange();
+      range.selectNodeContents(letterCode);
+      const letterWidth = range.getBoundingClientRect().width;
+      range.selectNodeContents(digitCode);
+      expect(range.getBoundingClientRect().width).toBeCloseTo(letterWidth, 1);
     } catch (error) {
       bodyFailed = true;
       throw error;

@@ -10,7 +10,6 @@ import {
   ProviderDaemonLiveness,
   ProviderDaemonStartupReadiness,
   ProviderDaemonHealth,
-  ProviderDaemonGlideStartupDiagnostics,
   ProviderDaemonCapability,
   ProviderDaemonRetirementRequest,
   ProviderDaemonRetirementResponse,
@@ -52,36 +51,6 @@ it("keeps startup readiness versioned and separate from rich diagnostic health",
     { ...receipt, token: "synthetic-private-value-must-not-cross-readiness" },
   ])
     assert.throws(() => decode(invalid));
-});
-
-it("keeps optional desktop-tools failure observations numeric and finite in JSON health", () => {
-  const decode = Schema.decodeUnknownSync(ProviderDaemonGlideStartupDiagnostics);
-  const json = Schema.fromJsonString(ProviderDaemonGlideStartupDiagnostics);
-  for (const phase of [undefined, "attach", "activate", "tray"] as const) {
-    const observation = {
-      attachFailureCount: 1,
-      activationFailureCount: 2,
-      trayFailureCount: 0,
-      ...(phase === undefined ? {} : { lastFailurePhase: phase }),
-    };
-    assert.deepEqual(
-      Schema.decodeUnknownSync(json)(Schema.encodeSync(json)(observation)),
-      observation,
-    );
-  }
-  for (const invalid of [-1, 0.5, Infinity, "1", Number.MAX_SAFE_INTEGER + 1]) {
-    assert.throws(() =>
-      decode({ attachFailureCount: invalid, activationFailureCount: 0, trayFailureCount: 0 }),
-    );
-  }
-  assert.throws(() =>
-    decode({
-      attachFailureCount: 0,
-      activationFailureCount: 0,
-      trayFailureCount: 0,
-      lastFailurePhase: "arbitrary native error",
-    }),
-  );
 });
 
 it("retains the exact input attempt through normal-start and live-steer daemon JSON requests", () => {

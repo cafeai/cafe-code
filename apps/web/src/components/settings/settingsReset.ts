@@ -34,6 +34,7 @@ export function getSettingsPageReset(
     brandWordmarkPrefix: uiText("Branding prefix", undefined, undefined, locale),
     sidebarBrandImage: uiText("Sidebar image", undefined, undefined, locale),
     sidebarBrandImageDataUrl: uiText("Sidebar image", undefined, undefined, locale),
+    sidebarStarMotion: uiText("Sidebar stars", undefined, undefined, locale),
     sidebarStarSpeed: uiText("Sidebar star speed", undefined, undefined, locale),
     ambianceEnabled: uiText("Weather layer", undefined, undefined, locale),
     ambianceEffect: uiText("Effect", undefined, undefined, locale),

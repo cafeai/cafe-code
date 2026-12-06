@@ -4189,18 +4189,9 @@ describe("unstarted message failure visibility", () => {
   });
 
   it.each([
-    [
-      "glide-attach",
-      "Glide desktop tools could not be attached. Check Computer use in the chat controls.",
-    ],
-    [
-      "glide-activate",
-      "Glide desktop tools could not be activated. Check Computer use in the chat controls.",
-    ],
-    [
-      "glide-capacity",
-      "Computer use connections are full. Stop an unused provider session, then try again.",
-    ],
+    ["glide-attach", "Glide desktop tools could not be attached."],
+    ["glide-activate", "Glide desktop tools could not be activated."],
+    ["glide-capacity", "Glide reached its computer use connection limit."],
   ] as const)("shows only fixed public guidance for %s", (startupFailureCategory, detail) => {
     const activity = failure({
       payload: {

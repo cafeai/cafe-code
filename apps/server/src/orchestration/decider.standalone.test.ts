@@ -235,9 +235,11 @@ describe("standalone orchestration admission", () => {
   });
 
   it.each(["starting", "running"] as const)(
-    "does not change association while the session is %s",
+    "changes association while the session is %s and clears stale worktree metadata",
     async (status) => {
       const active = thread({
+        branch: "old-branch",
+        worktreePath: "/old/project/worktree",
         session: {
           threadId: sourceId,
           status,
@@ -248,11 +250,18 @@ describe("standalone orchestration admission", () => {
           updatedAt: now,
         },
       });
-      await expect(decide(meta(projectId), model([active]))).rejects.toThrow("must be idle");
+      const moved = await apply(meta(projectId), model([active]));
+      expect(moved.threads[0]).toMatchObject({
+        projectId,
+        branch: null,
+        worktreePath: null,
+        session: active.session,
+        modelSelection: active.modelSelection,
+      });
     },
   );
 
-  it("rejects association change across an accepted start not yet reflected in the session", async () => {
+  it("changes association across an accepted start not yet reflected in the session", async () => {
     const active = thread({
       latestTurn: {
         turnId: TurnId.make("accepted-turn"),
@@ -263,10 +272,16 @@ describe("standalone orchestration admission", () => {
         assistantMessageId: null,
       },
     });
-    await expect(decide(meta(projectId), model([active]))).rejects.toThrow("must be idle");
+    const moved = await apply(meta(projectId), model([active]));
+    expect(moved.threads[0]).toMatchObject({
+      projectId,
+      branch: null,
+      worktreePath: null,
+      latestTurn: active.latestTurn,
+    });
   });
 
-  it("treats an unresolved active-turn identity as non-idle even with a ready status", async () => {
+  it("changes association with an unresolved active-turn identity", async () => {
     const active = thread({
       session: {
         threadId: sourceId,
@@ -278,7 +293,13 @@ describe("standalone orchestration admission", () => {
         updatedAt: now,
       },
     });
-    await expect(decide(meta(projectId), model([active]))).rejects.toThrow("must be idle");
+    const moved = await apply(meta(projectId), model([active]));
+    expect(moved.threads[0]).toMatchObject({
+      projectId,
+      branch: null,
+      worktreePath: null,
+      session: active.session,
+    });
   });
 
   it.each([{ branch: "branch" }, { worktreePath: "/forged/path" }])(

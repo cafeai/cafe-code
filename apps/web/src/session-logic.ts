@@ -87,7 +87,7 @@ import type {
 import { compareActivityWindowOrder } from "./activityOrder";
 import {
   cafeWorkLogDisplayLabel,
-  codexSteerDeliveryWorkLogLabel,
+  steerDeliveryWorkLogLabel,
   contextCompactionDisplayLabel,
 } from "./workLogPresentation";
 
@@ -1451,7 +1451,7 @@ function toDerivedWorkLogEntry(
   /** Accepted settings of the activity's own turn, when that record is loaded. */
   turnSettings?: ProviderTurnConfiguration,
 ): DerivedWorkLogEntry {
-  const deliveryLabel = codexSteerDeliveryWorkLogLabel(activity.kind);
+  const deliveryLabel = steerDeliveryWorkLogLabel(activity.kind);
   if (deliveryLabel) {
     // Delivery observations contain only the fixed public phase. In particular,
     // don't let generic tool/detail extraction copy inputs, IDs, or raw provider

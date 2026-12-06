@@ -3,9 +3,13 @@ import {
   type WorkLogOperationIdentity,
 } from "@cafecode/contracts";
 
-/** Exact native outcomes can arrive while a Gemini turn continues producing tools. */
+export const GEMINI_STEER_SUBMISSION_ACTIVITY_KIND = "provider.turn.steer.gemini-submitted";
 export const GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND = "provider.turn.steer.gemini-settled";
-export const GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT = 64;
+export const GEMINI_STEER_RECEIPT_ACTIVITY_KINDS = [
+  GEMINI_STEER_SUBMISSION_ACTIVITY_KIND,
+  GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
+] as const;
+export const GEMINI_STEER_RECEIPT_RETENTION_LIMIT = 64;
 
 /** Match the finite wire identity without admitting accessors or inherited data. */
 function ownValue(value: unknown, key: string): unknown {

@@ -8351,26 +8351,12 @@ describe("ProviderCommandReactor", () => {
     expect(thread?.session?.runtimeMode).toBe("full-access");
   });
 
-  it.each([
-    ["local", "attach"],
-    ["local", "activate"],
-    ["local", "capacity"],
-    ["local", "process"],
-    ["daemon", "attach"],
-    ["daemon", "activate"],
-    ["daemon", "capacity"],
-    ["daemon", "process"],
-  ] as const)(
-    "reports a %s %s startup failure without inventing native exit or recovery",
-    async (transport, failure) => {
+  it.each(["local", "daemon"] as const)(
+    "reports a %s process startup failure without inventing native exit or recovery",
+    async (transport) => {
       const harness = await createHarness();
       const threadId = ThreadId.make("thread-1");
-      const detail =
-        failure === "process"
-          ? "Synthetic process startup failure at /private/synthetic-provider-path"
-          : failure === "capacity"
-            ? "Could not attach Glide desktop tools. The computer-use connection limit was reached."
-            : `Could not ${failure} Glide desktop tools.`;
+      const detail = "Synthetic process startup failure at /private/synthetic-provider-path";
       const processError = new ProviderAdapterProcessError({
         provider: "codex",
         threadId,
@@ -8421,11 +8407,7 @@ describe("ProviderCommandReactor", () => {
       await harness.drain();
       const thread = await harness.readThreadDetail(threadId);
       const expectedDetail =
-        failure === "process"
-          ? "Provider runtime request failed. Check the selected provider account, model access, and local CLI install."
-          : failure === "capacity"
-            ? "Computer use connections are full. Stop an unused provider session, then try again."
-            : `Glide desktop tools could not be ${failure === "attach" ? "attached" : "activated"}. Check Computer use in the chat controls.`;
+        "Provider runtime request failed. Check the selected provider account, model access, and local CLI install.";
       const payload = thread?.activities.find(
         (activity) => activity.kind === "provider.turn.start.failed",
       )?.payload;
@@ -8433,8 +8415,7 @@ describe("ProviderCommandReactor", () => {
         detail: expectedDetail,
         messageId: "startup-error-category-message",
       });
-      if (failure === "process") expect(payload).not.toHaveProperty("startupFailureCategory");
-      else expect(payload).toHaveProperty("startupFailureCategory", `glide-${failure}`);
+      expect(payload).not.toHaveProperty("startupFailureCategory");
       expect(encodeJsonString(payload)).not.toContain("/private/");
       expect(thread?.session?.lastError).toBe(expectedDetail);
       expect(harness.startSession).toHaveBeenCalledTimes(1);

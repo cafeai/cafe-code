@@ -1,6 +1,6 @@
 import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { CodexRateLimitPresentation } from "../lib/codexRateLimits";
 import { cn } from "../lib/utils";
@@ -8,6 +8,7 @@ import { scrollViewportOnEndKey } from "../lib/viewportKeyboardScroll";
 import { CLAUDE_QUOTA_STALE_AFTER_MS, formatClaudeSessionQuota } from "../lib/claudeSessionQuota";
 import type { ProviderQuotaState } from "./chat/useProviderQuota";
 import type { ClaudeSessionQuotaPresentation } from "../lib/claudeSessionQuota";
+import { useGeminiQuotaRefresh, type GeminiQuotaTarget } from "./chat/useGeminiQuotaRefresh";
 
 type ClaudeQuotaMeter = NonNullable<ClaudeSessionQuotaPresentation["meters"]>[number];
 const QUOTA_VERY_STALE_AFTER_MS = 30 * 60_000;
@@ -72,11 +73,14 @@ export function ProviderAccountQuotaDetails(props: {
   readonly presentation?: CodexRateLimitPresentation | null;
   readonly showAntigravityQuotaStatus?: boolean | undefined;
   readonly sessionQuota?: ProviderQuotaState | undefined;
+  readonly geminiQuotaTarget?: GeminiQuotaTarget | undefined;
   readonly selectedModel?: string | null | undefined;
   readonly layout?: "compact" | "popover" | "panel" | "settings";
   readonly action?: ReactNode;
 }) {
   const uiLocale = useUiLocale();
+  const containerRef = useRef<HTMLDivElement>(null);
+  useGeminiQuotaRefresh(containerRef, props.geminiQuotaTarget);
 
   const presentation = props.presentation;
   const layout = props.layout ?? "compact";
@@ -129,6 +133,7 @@ export function ProviderAccountQuotaDetails(props: {
       : undefined;
   return (
     <div
+      ref={containerRef}
       className={cn(
         "flex min-h-0 min-w-0 flex-col gap-1.5 text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]",
         layout === "popover" && "max-w-[min(28rem,calc(100vw-2rem))]",

@@ -2,7 +2,7 @@ import { useUiLocale, useUiPresentation } from "~/i18n";
 import type { ThreadStatusPill } from "./Sidebar.logic";
 import { threadStatusDisplayLabel } from "./Sidebar.logic";
 import { cn } from "~/lib/utils";
-import { Spinner } from "./ui/spinner";
+import { Spin, Spinner } from "./ui/spinner";
 
 // Presentation-only status primitives. They live apart from
 // ThreadStatusIndicators (which reads git/runtime state for PR badges) so
@@ -16,56 +16,68 @@ import { Spinner } from "./ui/spinner";
  * projects, the hidden-chats toggle, Desk tabs and the command palette all
  * draw the same indicator and colour.
  */
+const CLOCK_SVG_PROPS = {
+  viewBox: "0 0 24 24",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 2.5,
+  strokeLinecap: "round",
+} as const;
+
 /**
  * Scheduled follow-up indicator: a small clock whose hands sweep on the same
  * stepped, pausable `animate-spin` token as the working spinner, but muted
- * rather than accent-coloured because nothing is running yet (minute hand
- * 4s, hour hand 48s, both capped at 60 updates/second). Reduced motion leaves
- * a static clock face.
+ * rather than accent-coloured because nothing is running yet. Reduced motion
+ * leaves a static clock face.
+ *
+ * Each hand is its own layer over the face, rotated by a {@link Spin} wrapper,
+ * because a rotation on an element inside an `<svg>` runs on the main thread
+ * (see Spin). The step counts keep both hands on the shared status beat
+ * (lib/statusAnimationBeat.ts): the minute hand steps 24 times a second (4s,
+ * 96 steps) and the hour hand 12 times a second (48s, 576 steps). The hour
+ * hand's static offset uses the independent `rotate` property so it composes
+ * with the animated `transform`.
  */
 function ScheduledClock({ className }: { className?: string | undefined }) {
   return (
-    <svg
+    <span
       aria-hidden="true"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2.5}
-      strokeLinecap="round"
       data-slot="thread-status-dot"
       data-spinning="true"
       data-clock="true"
-      className={cn("thread-status-dot text-muted-foreground", className)}
+      className={cn("thread-status-dot relative text-muted-foreground", className)}
     >
-      <circle cx="12" cy="12" r="9.5" />
-      <line
-        x1="12"
-        y1="12"
-        x2="12"
-        y2="8.5"
-        className="thread-status-clock-hand animate-spin motion-reduce:animate-none"
+      <svg {...CLOCK_SVG_PROPS} className="block size-full">
+        <circle cx="12" cy="12" r="9.5" />
+      </svg>
+      <Spin
+        className="absolute inset-0 motion-reduce:animate-none"
         style={
           {
             "--cafe-spin-duration": "48s",
-            "--cafe-spin-steps": "480",
+            "--cafe-spin-steps": "576",
             rotate: "60deg",
           } as React.CSSProperties
         }
-      />
-      <line
-        x1="12"
-        y1="12"
-        x2="12"
-        y2="6"
-        className="thread-status-clock-hand animate-spin motion-reduce:animate-none"
+      >
+        <svg {...CLOCK_SVG_PROPS}>
+          <line x1="12" y1="12" x2="12" y2="8.5" />
+        </svg>
+      </Spin>
+      <Spin
+        className="absolute inset-0 motion-reduce:animate-none"
         style={
           {
             "--cafe-spin-duration": "4s",
-            "--cafe-spin-steps": "240",
+            "--cafe-spin-steps": "96",
           } as React.CSSProperties
         }
-      />
-    </svg>
+      >
+        <svg {...CLOCK_SVG_PROPS}>
+          <line x1="12" y1="12" x2="12" y2="6" />
+        </svg>
+      </Spin>
+    </span>
   );
 }
 

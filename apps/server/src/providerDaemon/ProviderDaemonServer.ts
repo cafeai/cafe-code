@@ -1,9 +1,3 @@
-import {
-  GLIDE_OWNER_PATH,
-  glideOwnerOperationSchema,
-  dispatchGlideOwnerOperation,
-} from "../glide/sessionRuntime.ts";
-import { runPrivateGlideRequest } from "../glide/privateDaemon.ts";
 import { ProviderAdapterValidationError } from "../provider/Errors.ts";
 import {
   SCHEDULING_SESSION_DAEMON_PATH,
@@ -62,7 +56,6 @@ import {
 import { captureWindowsProcessIdentity } from "@cafecode/shared/windowsProcessOwnership";
 import { dataProfileIdentity } from "@cafecode/shared/dataProfileIdentity";
 import { ServerConfig } from "../config.ts";
-import { readGlideStartupDiagnostics } from "../glide/diagnostics.ts";
 import { PROVIDER_PIPELINE_POLICY, utf8ByteLength } from "@cafecode/shared/providerPipelinePolicy";
 import {
   addProviderDaemonStreamDiagnostics,
@@ -1973,18 +1966,6 @@ const runProviderDaemonServerInternal = (
           );
           return;
         }
-        if (url.pathname === GLIDE_OWNER_PATH && method === "POST") {
-          if (!hasCapability(request, "rpc")) {
-            writeJson(response, 401, { error: "unauthorized" });
-            return;
-          }
-          // Ephemeral control traffic never enters command/event diagnostics.
-          await runPrivateGlideRequest(request, response, (body, signal) => {
-            if (retirementReserved) throw new Error("Private operation unavailable.");
-            return dispatchGlideOwnerOperation(glideOwnerOperationSchema.parse(body), signal);
-          });
-          return;
-        }
         if (url.pathname === SCHEDULING_SESSION_DAEMON_PATH && method === "POST") {
           // Capability verification is ephemeral control traffic. It must not
           // enter the command ledger, event journal, or request diagnostics.
@@ -2118,7 +2099,6 @@ const runProviderDaemonServerInternal = (
                 ...(inventorySnapshot.providerQualification === undefined
                   ? {}
                   : { providerQualification: inventorySnapshot.providerQualification }),
-                glideStartup: readGlideStartupDiagnostics(),
                 eventCursor: journalSnapshot.eventCursor,
                 transport,
                 activeStreamCount,

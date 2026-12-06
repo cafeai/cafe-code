@@ -27,21 +27,30 @@
 @custom-variant mac-traffic-lights (&:is(.mac-traffic-lights, .mac-traffic-lights *));
 
 @theme inline {
-  /* Quantize recurring status indicators to at most 60 visual updates/second.
-     Continuous compositor animations otherwise follow 240–500 Hz displays even
-     in an unfocused window. Steps apply per keyframe interval: pulse has two
-     1s intervals, ping moves for 0.75s, and skeleton has one 2s interval.
-     Duration overrides must keep the matching step count in sync. */
-  --animate-spin: spin var(--cafe-spin-duration, 1s) steps(var(--cafe-spin-steps, 60), end) infinite
+  /* Recurring status indicators step 24 times a second on one shared beat.
+     A continuous compositor animation otherwise follows the display refresh
+     rate (120 Hz and up) even in an unfocused window, and loops that step at
+     different instants each force a frame of their own. With every loop
+     started on the beat (lib/statusAnimationBeat.ts), the window redraws at
+     most 24 times a second however many indicators are visible.
+     Steps apply per keyframe interval, and every step must last a whole
+     number of beats (1/24 s): spin has one 1s interval, pulse two 1s
+     intervals, ping moves for 0.75s, bounce has two 0.5s intervals and
+     skeleton one 2s interval. Duration overrides must keep the matching step
+     count in sync.
+     Put spin on an HTML element, never on an svg or anything inside one:
+     Chromium runs that rotation on the main thread and recalculates styles on
+     every display refresh (components/ui/spinner.tsx). */
+  --animate-spin: spin var(--cafe-spin-duration, 1s) steps(var(--cafe-spin-steps, 24), end) infinite
     var(--cafe-status-animation-play-state, running);
-  --animate-pulse: pulse 2s steps(60, end) infinite var(--cafe-status-animation-play-state, running);
-  --animate-thread-group-pulse: cafe-thread-group-pulse 2s steps(60, end) infinite
+  --animate-pulse: pulse 2s steps(24, end) infinite var(--cafe-status-animation-play-state, running);
+  --animate-thread-group-pulse: cafe-thread-group-pulse 2s steps(24, end) infinite
     var(--cafe-status-animation-play-state, running);
-  --animate-ping: ping 1s steps(45, end) infinite var(--cafe-status-animation-play-state, running);
+  --animate-ping: ping 1s steps(18, end) infinite var(--cafe-status-animation-play-state, running);
   --animate-bounce: cafe-status-bounce var(--cafe-bounce-duration, 1s)
-    steps(var(--cafe-bounce-steps, 30), end) infinite
+    steps(var(--cafe-bounce-steps, 12), end) infinite
     var(--cafe-status-animation-play-state, running);
-  --animate-skeleton: skeleton 2s -1s steps(120, end) infinite
+  --animate-skeleton: skeleton 2s -1s steps(48, end) infinite
     var(--cafe-status-animation-play-state, running);
   --color-warning-foreground: var(--warning-foreground);
   --color-warning: var(--warning);
@@ -101,9 +110,11 @@
   --font-sans:
     "DM Sans Variable", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
     "Cafe Emoji", sans-serif;
+  /* Noto Color Emoji contains ASCII keycap base glyphs. Try the browser's
+     monospace font first when named desktop fonts are unavailable. */
   --font-mono:
-    "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, "Liberation Mono", "Cafe Emoji",
-    monospace;
+    "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, "Liberation Mono", monospace,
+    "Cafe Emoji";
   /* Type scale additions. Tailwind supplies xs 12, sm 14, base 16, lg 18, xl 20
      and 2xl 24; 2xs and ui fill the dense-interface gaps. All are rem-based so
      the Interface size setting scales them. */
@@ -134,13 +145,16 @@
       background-position: -200% 0;
     }
   }
+  /* An accent copy of the chat-group icon fades over the muted one
+     (SidebarThreadGroups). Opacity runs on the GPU; animating the icon's
+     colour would recalculate styles on every display refresh. */
   @keyframes cafe-thread-group-pulse {
     0%,
     100% {
-      color: var(--muted-foreground);
+      opacity: 0;
     }
     50% {
-      color: var(--primary);
+      opacity: 1;
     }
   }
   /* Finite entrance keyframes for views, panels and newly appended rows. They
@@ -248,6 +262,8 @@
   --cafe-surface-tint: var(--cafe-sidebar-accent);
   --background: color-mix(in oklab, var(--background-light), var(--cafe-surface-tint) 1.8%);
   --cafe-sidebar-star-drift-duration: 60s;
+  --cafe-sidebar-star-drift-steps: 720;
+  --cafe-sidebar-star-fade-steps: 60;
   --app-chrome-background: var(--background);
   --foreground: var(--color-neutral-800);
   /* Preserve the softer reading colour used by assistant prose before the
@@ -419,27 +435,32 @@ body::after {
   background-size: 256px 256px;
 }
 
-/* Each segment advances at 15 steps per second at the default 60s duration.
-   Keep the steps proportional to the fade and drift intervals. */
+/* The stars drift along one line and fade in and out at the ends of each
+   cycle. These are two animations so that each needs a single step count, and
+   both stay on the shared status beat (lib/statusAnimationBeat.ts): the drift
+   steps 12 times a second, and each fade lasts 1/24 of the cycle and steps 24
+   times a second. With the drift on the same beat as the spinners, moving
+   stars add no frames of their own while a chat works. themeAccent.ts keeps
+   the duration a whole number of seconds and the step counts in proportion
+   (drift = 12 per second, fade = 1 per second of duration) when the speed
+   setting changes. */
 @keyframes cafe-sidebar-star-drift {
-  0% {
-    opacity: 0;
+  from {
     transform: translate3d(0, 0, 0);
-    animation-timing-function: steps(36, end);
   }
-  4% {
-    opacity: var(--cafe-sidebar-star-opacity);
-    transform: translate3d(-2px, -4px, 0);
-    animation-timing-function: steps(828, end);
+  to {
+    transform: translate3d(-42px, -96px, 0);
   }
-  96% {
-    opacity: var(--cafe-sidebar-star-opacity);
-    transform: translate3d(-40px, -92px, 0);
-    animation-timing-function: steps(36, end);
-  }
+}
+
+@keyframes cafe-sidebar-star-fade {
+  0%,
   100% {
     opacity: 0;
-    transform: translate3d(-42px, -96px, 0);
+  }
+  4.1666667%,
+  95.8333333% {
+    opacity: var(--cafe-sidebar-star-opacity);
   }
 }
 
@@ -508,7 +529,11 @@ body::after {
     402px 514px,
     496px 620px;
   opacity: var(--cafe-sidebar-star-opacity);
-  animation: cafe-sidebar-star-drift var(--cafe-sidebar-star-drift-duration, 60s) linear infinite;
+  animation:
+    cafe-sidebar-star-drift var(--cafe-sidebar-star-drift-duration, 60s)
+      steps(var(--cafe-sidebar-star-drift-steps, 720), end) infinite,
+    cafe-sidebar-star-fade var(--cafe-sidebar-star-drift-duration, 60s)
+      steps(var(--cafe-sidebar-star-fade-steps, 60), end) infinite;
   will-change: transform, opacity;
 }
 
@@ -753,13 +778,6 @@ body::after {
   block-size: 0.75rem;
   background: none;
 }
-/* Clock hands rotate about the face centre (SVG view-box coordinates). The
-   hour hand's static offset uses the independent `rotate` property so it
-   composes with the animated `transform`. */
-.thread-status-clock-hand {
-  transform-box: view-box;
-  transform-origin: 12px 12px;
-}
 .thread-status-dot-shell[data-visible="true"]:has([data-spinning="true"]) {
   inline-size: 0.75rem;
   margin-inline-end: 0.25rem;
@@ -896,7 +914,11 @@ body::after {
     318px 386px,
     402px 514px;
   opacity: var(--cafe-sidebar-star-opacity);
-  animation: cafe-sidebar-star-drift var(--cafe-sidebar-star-drift-duration, 60s) linear infinite;
+  animation:
+    cafe-sidebar-star-drift var(--cafe-sidebar-star-drift-duration, 60s)
+      steps(var(--cafe-sidebar-star-drift-steps, 720), end) infinite,
+    cafe-sidebar-star-fade var(--cafe-sidebar-star-drift-duration, 60s)
+      steps(var(--cafe-sidebar-star-fade-steps, 60), end) infinite;
 }
 
 .cafe-followup-queue::after {
@@ -969,6 +991,23 @@ html[data-cafe-background-animations="paused"]:is(
   )
   :is(.ultrathink-frame, .ultrathink-chroma, .ultrathink-pill, .ultrathink-word) {
   animation-play-state: paused;
+}
+
+/* Settings → Appearance → Sidebar stars (sidebarStarMotion). A still star
+   field leaves an idle window with nothing to draw. "plugged-in" stops the
+   drift only while this device reports that it is running on battery
+   (lib/powerSource.ts); an unknown power source keeps the stars moving. */
+:is(
+    html[data-cafe-sidebar-stars="still"],
+    html[data-cafe-sidebar-stars="plugged-in"][data-cafe-power-source="battery"]
+  )
+  :is(
+    .cafe-thread-sidebar [data-slot="sidebar-inner"],
+    .cafe-followup-queue,
+    .cafe-sidebar-surface
+  )::before {
+  animation: none;
+  will-change: auto;
 }
 
 /* Visible, unfocused status indicators retain their capped motion. Once the
@@ -1215,8 +1254,7 @@ html[data-cafe-background-animations="paused"][data-cafe-visibility="hidden"] {
 
 pre,
 code {
-  font-family:
-    "SF Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, "Cafe Emoji", monospace;
+  font-family: var(--font-mono);
 }
 
 /* Window drag region (frameless titlebar) */

@@ -32,7 +32,6 @@ import {
 } from "./relay/runtime.ts";
 import { readRelayPrivate } from "./relay/privateFiles.ts";
 import { readProviderMcpCredentialIssuer } from "./auth/ProviderMcpCredentialBroker.ts";
-import { installGlideSessionRuntime } from "./glide/sessionRuntime.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -7332,6 +7331,40 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
+  it.effect("admits a visible Gemini quota refresh only for an authenticated owner", () =>
+    Effect.gen(function* () {
+      const refresh = vi.fn<ProviderRegistryShape["refreshInstanceAccountUsage"]>(() =>
+        Effect.succeed([]),
+      );
+      yield* buildAppUnderTest({
+        layers: { providerRegistry: { refreshInstanceAccountUsage: refresh } },
+      });
+      const instanceId = ProviderInstanceId.make("gemini-work");
+      const read = (url: string) =>
+        Effect.scoped(
+          withWsRpcClient(url, (client) =>
+            Stream.runHead(client[WS_METHODS.serverSubscribeGeminiQuotaRefresh]({ instanceId })),
+          ),
+        );
+      const unauthenticatedUrl = yield* getWsServerUrl("/ws", { authenticated: false });
+      const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+      assert.deepEqual(
+        yield* read(appendSessionCookieToWsUrl(unauthenticatedUrl, ownerCookie)),
+        Option.some(true),
+      );
+      const pairing = yield* HttpClient.post("/api/auth/pairing-token", {
+        headers: { cookie: ownerCookie },
+      });
+      const { credential } = (yield* pairing.json) as { credential: string };
+      const pairedUrl = appendSessionCookieToWsUrl(
+        unauthenticatedUrl,
+        yield* getAuthenticatedSessionCookieHeader(credential),
+      );
+      assert.deepEqual(yield* read(pairedUrl), Option.some(false));
+      assert.deepEqual(refresh.mock.calls, [[instanceId, ProviderDriverKind.make("gemini")]]);
+    }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
+  );
+
   for (const usageDriver of ["codex", "grok"] as const) {
     it.effect(
       `does not refresh ${usageDriver} account usage before a dispatched prompt settles`,
@@ -8179,68 +8212,22 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
-  it.effect(
-    "refuses a paired client's forged computer-use bootstrap before creating a chat or starting a turn",
-    () =>
-      Effect.gen(function* () {
-        const dispatch = vi.fn((_: OrchestrationCommand) => Effect.succeed({ sequence: 1 }));
-        yield* buildAppUnderTest({
-          layers: { orchestrationEngine: { dispatch, readEvents: () => Stream.empty } },
-        });
-        const pairing = yield* HttpClient.post("/api/auth/pairing-token", {
-          headers: { cookie: yield* getAuthenticatedSessionCookieHeader() },
-        });
-        const { credential } = (yield* pairing.json) as { credential: string };
-        const cookie = yield* getAuthenticatedSessionCookieHeader(credential);
-        const wsUrl = appendSessionCookieToWsUrl(
-          yield* getWsServerUrl("/ws", { authenticated: false }),
-          cookie,
-        );
-        const createdAt = "2026-01-01T00:00:00.000Z";
-        const error = yield* Effect.scoped(
-          withWsRpcClient(wsUrl, (client) =>
-            client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
-              type: "thread.turn.start",
-              commandId: CommandId.make("forged-computer-bootstrap"),
-              threadId: ThreadId.make("forged-computer-thread"),
-              message: {
-                messageId: MessageId.make("forged-message"),
-                role: "user",
-                text: "Not authorized",
-                attachments: [],
-              },
-              modelSelection: defaultModelSelection,
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              createdAt,
-              bootstrap: {
-                createThread: {
-                  computerUseEnabled: true,
-                  projectId: defaultProjectId,
-                  title: "Forged computer permission",
-                  modelSelection: defaultModelSelection,
-                  runtimeMode: "full-access",
-                  interactionMode: "default",
-                  branch: null,
-                  worktreePath: null,
-                  createdAt,
-                },
-              },
-            }).pipe(Effect.flip),
-          ),
-        );
-        assert.equal(error.message, "Computer use requires a current owner connection.");
-        assert.equal(dispatch.mock.calls.length, 0);
-      }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
+  it.effect("does not serve the retired Glide MCP route", () =>
+    Effect.gen(function* () {
+      yield* buildAppUnderTest();
+      const response = yield* HttpClient.post("/mcp/glide", {
+        headers: { cookie: yield* getAuthenticatedSessionCookieHeader() },
+        body: HttpBody.jsonUnsafe({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      assert.equal(response.status, 404);
+    }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
   it.effect(
-    "awaits computer-use permission and first-send worktree/context bootstrap before dispatching turn start",
+    "prepares the first-send worktree and preserves context settings before turn start",
     () =>
       Effect.gen(function* () {
         const dispatchedCommands: Array<OrchestrationCommand> = [];
-        const permissionEntered = Promise.withResolvers<void>();
-        const permissionCompleted = Promise.withResolvers<void>();
         const refreshStatus = vi.fn((_: string) =>
           Effect.succeed({
             isRepo: true,
@@ -8297,71 +8284,43 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           },
         });
 
-        yield* Effect.acquireRelease(
-          Effect.sync(() =>
-            installGlideSessionRuntime({
-              bind: async () => undefined,
-              operation: async (operation) => {
-                assert.deepEqual(operation, {
-                  kind: "initialize-thread",
-                  threadId: "thread-bootstrap",
-                });
-                permissionEntered.resolve();
-                await permissionCompleted.promise;
-                return null;
-              },
-            }),
-          ),
-          (uninstall) => Effect.sync(uninstall),
-        );
         const createdAt = "2026-01-01T00:00:00.000Z";
         const wsUrl = yield* getWsServerUrl("/ws");
         const response = yield* Effect.scoped(
           withWsRpcClient(wsUrl, (client) =>
-            Effect.gen(function* () {
-              yield* Effect.addFinalizer(() => Effect.sync(() => permissionCompleted.resolve()));
-              const pending = yield* client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
-                type: "thread.turn.start",
-                commandId: CommandId.make("cmd-bootstrap-turn-start"),
-                threadId: ThreadId.make("thread-bootstrap"),
-                message: {
-                  messageId: MessageId.make("msg-bootstrap"),
-                  role: "user",
-                  text: "hello",
-                  attachments: [],
+            client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+              type: "thread.turn.start",
+              commandId: CommandId.make("cmd-bootstrap-turn-start"),
+              threadId: ThreadId.make("thread-bootstrap"),
+              message: {
+                messageId: MessageId.make("msg-bootstrap"),
+                role: "user",
+                text: "hello",
+                attachments: [],
+              },
+              modelSelection: defaultModelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              bootstrap: {
+                createThread: {
+                  projectId: defaultProjectId,
+                  title: "Bootstrap Thread",
+                  codexContextWindowOverride: 500_000,
+                  modelSelection: defaultModelSelection,
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  branch: "main",
+                  worktreePath: null,
+                  createdAt,
                 },
-                modelSelection: defaultModelSelection,
-                runtimeMode: "full-access",
-                interactionMode: "default",
-                bootstrap: {
-                  createThread: {
-                    computerUseEnabled: true,
-                    projectId: defaultProjectId,
-                    title: "Bootstrap Thread",
-                    codexContextWindowOverride: 500_000,
-                    modelSelection: defaultModelSelection,
-                    runtimeMode: "full-access",
-                    interactionMode: "default",
-                    branch: "main",
-                    worktreePath: null,
-                    createdAt,
-                  },
-                  prepareWorktree: {
-                    projectCwd: "/tmp/project",
-                    baseBranch: "main",
-                    branch: "t3code/bootstrap-refName",
-                  },
-                  runSetupScript: true,
+                prepareWorktree: {
+                  projectCwd: "/tmp/project",
+                  baseBranch: "main",
+                  branch: "t3code/bootstrap-refName",
                 },
-                createdAt,
-              }).pipe(Effect.forkChild);
-              yield* Effect.promise(() => permissionEntered.promise);
-              assert.deepEqual(
-                dispatchedCommands.map((command) => command.type),
-                ["thread.create", "thread.meta.update"],
-              );
-              permissionCompleted.resolve();
-              return yield* Fiber.join(pending);
+                runSetupScript: true,
+              },
+              createdAt,
             }),
           ),
         );

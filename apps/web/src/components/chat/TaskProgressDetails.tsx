@@ -1,10 +1,11 @@
 import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
-import { CircleCheckIcon, CircleIcon, LoaderCircleIcon } from "lucide-react";
+import { CircleCheckIcon, CircleIcon } from "lucide-react";
 import { memo } from "react";
 
 import type { WorkLogEntry } from "../../session-logic";
 import { cn } from "~/lib/utils";
+import { Spinner } from "../ui/spinner";
 import {
   isLiveSubagentStatus,
   SubagentRosterRow,
@@ -102,8 +103,9 @@ export const TaskProgressDetails = memo(function TaskProgressDetails(props: {
                   {status === "completed" ? (
                     <CircleCheckIcon className="size-4" strokeWidth={2} />
                   ) : status === "current" ? (
-                    <LoaderCircleIcon
-                      className="size-4 animate-spin motion-reduce:animate-none"
+                    <Spinner
+                      aria-hidden="true"
+                      className="size-4 motion-reduce:animate-none"
                       strokeWidth={2}
                     />
                   ) : (

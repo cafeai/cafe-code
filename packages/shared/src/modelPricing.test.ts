@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   computeModelCost,
+  indexModelPricingDays,
   pricedShare,
   resolveModelRate,
   rollUpCost,
@@ -9,6 +10,118 @@ import {
 } from "./modelPricing.ts";
 
 const RATE: ModelRate = { input: 10, cachedInput: 1, cacheWrite: 12, output: 50 };
+
+describe("Gemini standard API pricing", () => {
+  const usage = {
+    provider: "gemini",
+    model: "gemini-4-carbon",
+    inputTokens: 1_000_000,
+    cachedInputTokens: 800_000,
+    cacheWriteInputTokens: 0,
+    outputTokens: 100_000,
+  };
+
+  it.each([
+    ["gemini-4-neon", "2026-11-29", 3, 0.15, 15],
+    ["gemini-4-hydrogen-xhigh", "2026-11-29", 1.5, 0.075, 7.5],
+    ["gemini-4-carbon", "2026-11-30", 2, 0.1, 10],
+    ["gemini-4-carbon-high", "2026-12-01", 4, 0.2, 20],
+    ["gemini-4-argon", "2026-11-30", 2, 0.1, 10],
+    ["gemini-4-argon", "2026-12-01", 4, 0.2, 20],
+    ["gemini-3.8-flash", "2026-12-31", 0.75, 0.075, 3.75],
+    ["gemini-3.8-flash", "2027-01-01", 1.5, 0.15, 7.5],
+  ] as const)(
+    "prices %s on %s using its recorded cache mix",
+    (model, day, input, cachedInput, output) => {
+      expect(resolveModelRate(model, undefined, day)).toEqual({
+        input,
+        cachedInput,
+        output,
+        cacheWrite: null,
+      });
+      const result = rollUpCost([{ ...usage, model, day }]);
+      expect(result.cost).toBeCloseTo(0.2 * input + 0.8 * cachedInput + 0.1 * output);
+      expect(result.cacheSavings).toBeCloseTo(0.8 * (input - cachedInput));
+      expect(result.pricedTokens).toBe(1_100_000);
+      expect(result.unpricedTokens).toBe(0);
+    },
+  );
+
+  it("keeps distinct products, orchestrators and unknown thinking variants unpriced", () => {
+    for (const id of [
+      "gemini-3.8-flash-tts",
+      "gemini-3.8-flash-lite",
+      "gemini-pro-orchestrator",
+      "gemini-4-neon-orchestrator",
+      "gemini-4-argon-xhigh",
+      "gemini-4-neon-fast",
+    ]) {
+      expect(resolveModelRate(id, undefined, "2026-11-29")).toBeUndefined();
+    }
+    expect(resolveModelRate(" GEMINI-4-NEON-XHIGH ")).toEqual(resolveModelRate("gemini-4-neon"));
+  });
+
+  it("matches each price change to the same provider and model and leaves undated volume unpriced", () => {
+    const first = { ...usage, day: "2026-11-30" };
+    const second = { ...usage, day: "2026-12-01" };
+    const total = {
+      ...usage,
+      inputTokens: 3_000_000,
+      cachedInputTokens: 2_400_000,
+      outputTokens: 300_000,
+    };
+    const history = indexModelPricingDays([
+      first,
+      second,
+      { ...first, provider: "other" },
+      { ...first, model: "gemini-4-argon" },
+    ]);
+    const result = rollUpCost([total], undefined, history);
+    expect(result.cost).toBeCloseTo(1.48 + 2.96);
+    expect(result.cacheSavings).toBeCloseTo(1.52 + 3.04);
+    expect(result.pricedTokens).toBe(2_200_000);
+    expect(result.unpricedTokens).toBe(1_100_000);
+    expect(rollUpCost([total]).unpricedTokens).toBe(3_300_000);
+    expect(rollUpCost([{ ...total, day: "2026-11-31" }], undefined, history).unpricedTokens).toBe(
+      3_300_000,
+    );
+    // A consistent token total alone cannot reconcile a conflicting cached/fresh split.
+    expect(
+      rollUpCost([{ ...total, cachedInputTokens: 500_000 }], undefined, history).unpricedTokens,
+    ).toBe(3_300_000);
+    expect(rollUpCost([total], { gemini: RATE }, history)).toMatchObject({
+      cost: 23.4,
+      pricedTokens: 3_300_000,
+      unpricedTokens: 0,
+    });
+    expect(
+      rollUpCost(
+        [{ ...total, reportedCost: { microusd: "500000", tokens: 1_000_000 } }],
+        undefined,
+        history,
+      ),
+    ).toMatchObject({ cost: 0.5, reportedCost: 0.5, unpricedTokens: 2_300_000 });
+  });
+
+  it("keeps unmeasured cache storage separate from per-token writes", () => {
+    const row = {
+      ...usage,
+      model: "gemini-3.8-flash",
+      day: "2026-12-31",
+      cacheWriteInputTokens: 100_000,
+    };
+    const result = rollUpCost([row]);
+    expect(result.cost).toBeCloseTo(0.075 + 0.06 + 0.375);
+    expect(result.cacheSavings).toBeCloseTo(0.8 * (0.75 - 0.075));
+    expect(result.pricedTokens).toBe(1_000_000);
+    expect(result.unpricedTokens).toBe(100_000);
+    expect(rollUpCost([row], { gemini: RATE })).toMatchObject({
+      cost: 8,
+      pricedTokens: 1_100_000,
+      unpricedTokens: 0,
+    });
+  });
+});
 
 describe("Claude cache-write duration pricing", () => {
   const entry = {

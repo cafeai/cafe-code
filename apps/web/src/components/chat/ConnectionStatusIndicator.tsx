@@ -6,6 +6,7 @@ import { CircleAlertIcon, LoaderCircleIcon, RefreshCwIcon, WifiOffIcon } from "l
 import type { EnvironmentId } from "@cafecode/contracts";
 
 import { cn } from "~/lib/utils";
+import { Spin } from "../ui/spinner";
 import {
   getWsConnectionUiState,
   useWsConnectionStatus,
@@ -227,10 +228,9 @@ export function ConnectionStatusIndicator({
               uiLocale,
             )}
           >
-            <Icon
-              className={cn("size-3 shrink-0", visual.spin && "animate-spin")}
-              aria-hidden="true"
-            />
+            <Spin active={visual.spin} className="size-3">
+              <Icon aria-hidden="true" />
+            </Spin>
             <span className="truncate">{visual.label}</span>
           </button>
         }

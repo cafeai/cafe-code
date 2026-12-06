@@ -26,6 +26,7 @@ import { ensureWorkspaceApi } from "../../environments/workspaceApi";
 import { useWorkspaceEnvironmentId } from "../../environments/workspace";
 import { getLocalShellCapabilities } from "../../localCapabilities";
 import { cn } from "../../lib/utils";
+import { Spin } from "../ui/spinner";
 import { copyTextToClipboard } from "../../lib/copyToClipboard";
 import { resolveAndPersistPreferredEditor } from "../../editorPreferences";
 import { formatRelativeTime, formatRelativeTimeLabel } from "../../timestampFormat";
@@ -990,7 +991,9 @@ function DiagnosticsRefreshButton({
             onClick={onClick}
             aria-label={label}
           >
-            <RefreshCwIcon className={cn("size-3", isPending && "animate-spin")} />
+            <Spin active={isPending} className="size-3">
+              <RefreshCwIcon />
+            </Spin>
           </Button>
         }
       />

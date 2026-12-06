@@ -2,6 +2,7 @@ import {
   DEFAULT_SIDEBAR_STAR_SPEED,
   MAX_SIDEBAR_STAR_SPEED,
   MIN_SIDEBAR_STAR_SPEED,
+  type SidebarStarMotion,
 } from "@cafecode/contracts/settings";
 
 import { hexToOklch, oklchToHex } from "./lib/oklab";
@@ -11,7 +12,11 @@ const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/u;
 const APP_ACCENT_VARIABLES = ["--primary", "--ring"] as const;
 const SIDEBAR_ACCENT_VARIABLE = "--cafe-sidebar-accent";
 const SIDEBAR_STAR_DRIFT_DURATION_VARIABLE = "--cafe-sidebar-star-drift-duration";
+const SIDEBAR_STAR_DRIFT_STEPS_VARIABLE = "--cafe-sidebar-star-drift-steps";
+const SIDEBAR_STAR_FADE_STEPS_VARIABLE = "--cafe-sidebar-star-fade-steps";
 export const DEFAULT_SIDEBAR_STAR_DRIFT_DURATION_SECONDS = 60;
+/** The drift advances on every second status beat (lib/statusAnimationBeat.ts). */
+const SIDEBAR_STAR_DRIFT_STEPS_PER_SECOND = 12;
 
 export function normalizeAccentColor(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
@@ -91,19 +96,71 @@ export function sidebarStarDriftDurationSeconds(value: number | undefined): numb
   return DEFAULT_SIDEBAR_STAR_DRIFT_DURATION_SECONDS / speed;
 }
 
+/**
+ * `html[data-cafe-sidebar-stars]` carries the Sidebar stars setting to the
+ * stylesheet, which combines it with the power-source attribute
+ * (lib/powerSource.ts) to decide whether the stars drift. Without the
+ * attribute the stars drift, as they did before the setting existed.
+ */
+export const CAFE_SIDEBAR_STARS_ATTRIBUTE = "data-cafe-sidebar-stars";
+
+export function applySidebarStarMotion(value: SidebarStarMotion | undefined): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  if (value === undefined) {
+    document.documentElement.removeAttribute(CAFE_SIDEBAR_STARS_ATTRIBUTE);
+    return;
+  }
+  document.documentElement.setAttribute(CAFE_SIDEBAR_STARS_ATTRIBUTE, value);
+}
+
+export interface SidebarStarDriftTiming {
+  readonly durationSeconds: number;
+  readonly driftSteps: number;
+  readonly fadeSteps: number;
+}
+
+/**
+ * Cycle length and step counts for the star animations in index.css.
+ *
+ * The stars only stay on the shared status beat if every step lasts a whole
+ * number of beats, so the cycle is rounded to whole seconds (at most half a
+ * second off a cycle of 15 seconds or more). The drift then steps 12 times a
+ * second, and each fade, which lasts 1/24 of the cycle, steps 24 times a
+ * second: one step per second of cycle length.
+ */
+export function sidebarStarDriftTiming(
+  value: number | undefined,
+): SidebarStarDriftTiming | undefined {
+  const exactSeconds = sidebarStarDriftDurationSeconds(value);
+  if (exactSeconds === undefined) {
+    return undefined;
+  }
+  const durationSeconds = Math.max(1, Math.round(exactSeconds));
+  return {
+    durationSeconds,
+    driftSteps: durationSeconds * SIDEBAR_STAR_DRIFT_STEPS_PER_SECOND,
+    fadeSteps: durationSeconds,
+  };
+}
+
 export function applySidebarStarSpeed(value: number | undefined): void {
   if (typeof document === "undefined") {
     return;
   }
 
-  const durationSeconds = sidebarStarDriftDurationSeconds(value);
-  if (durationSeconds === undefined || value === DEFAULT_SIDEBAR_STAR_SPEED) {
-    document.documentElement.style.removeProperty(SIDEBAR_STAR_DRIFT_DURATION_VARIABLE);
+  const style = document.documentElement.style;
+  const timing = sidebarStarDriftTiming(value);
+  if (timing === undefined || value === DEFAULT_SIDEBAR_STAR_SPEED) {
+    // The stylesheet's own values describe the default speed.
+    style.removeProperty(SIDEBAR_STAR_DRIFT_DURATION_VARIABLE);
+    style.removeProperty(SIDEBAR_STAR_DRIFT_STEPS_VARIABLE);
+    style.removeProperty(SIDEBAR_STAR_FADE_STEPS_VARIABLE);
     return;
   }
 
-  document.documentElement.style.setProperty(
-    SIDEBAR_STAR_DRIFT_DURATION_VARIABLE,
-    `${durationSeconds}s`,
-  );
+  style.setProperty(SIDEBAR_STAR_DRIFT_DURATION_VARIABLE, `${timing.durationSeconds}s`);
+  style.setProperty(SIDEBAR_STAR_DRIFT_STEPS_VARIABLE, String(timing.driftSteps));
+  style.setProperty(SIDEBAR_STAR_FADE_STEPS_VARIABLE, String(timing.fadeSteps));
 }

@@ -3,7 +3,7 @@ import { uiText, type UiLocale } from "@cafecode/shared/i18n";
 import { UiMessage } from "~/i18n";
 import type { ChatFileAttachment, EnvironmentId } from "@cafecode/contracts";
 import { useState } from "react";
-import { CircleAlertIcon, DownloadIcon, FileIcon, LoaderCircleIcon, XIcon } from "lucide-react";
+import { CircleAlertIcon, DownloadIcon, FileIcon, XIcon } from "lucide-react";
 import {
   downloadFileAttachment,
   getFileAttachmentPreview,
@@ -15,6 +15,7 @@ import {
 } from "../../attachments/fileAttachmentErrors";
 import { Button } from "../ui/button";
 import { cn } from "~/lib/utils";
+import { Spinner } from "../ui/spinner";
 
 /** Every attachment state (uploading, failed, ready) uses this one pill shape. */
 const FILE_PILL_CLASS_NAME =
@@ -77,7 +78,7 @@ export function FileAttachmentPendingPill({
       data-file-attachment-pending={uploading ? "uploading" : "failed"}
     >
       {uploading ? (
-        <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+        <Spinner aria-hidden="true" className="size-3.5" />
       ) : (
         <CircleAlertIcon
           aria-hidden="true"
@@ -168,7 +169,7 @@ export function FileAttachmentPill({
     <span className="inline-flex max-w-full flex-col gap-1" data-file-attachment="true">
       <span className={FILE_PILL_CLASS_NAME}>
         {busy ? (
-          <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin" />
+          <Spinner aria-hidden="true" className="size-3.5" />
         ) : (
           <FileIcon className="size-3.5 shrink-0" />
         )}

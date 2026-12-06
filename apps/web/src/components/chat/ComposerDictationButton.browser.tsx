@@ -56,13 +56,18 @@ describe("ComposerDictationButton", () => {
     await expect.element(page.getByRole("button", { name: "Finishing dictation" })).toBeDisabled();
     expect(
       document.querySelector(
-        '[data-composer-dictation="true"] svg.animate-spin[data-dictation-glyph="spinner"][data-visible="true"]',
+        '[data-composer-dictation="true"] span.animate-spin[data-dictation-glyph="spinner"][data-visible="true"]',
       ),
     ).not.toBeNull();
     // Hidden glyphs stay mounted for the crossfade but never animate.
     expect(
-      document.querySelectorAll('[data-composer-dictation="true"] svg.animate-spin'),
+      document.querySelectorAll('[data-composer-dictation="true"] .animate-spin'),
     ).toHaveLength(1);
+    // The rotation sits on the HTML wrapper; on the svg it would run on the
+    // main thread (see ui/spinner.tsx).
+    expect(
+      document.querySelectorAll('[data-composer-dictation="true"] svg.animate-spin'),
+    ).toHaveLength(0);
     await expect.element(page.getByRole("status")).toMatchTextContent("Finishing dictation");
   });
 });

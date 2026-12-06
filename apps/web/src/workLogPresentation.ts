@@ -1,5 +1,6 @@
 import type { OrchestrationThreadActivity } from "@cafecode/contracts";
 import { uiText } from "@cafecode/shared/i18n";
+import { GEMINI_STEER_SUBMISSION_ACTIVITY_KIND } from "@cafecode/shared/providerWorkLog";
 
 /**
  * These keys are the canonical Cafe-authored envelopes minted by runtime
@@ -399,12 +400,10 @@ export function contextCompactionDisplayLabel(label: string): string | undefined
 }
 
 /**
- * These two server-authored delivery envelopes are concise public observations,
- * not native detail previews. Do not inspect their payload or render a received
- * summary: old/new rows may retain private correlation and recovery metadata.
- * This presentation grants no acceptance, settlement, retry or replay authority.
+ * Use fixed public labels for delivery receipts. Their payloads may carry
+ * private correlation and recovery metadata.
  */
-export function codexSteerDeliveryWorkLogLabel(
+export function steerDeliveryWorkLogLabel(
   kind: string,
 ): { readonly label: string; readonly displayLabel: string } | null {
   switch (kind) {
@@ -414,6 +413,7 @@ export function codexSteerDeliveryWorkLogLabel(
         displayLabel: uiText("Steer delivery attempted"),
       };
     case "provider.turn.steer.accepted":
+    case GEMINI_STEER_SUBMISSION_ACTIVITY_KIND:
       return { label: "Steer accepted", displayLabel: uiText("Steer accepted") };
     default:
       return null;

@@ -850,11 +850,27 @@ const make = Effect.gen(function* () {
         return;
       }
 
+      const context = yield* projectionSnapshotQuery.getThreadCheckpointContext(thread.id, turnId);
+      if (Option.isNone(context)) {
+        return;
+      }
+      if (
+        context.value.projectId !== thread.projectId ||
+        context.value.worktreePath !== thread.worktreePath
+      ) {
+        return;
+      }
+      const workspaceFence = context.value.workspaceFence;
+      if (
+        workspaceFence &&
+        (workspaceFence.retiredTurn === true || workspaceFence.eligibleTurn === false)
+      ) {
+        return;
+      }
       const currentTurnCount = thread.checkpoints.reduce(
         (maxTurnCount, checkpoint) => Math.max(maxTurnCount, checkpoint.checkpointTurnCount),
         0,
       );
-      const workspaceFence = yield* resolveWorkspaceFence(thread.id);
       const baselineCheckpointRef = checkpointRefForThreadTurn(
         thread.id,
         currentTurnCount,
@@ -971,6 +987,9 @@ const make = Effect.gen(function* () {
       0,
     );
     const workspaceFence = yield* resolveWorkspaceFence(threadId);
+    if (workspaceFence && event.sequence < workspaceFence.associationSequence) {
+      return;
+    }
     const baselineCheckpointRef = checkpointRefForThreadTurn(
       threadId,
       currentTurnCount,

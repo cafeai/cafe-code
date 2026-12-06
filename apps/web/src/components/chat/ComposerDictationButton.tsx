@@ -6,6 +6,7 @@ import { LoaderCircleIcon, MicIcon, SquareIcon } from "lucide-react";
 import type { ComposerDictationPhase } from "~/hooks/useComposerDictation";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
+import { Spin } from "../ui/spinner";
 
 const preventPointerFocus: PointerEventHandler<HTMLElement> = (event) => {
   event.preventDefault();
@@ -74,15 +75,18 @@ export const ComposerDictationButton = memo(function ComposerDictationButton(pro
           aria-hidden="true"
           className="relative inline-flex size-4 items-center justify-center"
         >
-          <LoaderCircleIcon
+          <Spin
+            active={isTransitioning}
             data-dictation-glyph="spinner"
             data-visible={isTransitioning}
             className={cn(
               DICTATION_GLYPH_CLASS_NAME,
               "size-4",
-              isTransitioning ? "animate-spin" : HIDDEN_GLYPH_CLASS_NAME,
+              !isTransitioning && HIDDEN_GLYPH_CLASS_NAME,
             )}
-          />
+          >
+            <LoaderCircleIcon />
+          </Spin>
           <SquareIcon
             data-dictation-glyph="stop"
             data-visible={isRecording && !isTransitioning}

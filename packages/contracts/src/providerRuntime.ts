@@ -192,6 +192,7 @@ const ProviderRuntimeEventType = Schema.Literals([
   "turn.started",
   "turn.completed",
   "turn.aborted",
+  "turn.steer.gemini-submitted",
   "turn.steer.gemini-settled",
   "turn.plan.updated",
   "turn.proposed.delta",
@@ -247,6 +248,7 @@ const ThreadRealtimeClosedType = Schema.Literal("thread.realtime.closed");
 const TurnStartedType = Schema.Literal("turn.started");
 const TurnCompletedType = Schema.Literal("turn.completed");
 const TurnAbortedType = Schema.Literal("turn.aborted");
+const GeminiSteerSubmittedType = Schema.Literal("turn.steer.gemini-submitted");
 const GeminiSteerSettledType = Schema.Literal("turn.steer.gemini-settled");
 const TurnPlanUpdatedType = Schema.Literal("turn.plan.updated");
 const TurnProposedDeltaType = Schema.Literal("turn.proposed.delta");
@@ -1260,18 +1262,32 @@ const ProviderRuntimeTurnAbortedEvent = Schema.Struct({
 });
 export type ProviderRuntimeTurnAbortedEvent = typeof ProviderRuntimeTurnAbortedEvent.Type;
 
-// The exact local request identity stays inside Cafe. Even a successful ACP
-// response reports a request outcome, without proving model consumption.
-const ProviderRuntimeGeminiSteerSettledEvent = Schema.Struct({
+const GeminiSteerRuntimeBinding = {
   ...ProviderRuntimeEventBase.fields,
-  type: GeminiSteerSettledType,
   provider: ProviderDriverKind.check(Schema.makeFilter((provider) => provider === "gemini")),
   providerInstanceId: ProviderInstanceId,
   subagentRuntimeId: SubagentRuntimeId,
   turnId: TurnId,
+};
+const GeminiSteerIntentBinding = {
+  messageId: MessageId,
+  intentSequence: NonNegativeInt.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER)),
+};
+
+// The local submission receipt reports admission to the exact ACP send queue.
+const ProviderRuntimeGeminiSteerSubmittedEvent = Schema.Struct({
+  ...GeminiSteerRuntimeBinding,
+  type: GeminiSteerSubmittedType,
+  payload: Schema.Struct(GeminiSteerIntentBinding),
+});
+
+// The local request identity stays inside Cafe. ACP responses report outcomes
+// of those requests, without proving model consumption.
+const ProviderRuntimeGeminiSteerSettledEvent = Schema.Struct({
+  ...GeminiSteerRuntimeBinding,
+  type: GeminiSteerSettledType,
   payload: Schema.Struct({
-    messageId: MessageId,
-    intentSequence: NonNegativeInt.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER)),
+    ...GeminiSteerIntentBinding,
     outcome: Schema.Literals(["completed", "cancelled", "unconfirmed"]),
     stopReason: Schema.optional(
       Schema.Literals(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]),
@@ -1533,6 +1549,7 @@ export const ProviderRuntimeEventV2 = Schema.Union([
   ProviderRuntimeTurnStartedEvent,
   ProviderRuntimeTurnCompletedEvent,
   ProviderRuntimeTurnAbortedEvent,
+  ProviderRuntimeGeminiSteerSubmittedEvent,
   ProviderRuntimeGeminiSteerSettledEvent,
   ProviderRuntimeTurnPlanUpdatedEvent,
   ProviderRuntimeTurnProposedDeltaEvent,

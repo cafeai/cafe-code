@@ -4,8 +4,6 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
-  type EnvironmentApi,
-  type GlideControlResult,
   type ProviderSessionQuotaInput,
   type ProviderSessionQuotaResult,
   type ServerProvider,
@@ -26,22 +24,20 @@ import type { Thread } from "../../types";
 import { useUiStateStore } from "../../uiStateStore";
 import { ChatComposer, type ChatComposerHandle, type ChatComposerProps } from "./ChatComposer";
 import { ScrollToBottomControl } from "./ScrollToBottomControl";
-import {
-  __setEnvironmentApiOverrideForTests,
-  __resetEnvironmentApiOverridesForTests,
-} from "../../environmentApi";
 
-const { quotaConnection, subscribeQuota, manageProviderMcp } = vi.hoisted(() => ({
-  quotaConnection: { connected: false },
-  manageProviderMcp: vi.fn(),
-  subscribeQuota:
-    vi.fn<
-      (
-        input: ProviderSessionQuotaInput,
-        listener: (result: ProviderSessionQuotaResult) => void,
-      ) => () => void
-    >(),
-}));
+const { quotaConnection, subscribeQuota, subscribeGeminiQuotaRefresh, manageProviderMcp } =
+  vi.hoisted(() => ({
+    quotaConnection: { connected: false },
+    manageProviderMcp: vi.fn(),
+    subscribeGeminiQuotaRefresh: vi.fn(),
+    subscribeQuota:
+      vi.fn<
+        (
+          input: ProviderSessionQuotaInput,
+          listener: (result: ProviderSessionQuotaResult) => void,
+        ) => () => void
+      >(),
+  }));
 
 // Only the unrelated external environment integrations are replaced. Provider
 // selection, draft resolution, menu placement, dialog ownership and outgoing
@@ -59,6 +55,7 @@ vi.mock("../../environments/runtime", () => {
     client: {
       server: {
         subscribeProviderQuota: subscribeQuota,
+        subscribeGeminiQuotaRefresh,
         manageProviderMcp,
         refreshProviders: vi.fn().mockResolvedValue(undefined),
         getClientSettings: vi.fn().mockResolvedValue(null),
@@ -859,6 +856,9 @@ describe("provider-specific composer menu actions", () => {
   it("shows the selected Gemini account quota before context usage and retains an out-of-date reading", async (context) => {
     const owner = createComposerOwner(context, "composer-controls");
     await owner.run(async () => {
+      quotaConnection.connected = true;
+      const stopQuotaRefresh = vi.fn();
+      subscribeGeminiQuotaRefresh.mockReturnValue(stopQuotaRefresh);
       const accounts = [
         { id: "gemini-personal", label: "Gemini personal", usedPercent: 85 },
         { id: "gemini-work", label: "Gemini work", usedPercent: 25 },
@@ -895,13 +895,18 @@ describe("provider-specific composer menu actions", () => {
         },
         owner,
       );
+      expect(subscribeGeminiQuotaRefresh).not.toHaveBeenCalled();
       await owner.observe("controls", () =>
         page.getByRole("button", { name: "Usage", exact: true }).click(),
       );
       await owner.observe("assertion", async () => {
         await expect.element(page.getByText("Gemini models", { exact: true })).toBeVisible();
+        await expect
+          .poll(() => subscribeGeminiQuotaRefresh.mock.calls.map(([input]) => input))
+          .toEqual([{ instanceId: modelSelection.instanceId }]);
         await expect.element(page.getByText("75% left", { exact: true })).toBeVisible();
         await expect.element(page.getByText(/^5h reset:/u)).toBeVisible();
+        expect(stopQuotaRefresh).not.toHaveBeenCalled();
         await expect.element(page.getByText("15% left", { exact: true })).not.toBeInTheDocument();
       });
 
@@ -920,6 +925,7 @@ describe("provider-specific composer menu actions", () => {
         await expect
           .element(page.getByText("Showing last reported quota.", { exact: true }))
           .toBeVisible();
+        await expect.poll(() => stopQuotaRefresh.mock.calls.length).toBe(1);
         await expect.element(page.getByText("75% left", { exact: true })).toBeVisible();
         await expect.element(page.getByText(/^5h reset:/u)).toBeVisible();
       });
@@ -939,156 +945,15 @@ describe("provider-specific composer menu actions", () => {
         await expect.element(page.getByText("15% left", { exact: true })).not.toBeInTheDocument();
         expect(fixture.onSend).not.toHaveBeenCalled();
         expect(subscribeQuota).not.toHaveBeenCalled();
+        await expect.poll(() => subscribeGeminiQuotaRefresh.mock.calls.length).toBe(2);
       });
+      await owner.observe("keyboard", () => userEvent.keyboard("{Escape}"));
+      await owner.observe("assertion", () =>
+        expect.poll(() => stopQuotaRefresh.mock.calls.length).toBe(2),
+      );
     });
   });
 
-  it("enables computer use before the first message, retains the exact draft choice, and starts another draft off", async () => {
-    const state: GlideControlResult = {
-      available: true,
-      connected: false,
-      enabled: false,
-      fullAccess: false,
-      busy: false,
-      paused: false,
-      accessibility: true,
-      screenRecording: true,
-      apps: [],
-      runningApps: [],
-      message: "Background desktop control",
-      stopRevision: "7",
-    };
-    const control = vi
-      .fn(async (_input: { action: string; threadId?: string }) => state)
-      .mockResolvedValueOnce({ ...state, stopRevision: "6" });
-    __setEnvironmentApiOverrideForTests(environmentId, {
-      glide: { control },
-    } as unknown as EnvironmentApi);
-    try {
-      const draftRef = { environmentId, threadId: ThreadId.make("computer-use-local-draft") };
-      await using fixture = await mountComposer(860, {
-        runtimeMode: "full-access",
-        isServerThread: false,
-        isLocalDraftThread: true,
-        composerDraftTarget: draftRef,
-        activeThreadId: draftRef.threadId,
-      });
-      const button = page.getByRole("button", { name: "Computer use", exact: true });
-      await expect.element(button).toBeEnabled();
-      await button.click();
-      await expect.element(button).toHaveAttribute("aria-pressed", "true");
-      expect(fixture.composerRef.current?.getSendContext().computerUseEnabled).toBe(true);
-      expect(fixture.composerRef.current?.getSendContext().computerUseRevision).toBe("7");
-      expect(
-        control.mock.calls.filter(([input]) => input.action === "status").length,
-      ).toBeGreaterThanOrEqual(2);
-      expect(
-        control.mock.calls.every(
-          ([input]) =>
-            ["status", "activity"].includes(input.action) && input.threadId === undefined,
-        ),
-      ).toBe(true);
-      expect(fixture.onSend).not.toHaveBeenCalled();
-      await fixture.update({ isSendBusy: true });
-      await expect.element(button).toBeDisabled();
-      await fixture.update({ isSendBusy: false });
-      await expect.element(button).toBeEnabled();
-      await button.click();
-      await expect.element(button).toHaveAttribute("aria-pressed", "false");
-      await button.click();
-      await expect.element(button).toHaveAttribute("aria-pressed", "true");
-      const nextRef = { environmentId, threadId: ThreadId.make("other-local-computer-draft") };
-      await fixture.update({ composerDraftTarget: nextRef, activeThreadId: nextRef.threadId });
-      await expect.element(button).toHaveAttribute("aria-pressed", "false");
-      expect(fixture.composerRef.current?.getSendContext().computerUseEnabled).toBe(false);
-      expect(useComposerDraftStore.getState().getComposerDraft(draftRef)?.computerUseEnabled).toBe(
-        true,
-      );
-      expect(useComposerDraftStore.getState().getComposerDraft(draftRef)?.computerUseRevision).toBe(
-        "7",
-      );
-    } finally {
-      __resetEnvironmentApiOverridesForTests();
-    }
-  });
-  it("switches computer use from its own composer button after thinking without submitting the draft", async () => {
-    const state: GlideControlResult = {
-      available: true,
-      connected: true,
-      enabled: false,
-      fullAccess: true,
-      busy: false,
-      paused: false,
-      accessibility: true,
-      screenRecording: true,
-      apps: [],
-      runningApps: [],
-      message: "Background desktop control",
-    };
-    const control = vi.fn(async (input: { action: string; enabled?: boolean }) => ({
-      ...state,
-      enabled: input.action === "set-enabled" && input.enabled === true,
-    }));
-    __setEnvironmentApiOverrideForTests(environmentId, {
-      glide: { control },
-    } as unknown as EnvironmentApi);
-    try {
-      const codex = {
-        ...providers[0]!,
-        models: providers[0]!.models.map((model) => ({
-          ...model,
-          slug: "gpt-5.4",
-          name: "GPT-5.4",
-          capabilities: createModelCapabilities({
-            optionDescriptors: [
-              {
-                id: "effort",
-                label: "Thinking",
-                type: "select",
-                options: [
-                  { id: "low", label: "Low" },
-                  { id: "high", label: "High", isDefault: true },
-                ],
-              },
-            ],
-          }),
-        })),
-      };
-      await using fixture = await mountComposer(860, {
-        runtimeMode: "full-access",
-        providerStatuses: [codex, ...providers.slice(1)],
-      });
-      const computer = page.getByRole("button", { name: "Computer use", exact: true });
-      await expect.element(computer).toBeEnabled();
-      const thinking = fixture.host.querySelector('[aria-label="More composer controls"]')!;
-      await expect.element(page.elementLocator(thinking)).toHaveTextContent("High");
-      expect(thinking.nextElementSibling?.getAttribute("data-computer-use")).toBe("true");
-      const prompt = fixture.props.promptRef.current;
-      await computer.click();
-      await expect.element(computer).toHaveAttribute("aria-pressed", "true");
-      expect(control.mock.calls.at(-1)?.[0]).toEqual({
-        action: "set-enabled",
-        threadId: fixture.props.activeThreadId,
-        enabled: true,
-      });
-      const composer = page.elementLocator(
-        fixture.host.querySelector('[data-chat-composer-form="true"]')!,
-      );
-      await composer.screenshot({ path: "../../../../../.logs/computer-use-composer.png" });
-      await computer.click();
-      await expect.element(computer).toHaveAttribute("aria-pressed", "false");
-      await composer.screenshot({ path: "../../../../../.logs/computer-use-composer-off.png" });
-      expect(fixture.onSend).not.toHaveBeenCalled();
-      expect(fixture.props.promptRef.current).toBe(prompt);
-      await page.getByRole("button", { name: "More composer controls", exact: true }).click();
-      await expect
-        .element(page.getByRole("menuitem", { name: "Glide", exact: true }))
-        .not.toBeInTheDocument();
-      await closeComposerControlsWithKeyboard();
-    } finally {
-      __resetEnvironmentApiOverridesForTests();
-    }
-  });
   it("keeps scroll controls from submitting or changing the composer draft", async () => {
     const onScrollToBottom = vi.fn();
     const onHideUntilBottom = vi.fn();
@@ -1391,6 +1256,7 @@ describe("provider-specific composer menu actions", () => {
     await activeComposerOwner?.cleanup();
     quotaConnection.connected = false;
     subscribeQuota.mockReset();
+    subscribeGeminiQuotaRefresh.mockReset();
     manageProviderMcp.mockReset();
     useUiStateStore.setState({ composerTabCollapsed: false });
     applyInterfaceScalePercent(100);

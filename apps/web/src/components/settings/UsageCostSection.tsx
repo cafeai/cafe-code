@@ -3,7 +3,7 @@ import { uiText } from "@cafecode/shared/i18n";
 import { UiMessage } from "~/i18n";
 import { useMemo, useState, type ReactNode } from "react";
 import type { ProviderDriverKind, UsageStatsGetResult } from "@cafecode/contracts";
-import { rollUpCost, type ModelRate } from "@cafecode/shared/modelPricing";
+import { indexModelPricingDays, rollUpCost, type ModelRate } from "@cafecode/shared/modelPricing";
 
 import { useDelayedFlag } from "../../hooks/useDelayedFlag";
 import { useSettings } from "../../hooks/useSettings";
@@ -506,19 +506,33 @@ function UsageCostMetrics({
 
   const view = useMemo(() => {
     const breakdown = usage.tokenBreakdown;
-    const rollup = rollUpCost(breakdown, overrides);
+    const history = indexModelPricingDays(usage.tokenBreakdownDays);
+    const rollup = rollUpCost(breakdown, overrides, history);
 
     // Per provider, for the split bars.
     const byProvider = new Map<
       ProviderDriverKind,
       { cost: number; tokens: number; priced: boolean }
     >();
+    const models: ModelCostRow[] = [];
     for (const entry of breakdown) {
-      const priced = rollUpCost([entry], overrides);
+      const priced = rollUpCost([entry], overrides, history);
+      const reported = priced.reportedCost !== undefined;
+      const hasPrice = priced.pricedTokens > 0 || reported;
       const tokens = entry.inputTokens + entry.outputTokens;
+      models.push({
+        provider: entry.provider,
+        model: entry.model,
+        cost: priced.cost,
+        reported,
+        priced: hasPrice,
+        tokens,
+        hasTokenUsage: true,
+        generatingMs: undefined,
+      });
       const current = byProvider.get(entry.provider) ?? { cost: 0, tokens: 0, priced: false };
       current.tokens += tokens;
-      if (priced.pricedTokens > 0 || priced.reportedCost !== undefined) {
+      if (hasPrice) {
         current.priced = true;
         current.cost += priced.cost;
       }
@@ -534,18 +548,6 @@ function UsageCostMetrics({
       .toSorted((left, right) => right.cost - left.cost || right.tokens - left.tokens);
 
     // Per model, for the breakdown table.
-    const models: ModelCostRow[] = breakdown.map((entry) => ({
-      provider: entry.provider,
-      model: entry.model,
-      cost: rollUpCost([entry], overrides).cost,
-      reported: rollUpCost([entry], overrides).reportedCost !== undefined,
-      priced:
-        rollUpCost([entry], overrides).pricedTokens > 0 ||
-        rollUpCost([entry], overrides).reportedCost !== undefined,
-      tokens: entry.inputTokens + entry.outputTokens,
-      hasTokenUsage: true,
-      generatingMs: undefined,
-    }));
     const modelRows = new Map<ProviderDriverKind, Map<string, ModelCostRow>>();
     for (const entry of models) {
       let providerRows = modelRows.get(entry.provider);

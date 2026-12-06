@@ -120,7 +120,7 @@ export default defineConfig([
     },
   },
   // Providers execute a private copy of just one bridge entrypoint. Separate
-  // builds are required: bundling both entries together factors their shared
+  // builds are required: bundling entries together factors their shared
   // transport into a sibling chunk that is absent from that private directory.
   // Disable splitting within each build as well so future dynamic imports do
   // not reintroduce a dependency on dist or a transient AppImage mount.
@@ -128,20 +128,6 @@ export default defineConfig([
     "mcp-bridge": "src/mcp/localBridgeEntry.ts",
     "scheduling-mcp-bridge": "src/mcp/schedulingBridgeEntry.ts",
     "visualization-mcp-bridge": "src/mcp/visualizationBridgeEntry.ts",
-    "glide-mcp-bridge": "src/mcp/glideBridgeEntry.ts",
-  }).map(([name, entry]) => ({
-    entry: { [name]: entry },
-    outDir: "dist",
-    clean: false,
-    deps: { alwaysBundle: () => true },
-    outputOptions: { codeSplitting: false },
-    dts: false,
-    checks: { pluginTimings: false },
-  })),
-  // The historical Glide MCP name is an authenticated bridge alias. The
-  // kernel remains a separate disposable process owned by the chat broker.
-  ...Object.entries({
-    "glide-mcp": "src/glide/entry.ts",
   }).map(([name, entry]) => ({
     entry: { [name]: entry },
     outDir: "dist",

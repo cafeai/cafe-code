@@ -6,10 +6,24 @@ import type {
 } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import type { ProviderAccountQuotaReading, ProviderInstance } from "./ProviderDriver.ts";
 
 export const UNAVAILABLE_SESSION_QUOTA: ProviderSessionQuotaResult = { report: null };
+export const GEMINI_QUOTA_REFRESH_INTERVAL_MS = 60_000;
+
+/** The provider snapshot stream carries the reading. This subscription only
+ * keeps the exact account eligible for a bounded read while the view is open. */
+export function subscribeGeminiQuotaRefresh(
+  refresh: Effect.Effect<boolean>,
+): Stream.Stream<boolean> {
+  return Stream.fromEffectSchedule(refresh, Schedule.spaced(GEMINI_QUOTA_REFRESH_INTERVAL_MS)).pipe(
+    Stream.takeUntil((authorized) => !authorized),
+    // An expired owner stops work without a completion-driven client retry.
+    Stream.concat(Stream.never),
+  );
+}
 
 /** Reused public ids cannot authorize a result from a retired account instance. */
 export const readBoundInstanceQuota = (

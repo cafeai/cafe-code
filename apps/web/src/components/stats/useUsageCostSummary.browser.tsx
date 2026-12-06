@@ -1,6 +1,10 @@
 import "../../index.css";
 
-import type { EnvironmentId, UsageStatsGetResult } from "@cafecode/contracts";
+import {
+  ProviderDriverKind,
+  type EnvironmentId,
+  type UsageStatsGetResult,
+} from "@cafecode/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
@@ -94,6 +98,7 @@ function UsageSummaryProbe() {
   return (
     <div>
       <span data-summary-output="true">{summary.outputTokens}</span>
+      <span data-summary-cost="true">{summary.cost}</span>
       <span data-summary-range-cost="true">{summary.rangeCost}</span>
       <span data-summary-unpriced="true">{String(summary.hasUnpriced)}</span>
       <span data-raw-output="true">{summary.raw?.totals.outputTokens ?? "loading"}</span>
@@ -190,6 +195,43 @@ describe("useUsageCostSummary", () => {
         expect(textNumber('[data-summary-range-cost="true"]')).toBe(0);
         expect(document.querySelector('[data-summary-unpriced="true"]')?.textContent).toBe("true");
       });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("uses the same Gemini price changes for the headline and the daily chart", async () => {
+    const usage = createUsage(200_000, 100_000);
+    const today = { ...usage.today, day: "2026-12-01", inputTokens: 0, cachedInputTokens: 0 };
+    const yesterday = { ...today, day: "2026-11-30" };
+    const model = { provider: ProviderDriverKind.make("gemini"), model: "gemini-4-carbon" };
+    const totals = { ...usage.totals, inputTokens: 0, cachedInputTokens: 0 };
+    const snapshot = {
+      ...usage,
+      today,
+      totals,
+      days: [yesterday, today],
+      tokenBreakdown: [
+        {
+          ...model,
+          inputTokens: 0,
+          cachedInputTokens: 0,
+          cacheWriteInputTokens: 0,
+          outputTokens: totals.outputTokens,
+          reasoningOutputTokens: 0,
+        },
+      ],
+      tokenBreakdownDays: [
+        { ...model, ...yesterday },
+        { ...model, ...today },
+      ],
+    };
+    usageHarness.getUsageStats.mockResolvedValue(snapshot);
+    const screen = await render(<UsageSummaryProbe />);
+    try {
+      await vi.waitFor(() => expect(textNumber('[data-summary-cost="true"]')).toBe(3));
+      expect(textNumber('[data-summary-range-cost="true"]')).toBe(3);
+      expect(document.querySelector('[data-summary-unpriced="true"]')?.textContent).toBe("false");
     } finally {
       await screen.unmount();
     }

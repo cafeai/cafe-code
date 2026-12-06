@@ -152,6 +152,15 @@ Long activity histories retain their complete scrollable extent while rendering 
 
 Money is an API-equivalent USD estimate using the shared pricing table or explicit user overrides, not a subscription invoice. Long-context and speed-tier adjustments cannot be reconstructed from aggregate counters and remain excluded. Unknown model rates and missing model attribution remain unpriced; the priced/unpriced percentages include the recorded unattributed gap. The cost table shows unattributed usage as its own unpriced row.
 
+Gemini estimates price fresh input, cache reads and output (including thinking) separately.
+Cafe uses the recorded local usage day for the December 1, 2026 rate change for Gemini 4
+Carbon and Argon and the January 1, 2027 change for Gemini 3.8 Flash. Older usage without
+a recorded day stays unpriced for those models unless a user override supplies a rate.
+Neon and Hydrogen have a single published rate each. The token ledger excludes
+cache storage time and separately billed tools. These estimates can compare the
+usage recorded by two installations. Measuring each person's share of a subscription
+quota requires additional information from the provider. [Google's standard API rates](https://aistudio.google.com/docs/pricing).
+
 Known historical Daybreak aliases and GPT-5.6 Cyber have specific standard-rate
 entries rather than the generic GPT fallback. Their currently documented alias
 mappings are pricing inputs only, not model availability or routing authority;

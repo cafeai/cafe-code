@@ -22,13 +22,15 @@
  * input rate would overstate spend by roughly an order of magnitude.
  */
 
+import * as DateTime from "effect/DateTime";
+
 export interface ModelRate {
   /** USD per million fresh (uncached) input tokens. */
   readonly input: number;
   /** USD per million cached input tokens read back. */
   readonly cachedInput: number;
-  /** USD per million tokens written into the cache. */
-  readonly cacheWrite: number;
+  /** USD per million cache-write tokens, or null when no per-token rate is published. */
+  readonly cacheWrite: number | null;
   /** USD per million output tokens, reasoning included. */
   readonly output: number;
 }
@@ -146,25 +148,68 @@ const BUNDLED_RATES: ReadonlyArray<readonly [prefix: string, rate: ModelRate]> =
   ["grok", { input: 3, cachedInput: 0.75, cacheWrite: 3, output: 15 }],
 ];
 
+interface ModelRateSchedule {
+  readonly initial: ModelRate;
+  readonly change?: { readonly day: string; readonly rate: ModelRate };
+}
+
+// Standard Gemini API rates verified 2026-11-29 at https://aistudio.google.com/docs/pricing.
+// Implicit cache reads have a token price. Explicit cache storage is measured in token-hours.
+const carbonAndArgon: ModelRateSchedule = {
+  initial: { input: 2, cachedInput: 0.1, cacheWrite: null, output: 10 },
+  change: { day: "2026-12-01", rate: { input: 4, cachedInput: 0.2, cacheWrite: null, output: 20 } },
+};
+const GEMINI_RATES = new Map<string, ModelRateSchedule>([
+  ["gemini-4-neon", { initial: { input: 3, cachedInput: 0.15, cacheWrite: null, output: 15 } }],
+  [
+    "gemini-4-hydrogen",
+    { initial: { input: 1.5, cachedInput: 0.075, cacheWrite: null, output: 7.5 } },
+  ],
+  ["gemini-4-carbon", carbonAndArgon],
+  ["gemini-4-argon", carbonAndArgon],
+  [
+    "gemini-3.8-flash",
+    {
+      initial: { input: 0.75, cachedInput: 0.075, cacheWrite: null, output: 3.75 },
+      change: {
+        day: "2027-01-01",
+        rate: { input: 1.5, cachedInput: 0.15, cacheWrite: null, output: 7.5 },
+      },
+    },
+  ],
+]);
+
+function geminiSchedule(id: string): ModelRateSchedule | undefined {
+  if (!id.startsWith("gemini-")) return undefined;
+  // Antigravity also spells its documented thinking levels as model suffixes.
+  // Extra is available only on Neon and Hydrogen. Other variants have their own identities.
+  if (id === "gemini-4-neon-xhigh" || id === "gemini-4-hydrogen-xhigh") {
+    return GEMINI_RATES.get(id.slice(0, -"-xhigh".length));
+  }
+  return GEMINI_RATES.get(id.replace(/-(low|medium|high)$/, ""));
+}
+
 export function normalizeModelId(model: string): string {
   return model.trim().toLowerCase();
 }
 
 /**
  * Resolve a rate for `model`, preferring a user override. Returns undefined
- * when nothing matches; callers must treat that as unpriced rather than free.
+ * when nothing matches or a published price change requires a recorded day.
  */
 export function resolveModelRate(
   model: string,
   overrides?: Readonly<Record<string, ModelRate>>,
+  day?: string,
 ): ModelRate | undefined {
-  return resolveModelRateSelection(model, overrides)?.rate;
+  return resolveModelRateSelection(model, overrides, day)?.rate;
 }
 
 /** Preserve whether the matched rate is a user override: it applies to all writes. */
 function resolveModelRateSelection(
   model: string,
   overrides?: Readonly<Record<string, ModelRate>>,
+  day?: string,
 ): { rate: ModelRate; overridden: boolean } | undefined {
   const id = normalizeModelId(model);
   if (id.length === 0) return undefined;
@@ -187,6 +232,19 @@ function resolveModelRateSelection(
     if (best) return { rate: best.rate, overridden: true };
   }
 
+  const schedule = geminiSchedule(id);
+  if (schedule) {
+    if (!schedule.change) return { rate: schedule.initial, overridden: false };
+    if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return undefined;
+    const utc = Date.parse(day);
+    if (!Number.isFinite(utc) || DateTime.formatIsoDateUtc(DateTime.makeUnsafe(utc)) !== day)
+      return undefined;
+    return {
+      rate: day < schedule.change.day ? schedule.initial : schedule.change.rate,
+      overridden: false,
+    };
+  }
+
   let match: { length: number; rate: ModelRate } | undefined;
   for (const [prefix, rate] of BUNDLED_RATES) {
     if (id.startsWith(prefix) && (!match || prefix.length > match.length)) {
@@ -199,7 +257,7 @@ function resolveModelRateSelection(
 const PER_MILLION = 1_000_000;
 
 /**
- * Cost in USD for one model's counters.
+ * Subtotal in USD for one model's priced counters. rollUpCost tracks their coverage.
  *
  * `cachedInputTokens` and `cacheWriteInputTokens` are subsets of
  * `inputTokens`, so fresh input is the remainder. Clamping at zero keeps a
@@ -244,6 +302,7 @@ function knownCacheWrites(counts: TokenCountsForCost): { oneHour: number; unknow
 }
 
 function cacheWriteCost(counts: TokenCountsForCost, rate: ModelRate, oneHourRate?: number): number {
+  if (rate.cacheWrite === null) return 0;
   const written = Math.max(0, counts.cacheWriteInputTokens);
   const { oneHour } = knownCacheWrites(counts);
   return (written - oneHour) * rate.cacheWrite + oneHour * (oneHourRate ?? rate.cacheWrite);
@@ -279,13 +338,52 @@ const EMPTY_ROLLUP: CostRollup = {
 export interface CostableEntry extends TokenCountsForCost {
   readonly model: string;
   readonly provider?: string | undefined;
+  readonly day?: string | undefined;
   readonly reportedCost?: { readonly microusd: string; readonly tokens: number } | undefined;
+}
+
+type DatedEntry = CostableEntry & { readonly day: string };
+
+// A model's lifetime counters can predate daily attribution. Only changing
+// rates need the split. Match the exact recorded provider and model on both sides.
+function pricingHistoryKey(entry: CostableEntry): string {
+  return JSON.stringify([entry.provider, entry.model]);
+}
+
+export function indexModelPricingDays(days: readonly DatedEntry[] | undefined) {
+  const index = new Map<string, DatedEntry[]>();
+  for (const row of days ?? []) {
+    if (!geminiSchedule(normalizeModelId(row.model))?.change) continue;
+    const key = pricingHistoryKey(row);
+    const rows = index.get(key);
+    if (rows) rows.push(row);
+    else index.set(key, [row]);
+  }
+  return index;
+}
+
+/** A dated subset must fit within each disjoint lifetime counter before it can explain any cost. */
+function daysFitTotal(entry: CostableEntry, days: readonly DatedEntry[]): boolean {
+  let fresh = entry.inputTokens - entry.cachedInputTokens - entry.cacheWriteInputTokens;
+  let cached = entry.cachedInputTokens;
+  let written = entry.cacheWriteInputTokens;
+  let output = entry.outputTokens;
+  for (const row of days) {
+    const dailyFresh = row.inputTokens - row.cachedInputTokens - row.cacheWriteInputTokens;
+    if (dailyFresh < 0) return false;
+    fresh -= dailyFresh;
+    cached -= row.cachedInputTokens;
+    written -= row.cacheWriteInputTokens;
+    output -= row.outputTokens;
+  }
+  return fresh >= 0 && cached >= 0 && written >= 0 && output >= 0;
 }
 
 /** Sum cost across entries, tracking how much of the volume we could price. */
 export function rollUpCost(
   entries: readonly CostableEntry[],
   overrides?: Readonly<Record<string, ModelRate>>,
+  history?: ReadonlyMap<string, readonly DatedEntry[]>,
 ): CostRollup {
   if (entries.length === 0) return EMPTY_ROLLUP;
 
@@ -297,11 +395,8 @@ export function rollUpCost(
   let unknownCacheWriteTokens = 0;
 
   for (const entry of entries) {
-    const tokens =
-      Math.max(0, entry.inputTokens) +
-      Math.max(0, entry.outputTokens) -
-      // inputTokens already contains the cache subsets; do not count twice.
-      0;
+    // inputTokens already contains the cache subsets.
+    const tokens = Math.max(0, entry.inputTokens) + Math.max(0, entry.outputTokens);
     if (entry.reportedCost !== undefined) {
       const receipt = entry.reportedCost;
       // Persistence/RPC retain exact decimals. Only bounded presentation
@@ -327,9 +422,18 @@ export function rollUpCost(
       unpricedTokens += tokens;
       continue;
     }
-    const selection = resolveModelRateSelection(entry.model, overrides);
+    const selection = resolveModelRateSelection(entry.model, overrides, entry.day);
     if (selection === undefined) {
-      unpricedTokens += tokens;
+      const days = entry.day === undefined ? history?.get(pricingHistoryKey(entry)) : undefined;
+      if (days && daysFitTotal(entry, days)) {
+        const dated = rollUpCost(days, overrides);
+        cost += dated.cost;
+        cacheSavings += dated.cacheSavings;
+        pricedTokens += dated.pricedTokens;
+        unpricedTokens += tokens - dated.pricedTokens;
+        if (dated.reportedCost !== undefined)
+          reportedCost = (reportedCost ?? 0) + dated.reportedCost;
+      } else unpricedTokens += tokens;
       continue;
     }
     const rate = selection.rate;
@@ -341,7 +445,11 @@ export function rollUpCost(
         ? 2 * rate.input
         : undefined;
     if (isClaude) unknownCacheWriteTokens += knownCacheWrites(entry).unknown;
-    pricedTokens += tokens;
+    const written = Math.max(0, entry.cacheWriteInputTokens);
+    const unpricedWrites =
+      rate.cacheWrite === null ? Math.min(written, Math.max(0, entry.inputTokens)) : 0;
+    pricedTokens += tokens - unpricedWrites;
+    unpricedTokens += unpricedWrites;
     const actual = computeModelCost(entry, rate, oneHourRate);
     cost += actual;
 
@@ -350,10 +458,9 @@ export function rollUpCost(
     // fresh input. Preserve negative values so a write-heavy session cannot
     // look like it has already realized the later cache-read saving.
     const cached = Math.max(0, entry.cachedInputTokens);
-    const written = Math.max(0, entry.cacheWriteInputTokens);
     cacheSavings +=
       (cached * (rate.input - rate.cachedInput) +
-        written * rate.input -
+        (rate.cacheWrite === null ? 0 : written * rate.input) -
         cacheWriteCost(entry, rate, oneHourRate)) /
       PER_MILLION;
   }

@@ -46,10 +46,6 @@ Related provider lifecycle decisions:
   logical byte accounting retains every live request ID while releasing unused
   settled result reservations; diagnostics never grant replay authority.
 
-- [Glide catalogue admission](glide-catalogue-admission.md): bounded inert
-  catalogue resources, explicit desktop opt-in and finite startup guidance,
-  separate from executing kernels and provider retry authority.
-
 - [MCP pending questions](mcp-pending-questions.md): owner-only question
   discovery and exact responses, atomic inline handling, canonical native
   settlement and visible question/answer receipts in the primary chat.

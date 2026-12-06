@@ -69,6 +69,7 @@ import {
   type OrchestrationReadModel,
   ProviderDriverKind,
   ProviderInstanceId,
+  SubagentRuntimeId,
   ThreadId,
   TurnId,
   WS_METHODS,
@@ -78,7 +79,10 @@ import {
   CLAUDE_SHORTER_CONTINUATION_PROMPT,
 } from "@cafecode/shared/claudeResponseLimits";
 import { createModelCapabilities, createModelSelection } from "@cafecode/shared/model";
-import { GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND } from "@cafecode/shared/providerWorkLog";
+import {
+  GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
+  GEMINI_STEER_SUBMISSION_ACTIVITY_KIND,
+} from "@cafecode/shared/providerWorkLog";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
@@ -3525,7 +3529,7 @@ describe("ChatView full app (composer)", () => {
     }
   });
 
-  it("carries the computer-use switch through first-send worktree bootstrap before any separate turn", async (testContext) => {
+  it("bootstraps the first worktree turn without a desktop-control request", async (testContext) => {
     const owner = createChatViewCallerOwner(testContext, mountChatView, {
       label: "composer-workspace",
     });
@@ -3571,20 +3575,6 @@ describe("ChatView full app (composer)", () => {
               refs: [{ name: "main", current: true, isDefault: true, worktreePath: null }],
             };
           }
-          if (body._tag === "glide.control")
-            return {
-              available: true,
-              connected: false,
-              enabled: false,
-              fullAccess: false,
-              busy: false,
-              paused: false,
-              accessibility: true,
-              screenRecording: true,
-              apps: [],
-              runningApps: [],
-              message: "Background desktop control",
-            };
           if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) {
             return {
               sequence: chatViewFixture.fixture.snapshot.snapshotSequence + 1,
@@ -3601,16 +3591,10 @@ describe("ChatView full app (composer)", () => {
           );
         }),
       );
-      const computerUse = page.getByRole("button", { name: "Computer use", exact: true });
-      await owner.own("controls", () => expect.element(computerUse).toBeEnabled());
-      await owner.own("input", () => computerUse.click());
-      await owner.own("value", () =>
-        expect.element(computerUse).toHaveAttribute("aria-pressed", "true"),
-      );
-      await owner.own("image", () =>
-        page
-          .elementLocator(document.querySelector('[data-chat-composer-form="true"]')!)
-          .screenshot({ path: "../../../../.logs/computer-use-new-thread.png" }),
+      await owner.own("controls", () =>
+        expect
+          .element(page.getByRole("button", { name: "Computer use", exact: true }))
+          .not.toBeInTheDocument(),
       );
       expect(
         wsRequests.some((request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand),
@@ -3644,7 +3628,6 @@ describe("ChatView full app (composer)", () => {
               type: "thread.turn.start",
               bootstrap: {
                 createThread: {
-                  computerUseEnabled: true,
                   projectId: PROJECT_ID,
                 },
                 prepareWorktree: {
@@ -3660,6 +3643,7 @@ describe("ChatView full app (composer)", () => {
         ),
       );
 
+      expect(wsRequests.some((request) => request._tag === "glide.control")).toBe(false);
       expect(wsRequests.some((request) => request._tag === WS_METHODS.vcsCreateWorktree)).toBe(
         false,
       );
@@ -7402,7 +7386,7 @@ describe("ChatView full app (composer)", () => {
     },
   );
 
-  it("clears only the settled Gemini steer and preserves both messages in the same running chat", async (testContext) => {
+  it("clears a submitted Gemini steer while the turn and other steering rows stay active", async (testContext) => {
     const owner = createChatViewCallerOwner(testContext, mountChatView, { label: "pending-steer" });
     await owner.run(async () => {
       const activeTurnId = TurnId.make("turn-gemini-steer-disposition");
@@ -7519,34 +7503,42 @@ describe("ChatView full app (composer)", () => {
           })),
         ],
       };
-      const publishOutcome = (input: {
+      const publishReceipt = (input: {
         messageId: MessageId;
         intentSequence: number;
-        outcome: "completed" | "unconfirmed";
+        outcome?: "unconfirmed";
         turnId?: TurnId;
+        runtimeId?: SubagentRuntimeId;
       }) => {
         owner.assertActive();
-        const { turnId = activeTurnId, messageId, intentSequence, outcome } = input;
+        const {
+          turnId = activeTurnId,
+          runtimeId = SUBAGENT_RUNTIME_ID,
+          messageId,
+          intentSequence,
+          outcome,
+        } = input;
         sequence += 1;
         thread = {
           ...thread,
           activities: [
             ...thread.activities,
             {
-              id: EventId.make(`gemini-steer-outcome-${sequence}`),
-              kind: GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
-              tone: outcome === "completed" ? "info" : "error",
+              id: EventId.make(`gemini-steer-receipt-${sequence}`),
+              kind:
+                outcome === undefined
+                  ? GEMINI_STEER_SUBMISSION_ACTIVITY_KIND
+                  : GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
+              tone: outcome === undefined ? "info" : "error",
               summary:
-                outcome === "completed"
-                  ? "Gemini follow-up completed"
-                  : "Gemini could not confirm the follow-up",
+                outcome === undefined ? "Steer accepted" : "Gemini steer outcome unconfirmed",
               payload: {
                 provider: driver,
                 providerInstanceId: instanceId,
-                subagentRuntimeId: SUBAGENT_RUNTIME_ID,
+                subagentRuntimeId: runtimeId,
                 messageId,
                 intentSequence,
-                outcome,
+                ...(outcome === undefined ? {} : { outcome }),
               },
               turnId,
               sequence,
@@ -7565,19 +7557,23 @@ describe("ChatView full app (composer)", () => {
         });
       };
 
-      publishOutcome({ ...first, outcome: "completed", turnId: TurnId.make("foreign-turn") });
-      publishOutcome({ ...first, intentSequence: first.intentSequence - 1, outcome: "completed" });
+      publishReceipt({ ...first, turnId: TurnId.make("foreign-turn") });
+      publishReceipt({
+        ...first,
+        runtimeId: SubagentRuntimeId.make("d1d01895-dadd-4125-887e-f5d860568925"),
+      });
+      publishReceipt({ ...first, intentSequence: first.intentSequence - 1 });
       await owner.own("layout", () => waitForLayout());
       expect(steeringRows()).toHaveLength(2);
 
-      publishOutcome({ ...first, outcome: "completed" });
+      publishReceipt(first);
       await owner.own("processing", () =>
         vi.waitFor(() => {
           expect(steeringRows()).toHaveLength(1);
           expect(steeringRows()[0]?.textContent).toContain(prompts[1]);
         }),
       );
-      publishOutcome({ ...second, outcome: "unconfirmed" });
+      publishReceipt({ ...second, outcome: "unconfirmed" });
       await owner.own("processing", () => vi.waitFor(() => expect(steeringRows()).toHaveLength(0)));
       expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.session?.activeTurnId).toBe(
         activeTurnId,

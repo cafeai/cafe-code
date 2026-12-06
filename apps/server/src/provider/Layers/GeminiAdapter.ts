@@ -1693,9 +1693,26 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           configOptions,
           isCurrent: () => ownsPromptGroup(ctx, group) && !ctx.permissionModeRevoked,
           onQueued: () => {
-            if (!ownsPromptGroup(ctx, group)) return;
             if (index === 0) group.rootQueued = true;
             if (index === group.submitted) group.latestQueued = true;
+            const steer = group.steers.get(index);
+            if (!steer) return Effect.void;
+
+            return Effect.gen(function* () {
+              const eventBase = yield* base(threadId);
+              if (!ownsPromptGroup(ctx, group)) return;
+              yield* emit(
+                {
+                  ...eventBase,
+                  type: "turn.steer.gemini-submitted",
+                  providerInstanceId: instanceId,
+                  subagentRuntimeId: ctx.runtimeId,
+                  turnId: group.turnId,
+                  payload: steer,
+                },
+                ctx,
+              );
+            });
           },
         },
       );

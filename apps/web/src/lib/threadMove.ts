@@ -1,10 +1,9 @@
 import type { Project, SidebarThreadSummary } from "../types";
-import { hasActiveThreadWork } from "./threadWork";
 
-/** Shell-only UI admission. The owning backend still checks idleness and the
+/** Shell-only UI admission. The owning backend still validates the thread and
  * destination before changing the durable association or workspace fence. */
 export function canMoveThread(thread: SidebarThreadSummary | null | undefined): boolean {
-  return thread?.archivedAt === null && !hasActiveThreadWork(thread);
+  return thread?.archivedAt === null;
 }
 
 export function threadMoveCandidates(

@@ -1,8 +1,6 @@
 import { httpSecurityLayer } from "./httpSecurity.ts";
 import { SchedulingSessionRuntimeLive } from "./scheduledFollowups/sessionRuntime.ts";
 import { VisualizationSessionRuntimeLive } from "./visualizations/sessionRuntime.ts";
-import { GlideSessionRuntimeLive } from "./glide/sessionRuntime.ts";
-import { glideMcpRouteLayer } from "./glide/http.ts";
 import { VisualizationArtifactsLive } from "./visualizations/service.ts";
 import {
   visualizationMcpRouteLayer,
@@ -317,13 +315,7 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(GitLayerLive),
   Layer.provideMerge(VcsLayerLive),
   Layer.provideMerge(ProviderRuntimeLayerLive),
-  Layer.provideMerge(
-    Layer.mergeAll(
-      SchedulingSessionRuntimeLive,
-      VisualizationSessionRuntimeLive,
-      GlideSessionRuntimeLive,
-    ),
-  ),
+  Layer.provideMerge(Layer.mergeAll(SchedulingSessionRuntimeLive, VisualizationSessionRuntimeLive)),
   Layer.provideMerge(PersistenceLayerLive),
   Layer.provideMerge(KeybindingsLive),
   Layer.provideMerge(ProviderRegistryLive),
@@ -403,7 +395,6 @@ export const makeRoutesLayer = Layer.mergeAll(
   clientDebugLogRouteLayer,
   cafeMcpRouteLayer,
   schedulingMcpRouteLayer,
-  glideMcpRouteLayer,
   visualizationMcpRouteLayer,
   orchestrationDispatchRouteLayer,
   orchestrationSnapshotRouteLayer,

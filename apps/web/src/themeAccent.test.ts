@@ -7,6 +7,7 @@ import {
   normalizeAccentColor,
   normalizeSidebarStarSpeed,
   sidebarStarDriftDurationSeconds,
+  sidebarStarDriftTiming,
   themedAccentColor,
 } from "./themeAccent";
 import { hexToOklch } from "./lib/oklab";
@@ -112,6 +113,27 @@ describe("themeAccent", () => {
     expect(sidebarStarDriftDurationSeconds(0)).toBeUndefined();
   });
 
+  it("keeps star steps on the shared beat at every speed", () => {
+    expect(sidebarStarDriftTiming(1)).toEqual({
+      durationSeconds: 60,
+      driftSteps: 720,
+      fadeSteps: 60,
+    });
+    // 60 / 1.75 is not a whole number of seconds; the cycle rounds so each
+    // drift step still lasts exactly 1/12 s.
+    expect(sidebarStarDriftTiming(1.75)).toEqual({
+      durationSeconds: 34,
+      driftSteps: 408,
+      fadeSteps: 34,
+    });
+    expect(sidebarStarDriftTiming(4)).toEqual({
+      durationSeconds: 15,
+      driftSteps: 180,
+      fadeSteps: 15,
+    });
+    expect(sidebarStarDriftTiming(0)).toBeUndefined();
+  });
+
   it("applies and clears sidebar star speed variables", () => {
     const properties = new Map<string, string>();
     const element = {
@@ -130,10 +152,14 @@ describe("themeAccent", () => {
     applySidebarStarSpeed(2);
 
     expect(element.style.getPropertyValue("--cafe-sidebar-star-drift-duration")).toBe("30s");
+    expect(element.style.getPropertyValue("--cafe-sidebar-star-drift-steps")).toBe("360");
+    expect(element.style.getPropertyValue("--cafe-sidebar-star-fade-steps")).toBe("30");
 
     applySidebarStarSpeed(1);
 
     expect(element.style.getPropertyValue("--cafe-sidebar-star-drift-duration")).toBe("");
+    expect(element.style.getPropertyValue("--cafe-sidebar-star-drift-steps")).toBe("");
+    expect(element.style.getPropertyValue("--cafe-sidebar-star-fade-steps")).toBe("");
 
     applySidebarStarSpeed(0);
 

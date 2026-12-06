@@ -109,6 +109,12 @@ decides a move. Self/descendant containment and nesting beyond 16 groups are
 refused, including the height of retained descendants that could be restored.
 Membership, classification and description supplied together share one journaled
 command; other `update_thread` settings retain their separate command behavior.
+Changing `projectId` through `update_thread` is also allowed on running chats:
+the active turn finishes in its current workspace, prior/in-flight checkpoints
+remain fenced off from the destination repository, and future turns adopt the
+destination project's folder. Orchestration invariant refusals from `CafeMcpServer`
+tools surface as `invalid_request` with the Cafe-authored refusal detail rather
+than a generic `unavailable` error.
 Use `requestId` and `get_operation` for the ordinary `recorded` receipt. Receipt
 re-reads never replay a move; a failure or lost acknowledgement never authorizes
 automatic repetition. Delete/archive ordering follows current membership.

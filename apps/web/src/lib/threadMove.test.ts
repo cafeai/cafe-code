@@ -49,7 +49,7 @@ function project(id: string, name: string, owner = environmentId): Project {
 }
 
 describe("chat project moves", () => {
-  it("admits saved idle chats with or without an initialized provider or project", () => {
+  it("admits saved unarchived chats with or without an initialized provider, project, or active work", () => {
     expect(canMoveThread(source)).toBe(true);
     expect(canMoveThread({ ...source, session })).toBe(true);
     expect(canMoveThread({ ...source, projectId: ProjectId.make("old") })).toBe(true);
@@ -57,7 +57,6 @@ describe("chat project moves", () => {
   });
 
   it.each<Partial<SidebarThreadSummary>>([
-    { archivedAt: source.createdAt },
     { session: { ...session, status: "running" } },
     { session: { ...session, status: "connecting" } },
     { session: { ...session, orchestrationStatus: "starting" } },
@@ -77,18 +76,12 @@ describe("chat project moves", () => {
     { hasPendingUserInput: true },
     { session, liveWork: { runtimeId: "runtime", taskCount: 1, agentCount: 0 } },
     { session, liveWork: { runtimeId: "runtime", taskCount: 0, agentCount: 1 } },
-  ])("refuses a busy, unresolved or archived source: %j", (fields) => {
-    expect(canMoveThread({ ...source, ...fields })).toBe(false);
+  ])("admits active or pending unarchived sources: %j", (fields) => {
+    expect(canMoveThread({ ...source, ...fields })).toBe(true);
   });
 
-  it("does not treat retired runtime work as current", () => {
-    expect(
-      canMoveThread({
-        ...source,
-        session,
-        liveWork: { runtimeId: "retired", taskCount: 1, agentCount: 1 },
-      }),
-    ).toBe(true);
+  it("refuses an archived source", () => {
+    expect(canMoveThread({ ...source, archivedAt: source.createdAt })).toBe(false);
   });
 
   it("offers only other projects in the exact owning environment in stable name order", () => {

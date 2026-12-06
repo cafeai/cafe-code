@@ -231,13 +231,13 @@ it("rechecks standalone support at the actual move", async (context) => {
   expect(mocks.dispatch).not.toHaveBeenCalled();
 });
 
-it.for(["busy", "changed project", "destination removed", "missing chat"] as const)(
+it.for(["archived", "changed project", "destination removed", "missing chat"] as const)(
   "refuses a move after %s",
   async (change, context) => {
     const owner = fixture(context),
       screen = await owner.mount();
-    if (change === "busy")
-      update({ ...mocks.state, threads: [{ ...source, hasPendingApprovals: true }] });
+    if (change === "archived")
+      update({ ...mocks.state, threads: [{ ...source, archivedAt: "2026-11-15T00:00:00Z" }] });
     if (change === "changed project")
       update({ ...mocks.state, threads: [{ ...source, projectId: ProjectId.make("elsewhere") }] });
     if (change === "destination removed") update({ ...mocks.state, projects: [] });

@@ -24,6 +24,8 @@ const DENIED_ARTIFACT_NAMES = new Set([
   `${RETIRED_TOOL_TOKEN}x`,
   `${RETIRED_TOOL_TOKEN}x.exe`,
   "credentials.json",
+  "glide-mcp.mjs",
+  "glide-mcp-bridge.mjs",
   "package-lock.json",
   "secrets.json",
   "yarn.lock",
@@ -168,10 +170,8 @@ export async function auditPackagedDesktopArtifact(
   const resourceEntries = await readdir(resourcesPath, { withFileTypes: true });
   if (
     platform === "darwin" &&
-    !["mac-glide-tray", "mac-keep-awake"].every((name) =>
-      resourceEntries.some(
-        (entry) => entry.name === name && entry.isFile() && !entry.isSymbolicLink(),
-      ),
+    !resourceEntries.some(
+      (entry) => entry.name === "mac-keep-awake" && entry.isFile() && !entry.isSymbolicLink(),
     )
   )
     return false;
@@ -180,15 +180,7 @@ export async function auditPackagedDesktopArtifact(
     "app.asar.unpacked",
     "app-update.yml",
     ...(platform === "darwin"
-      ? [
-          "icon.icns",
-          "mac-dictation-target",
-          "mac-glide-tray",
-          "mac-keep-awake",
-          "en.lproj",
-          "ja.lproj",
-          "ko.lproj",
-        ]
+      ? ["icon.icns", "mac-dictation-target", "mac-keep-awake", "en.lproj", "ja.lproj", "ko.lproj"]
       : []),
     ...(platform === "win32" ? ["elevate.exe", "managed-runtime"] : []),
   ]);

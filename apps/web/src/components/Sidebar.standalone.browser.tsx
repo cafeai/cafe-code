@@ -360,7 +360,7 @@ describe("standalone Chats catalog", () => {
   });
 
   it.for([false, true])(
-    "admits the exact saved chat's project chooser only when idle (busy=%s)",
+    "admits the exact saved chat's project chooser whether idle or active (busy=%s)",
     async (busy, context) => {
       const owner = createStandaloneMenuFixture(context);
       const source = { ...saved, hasPendingUserInput: busy };
@@ -373,15 +373,13 @@ describe("standalone Chats catalog", () => {
       expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual({
         id: "move",
         label: "Move to project…",
-        disabled: busy,
+        disabled: false,
       });
-      if (busy) expect(useThreadMoveDialogStore.getState().target).toBeNull();
-      else
-        await owner.input(() =>
-          expect
-            .poll(() => useThreadMoveDialogStore.getState().target?.threadRef)
-            .toEqual(scopeThreadRef(environmentId, source.id)),
-        );
+      await owner.input(() =>
+        expect
+          .poll(() => useThreadMoveDialogStore.getState().target?.threadRef)
+          .toEqual(scopeThreadRef(environmentId, source.id)),
+      );
       expect(onOpen).not.toHaveBeenCalled();
       expect(onNewChat).not.toHaveBeenCalled();
       expect(mocks.archive).not.toHaveBeenCalled();

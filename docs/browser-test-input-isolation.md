@@ -554,17 +554,6 @@ a retained closed/ending popup does not by itself identify why retirement was
 delayed. Do not sample transient animation state or change motion policy to
 turn that observation into readiness.
 
-Glide's enable/disable fixture models status and activity reads using its last
-confirmed state, while retaining the held enable response and original native
-clicks. Assert the initial exact status read, ordered exact enable/disable
-mutations and every read's chat authority. Legitimate polling can interleave;
-the last call and a fixed total-call count do not identify the user's actions.
-Register its render/action retirement before acquisition and join that same
-owner from `afterEach`. Its native clicks do not depend on the held response,
-so dispose the renderer before releasing an abandoned reply, then settle that
-reply before the next fixture can reset the mock. Preserve primary assertion
-errors as well as cleanup failures.
-
 The shared hook owns one exact scoped caller-retirement lease, admitted before
 mount mutation. Vitest's `afterEach` precedes `onTestFinished`, so the shared
 hook must join that same complete caller cleanup **before** clearing its RPC

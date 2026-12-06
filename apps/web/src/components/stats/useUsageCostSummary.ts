@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { UsageStatsGetResult } from "@cafecode/contracts";
-import { rollUpCost, type ModelRate } from "@cafecode/shared/modelPricing";
+import { indexModelPricingDays, rollUpCost, type ModelRate } from "@cafecode/shared/modelPricing";
 
 import { useSettings } from "../../hooks/useSettings";
 import { useCountUp } from "./useCountUp";
@@ -62,7 +62,11 @@ export function useUsageCostSummary(enabled: boolean, dayWindow = 30): UsageCost
 
   const summary = useMemo(() => {
     if (usage === null) return EMPTY;
-    const rollup = rollUpCost(usage.tokenBreakdown, overrides);
+    const rollup = rollUpCost(
+      usage.tokenBreakdown,
+      overrides,
+      indexModelPricingDays(usage.tokenBreakdownDays),
+    );
     const daily = dailyUsageCost(usage, overrides).slice(-dayWindow);
     return {
       cost: rollup.cost,

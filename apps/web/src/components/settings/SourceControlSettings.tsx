@@ -17,6 +17,7 @@ import { DEFAULT_UNIFIED_SETTINGS } from "@cafecode/contracts/settings";
 
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { Spin } from "../ui/spinner";
 import {
   refreshSourceControlDiscovery,
   useSourceControlDiscovery,
@@ -486,7 +487,9 @@ function EmptySourceControlDiscovery({
             onClick={onScan}
             disabled={isPending}
           >
-            <RefreshCwIcon className={cn("size-3.5", isPending && "animate-spin")} />
+            <Spin active={isPending} className="size-3.5">
+              <RefreshCwIcon />
+            </Spin>
             {uiText("Scan", undefined, undefined, uiLocale)}
           </Button>
         </EmptyContent>
@@ -520,7 +523,9 @@ export function SourceControlSettingsPanel() {
             disabled={discovery.isPending}
             aria-label={uiText("Rescan server environment", undefined, undefined, uiLocale)}
           >
-            <RefreshCwIcon className={cn("size-3", discovery.isPending && "animate-spin")} />
+            <Spin active={discovery.isPending} className="size-3">
+              <RefreshCwIcon />
+            </Spin>
           </Button>
         }
       />

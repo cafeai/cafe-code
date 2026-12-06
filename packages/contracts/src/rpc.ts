@@ -20,7 +20,6 @@ import {
   ProviderSecurityResult,
 } from "./providerSecurity.ts";
 import * as Schema from "effect/Schema";
-import { GlideControlInput, GlideControlResult, GlideError } from "./glide.ts";
 import {
   VisualizationApiError,
   VisualizationListInput,
@@ -192,7 +191,6 @@ export const WS_METHODS = {
   threadSecretsReveal: "threadSecrets.reveal",
   threadSecretsRemove: "threadSecrets.remove",
   threadSecretsClear: "threadSecrets.clear",
-  glideControl: "glide.control",
   visualizationsList: "visualizations.list",
   visualizationsDetails: "visualizations.details",
   visualizationsInline: "visualizations.inline",
@@ -244,6 +242,7 @@ export const WS_METHODS = {
   serverManageProviderMcp: "server.manageProviderMcp",
   serverRefreshProviderSecurity: "server.refreshProviderSecurity",
   serverSubscribeProviderQuota: "server.subscribeProviderQuota",
+  serverSubscribeGeminiQuotaRefresh: "server.subscribeGeminiQuotaRefresh",
   serverUsageReset: "server.usageReset",
   serverLoginProvider: "server.loginProvider",
   serverLoginProviderDeviceCode: "server.loginProviderDeviceCode",
@@ -374,6 +373,15 @@ export const WsServerSubscribeProviderQuotaRpc = Rpc.make(WS_METHODS.serverSubsc
   success: ProviderSessionQuotaResult,
   stream: true,
 });
+
+export const WsServerSubscribeGeminiQuotaRefreshRpc = Rpc.make(
+  WS_METHODS.serverSubscribeGeminiQuotaRefresh,
+  {
+    payload: Schema.Struct({ instanceId: ProviderInstanceId }),
+    success: Schema.Boolean,
+    stream: true,
+  },
+);
 
 export const WsServerUsageResetRpc = Rpc.make(WS_METHODS.serverUsageReset, {
   payload: ProviderUsageResetInput,
@@ -821,11 +829,6 @@ export const WsRpcGroup = RpcGroup.make(
     success: ThreadSecretsClearResult,
     error: ThreadSecretsError,
   }),
-  Rpc.make("glide.control", {
-    payload: GlideControlInput,
-    success: GlideControlResult,
-    error: GlideError,
-  }),
   Rpc.make(WS_METHODS.visualizationsList, {
     payload: VisualizationListInput,
     success: VisualizationListResult,
@@ -922,6 +925,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListProviderSkillsRpc,
   WsServerSubscribeProviderCommandsRpc,
   WsServerSubscribeProviderQuotaRpc,
+  WsServerSubscribeGeminiQuotaRefreshRpc,
   WsServerSubscribeProviderSecurityRpc,
   WsServerManageProviderMcpRpc,
   WsServerRefreshProviderSecurityRpc,

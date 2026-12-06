@@ -105,6 +105,7 @@ export interface ProviderRegistryShape {
    */
   readonly refreshInstanceAccountUsage: (
     instanceId: ProviderInstanceId,
+    expectedDriver?: ProviderDriverKind,
   ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
   /**

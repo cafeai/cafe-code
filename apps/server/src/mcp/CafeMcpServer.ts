@@ -43,6 +43,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { z } from "zod";
 
+import {
+  OrchestrationCommandInvariantError,
+  OrchestrationCommandPreviouslyRejectedError,
+} from "../orchestration/Errors.ts";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
@@ -178,11 +182,19 @@ function publicErrorMessage(cause: unknown, fallback: string): string {
   return fallback;
 }
 
+const isInvariantError = Schema.is(OrchestrationCommandInvariantError);
+const isPreviouslyRejectedError = Schema.is(OrchestrationCommandPreviouslyRejectedError);
+
 async function runEffect<A, E>(effect: Effect.Effect<A, E>, fallback: string): Promise<A> {
   const exit = await Effect.runPromiseExit(effect);
   if (exit._tag === "Success") return exit.value;
   const cause = Cause.squash(exit.cause);
   if (cause instanceof McpToolError) throw cause;
+  // Decider refusals are fixed Cafe-authored text (never native, SQL, or
+  // credential details), so surface them as invalid_request like group tools.
+  if (isInvariantError(cause) || isPreviouslyRejectedError(cause)) {
+    throw new McpToolError("invalid_request", cause.detail);
+  }
   throw new McpToolError("unavailable", publicErrorMessage(cause, fallback));
 }
 
@@ -1061,7 +1073,7 @@ function registerThreadTools(
     {
       title: "Update a Cafe Code thread",
       description:
-        "Rename or move a thread, or set its provider, model, and provider options. Set groupId to move an existing unarchived chat (with its owned groups) into a live group, or null to return it to top level. Set originClassification to correct its human/agent/unknown label. Group and label edits preserve the exact chat, transcript, project, provider settings and running work. They grant no authority and never rewrite creation provenance.",
+        "Rename or move a thread, or set its provider, model, and provider options. Changing projectId works on both idle and running chats: an in-flight turn finishes in its current workspace and future turns adopt the destination project's folder while stale branch/worktree overrides clear. Set groupId to move an existing unarchived chat (with its owned groups) into a live group, or null to return it to top level. Set originClassification to correct its human/agent/unknown label. Group and label edits preserve the exact chat, transcript, project, provider settings and running work. They grant no authority and never rewrite creation provenance.",
       inputSchema: {
         threadId: entityId,
         groupId: groupIdInput

@@ -228,6 +228,9 @@ describe("client settings", () => {
       DEFAULT_SIDEBAR_BRAND_IMAGE_DATA_URL,
     );
     expect(DEFAULT_CLIENT_SETTINGS.sidebarStarSpeed).toBe(DEFAULT_SIDEBAR_STAR_SPEED);
+    expect(DEFAULT_CLIENT_SETTINGS.sidebarStarMotion).toBe("plugged-in");
+    expect(decodeClientSettings({ sidebarStarMotion: "still" }).sidebarStarMotion).toBe("still");
+    expect(() => decodeClientSettings({ sidebarStarMotion: "sometimes" } as never)).toThrow();
     expect(DEFAULT_CLIENT_SETTINGS.themeAccentColor).toBe(DEFAULT_THEME_ACCENT_COLOR);
     expect(DEFAULT_CLIENT_SETTINGS.appAccentColor).toBe(DEFAULT_APP_ACCENT_COLOR);
     expect(decodeClientSettings({}).continueBackgroundAnimations).toBe(false);

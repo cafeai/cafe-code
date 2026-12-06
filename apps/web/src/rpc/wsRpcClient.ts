@@ -51,7 +51,6 @@ type RpcInputStreamMethod<TTag extends RpcTag> =
 
 export interface WsRpcClient {
   readonly threadSecrets: import("@cafecode/contracts").ThreadSecretsApi;
-  readonly glide: { readonly control: RpcUnaryMethod<typeof WS_METHODS.glideControl> };
   readonly mcpApps: {
     readonly prepare: RpcUnaryMethod<typeof WS_METHODS.mcpAppsPrepare>;
     readonly resolve: RpcUnaryMethod<typeof WS_METHODS.mcpAppsResolve>;
@@ -151,6 +150,9 @@ export interface WsRpcClient {
     >;
     readonly subscribeProviderQuota: RpcInputStreamMethod<
       typeof WS_METHODS.serverSubscribeProviderQuota
+    >;
+    readonly subscribeGeminiQuotaRefresh: RpcInputStreamMethod<
+      typeof WS_METHODS.serverSubscribeGeminiQuotaRefresh
     >;
     readonly loginProvider: RpcUnaryMethod<typeof WS_METHODS.serverLoginProvider>;
     readonly subscribeProviderDeviceLogin: LocalApi["server"]["subscribeProviderDeviceLogin"];
@@ -355,6 +357,12 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
           listener,
           { ...options, tag: WS_METHODS.serverSubscribeProviderQuota },
         ),
+      subscribeGeminiQuotaRefresh: (input, listener, options) =>
+        transport.subscribe(
+          (client) => client[WS_METHODS.serverSubscribeGeminiQuotaRefresh](input),
+          listener,
+          { ...options, tag: WS_METHODS.serverSubscribeGeminiQuotaRefresh },
+        ),
       loginProvider: (input) =>
         transport.request((client) => client[WS_METHODS.serverLoginProvider](input)),
       subscribeProviderDeviceLogin: (input, listener, onError) => {
@@ -496,9 +504,6 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
       prepare: (input) => transport.request((client) => client[WS_METHODS.mcpAppsPrepare](input)),
       resolve: (input) => transport.request((client) => client[WS_METHODS.mcpAppsResolve](input)),
       details: (input) => transport.request((client) => client[WS_METHODS.mcpAppsDetails](input)),
-    },
-    glide: {
-      control: (input) => transport.request((client) => client[WS_METHODS.glideControl](input)),
     },
     scheduledFollowups: {
       list: (input) =>

@@ -48,6 +48,7 @@ import {
 } from "../../usageStats/Services/UsageStatsService.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeCodexCompactionDiagnosticsTracker } from "@cafecode/shared/codexCompactionDiagnostics";
+import { GEMINI_STEER_SUBMISSION_ACTIVITY_KIND } from "@cafecode/shared/providerWorkLog";
 
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
@@ -3118,6 +3119,73 @@ describe("ProviderRuntimeIngestion", () => {
     );
     expect(thread.session?.status).toBe("error");
     expect(thread.session?.lastError).toBe("turn failed");
+  });
+
+  it("records an exact Gemini submission without completing the running turn", async () => {
+    const harness = await createHarness();
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId("gemini-steer-active-turn");
+    const provider = ProviderDriverKind.make("gemini");
+    const providerInstanceId = ProviderInstanceId.make("gemini-account");
+    const subagentRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000023");
+    const createdAt = "2026-01-01T00:00:01.000Z";
+    const owner = { threadId, provider, providerInstanceId, subagentRuntimeId };
+    harness.setProviderSession({
+      ...owner,
+      activeTurnId: turnId,
+      status: "running",
+      runtimeMode: "approval-required",
+      createdAt,
+      updatedAt: createdAt,
+    });
+    harness.emit({
+      ...owner,
+      type: "turn.started",
+      eventId: asEventId("gemini-steer-start"),
+      turnId,
+      createdAt,
+    });
+    await waitForThread(harness.readModel, (thread) => thread.session?.activeTurnId === turnId);
+
+    const event = {
+      ...owner,
+      type: "turn.steer.gemini-submitted",
+      eventId: asEventId("gemini-steer-submission"),
+      turnId,
+      createdAt: "2026-01-01T00:00:02.000Z",
+      payload: { messageId: MessageId.make("gemini-steer-exact-message"), intentSequence: 123 },
+    } satisfies ProviderRuntimeEvent;
+    harness.emit(event);
+    harness.emit({
+      ...event,
+      eventId: asEventId("gemini-steer-submission-retired"),
+      subagentRuntimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000024"),
+    });
+    harness.emit({
+      ...event,
+      eventId: asEventId("gemini-steer-submission-other-account"),
+      providerInstanceId: ProviderInstanceId.make("gemini-other-account"),
+    });
+    harness.emit(event);
+    await harness.drain();
+
+    const thread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+    expect(thread?.session).toMatchObject({
+      activeTurnId: turnId,
+      status: "running",
+      subagentRuntimeId,
+    });
+    expect(
+      thread?.activities.filter(
+        (activity) => activity.kind === GEMINI_STEER_SUBMISSION_ACTIVITY_KIND,
+      ),
+    ).toMatchObject([
+      {
+        id: event.eventId,
+        turnId,
+        payload: { provider, providerInstanceId, subagentRuntimeId, ...event.payload },
+      },
+    ]);
   });
 
   it("keeps an owned Gemini background reply in the transcript without replacing the active turn", async () => {

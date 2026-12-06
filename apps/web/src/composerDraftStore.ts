@@ -119,10 +119,6 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   queueEditingItemId: Schema.optionalKey(Schema.String),
   axiomWebEnabled: Schema.optionalKey(Schema.Boolean),
   axiomCommand: Schema.optionalKey(AxiomCommand),
-  computerUseEnabled: Schema.optionalKey(Schema.Boolean),
-  computerUseRevision: Schema.optionalKey(
-    Schema.String.check(Schema.isPattern(/^(0|[1-9][0-9]{0,15})$/)),
-  ),
   axiomMcpRevision: Schema.optionalKey(
     Schema.Number.check(
       Schema.isInt(),
@@ -248,9 +244,6 @@ export interface ComposerThreadDraftState {
   prompt: string;
   /** Chat-local web preference; account changes clear it and new chats start off. */
   axiomWebEnabled?: boolean | undefined;
-  /** Unsent chat's computer-use choice; first-send bootstrap owns its grant. */
-  computerUseEnabled?: boolean | undefined;
-  computerUseRevision?: string | undefined;
   axiomMcpRevision?: number | undefined;
   /** Volatile ownership of a review, never restored as live session authority. */
   axiomMcpOwner?: string | undefined;
@@ -438,11 +431,6 @@ interface ComposerDraftStoreState {
   clearDraftThread: (threadRef: ComposerThreadTarget) => void;
   setStickyModelSelection: (modelSelection: ModelSelection | null | undefined) => void;
   setPrompt: (threadRef: ComposerThreadTarget, prompt: string) => void;
-  setComputerUseEnabled: (
-    threadRef: ComposerThreadTarget,
-    enabled: boolean,
-    revision?: string,
-  ) => void;
   setAxiomMcpRevision: (
     threadRef: ComposerThreadTarget,
     revision: number,
@@ -750,7 +738,6 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     draft.subagentLimits === undefined &&
     draft.codexContextWindowOverride === undefined &&
     draft.axiomWebEnabled !== true &&
-    draft.computerUseEnabled !== true &&
     draft.axiomMcpRevision === undefined &&
     draft.axiomCommand === undefined
   );
@@ -1684,8 +1671,7 @@ function normalizePersistedDraftsByThreadId(
       files.length === 0 &&
       !hasModelData &&
       subagentLimits === undefined &&
-      codexContextWindowOverride === undefined &&
-      draftCandidate.computerUseEnabled !== true
+      codexContextWindowOverride === undefined
     ) {
       continue;
     }
@@ -1716,13 +1702,6 @@ function normalizePersistedDraftsByThreadId(
       ...(isAxiomCommand(draftCandidate.axiomCommand) &&
       matchesAxiomCommand(prompt, draftCandidate.axiomCommand)
         ? { axiomCommand: draftCandidate.axiomCommand }
-        : {}),
-      ...(typeof draftCandidate.computerUseEnabled === "boolean"
-        ? { computerUseEnabled: draftCandidate.computerUseEnabled }
-        : {}),
-      ...(typeof draftCandidate.computerUseRevision === "string" &&
-      /^(0|[1-9][0-9]{0,15})$/.test(draftCandidate.computerUseRevision)
-        ? { computerUseRevision: draftCandidate.computerUseRevision }
         : {}),
       ...(draftCandidate.queueEditingItemId &&
       typeof draftCandidate.axiomMcpRevision === "number" &&
@@ -1814,8 +1793,7 @@ function partializeComposerDraftStoreState(
       draft.files.length === 0 &&
       !hasModelData &&
       draft.subagentLimits === undefined &&
-      draft.codexContextWindowOverride === undefined &&
-      draft.computerUseEnabled !== true
+      draft.codexContextWindowOverride === undefined
     ) {
       continue;
     }
@@ -1829,12 +1807,6 @@ function partializeComposerDraftStoreState(
       ...(draft.axiomWebEnabled !== undefined ? { axiomWebEnabled: draft.axiomWebEnabled } : {}),
       ...(draft.axiomCommand && matchesAxiomCommand(draft.prompt, draft.axiomCommand)
         ? { axiomCommand: draft.axiomCommand }
-        : {}),
-      ...(draft.computerUseEnabled !== undefined
-        ? { computerUseEnabled: draft.computerUseEnabled }
-        : {}),
-      ...(draft.computerUseRevision !== undefined
-        ? { computerUseRevision: draft.computerUseRevision }
         : {}),
       ...(draft.queueEditingItemId && draft.axiomMcpRevision !== undefined
         ? { axiomMcpRevision: draft.axiomMcpRevision }
@@ -2081,12 +2053,6 @@ function toHydratedThreadDraft(
     ...(persistedDraft.axiomCommand &&
     matchesAxiomCommand(persistedDraft.prompt, persistedDraft.axiomCommand)
       ? { axiomCommand: persistedDraft.axiomCommand }
-      : {}),
-    ...(persistedDraft.computerUseEnabled !== undefined
-      ? { computerUseEnabled: persistedDraft.computerUseEnabled }
-      : {}),
-    ...(persistedDraft.computerUseRevision !== undefined
-      ? { computerUseRevision: persistedDraft.computerUseRevision }
       : {}),
     ...(persistedDraft.queueEditingItemId && persistedDraft.axiomMcpRevision !== undefined
       ? { axiomMcpRevision: persistedDraft.axiomMcpRevision }
@@ -2651,28 +2617,6 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   ...current,
                   axiomWebEnabled: enabled,
                   ...(instanceId ? { activeProvider: instanceId } : {}),
-                },
-              },
-            };
-          });
-        },
-        setComputerUseEnabled: (threadRef, enabled, revision) => {
-          const threadKey = resolveComposerDraftKey(get(), threadRef);
-          if (!threadKey) return;
-          set((state) => {
-            const current = state.draftsByThreadKey[threadKey] ?? createEmptyThreadDraft();
-            if (
-              (current.computerUseEnabled === true) === enabled &&
-              current.computerUseRevision === revision
-            )
-              return state;
-            return {
-              draftsByThreadKey: {
-                ...state.draftsByThreadKey,
-                [threadKey]: {
-                  ...current,
-                  computerUseEnabled: enabled,
-                  computerUseRevision: enabled ? revision : undefined,
                 },
               },
             };

@@ -15,6 +15,7 @@ import { usePrimaryEnvironmentId } from "../../environments/primary";
 import { useSavedEnvironmentRuntimeStore } from "../../environments/runtime";
 import { useWsConnectionStatus } from "../../rpc/wsConnectionState";
 import { providerSkillsScopeRevision } from "../chat/useProviderSkills";
+import { geminiQuotaTarget } from "../chat/useGeminiQuotaRefresh";
 import {
   ArchiveIcon,
   ArchiveX,
@@ -55,6 +56,7 @@ import {
   DEFAULT_APP_ACCENT_COLOR,
   DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS,
   DEFAULT_INTERFACE_SCALE_PERCENT,
+  DEFAULT_SIDEBAR_STAR_MOTION,
   DEFAULT_SIDEBAR_STAR_SPEED,
   MAX_INTERFACE_SCALE_PERCENT,
   MAX_SIDEBAR_STAR_SPEED,
@@ -1120,6 +1122,53 @@ export function AppearanceSettingsPanel() {
         />
 
         <SettingsRow
+          searchId="appearance.sidebarStarMotion"
+          title={uiText("Sidebar stars", undefined, undefined, uiLocale)}
+          description={uiText("Still stars use less battery.", undefined, undefined, uiLocale)}
+          resetAction={
+            settings.sidebarStarMotion !== DEFAULT_UNIFIED_SETTINGS.sidebarStarMotion ? (
+              <SettingResetButton
+                label={uiText("sidebar stars", undefined, undefined, uiLocale)}
+                onClick={() => updateSettings({ sidebarStarMotion: DEFAULT_SIDEBAR_STAR_MOTION })}
+              />
+            ) : null
+          }
+          control={
+            <Select
+              value={settings.sidebarStarMotion}
+              onValueChange={(value) => {
+                if (value === "drift" || value === "plugged-in" || value === "still")
+                  updateSettings({ sidebarStarMotion: value });
+              }}
+            >
+              <SelectTrigger
+                className="w-full sm:w-52"
+                aria-label={uiText("Sidebar star motion", undefined, undefined, uiLocale)}
+              >
+                <SelectValue>
+                  {settings.sidebarStarMotion === "drift"
+                    ? uiText("Drift", undefined, "sidebar stars", uiLocale)
+                    : settings.sidebarStarMotion === "still"
+                      ? uiText("Still", undefined, "sidebar stars", uiLocale)
+                      : uiText("Drift when plugged in", undefined, undefined, uiLocale)}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                <SelectItem hideIndicator value="drift">
+                  {uiText("Drift", undefined, "sidebar stars", uiLocale)}
+                </SelectItem>
+                <SelectItem hideIndicator value="plugged-in">
+                  {uiText("Drift when plugged in", undefined, undefined, uiLocale)}
+                </SelectItem>
+                <SelectItem hideIndicator value="still">
+                  {uiText("Still", undefined, "sidebar stars", uiLocale)}
+                </SelectItem>
+              </SelectPopup>
+            </Select>
+          }
+        />
+
+        <SettingsRow
           searchId="appearance.sidebarStarSpeed"
           title={uiText("Sidebar star speed", undefined, undefined, uiLocale)}
           resetAction={
@@ -1758,6 +1807,10 @@ export function ProviderSettingsPanel() {
   const quotaSavedConnectionState = useSavedEnvironmentRuntimeStore((state) =>
     environmentId ? state.byId[environmentId]?.connectionState : undefined,
   );
+  const quotaConnected =
+    environmentId === primaryEnvironmentId
+      ? quotaConnectionStatus.phase === "connected"
+      : quotaSavedConnectionState === "connected";
   const remote = useIsSavedRemoteEnvironment(environmentId);
   const remoteRole = useSavedEnvironmentRuntimeStore((state) =>
     environmentId ? state.byId[environmentId]?.role : undefined,
@@ -2532,6 +2585,9 @@ export function ProviderSettingsPanel() {
               instance={row.instance}
               driverOption={driverOption}
               liveProvider={liveProvider}
+              geminiQuotaTarget={
+                quotaConnected ? geminiQuotaTarget(environmentId, liveProvider) : undefined
+              }
               quotaContext={
                 environmentId && row.driver === "claudeAgent"
                   ? {
@@ -2543,10 +2599,7 @@ export function ProviderSettingsPanel() {
                         settings,
                         snapshot: liveProvider ?? null,
                       }),
-                      connected:
-                        environmentId === primaryEnvironmentId
-                          ? quotaConnectionStatus.phase === "connected"
-                          : quotaSavedConnectionState === "connected",
+                      connected: quotaConnected,
                     }
                   : undefined
               }

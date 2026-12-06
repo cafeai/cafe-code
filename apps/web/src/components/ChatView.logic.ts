@@ -22,6 +22,7 @@ import type { DraftThreadEnvMode } from "../composerDraftStore";
 import {
   CLAUDE_STEER_PROCESSING_TASK_PREFIX,
   GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
+  GEMINI_STEER_SUBMISSION_ACTIVITY_KIND,
   readCodexRoutineWarningStatus,
 } from "@cafecode/shared/providerWorkLog";
 
@@ -383,8 +384,8 @@ function readIntentSequence(payload: Readonly<Record<string, unknown>> | null): 
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-/** A Gemini prompt's own terminal receipt settles its row independently of the group. */
-export function doesGeminiSteerSettlementMatchPending(input: {
+/** Match the prompt's submission or terminal receipt independently of the group. */
+export function doesGeminiSteerReceiptMatchPending(input: {
   readonly activity: OrchestrationThreadActivity;
   readonly pendingMessageId: MessageId;
   readonly pendingTurnId: TurnId | null;
@@ -394,8 +395,9 @@ export function doesGeminiSteerSettlementMatchPending(input: {
   readonly requiresIntentSequence: boolean;
 }): boolean {
   const { activity } = input;
+  const isSettlement = activity.kind === GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND;
   if (
-    activity.kind !== GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND ||
+    (!isSettlement && activity.kind !== GEMINI_STEER_SUBMISSION_ACTIVITY_KIND) ||
     input.pendingTurnId === null ||
     activity.turnId !== input.pendingTurnId ||
     input.pendingProviderInstanceId === null ||
@@ -410,7 +412,8 @@ export function doesGeminiSteerSettlementMatchPending(input: {
     payload.messageId !== input.pendingMessageId ||
     payload.providerInstanceId !== input.pendingProviderInstanceId ||
     payload.subagentRuntimeId !== input.pendingSubagentRuntimeId ||
-    (payload.outcome !== "completed" &&
+    (isSettlement &&
+      payload.outcome !== "completed" &&
       payload.outcome !== "cancelled" &&
       payload.outcome !== "unconfirmed") ||
     intentSequence === null ||
@@ -420,7 +423,7 @@ export function doesGeminiSteerSettlementMatchPending(input: {
   ) {
     return false;
   }
-  // Unique messages can receive the terminal receipt before the command ACK.
+  // Unique messages can receive a receipt before the command ACK.
   // Reused IDs wait for that ACK so a previous attempt cannot clear the row.
   return input.pendingIntentSequence === null
     ? !input.requiresIntentSequence

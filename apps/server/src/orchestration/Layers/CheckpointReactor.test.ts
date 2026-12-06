@@ -1130,6 +1130,181 @@ describe("CheckpointReactor", () => {
     expect(fs.readFileSync(path.join(harness.cwd, "README.md"), "utf8")).toBe("v1\n");
   });
 
+  it("fences an in-flight turn moved to a project mid-turn and checkpoints only later turns", async () => {
+    const harness = await createHarness({ seedFilesystemCheckpoints: false });
+    const threadId = ThreadId.make("thread-1");
+    const startedAt = "2026-01-01T00:01:00.000Z";
+    const afterMove = "2026-01-01T00:02:00.000Z";
+
+    // Start in standalone mode (no project), then launch a running turn.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("mid-turn-detach"),
+        threadId,
+        projectId: null,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("mid-turn-start-old"),
+        threadId,
+        message: {
+          messageId: MessageId.make("mid-turn-user-old"),
+          role: "user",
+          text: "Running before move",
+          attachments: [],
+        },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdAt: startedAt,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("mid-turn-bind-old"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "approval-required",
+          activeTurnId: asTurnId("in-flight-turn"),
+          lastError: null,
+          updatedAt: startedAt,
+        },
+        createdAt: startedAt,
+      }),
+    );
+
+    // Move the thread to project-1 while the turn is still running.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("mid-turn-move-project"),
+        threadId,
+        projectId: asProjectId("project-1"),
+      }),
+    );
+    await harness.drain();
+
+    const fenceContext = await Effect.runPromise(
+      harness.snapshotQuery.getThreadCheckpointContext(threadId, asTurnId("in-flight-turn")),
+    );
+    if (fenceContext._tag !== "Some" || !fenceContext.value.workspaceFence)
+      throw new Error("Missing workspace fence after mid-turn move");
+    const fence = fenceContext.value.workspaceFence;
+    expect(fence.retiredTurn).toBe(true);
+    expect(fence.eligibleTurn).toBe(false);
+
+    // Provider events for the pre-move in-flight turn must not capture into project-1.
+    harness.provider.emit({
+      type: "turn.started",
+      eventId: EventId.make("mid-turn-old-started"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId: asTurnId("in-flight-turn"),
+      createdAt: startedAt,
+    });
+    fs.writeFileSync(path.join(harness.cwd, "README.md"), "v2\n");
+    harness.provider.emit({
+      type: "turn.completed",
+      eventId: EventId.make("mid-turn-old-completed"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId: asTurnId("in-flight-turn"),
+      createdAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(startedAt) + 1_000)),
+      payload: { state: "completed" },
+    });
+    await harness.drain();
+    expect(
+      gitRefExists(harness.cwd, checkpointRefForThreadTurn(threadId, 0, fence.associationSequence)),
+    ).toBe(false);
+    expect(
+      gitRefExists(harness.cwd, checkpointRefForThreadTurn(threadId, 1, fence.associationSequence)),
+    ).toBe(false);
+
+    // The in-flight turn finishes and settles to ready before the next turn begins.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("mid-turn-old-ready"),
+        threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "codex",
+          runtimeMode: "approval-required",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(startedAt) + 1_000)),
+        },
+        createdAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(startedAt) + 1_000)),
+      }),
+    );
+
+    // A subsequent turn requested after the move captures fresh checkpoints in project-1.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("mid-turn-start-new"),
+        threadId,
+        message: {
+          messageId: MessageId.make("mid-turn-user-new"),
+          role: "user",
+          text: "Running after move",
+          attachments: [],
+        },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdAt: afterMove,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("mid-turn-bind-new"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "approval-required",
+          activeTurnId: asTurnId("post-move-turn"),
+          lastError: null,
+          updatedAt: afterMove,
+        },
+        createdAt: afterMove,
+      }),
+    );
+    harness.provider.emit({
+      type: "turn.started",
+      eventId: EventId.make("mid-turn-new-started"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId: asTurnId("post-move-turn"),
+      createdAt: afterMove,
+    });
+    const baselineRef = checkpointRefForThreadTurn(threadId, 0, fence.associationSequence);
+    await waitForGitRefExists(harness.cwd, baselineRef);
+    expect(gitShowFileAtRef(harness.cwd, baselineRef, "README.md")).toBe("v2\n");
+    fs.writeFileSync(path.join(harness.cwd, "README.md"), "v3\n");
+    harness.provider.emit({
+      type: "turn.completed",
+      eventId: EventId.make("mid-turn-new-completed"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId: asTurnId("post-move-turn"),
+      createdAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(afterMove) + 1_000)),
+      payload: { state: "completed" },
+    });
+    const postMoveRef = checkpointRefForThreadTurn(threadId, 1, fence.associationSequence);
+    await waitForGitRefExists(harness.cwd, postMoveRef);
+    expect(gitShowFileAtRef(harness.cwd, postMoveRef, "README.md")).toBe("v3\n");
+  });
+
   it("captures pre-turn baseline on turn.started and post-turn checkpoint on turn.completed", async () => {
     const harness = await createHarness({ seedFilesystemCheckpoints: false });
     const createdAt = "2026-01-01T00:00:00.000Z";

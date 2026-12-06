@@ -356,6 +356,8 @@ it.live(
       const { adapter, threadId, modelSelection, start } = yield* makeFixtureAdapter();
       const initialOutput = yield* Deferred.make<void>();
       const firstFollowUpOutput = yield* Deferred.make<void>();
+      const firstSteerSubmitted = yield* Deferred.make<void>();
+      const secondSteerSubmitted = yield* Deferred.make<void>();
       const firstSteerSettled = yield* Deferred.make<void>();
       const approval = yield* Deferred.make<ApprovalRequestId>();
       const terminal = yield* Deferred.make<void>();
@@ -379,6 +381,12 @@ it.live(
           }
           if (event.type === "request.opened" && event.requestId) {
             yield* Deferred.succeed(approval, ApprovalRequestId.make(event.requestId));
+          }
+          if (event.type === "turn.steer.gemini-submitted") {
+            yield* Deferred.succeed(
+              event.payload.intentSequence === 101 ? firstSteerSubmitted : secondSteerSubmitted,
+              undefined,
+            );
           }
           if (event.type === "turn.steer.gemini-settled" && event.payload.intentSequence === 101) {
             yield* Deferred.succeed(firstSteerSettled, undefined);
@@ -410,6 +418,19 @@ it.live(
       });
       assert.equal(followUp.turnId, root.turnId);
       yield* Deferred.await(firstFollowUpOutput);
+      yield* Deferred.await(firstSteerSubmitted);
+      const submissions = () =>
+        events.flatMap((event) =>
+          event.type === "turn.steer.gemini-submitted"
+            ? [{ turnId: event.turnId, ...event.payload }]
+            : [],
+        );
+      const firstSubmission = {
+        turnId: root.turnId,
+        messageId: firstMessageId,
+        intentSequence: 101,
+      };
+      assert.deepEqual(submissions(), [firstSubmission]);
       assert.isFalse(events.some((event) => event.type === "turn.steer.gemini-settled"));
       const secondFollowUp = yield* adapter.steerTurn({
         threadId,
@@ -423,8 +444,13 @@ it.live(
       // The follow-up's actual native callback holds its RPC open after the
       // earlier RPCs have ended. No clock or mock of the adapter decides ordering.
       const request = yield* Deferred.await(approval);
+      yield* Deferred.await(secondSteerSubmitted);
       yield* Deferred.await(firstSteerSettled);
       assert.isFalse(yield* Deferred.isDone(terminal));
+      assert.deepEqual(submissions(), [
+        firstSubmission,
+        { turnId: root.turnId, messageId: secondMessageId, intentSequence: 109 },
+      ]);
       // The cancelled first request has its own outcome while the newest
       // request and the grouped turn remain active at the native approval.
       const steerOutcomes = () =>

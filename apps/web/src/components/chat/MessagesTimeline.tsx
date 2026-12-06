@@ -98,6 +98,7 @@ import {
 } from "./MessagesTimeline.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
+import { Spin } from "../ui/spinner";
 import {
   type ChatCopyFormat,
   type DefaultEditorSelection,
@@ -2156,13 +2157,12 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                     />
                   }
                 >
-                  <RotateCcwIcon
-                    aria-hidden="true"
-                    className={cn(
-                      "size-4",
-                      showResendingIndicator && "animate-spin motion-reduce:animate-none",
-                    )}
-                  />
+                  <Spin
+                    active={showResendingIndicator}
+                    className="size-4 motion-reduce:animate-none"
+                  >
+                    <RotateCcwIcon aria-hidden="true" />
+                  </Spin>
                 </TooltipTrigger>
                 <TooltipPopup>
                   {resending ? uiText("Resending…", undefined, undefined, uiLocale) : resendLabel}

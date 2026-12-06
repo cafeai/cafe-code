@@ -11,6 +11,7 @@ import { SessionPlacementButton } from "./SessionRail";
 import type { SubagentConcurrencyPresentation } from "../../subagentConcurrency";
 import type { CodexContextWindowPresentation } from "../../codexContextWindow";
 import { useProviderQuota, type ProviderQuotaContext } from "./useProviderQuota";
+import type { GeminiQuotaTarget } from "./useGeminiQuotaRefresh";
 
 function formatPercentage(value: number | null): string | null {
   if (value === null || !Number.isFinite(value)) {
@@ -27,6 +28,7 @@ export function ContextWindowMeter(props: {
   accountRateLimits?: ServerProviderAccountRateLimits | null | undefined;
   showAntigravityQuotaStatus?: boolean | undefined;
   quotaContext?: ProviderQuotaContext | undefined;
+  geminiQuotaTarget?: GeminiQuotaTarget | undefined;
   onShowOnSide?: () => void;
   subagentConcurrency?: SubagentConcurrencyPresentation | null | undefined;
   codexContextWindow?: CodexContextWindowPresentation | null | undefined;
@@ -124,6 +126,7 @@ export function ContextWindowMeter(props: {
           rateLimits={props.accountRateLimits}
           showAntigravityQuotaStatus={props.showAntigravityQuotaStatus}
           sessionQuota={sessionQuota}
+          geminiQuotaTarget={open ? props.geminiQuotaTarget : undefined}
           selectedModel={props.quotaContext?.selectedModel}
           layout="popover"
           subagentConcurrency={props.subagentConcurrency}

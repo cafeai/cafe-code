@@ -16,8 +16,6 @@
     "src/components/DesktopStartupDocument.browser.tsx",
     "src/components/WorkspaceEnvironment.browser.tsx",
     "src/components/chat/SubagentConcurrencyControl.browser.tsx",
-    "src/components/chat/GlideControl.browser.tsx",
-    "src/components/GlideTrayNavigation.browser.tsx",
     "src/components/chat/CodexContextWindowControl.browser.tsx",
     "src/components/chat/useCodexContextWindowOverride.browser.tsx",
     "src/components/ChatMarkdown.browser.tsx",

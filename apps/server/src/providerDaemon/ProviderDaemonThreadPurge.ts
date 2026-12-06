@@ -103,6 +103,7 @@ export const purgeProviderDaemonThreadPersistence = Effect.fn(
     VALUES (${input.threadId}, ${deletedAt})
     ON CONFLICT(thread_id) DO NOTHING
   `.pipe(Effect.mapError(() => new ProviderDaemonThreadPurgeError({ operation: "install-fence" })));
+  // Glide grants are inert, but hard deletion still clears the old chat's preferences.
   yield* sql`DELETE FROM glide_thread_preferences WHERE thread_id = ${input.threadId}`.pipe(
     Effect.mapError(
       () => new ProviderDaemonThreadPurgeError({ operation: "purge-glide-permissions" }),

@@ -1,4 +1,5 @@
 import { EventId, TurnId, type OrchestrationThreadActivity } from "@cafecode/contracts";
+import { GEMINI_STEER_SUBMISSION_ACTIVITY_KIND } from "@cafecode/shared/providerWorkLog";
 import { describe, expect, it, vi } from "vitest";
 
 // An isolated synthetic translation makes the presentation/canonical split
@@ -64,6 +65,7 @@ describe("work-log presentation localization boundary", () => {
   it.each([
     ["provider.turn.steer.delivery-attempted", "Steer delivery attempted"],
     ["provider.turn.steer.accepted", "Steer accepted"],
+    [GEMINI_STEER_SUBMISSION_ACTIVITY_KIND, "Steer accepted"],
   ])("renders fixed public %s without touching private summaries or payloads", (kind, label) => {
     let reads = 0;
     const privatePayload = Object.defineProperty({}, "detail", {

@@ -2384,6 +2384,16 @@ describe("settings panels", () => {
     await vi.waitFor(() => {
       expect(updateClientSettings).toHaveBeenCalledWith({ sidebarStarSpeed: 1.25 });
     });
+
+    await expect
+      .element(page.getByLabelText("Sidebar star motion"))
+      .toHaveTextContent("Drift when plugged in");
+    await page.getByLabelText("Sidebar star motion").click();
+    await page.getByRole("option", { name: "Still", exact: true }).click();
+
+    await vi.waitFor(() => {
+      expect(updateClientSettings).toHaveBeenCalledWith({ sidebarStarMotion: "still" });
+    });
   });
 
   it("unlocks the Dekai icon after ten clicks on the Icon title and restores it the same way", async (context) => {

@@ -1,7 +1,8 @@
 import { EventId, ThreadId } from "@cafecode/contracts";
 import {
+  GEMINI_STEER_RECEIPT_ACTIVITY_KINDS,
+  GEMINI_STEER_RECEIPT_RETENTION_LIMIT,
   GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
-  GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT,
 } from "@cafecode/shared/providerWorkLog";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -92,7 +93,7 @@ const snapshotLayer = it.layer(
 );
 
 snapshotLayer("ProjectionSnapshotQuery pending interaction retention", (it) => {
-  it.effect("retains exact Gemini steer outcomes through a burst of ordinary activity", () =>
+  it.effect("retains bounded Gemini steer submissions and outcomes through ordinary activity", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const snapshot = yield* ProjectionSnapshotQuery;
@@ -100,54 +101,56 @@ snapshotLayer("ProjectionSnapshotQuery pending interaction retention", (it) => {
       const otherThreadId = ThreadId.make("gemini-steer-retention-unrelated");
       yield* insertThread(sql, threadId);
       yield* insertThread(sql, otherThreadId);
-      const receiptId = (index: number) =>
-        EventId.make(`gemini-steer-receipt-${String(index).padStart(3, "0")}`);
-      const payload = (index: number) => ({
+      const receiptId = (kind: string, index: number) =>
+        EventId.make(`${kind}-${String(index).padStart(3, "0")}`);
+      const payload = (kind: string, index: number) => ({
         provider: "gemini",
         providerInstanceId: "gemini-account",
         subagentRuntimeId: "ee006236-d466-457a-a546-a6c90475b73a",
         messageId: `user-message-${index}`,
         intentSequence: index,
-        outcome: "completed",
-        stopReason: "end_turn",
+        ...(kind === GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND
+          ? { outcome: "completed", stopReason: "end_turn" }
+          : {}),
       });
-      for (let index = 1; index <= GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT + 1; index += 1) {
+      for (const kind of GEMINI_STEER_RECEIPT_ACTIVITY_KINDS) {
+        for (let index = 1; index <= GEMINI_STEER_RECEIPT_RETENTION_LIMIT + 1; index += 1) {
+          yield* insertActivity(
+            sql,
+            threadId,
+            receiptId(kind, index),
+            kind,
+            payload(kind, index),
+            index,
+          );
+        }
         yield* insertActivity(
           sql,
-          threadId,
-          receiptId(index),
-          GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
-          payload(index),
-          index,
+          otherThreadId,
+          receiptId(kind, 100),
+          kind,
+          payload(kind, 100),
+          100,
         );
       }
-      yield* insertActivity(
-        sql,
-        otherThreadId,
-        "gemini-steer-receipt-foreign",
-        GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
-        payload(100),
-        100,
-      );
       yield* insertTail(sql, threadId);
 
-      // A snapshot after reconnect keeps the current settlement even when
-      // none of the steer outcomes can fit in the normal 500-row activity tail.
+      // A snapshot after reconnect keeps current receipts beyond the normal activity tail.
       const detail = Option.getOrThrow(yield* snapshot.getThreadDetailById(threadId));
-      const retained = detail.activities.filter(
-        (activity) => activity.kind === GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
-      );
       assert.equal(
         detail.activities.length,
-        THREAD_DETAIL_ACTIVITY_LIMIT + GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT,
+        THREAD_DETAIL_ACTIVITY_LIMIT + 2 * GEMINI_STEER_RECEIPT_RETENTION_LIMIT,
       );
-      assert.deepEqual(
-        retained.map((activity) => ({ id: activity.id, payload: activity.payload })),
-        Array.from({ length: GEMINI_STEER_SETTLEMENT_RETENTION_LIMIT }, (_, index) => ({
-          id: receiptId(index + 2),
-          payload: payload(index + 2),
-        })),
-      );
+      for (const kind of GEMINI_STEER_RECEIPT_ACTIVITY_KINDS) {
+        const retained = detail.activities.filter((activity) => activity.kind === kind);
+        assert.deepEqual(
+          retained.map(({ id, payload }) => ({ id, payload })),
+          Array.from({ length: GEMINI_STEER_RECEIPT_RETENTION_LIMIT }, (_, index) => ({
+            id: receiptId(kind, index + 2),
+            payload: payload(kind, index + 2),
+          })),
+        );
+      }
     }),
   );
 

@@ -31,6 +31,7 @@ import { McpToolError } from "./results.ts";
 import { summarizeThread } from "./views.ts";
 import { decideOrchestrationCommand } from "../orchestration/decider.ts";
 import { projectEvent } from "../orchestration/projector.ts";
+import { TurnId } from "@cafecode/contracts";
 
 import {
   CAFE_MCP_RESTART_DELAY_MS,
@@ -3119,6 +3120,104 @@ describe("Cafe MCP thread groups and origin", () => {
       expect(dispatched).toEqual([
         expect.objectContaining({ type: "thread.group.delete", groupId }),
       ]);
+    });
+  });
+
+  it("moves a running chat between projects and surfaces decider invariant refusals as invalid_request", async (context) => {
+    const targetProjectId = ProjectId.make("project-two");
+    const base = snapshot;
+    const targetProject: OrchestrationProject = {
+      ...base.projects[0]!,
+      id: targetProjectId,
+      title: "Cafe Code",
+      workspaceRoot: "/workspace/cafe-code",
+    };
+    const runningThread: OrchestrationThread = {
+      ...base.threads[0]!,
+      branch: "feature-old",
+      worktreePath: "/workspace/project-one/wt",
+      session: {
+        threadId,
+        status: "running",
+        providerName: "codex",
+        providerInstanceId: instanceId,
+        runtimeMode: "full-access",
+        activeTurnId: TurnId.make("turn-running"),
+        lastError: null,
+        updatedAt: now,
+      },
+      latestTurn: {
+        turnId: TurnId.make("turn-running"),
+        state: "running",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    };
+    let model: OrchestrationReadModel = {
+      ...base,
+      projects: [...base.projects, targetProject],
+      threads: [runningThread],
+    };
+    let sequence = 1;
+    const defaults = makeDependencies();
+    const shells = () => model.threads.map((value) => ({ ...threadShell, ...value }));
+    const dependencies: CafeMcpDependencies = {
+      ...defaults,
+      orchestrationEngine: {
+        dispatch: (command) =>
+          Effect.gen(function* () {
+            const decided = yield* decideOrchestrationCommand({ command, readModel: model });
+            const events = Array.isArray(decided) ? decided : [decided];
+            for (const event of events) {
+              sequence += 1;
+              model = yield* projectEvent(model, { ...event, sequence });
+            }
+            return { sequence };
+          }),
+      },
+      projectionSnapshotQuery: {
+        ...defaults.projectionSnapshotQuery,
+        getSnapshot: () => Effect.sync(() => model),
+        getProjectShellById: (id) =>
+          Effect.sync(() =>
+            Option.fromNullishOr(model.projects.find((project) => project.id === id)),
+          ),
+        getThreadShellById: (id) =>
+          Effect.sync(() => Option.fromUndefinedOr(shells().find((entry) => entry.id === id))),
+      },
+    };
+    await withClient(context, dependencies, async (client) => {
+      const moved = await client.callTool({
+        name: "update_thread",
+        arguments: { threadId, projectId: targetProjectId },
+      });
+      expect(moved.isError).not.toBe(true);
+      expect(model.threads[0]).toMatchObject({
+        projectId: targetProjectId,
+        branch: null,
+        worktreePath: null,
+        latestTurn: runningThread.latestTurn,
+      });
+
+      // Detach to standalone and try setting a branch to trigger a real decider invariant error.
+      const detached = await client.callTool({
+        name: "update_thread",
+        arguments: { threadId, projectId: null },
+      });
+      expect(detached.isError).not.toBe(true);
+      const refused = await client.callTool({
+        name: "update_thread",
+        arguments: { threadId, branch: "illegal-standalone-branch" },
+      });
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent).toMatchObject({
+        error: {
+          code: "invalid_request",
+          message: "Standalone chats cannot select a branch or worktree.",
+        },
+      });
     });
   });
 });

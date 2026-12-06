@@ -322,29 +322,33 @@ describe("composer file and queue edit durability", () => {
     expect(store.getComposerDraft(ref)?.prompt).toBe("docs say \\[sec:VALUE] stays literal");
   });
 
-  it("persists an empty draft's computer-use choice without giving it to another draft or environment", () => {
-    const store = useComposerDraftStore.getState();
-    store.setComputerUseEnabled(ref, true, "7");
-    store.clearComposerContent(ref);
-    const options = useComposerDraftStore.persist.getOptions();
-    const persisted = options.partialize!(useComposerDraftStore.getState());
-    useComposerDraftStore.setState(
-      options.merge!(JSON.parse(JSON.stringify(persisted)), useComposerDraftStore.getState()),
+  it("keeps old draft text while discarding saved computer-use grants", () => {
+    const state = useComposerDraftStore.getState();
+    const key = scopedThreadKey(ref);
+    const emptyRef = scopeThreadRef(
+      TEST_ENVIRONMENT_ID,
+      ThreadId.make("old-permission-only-draft"),
     );
-    expect(store.getComposerDraft(ref)?.computerUseEnabled).toBe(true);
-    expect(store.getComposerDraft(ref)?.computerUseRevision).toBe("7");
-    expect(
-      store.getComposerDraft(
-        scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("other-computer-draft")),
-      )?.computerUseEnabled,
-    ).not.toBe(true);
-    expect(
-      store.getComposerDraft(scopeThreadRef(OTHER_TEST_ENVIRONMENT_ID, threadId))
-        ?.computerUseEnabled,
-    ).not.toBe(true);
-    store.setComputerUseEnabled(ref, false);
-    expect(store.getComposerDraft(ref)?.computerUseEnabled).toBe(false);
-    expect(store.getComposerDraft(ref)?.computerUseRevision).toBeUndefined();
+    const oldPermission = { computerUseEnabled: true, computerUseRevision: "7" };
+    const options = useComposerDraftStore.persist.getOptions();
+    useComposerDraftStore.setState(
+      options.merge!(
+        {
+          draftsByThreadKey: {
+            [key]: { prompt: "Keep my draft", attachments: [], ...oldPermission },
+            [scopedThreadKey(emptyRef)]: { prompt: "", attachments: [], ...oldPermission },
+          },
+        },
+        state,
+      ),
+    );
+    expect(state.getComposerDraft(ref)?.prompt).toBe("Keep my draft");
+    expect(state.getComposerDraft(ref)).not.toHaveProperty("computerUseEnabled");
+    expect(state.getComposerDraft(ref)).not.toHaveProperty("computerUseRevision");
+    expect(state.getComposerDraft(emptyRef)).toBeNull();
+    const persisted = JSON.stringify(options.partialize!(useComposerDraftStore.getState()));
+    expect(persisted).toContain("Keep my draft");
+    expect(persisted).not.toContain("computerUse");
   });
 
   it.each([false, true])("round-trips an empty chat's %s web preference", (enabled) => {

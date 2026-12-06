@@ -18,11 +18,13 @@ confirmation does not require replaying old input or rewriting stored history.
 Duplicate native progress, delayed-pickup polling and periodic still-running
 observations remain in diagnostics rather than adding repetitive visible rows.
 
-The orchestration command ACK is not provider acceptance. A terminal turn alone
-does not remove or resend pending input. Pending state is bound to its exact
-saved message and intent generation; sibling acceptance, an older same-ID retry
-or unrelated work cannot settle it. Only exact provider processing or an explicit
-correlated recovery/failure/requeue settles the in-flight generation. Compact
+The orchestration command ACK is not provider acceptance. Pending state is bound
+to its exact saved message and intent generation. The Gemini shelf clears a row
+on an exact ACP transport submission or request outcome, and its grouped turn
+can continue. Submission establishes the local handoff. A later failure or
+unconfirmed result remains visible in the work log. The Codex and Claude shelves
+settle an in-flight generation on exact provider processing or an explicit
+correlated recovery, failure, or requeue. Compact
 rejection transfers the same message to the automatic retry queue, preserving
 its identity and attachments. Unknown transport ACK retains the existing
 same-command reconnect policy, never an independent renderer resend. If that
