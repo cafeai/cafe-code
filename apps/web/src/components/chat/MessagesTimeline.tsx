@@ -2309,7 +2309,9 @@ function useSmoothedAssistantText(messageId: MessageId, sourceText: string) {
     targetTextRef.current = sourceText;
     const currentText = displayedTextRef.current;
     const appendedCharCount = sourceText.length - currentText.length;
+    const isDocumentHidden = typeof document !== "undefined" && document.hidden;
     const canSmoothAppend =
+      !isDocumentHidden &&
       currentText.length > 0 &&
       appendedCharCount >= SYNTHETIC_ASSISTANT_STREAM_MIN_JUMP_CHARS &&
       sourceText.startsWith(currentText);
@@ -2330,7 +2332,7 @@ function useSmoothedAssistantText(messageId: MessageId, sourceText: string) {
     timerRef.current = setInterval(() => {
       const target = targetTextRef.current;
       const current = displayedTextRef.current;
-      if (!target.startsWith(current)) {
+      if ((typeof document !== "undefined" && document.hidden) || !target.startsWith(current)) {
         displayedTextRef.current = target;
         setDisplayedText(target);
         setIsAnimating(false);
@@ -2646,9 +2648,23 @@ function WorkingTimer({ createdAt }: { createdAt: string }) {
         textRef.current.textContent = uiPresentation.formatWorkingTimerNow(createdAt);
       }
     };
+    const updateWhenVisible = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        return;
+      }
+      updateText();
+    };
     updateText();
-    const id = setInterval(updateText, 1000);
-    return () => clearInterval(id);
+    const id = setInterval(updateWhenVisible, 1000);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", updateWhenVisible);
+    }
+    return () => {
+      clearInterval(id);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", updateWhenVisible);
+      }
+    };
   }, [createdAt]);
 
   return <span ref={textRef}>{initialText}</span>;
@@ -2683,12 +2699,26 @@ function LiveMessageMeta({
         );
       }
     };
+    const updateWhenVisible = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        return;
+      }
+      updateText();
+    };
     updateText();
     if (!durationStart) {
       return;
     }
-    const id = setInterval(updateText, 1000);
-    return () => clearInterval(id);
+    const id = setInterval(updateWhenVisible, 1000);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", updateWhenVisible);
+    }
+    return () => {
+      clearInterval(id);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", updateWhenVisible);
+      }
+    };
   }, [createdAt, durationStart, timestampFormat]);
 
   return <span ref={textRef}>{initialText}</span>;

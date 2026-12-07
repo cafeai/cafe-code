@@ -30,7 +30,8 @@ import {
   ThreadGroupId,
   ThreadId,
   type ModelSelection,
-  type OrchestrationReadModel,
+  type OrchestrationProject,
+  type OrchestrationProjectShell,
   type ProviderInstanceConfig,
   type ProviderOptionSelection,
   type ServerSettings,
@@ -110,6 +111,7 @@ export interface CafeMcpDependencies extends ProviderRuntimeControlDependencies 
     | "getDeletedShellSnapshot"
     | "getActiveProjectByWorkspaceRoot"
     | "getProjectShellById"
+    | "listProjects"
     | "getThreadDetailById"
     | "getThreadMessageTail"
     | "getThreadWorkStatusById"
@@ -214,8 +216,11 @@ function commandId(): CommandId {
   return CommandId.make(crypto.randomUUID());
 }
 
-function requireProject(snapshot: OrchestrationReadModel, projectId: string) {
-  const project = snapshot.projects.find((candidate) => candidate.id === projectId);
+function requireProjectFromList(
+  projects: ReadonlyArray<OrchestrationProject | OrchestrationProjectShell>,
+  projectId: string,
+) {
+  const project = projects.find((candidate) => candidate.id === projectId);
   if (!project) throw new McpToolError("invalid_request", `Project '${projectId}' does not exist.`);
   return project;
 }
@@ -390,15 +395,19 @@ function registerDiscoveryTools(server: McpServer, dependencies: CafeMcpDependen
     },
     async ({ includeDeleted, workspaceRoot, query, limit, cursor }) => {
       // The normal discovery path deliberately avoids hydrating every thread
-      // transcript. The full snapshot is used only for the explicit request
-      // to include soft-deleted projects, which shell snapshots omit.
+      // transcript. Soft-deleted projects use the lightweight project-table
+      // query when available (falling back to getSnapshot only on narrow test doubles).
       const projects = includeDeleted
         ? (
             await runEffect(
-              dependencies.projectionSnapshotQuery.getSnapshot(),
+              dependencies.projectionSnapshotQuery.listProjects
+                ? dependencies.projectionSnapshotQuery.listProjects()
+                : dependencies.projectionSnapshotQuery
+                    .getSnapshot()
+                    .pipe(Effect.map((snapshot) => snapshot.projects)),
               "Failed to list projects.",
             )
-          ).projects.map(summarizeProject)
+          ).map(summarizeProject)
         : (
             await runEffect(
               dependencies.projectionSnapshotQuery.getShellSnapshot(),
@@ -445,9 +454,13 @@ function registerDiscoveryTools(server: McpServer, dependencies: CafeMcpDependen
       );
       const project = Option.isSome(activeProject)
         ? activeProject.value
-        : requireProject(
+        : requireProjectFromList(
             await runEffect(
-              dependencies.projectionSnapshotQuery.getSnapshot(),
+              dependencies.projectionSnapshotQuery.listProjects
+                ? dependencies.projectionSnapshotQuery.listProjects()
+                : dependencies.projectionSnapshotQuery
+                    .getSnapshot()
+                    .pipe(Effect.map((snapshot) => snapshot.projects)),
               "Failed to load the project.",
             ),
             projectId,

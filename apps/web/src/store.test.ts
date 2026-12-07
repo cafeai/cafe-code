@@ -4126,4 +4126,63 @@ describe("incremental orchestration updates", () => {
     // Repeated eviction is a reference-preserving no-op.
     expect(evictServerThreadDetail(evictedState, thread.id, localEnvironmentId)).toBe(evictedState);
   });
+
+  it("keeps threadShellById stable during streaming assistant deltas and updates on completion", () => {
+    const turnId = TurnId.make("turn-stream-shell");
+    const messageId = MessageId.make("msg-stream-shell");
+    const thread = makeThread({
+      id: ThreadId.make("thread-stream-shell"),
+      updatedAt: "2026-02-27T00:00:00.000Z",
+    });
+    const initial = makeState(thread);
+    const initialShellMap = initial.environmentStateById[localEnvironmentId]?.threadShellById;
+
+    const afterDelta = applyOrchestrationEvent(
+      initial,
+      makeEvent(
+        "thread.message-sent",
+        {
+          threadId: thread.id,
+          messageId,
+          role: "assistant",
+          text: "Streaming chunk",
+          turnId,
+          streaming: true,
+          createdAt: "2026-02-27T00:00:01.000Z",
+          updatedAt: "2026-02-27T00:00:01.000Z",
+        },
+        { occurredAt: "2026-02-27T00:00:01.000Z" },
+      ),
+      localEnvironmentId,
+    );
+    expect(afterDelta.environmentStateById[localEnvironmentId]?.threadShellById).toBe(
+      initialShellMap,
+    );
+    expect(
+      afterDelta.environmentStateById[localEnvironmentId]?.messageByThreadId[thread.id]?.[messageId]
+        ?.text,
+    ).toBe("Streaming chunk");
+
+    const afterComplete = applyOrchestrationEvent(
+      afterDelta,
+      makeEvent(
+        "thread.message-sent",
+        {
+          threadId: thread.id,
+          messageId,
+          role: "assistant",
+          text: "",
+          turnId,
+          streaming: false,
+          createdAt: "2026-02-27T00:00:01.000Z",
+          updatedAt: "2026-02-27T00:00:05.000Z",
+        },
+        { occurredAt: "2026-02-27T00:00:05.000Z" },
+      ),
+      localEnvironmentId,
+    );
+    expect(
+      afterComplete.environmentStateById[localEnvironmentId]?.threadShellById[thread.id]?.updatedAt,
+    ).toBe("2026-02-27T00:00:05.000Z");
+  });
 });

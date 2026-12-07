@@ -341,6 +341,16 @@ export interface ProjectionSnapshotQueryShape {
   ) => Effect.Effect<Option.Option<OrchestrationProjectShell>, ProjectionRepositoryError>;
 
   /**
+   * Read all persisted project rows (including soft-deleted projects) without
+   * hydrating threads, messages, activities, or checkpoints.
+   * Optional so narrow test doubles need not implement it.
+   */
+  readonly listProjects?: () => Effect.Effect<
+    ReadonlyArray<OrchestrationProject>,
+    ProjectionRepositoryError
+  >;
+
+  /**
    * Read the earliest active thread for a project.
    */
   readonly getFirstActiveThreadIdByProjectId: (

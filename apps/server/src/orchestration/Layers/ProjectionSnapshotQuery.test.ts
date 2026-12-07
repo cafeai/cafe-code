@@ -7524,6 +7524,18 @@ it.effect(
       assert.deepStrictEqual(resolveCalls.toSorted(), ["/tmp/deleted-root", "/tmp/shared-root"]);
       assert.equal(fullSnapshot.projects.length, 3);
       assert.equal(fullSnapshot.projects[2]?.repositoryIdentity?.rootPath, "/tmp/deleted-root");
+
+      resolveCalls.length = 0;
+      const allProjects = yield* snapshotQuery.listProjects!();
+      assert.deepStrictEqual(resolveCalls, []);
+      assert.deepStrictEqual(
+        allProjects.map((project) => ({ id: project.id, deletedAt: project.deletedAt })),
+        [
+          { id: "project-1", deletedAt: null },
+          { id: "project-2", deletedAt: null },
+          { id: "project-3", deletedAt: "2026-04-04T00:00:06.000Z" },
+        ],
+      );
     }).pipe(Effect.provide(layer));
   },
 );

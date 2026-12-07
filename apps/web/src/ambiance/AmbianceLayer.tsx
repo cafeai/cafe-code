@@ -323,18 +323,23 @@ function AmbianceCanvas() {
       engine.setSideBoundary(readSideBoundary());
     };
 
+    const syncGeometryWhenVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      syncSideOnly();
+      engine.setConfig(buildEngineConfig(configInputsRef.current));
+    };
+
     observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncSideOnly) : null;
     syncGeometry();
     window.addEventListener("resize", syncGeometry);
+    document.addEventListener("visibilitychange", syncGeometryWhenVisible);
     // Safety net for sidebar mount/unmount plus computed accent-variable
     // flips (system theme changes) that React dependencies cannot observe.
-    const interval = window.setInterval(() => {
-      syncSideOnly();
-      engine.setConfig(buildEngineConfig(configInputsRef.current));
-    }, GEOMETRY_SYNC_INTERVAL_MS);
+    const interval = window.setInterval(syncGeometryWhenVisible, GEOMETRY_SYNC_INTERVAL_MS);
 
     return () => {
       window.removeEventListener("resize", syncGeometry);
+      document.removeEventListener("visibilitychange", syncGeometryWhenVisible);
       window.clearInterval(interval);
       observer?.disconnect();
     };
@@ -449,13 +454,18 @@ function AmbianceCanvas() {
     }
 
     const syncAggregate = () => {
+      if (document.visibilityState !== "visible") return;
       const state = useStore.getState();
       engine.setSession(selectAnyThreadRunning(state, workspaceEnvironmentId) ? "running" : "idle");
       engine.setHolding(anyThreadHolding(state, workspaceEnvironmentId));
     };
     syncAggregate();
+    document.addEventListener("visibilitychange", syncAggregate);
     const interval = window.setInterval(syncAggregate, AGGREGATE_POLL_INTERVAL_MS);
-    return () => window.clearInterval(interval);
+    return () => {
+      document.removeEventListener("visibilitychange", syncAggregate);
+      window.clearInterval(interval);
+    };
   }, [engineKey, focusedThreadId, reactMode, workspaceEnvironmentId]);
 
   // State color + composer ring CSS variables. Written at a slow cadence and
@@ -495,9 +505,16 @@ function AmbianceCanvas() {
       }
     };
 
+    const syncRingWhenVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      syncRing();
+    };
+
     syncRing();
-    const interval = window.setInterval(syncRing, RING_SYNC_INTERVAL_MS);
+    document.addEventListener("visibilitychange", syncRingWhenVisible);
+    const interval = window.setInterval(syncRingWhenVisible, RING_SYNC_INTERVAL_MS);
     return () => {
+      document.removeEventListener("visibilitychange", syncRingWhenVisible);
       window.clearInterval(interval);
       clearAmbianceCssVariables();
     };

@@ -2000,6 +2000,10 @@ function applyThreadMessageSentEvent(
     });
   }
 
+  if (event.payload.streaming && nextState.threadShellById[event.payload.threadId]?.updatedAt) {
+    return nextState;
+  }
+
   return markThreadShellUpdated(nextState, event.payload.threadId, event.occurredAt);
 }
 
