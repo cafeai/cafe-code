@@ -1,3 +1,8 @@
+// Native child/HTTP fixtures execute the real compiled bridge binary selected by sessionConnection.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { spawn } from "node:child_process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { createServer } from "node:http";
 import { makeMcpManagement } from "./McpManagement.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -22,6 +27,7 @@ import { readBridgeConnection } from "./localBridge.ts";
 import * as Schema from "effect/Schema";
 
 const encodeJsonText = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeJsonText = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
 
 const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "cafe-session-mcp-test-" });
 const sessionsLayer = SessionCredentialServiceLive.pipe(
@@ -238,26 +244,74 @@ it.layer(NodeServices.layer)("launch-time management connection", (it) => {
       }).pipe(Effect.scoped, Effect.provide(sessionsLayer.pipe(Layer.provideMerge(configLayer)))),
   );
   it.effect(
-    "launches the probe-verified native bridge without copying bridge.mjs and falls back to JS when unlaunchable",
+    "launches the verified native bridge for live MCP calls without copying bridge.mjs and falls back to JS when tampered or unlaunchable",
     () =>
       Effect.gen(function* () {
         if (process.platform !== "linux" && process.platform !== "darwin") return;
         const f = yield* fixture;
-        const fakeNative = f.path.join(f.root, "cafe-mcp-bridge");
-        yield* f.fs.writeFileString(
-          fakeNative,
-          '#!/bin/sh\n[ "$1" = "--probe" ] && printf "cafe-mcp-bridge-v1\\n"\n',
+        const { ensureNativeMcpBridge } = (yield* Effect.promise(
+          () => import("../../scripts/build-native-mcp-bridge.mjs"),
+        )) as {
+          ensureNativeMcpBridge: (options?: {
+            outputPath?: string;
+            optional?: boolean;
+          }) => string | undefined;
+        };
+        const realNative = ensureNativeMcpBridge({
+          outputPath: f.path.join(f.root, "cafe-mcp-bridge"),
+          optional: true,
+        });
+        if (!realNative) return;
+
+        let seenAuth: string | undefined;
+        const server = createServer((req, res) => {
+          seenAuth = req.headers.authorization;
+          const chunks: Buffer[] = [];
+          req.on("data", (chunk: Buffer) => chunks.push(chunk));
+          req.on("end", () => {
+            const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { id: number };
+            const body = JSON.stringify({
+              jsonrpc: "2.0",
+              id: rpc.id,
+              result: { tools: [{ name: "fixture_tool" }] },
+            });
+            res.writeHead(200, {
+              "Content-Type": "application/json",
+              "Content-Length": Buffer.byteLength(body, "utf8"),
+            });
+            res.end(body);
+          });
+        });
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(async () => {
+            server.closeAllConnections();
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+          }),
         );
-        yield* f.fs.chmod(fakeNative, 0o755);
+        const port = yield* Effect.promise(
+          () =>
+            new Promise<number>((resolve, reject) => {
+              server.once("error", reject);
+              server.listen(0, "127.0.0.1", () => {
+                const addr = server.address();
+                if (!addr || typeof addr === "string") {
+                  reject(new Error("Missing loopback address"));
+                  return;
+                }
+                resolve(addr.port);
+              });
+            }),
+        );
+
         const nativeBinding = (yield* makeManagementMcpSession({
           threadId: f.input.threadId,
           providerInstanceId: f.input.providerInstanceId,
-          port: f.input.port,
+          port,
           credentials: f.credentials,
-          nativeBridgeBinary: fakeNative,
+          nativeBridgeBinary: realNative,
         }))!;
         yield* Effect.addFinalizer(() => nativeBinding.dispose);
-        expect(nativeBinding.launch.command).toBe(fakeNative);
+        expect(nativeBinding.launch.command).toBe(realNative);
         expect(nativeBinding.launch.args[0]).toBe("cafe-code");
         expect(nativeBinding.launch.env).toEqual({});
         const dirEntries = yield* f.fs.readDirectory(f.path.dirname(nativeBinding.launch.args[1]!));
@@ -266,19 +320,51 @@ it.layer(NodeServices.layer)("launch-time management connection", (it) => {
           readBridgeConnection(nativeBinding.launch.args[1]!, "cafe-code"),
         );
         expect((yield* f.credentials.verify(conn.token)).role).toBe("owner");
+
+        // Actually execute the selected launch command and verify a real MCP round-trip.
+        const replyLine = yield* Effect.promise(
+          () =>
+            new Promise<string>((resolve, reject) => {
+              const child = spawn(nativeBinding.launch.command, [...nativeBinding.launch.args], {
+                stdio: ["pipe", "pipe", "pipe"],
+                env: { ...nativeBinding.launch.env },
+              });
+              let out = "";
+              child.stdout.setEncoding("utf8");
+              child.stdout.on("data", (chunk: string) => {
+                out += chunk;
+                const nl = out.indexOf("\n");
+                if (nl >= 0) child.stdin.end();
+              });
+              child.once("error", reject);
+              child.once("close", (code) => {
+                if (code !== 0) reject(new Error(`Native bridge exited with code ${code}`));
+                else resolve(out.trim());
+              });
+              child.stdin.write(
+                `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`,
+              );
+            }),
+        );
+        expect(decodeJsonText(replyLine)).toEqual({
+          jsonrpc: "2.0",
+          id: 1,
+          result: { tools: [{ name: "fixture_tool" }] },
+        });
+        expect(seenAuth).toBe(`Bearer ${conn.token}`);
         yield* nativeBinding.dispose;
         expect(yield* f.fs.exists(nativeBinding.launch.args[1]!)).toBe(false);
 
-        // An unlaunchable 0755 executable must fail the probe and fall back cleanly to JS.
-        const brokenNative = f.path.join(f.root, "broken-bridge");
-        yield* f.fs.writeFileString(brokenNative, "not-an-elf-binary");
-        yield* f.fs.chmod(brokenNative, 0o755);
+        // Post-selection tampering/invalidation on the same path must fail re-verification
+        // and fall back cleanly to the JS bridge on the next session bind.
+        yield* f.fs.writeFileString(realNative, "not-an-elf-binary");
+        yield* f.fs.chmod(realNative, 0o755);
         const fallbackBinding = (yield* makeManagementMcpSession({
           ...f.input,
-          nativeBridgeBinary: brokenNative,
+          nativeBridgeBinary: realNative,
         }))!;
         yield* Effect.addFinalizer(() => fallbackBinding.dispose);
-        expect(fallbackBinding.launch.command).not.toBe(brokenNative);
+        expect(fallbackBinding.launch.command).not.toBe(realNative);
         expect(fallbackBinding.launch.env).toEqual({ ELECTRON_RUN_AS_NODE: "1" });
         yield* fallbackBinding.dispose;
       }).pipe(Effect.scoped, Effect.provide(sessionsLayer.pipe(Layer.provideMerge(configLayer)))),

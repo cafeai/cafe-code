@@ -1,7 +1,7 @@
 // Native bridge integration tests execute the compiled C11 binary against real loopback sockets.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import * as fs from "node:fs/promises";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
@@ -70,6 +70,14 @@ afterEach(async () => {
   }
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
+
+function validRpcResponse(id: number): string {
+  return JSON.stringify({ jsonrpc: "2.0", id, result: { ok: true } });
+}
+
+function chunkedHttpBody(body: string): string {
+  return `${Buffer.byteLength(body, "utf8").toString(16)}\r\n${body}\r\n0\r\n\r\n`;
+}
 
 function ensureCompiledBinary(): string {
   if (!compiledBinary) throw new Error("Expected compiled native cafe-mcp-bridge binary.");
@@ -591,6 +599,64 @@ describe.skipIf(!isPosix)("native C11 loopback MCP bridge", () => {
     await fs.writeFile(wrongTool, "#!/bin/sh\nprintf 'other-tool\\n'\n");
     await fs.chmod(wrongTool, 0o755);
     expect(isVerifiedNativeMcpBridgeBinary(wrongTool)).toBe(false);
+
+    // A hung candidate that ignores SIGTERM must be killed promptly via SIGKILL.
+    const hangTool = path.join(dir, "hang-tool");
+    await fs.writeFile(hangTool, "#!/bin/sh\ntrap '' TERM\nwhile :; do :; done\n");
+    await fs.chmod(hangTool, 0o755);
+    const hangStart = performance.now();
+    expect(isVerifiedNativeMcpBridgeBinary(hangTool, { probeTimeoutMs: 250 })).toBe(false);
+    expect(performance.now() - hangStart).toBeLessThan(3_000);
+
+    // When a sibling source-debug receipt exists, verify exact bytes+sha256 before probing
+    // and refuse stray executables omitted by portable receipts.
+    const receiptDir = path.join(dir, "receipt-dir");
+    await fs.mkdir(receiptDir, { recursive: true });
+    const receiptBridge = path.join(receiptDir, "cafe-mcp-bridge");
+    await fs.copyFile(binary, receiptBridge);
+    await fs.chmod(receiptBridge, 0o755);
+    const bridgeBytes = await fs.readFile(receiptBridge);
+    const bridgeSha = createHash("sha256").update(bridgeBytes).digest("hex");
+    const receiptPath = path.join(receiptDir, "bin.mjs.debug-profile.json");
+    await fs.writeFile(
+      receiptPath,
+      JSON.stringify({
+        version: 1,
+        capability: "debug-profile-v1",
+        role: "server",
+        entry: "bin.mjs",
+        files: [
+          { file: "bin.mjs", bytes: 1, sha256: "0".repeat(64) },
+          { file: "cafe-mcp-bridge", bytes: bridgeBytes.byteLength, sha256: bridgeSha },
+        ],
+      }),
+    );
+    expect(isVerifiedNativeMcpBridgeBinary(receiptBridge)).toBe(true);
+
+    // Tampered candidate (even one that passes --probe) must fail receipt verification.
+    const probeMarker = path.join(receiptDir, "probe-ran");
+    await fs.writeFile(
+      receiptBridge,
+      `#!/bin/sh\n: > ${JSON.stringify(probeMarker)}\nprintf 'cafe-mcp-bridge-v1\\n'\n`,
+    );
+    await fs.chmod(receiptBridge, 0o755);
+    expect(isVerifiedNativeMcpBridgeBinary(receiptBridge)).toBe(false);
+    await expect(fs.access(probeMarker)).rejects.toThrow();
+
+    // Portable receipt that deliberately omits cafe-mcp-bridge must reject any stray binary.
+    await fs.copyFile(binary, receiptBridge);
+    await fs.chmod(receiptBridge, 0o755);
+    await fs.writeFile(
+      receiptPath,
+      JSON.stringify({
+        version: 1,
+        capability: "debug-profile-v1",
+        role: "server",
+        entry: "bin.mjs",
+        files: [{ file: "bin.mjs", bytes: 1, sha256: "0".repeat(64) }],
+      }),
+    );
+    expect(isVerifiedNativeMcpBridgeBinary(receiptBridge)).toBe(false);
   });
 
   it("copies the native bridge into the private session dir on Linux AppImage and cleans up both files", async () => {
@@ -699,25 +765,104 @@ describe.skipIf(!isPosix)("native C11 loopback MCP bridge", () => {
     expect((await bridge.exited).code).toBe(0);
   });
 
-  it("rejects malformed HTTP framing (CL+TE conflict, unknown TE, bad chunk CRLF, oversized ext/trailers, trailing garbage)", async () => {
+  it("rejects malformed HTTP framing even when bodies are valid JSON-RPC (CL+TE, dup TE, bad chunk CRLF, bare LF trailer, split-read trailing bytes)", async () => {
     const binary = ensureCompiledBinary();
     const dir = await makeTempDir();
     const token = randomBytes(32).toString("hex");
-    const validBody = JSON.stringify({ jsonrpc: "2.0", id: 7, result: { ok: true } });
-    const rawResponses = [
-      "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-      "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n{}",
-      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;ext\rX\n{}\r\n0\r\n\r\n",
-      `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;${"a".repeat(70_000)}\r\n{}\r\n0\r\n\r\n`,
-      `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-Junk: ${"b".repeat(70_000)}\r\n\r\n`,
-      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\nEXTRA",
-      `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(validBody, "utf8")}\r\nConnection: close\r\n\r\n${validBody}`,
+    const makeSplitHeaderResponse = (
+      id: number,
+      chunked: boolean,
+    ): { head: string; tail: string } => {
+      const body = validRpcResponse(id);
+      const wireBody = chunked ? chunkedHttpBody(body) : body;
+      const prefix = chunked
+        ? "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-Pad: "
+        : `HTTP/1.1 200 OK\r\nContent-Length: ${Buffer.byteLength(body, "utf8")}\r\nX-Pad: `;
+      const targetHeaderEnd = 65_536 - Buffer.byteLength(wireBody, "utf8");
+      const padLen = targetHeaderEnd - Buffer.byteLength(prefix, "utf8") - 4;
+      const fullWithoutExtra = `${prefix}${"a".repeat(padLen)}\r\n\r\n${wireBody}`;
+      if (Buffer.byteLength(fullWithoutExtra, "utf8") !== 65_536) {
+        throw new Error("Expected exact 64 KiB split boundary");
+      }
+      // First chunk buffers 50_000 bytes in hdr_buf; second chunk has 15_536 + 5 bytes,
+      // forcing slot_handle_readable into its split rem1/rem2 branch where rem1 finishes
+      // the valid JSON-RPC body and rem2 carries smuggled trailing bytes.
+      return {
+        head: fullWithoutExtra.slice(0, 50_000),
+        tail: `${fullWithoutExtra.slice(50_000)}EXTRA`,
+      };
+    };
+
+    const b1 = validRpcResponse(1);
+    const b2 = validRpcResponse(2);
+    const b3 = validRpcResponse(3);
+    const b4 = validRpcResponse(4);
+    const b5 = validRpcResponse(5);
+    const b6 = validRpcResponse(6);
+    const b7 = validRpcResponse(7);
+    const b8 = validRpcResponse(8);
+    const b9 = validRpcResponse(9);
+    const splitCl = makeSplitHeaderResponse(10, false);
+    const splitChunked = makeSplitHeaderResponse(11, true);
+    const validFinal = validRpcResponse(12);
+
+    type RawCase = { readonly head: string; readonly tail?: string };
+    const rawCases: RawCase[] = [
+      // 1. Conflicting Content-Length + Transfer-Encoding: chunked
+      {
+        head: `HTTP/1.1 200 OK\r\nContent-Length: ${Buffer.byteLength(b1, "utf8")}\r\nTransfer-Encoding: chunked\r\n\r\n${chunkedHttpBody(b1)}`,
+      },
+      // 2. Unsupported Transfer-Encoding: gzip
+      { head: `HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n${b2}` },
+      // 3. Duplicate Transfer-Encoding: chunked
+      {
+        head: `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n${chunkedHttpBody(b3)}`,
+      },
+      // 4. Malformed chunk-size CRLF (CR followed by X instead of LF)
+      {
+        head: `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n${Buffer.byteLength(b4, "utf8").toString(16)};ext\rX\n${b4}\r\n0\r\n\r\n`,
+      },
+      // 5. Bare LF inside chunk trailer line
+      {
+        head: `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n${Buffer.byteLength(b5, "utf8").toString(16)}\r\n${b5}\r\n0\r\nX-Trailer: a\nb\r\n\r\n`,
+      },
+      // 6. Oversized chunk extension (> 64 KiB)
+      {
+        head: `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n${Buffer.byteLength(b6, "utf8").toString(16)};${"a".repeat(70_000)}\r\n${b6}\r\n0\r\n\r\n`,
+      },
+      // 7. Oversized chunk trailers (> 64 KiB)
+      {
+        head: `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n${Buffer.byteLength(b7, "utf8").toString(16)}\r\n${b7}\r\n0\r\nX-Junk: ${"b".repeat(70_000)}\r\n\r\n`,
+      },
+      // 8. Trailing bytes after chunked terminator 0\r\n\r\n
+      { head: `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n${chunkedHttpBody(b8)}EXTRA` },
+      // 9. Content-Length: 0 with trailing bytes in the same read
+      { head: `HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n${b9}` },
+      // 10. Split-read crossing MAX_HEADER_BYTES with Content-Length + extra rem2 bytes
+      splitCl,
+      // 11. Split-read crossing MAX_HEADER_BYTES with chunked body + extra rem2 bytes
+      splitChunked,
+      // 12. Valid recovery response proving the bridge remains healthy
+      {
+        head: `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(validFinal, "utf8")}\r\nConnection: close\r\n\r\n${validFinal}`,
+      },
     ];
     let index = 0;
     const rawServer = createNetServer((socket) => {
-      const payload = rawResponses[index++] ?? "";
+      const testCase = rawCases[index++] ?? { head: "" };
       socket.once("data", () => {
-        socket.end(payload);
+        const tail = testCase.tail;
+        if (tail !== undefined) {
+          socket.write(testCase.head, () => {
+            // Native TCP boundary: separate the 50 KiB header prefix and trailing split-read frame across recv() calls.
+            // @effect-diagnostics-next-line globalTimers:off
+            setTimeout(() => {
+              if (!socket.destroyed) socket.end(tail);
+            }, 25);
+          });
+        } else {
+          socket.end(testCase.head);
+        }
       });
     });
     await new Promise<void>((resolve, reject) => {
@@ -740,17 +885,77 @@ describe.skipIf(!isPosix)("native C11 loopback MCP bridge", () => {
       undefined,
     );
     const bridge = spawnBridge(binary, "cafe-code", connectionPath);
-    for (let id = 1; id <= 6; id += 1) {
+    for (let id = 1; id <= 11; id += 1) {
       bridge.sendRpc({ jsonrpc: "2.0", id, method: "tools/list" });
       await vi.waitFor(() => expect(bridge.replies).toHaveLength(id));
       expect(bridge.replies.at(-1)).toMatchObject({ id, error: { code: -32000 } });
     }
-    bridge.sendRpc({ jsonrpc: "2.0", id: 7, method: "tools/list" });
-    await vi.waitFor(() => expect(bridge.replies).toHaveLength(7));
-    expect(bridge.replies[6]).toEqual({ jsonrpc: "2.0", id: 7, result: { ok: true } });
+    bridge.sendRpc({ jsonrpc: "2.0", id: 12, method: "tools/list" });
+    await vi.waitFor(() => expect(bridge.replies).toHaveLength(12));
+    expect(bridge.replies[11]).toEqual({ jsonrpc: "2.0", id: 12, result: { ok: true } });
 
     bridge.child.stdin.end();
     expect((await bridge.exited).code).toBe(0);
+  });
+
+  it("detects stdin POLLHUP while stdout is backpressured and closes live HTTP sockets promptly", async () => {
+    const binary = ensureCompiledBinary();
+    const dir = await makeTempDir();
+    const token = randomBytes(32).toString("hex");
+    const requestEntered = Promise.withResolvers<void>();
+    const requestClosed = Promise.withResolvers<void>();
+    const server = await startLoopbackServer((req, _res) => {
+      requestEntered.resolve();
+      req.on("close", () => requestClosed.resolve());
+    });
+
+    const connectionPath = path.join(dir, "connection.json");
+    await writeMcpFile(
+      connectionPath,
+      JSON.stringify({ url: `http://127.0.0.1:${server.port}/mcp`, token }),
+      undefined,
+    );
+    const child = spawn(binary, ["cafe-code", connectionPath], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: {},
+    });
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+      (resolve) => {
+        child.once("close", (code, signal) => resolve({ code, signal }));
+      },
+    );
+    cleanups.push(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.stdin.end();
+        child.kill("SIGKILL");
+        await exited;
+      }
+    });
+
+    // Keep stdout completely paused and undrained while saturating the 16 MiB
+    // backpressure watermark AFTER opening a hanging loopback HTTP request.
+    child.stdout.pause();
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call" })}\n`);
+    await requestEntered.promise;
+
+    // 197,000 invalid lines drain cleanly below the 16 MiB watermark, then
+    // 3,000 more lines (6 KiB, fitting in one stdin pipe write) push wq past
+    // the 16 MiB high-water mark even after the OS stdout pipe buffer fills.
+    await new Promise<void>((resolve, reject) => {
+      child.stdin.write("x\n".repeat(197_000), (err) => (err ? reject(err) : resolve()));
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.stdin.write("x\n".repeat(3_000), (err) => (err ? reject(err) : resolve()));
+    });
+    // Native child pipe boundary: yield briefly after the final 6 KiB burst so the bridge reaches backpressure.
+    // @effect-diagnostics-next-line globalTimers:off
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+
+    // Close stdin while stdout remains open and paused: poll(POLLHUP) must wake
+    // immediately and close the live HTTP socket instead of waiting forever.
+    child.stdin.end();
+    await vi.waitFor(() => requestClosed.promise, { timeout: 5_000 });
+    expect((await exited).code).toBe(0);
   });
 
   it("applies stdout backpressure on pipelined stdin bursts exceeding MAX_STDOUT_QUEUE_BYTES without crashing", async () => {

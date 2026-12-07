@@ -38,6 +38,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MAX_MESSAGE_BYTES (16u * 1024u * 1024u)
@@ -48,6 +49,8 @@
 #define MAX_JSON_DEPTH 256
 #define MAX_STDOUT_BACKPRESSURE (16u * 1024u * 1024u)
 #define MAX_STDOUT_QUEUE_BYTES (32u * 1024u * 1024u + 1024u * 1024u)
+#define SLOT_CONNECT_TIMEOUT_MS 10000
+#define SLOT_IDLE_TIMEOUT_MS 300000
 
 typedef enum {
   TARGET_CAFE_CODE = 0,
@@ -128,6 +131,7 @@ typedef struct {
   bool chunk_seen_cr;
   size_t chunk_meta_bytes;
   int trailer_crlf_state;
+  int64_t last_activity_ms;
 } RequestSlot;
 
 typedef struct {
@@ -137,6 +141,16 @@ typedef struct {
   size_t cap;
   bool failed;
 } WriteQueue;
+
+static int64_t monotonic_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static int64_t slot_timeout_ms(const RequestSlot *slot) {
+  return (slot->state == SLOT_CONNECTING) ? SLOT_CONNECT_TIMEOUT_MS : SLOT_IDLE_TIMEOUT_MS;
+}
 
 static void secure_zero(void *ptr, size_t len) {
   if (!ptr || len == 0) return;
@@ -1410,8 +1424,8 @@ static bool parse_http_headers(RequestSlot *slot, const char *hdr, size_t hdr_le
       has_cl = true;
       cl = parsed;
     } else if (ascii_ieq(p, name_len, "transfer-encoding")) {
-      /* Only plain RFC 9112 chunked transfer-coding is supported on loopback. */
-      if (!ascii_ieq(vstart, vlen, "chunked")) return false;
+      /* Only a single plain RFC 9112 chunked transfer-coding is supported on loopback. */
+      if (has_te || !ascii_ieq(vstart, vlen, "chunked")) return false;
       has_te = true;
       is_chunked = true;
     }
@@ -1533,6 +1547,7 @@ static int feed_chunked_bytes(RequestSlot *slot, const char *data, size_t len) {
         if (++slot->chunk_meta_bytes > MAX_HEADER_BYTES) return -1;
         /* Wait for CRLF on an empty line (state 2 -> \r -> 3 -> \n -> DONE). */
         if (slot->trailer_crlf_state == 0) {
+          if (c == '\n') return -1;
           slot->trailer_crlf_state = (c == '\r') ? 1 : 0;
         } else if (slot->trailer_crlf_state == 1) {
           if (c == '\n') {
@@ -1719,6 +1734,7 @@ static bool slot_start(RequestSlot *slot, const char *connection_path, BridgeTar
   slot->req_len = (size_t)hdr_written + body_len;
   slot->req_sent = 0;
   slot->state = (rc == 0) ? SLOT_WRITING : SLOT_CONNECTING;
+  slot->last_activity_ms = monotonic_ms();
   return true;
 }
 
@@ -1731,12 +1747,14 @@ static void slot_handle_writable(RequestSlot *slot, WriteQueue *wq) {
       return;
     }
     slot->state = SLOT_WRITING;
+    slot->last_activity_ms = monotonic_ms();
   }
 
   while (slot->state == SLOT_WRITING && slot->req_sent < slot->req_len) {
     ssize_t n = send(slot->fd, slot->req_buf + slot->req_sent, slot->req_len - slot->req_sent, 0);
     if (n > 0) {
       slot->req_sent += (size_t)n;
+      slot->last_activity_ms = monotonic_ms();
     } else if (n < 0 && errno == EINTR) {
       continue;
     } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -1783,6 +1801,7 @@ static void slot_handle_readable(RequestSlot *slot, WriteQueue *wq, char protoco
       return;
     }
 
+    slot->last_activity_ms = monotonic_ms();
     const char *data = chunk;
     size_t dlen = (size_t)n;
 
@@ -1817,29 +1836,33 @@ static void slot_handle_readable(RequestSlot *slot, WriteQueue *wq, char protoco
         const char *rem2 = data + take;
         size_t rem2_len = dlen - take;
 
-        /* Feed rem1 then rem2. */
+        /* Non-2xx does not need the response body (matches localBridge.ts). */
+        if (slot->status_code < 200 || slot->status_code >= 300) {
+          free(saved_hdr);
+          slot_finish_response(slot, wq, protocol_version);
+          return;
+        }
+
+        /* Feed rem1 then rem2; reject trailing bytes in rem2 if rem1 completes the body. */
         const char *parts[2] = {rem1, rem2};
         size_t plens[2] = {rem1_len, rem2_len};
         for (int pi = 0; pi < 2 && slot->state == SLOT_READING; pi++) {
           if (plens[pi] == 0) continue;
-          if (slot->status_code < 200 || slot->status_code >= 300) {
-            slot_finish_response(slot, wq, protocol_version);
-            break;
-          }
           if (slot->body_mode == BODY_CONTENT_LENGTH) {
-            if (plens[pi] > slot->content_length - slot->body_len) {
-              free(saved_hdr);
-              slot_fail_transport(slot, wq, false);
-              return;
-            }
-            if (!slot_append_body(slot, parts[pi], plens[pi])) {
+            if (plens[pi] > slot->content_length - slot->body_len ||
+                !slot_append_body(slot, parts[pi], plens[pi])) {
               free(saved_hdr);
               slot_fail_transport(slot, wq, false);
               return;
             }
             if (slot->body_len == slot->content_length) {
-              slot_finish_response(slot, wq, protocol_version);
-              break;
+              free(saved_hdr);
+              if (pi == 0 && rem2_len > 0) {
+                slot_fail_transport(slot, wq, false);
+              } else {
+                slot_finish_response(slot, wq, protocol_version);
+              }
+              return;
             }
           } else if (slot->body_mode == BODY_CHUNKED) {
             int cr = feed_chunked_bytes(slot, parts[pi], plens[pi]);
@@ -1849,8 +1872,13 @@ static void slot_handle_readable(RequestSlot *slot, WriteQueue *wq, char protoco
               return;
             }
             if (cr > 0) {
-              slot_finish_response(slot, wq, protocol_version);
-              break;
+              free(saved_hdr);
+              if (pi == 0 && rem2_len > 0) {
+                slot_fail_transport(slot, wq, false);
+              } else {
+                slot_finish_response(slot, wq, protocol_version);
+              }
+              return;
             }
           } else {
             if (!slot_append_body(slot, parts[pi], plens[pi])) {
@@ -1862,9 +1890,9 @@ static void slot_handle_readable(RequestSlot *slot, WriteQueue *wq, char protoco
         }
         free(saved_hdr);
         if (slot->state == SLOT_READING &&
-            (slot->status_code < 200 || slot->status_code >= 300 ||
-             (slot->body_mode == BODY_CONTENT_LENGTH && slot->content_length == 0))) {
+            slot->body_mode == BODY_CONTENT_LENGTH && slot->content_length == 0) {
           slot_finish_response(slot, wq, protocol_version);
+          return;
         }
         continue;
       }
@@ -1895,12 +1923,16 @@ static void slot_handle_readable(RequestSlot *slot, WriteQueue *wq, char protoco
         slot_finish_response(slot, wq, protocol_version);
         return;
       }
+      size_t leftover = slot->hdr_len - header_end;
       if (slot->body_mode == BODY_CONTENT_LENGTH && slot->content_length == 0) {
-        slot_finish_response(slot, wq, protocol_version);
+        if (leftover > 0) {
+          slot_fail_transport(slot, wq, false);
+        } else {
+          slot_finish_response(slot, wq, protocol_version);
+        }
         return;
       }
 
-      size_t leftover = slot->hdr_len - header_end;
       char *saved_hdr = slot->hdr_buf;
       slot->hdr_buf = NULL;
       slot->hdr_len = 0;
@@ -2062,6 +2094,12 @@ int main(int argc, char **argv) {
   signal(SIGPIPE, SIG_IGN);
 
   if (argc == 2 && argv[1] && strcmp(argv[1], "--probe") == 0) {
+    /* Confirm host loopback TCP socket + non-blocking/cloexec support before advertising readiness. */
+    int probe_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (probe_fd < 0) return 1;
+    bool sock_ok = set_nonblocking_cloexec(probe_fd);
+    close(probe_fd);
+    if (!sock_ok) return 1;
     static const char probe_reply[] = "cafe-mcp-bridge-v1\n";
     size_t off = 0;
     size_t total = sizeof(probe_reply) - 1;
@@ -2128,15 +2166,15 @@ int main(int argc, char **argv) {
     nfds_t nfds = 0;
     bool output_pressured = (wq.len - wq.sent) >= MAX_STDOUT_BACKPRESSURE;
 
-    int stdin_poll_idx = -1;
-    if (!output_pressured) {
-      stdin_poll_idx = (int)nfds;
-      fds[nfds].fd = STDIN_FILENO;
-      fds[nfds].events = POLLIN;
-      fds[nfds].revents = 0;
-      slot_for_fd[nfds] = -1;
-      nfds++;
-    }
+    /* Always retain STDIN_FILENO in poll() with events=0 under backpressure so
+     * POSIX POLLHUP/POLLERR still wakes the loop and aborts live HTTP sockets
+     * immediately if the parent closes stdin while stdout is undrained. */
+    int stdin_poll_idx = (int)nfds;
+    fds[nfds].fd = STDIN_FILENO;
+    fds[nfds].events = output_pressured ? 0 : POLLIN;
+    fds[nfds].revents = 0;
+    slot_for_fd[nfds] = -1;
+    nfds++;
 
     /* Monitor stdout for POLLOUT when queued, and always detect POLLERR/POLLHUP. */
     int stdout_poll_idx = (int)nfds;
@@ -2146,8 +2184,19 @@ int main(int argc, char **argv) {
     slot_for_fd[nfds] = -1;
     nfds++;
 
+    int poll_timeout_ms = -1;
+    int64_t now_ms = 0;
     for (int i = 0; i < MAX_IN_FLIGHT; i++) {
       if (slots[i].state == SLOT_FREE || slots[i].fd < 0) continue;
+      if (now_ms == 0) now_ms = monotonic_ms();
+      int64_t elapsed = (now_ms >= slots[i].last_activity_ms)
+                            ? (now_ms - slots[i].last_activity_ms)
+                            : 0;
+      int64_t limit = slot_timeout_ms(&slots[i]);
+      int64_t remaining = (elapsed >= limit) ? 0 : (limit - elapsed);
+      int rem_ms = (remaining > (int64_t)INT_MAX) ? INT_MAX : (int)remaining;
+      if (poll_timeout_ms < 0 || rem_ms < poll_timeout_ms) poll_timeout_ms = rem_ms;
+
       /* Pause reading completed/streaming responses while stdout queue is above
        * the 16 MiB high-water mark so any next max-size response fits within
        * MAX_STDOUT_QUEUE_BYTES without ever dropping replies. */
@@ -2160,7 +2209,7 @@ int main(int argc, char **argv) {
       nfds++;
     }
 
-    int ready = poll(fds, nfds, -1);
+    int ready = poll(fds, nfds, poll_timeout_ms);
     if (ready < 0) {
       if (errno == EINTR) continue;
       fatal_error = true;
@@ -2176,7 +2225,7 @@ int main(int argc, char **argv) {
       if (!wq_flush(&wq, &stdout_broken)) break;
     }
 
-    /* 2. Handle active HTTP sockets. */
+    /* 2. Handle active HTTP sockets and enforce per-slot monotonic deadlines. */
     for (nfds_t idx = 0; idx < nfds; idx++) {
       int si = slot_for_fd[idx];
       if (si < 0 || fds[idx].revents == 0) continue;
@@ -2200,9 +2249,33 @@ int main(int argc, char **argv) {
     }
     if (fatal_error) break;
 
-    /* 3. Handle stdin reads and line framing. */
-    if (stdin_poll_idx >= 0 && (wq.len - wq.sent) < MAX_STDOUT_BACKPRESSURE &&
-        (fds[stdin_poll_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+    if (poll_timeout_ms >= 0) {
+      int64_t check_ms = monotonic_ms();
+      for (int i = 0; i < MAX_IN_FLIGHT; i++) {
+        if (slots[i].state == SLOT_FREE) continue;
+        int64_t elapsed = (check_ms >= slots[i].last_activity_ms)
+                              ? (check_ms - slots[i].last_activity_ms)
+                              : 0;
+        if (elapsed >= slot_timeout_ms(&slots[i])) {
+          slot_fail_transport(&slots[i], &wq, false);
+          if (wq.failed) {
+            fatal_error = true;
+            break;
+          }
+        }
+      }
+      if (fatal_error) break;
+    }
+
+    /* 3. Handle stdin closure/errors even while output-pressured, and reads when below watermark. */
+    short stdin_rev = fds[stdin_poll_idx].revents;
+    if (stdin_rev & (POLLERR | POLLNVAL)) {
+      fatal_error = true;
+    } else if ((wq.len - wq.sent) >= MAX_STDOUT_BACKPRESSURE) {
+      if (stdin_rev & POLLHUP) {
+        stdin_eof = true;
+      }
+    } else if (stdin_rev & (POLLIN | POLLHUP)) {
       char inbuf[16384];
       while (!stdin_eof && !fatal_error && !stdout_broken &&
              (wq.len - wq.sent) < MAX_STDOUT_BACKPRESSURE) {

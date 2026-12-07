@@ -120,4 +120,83 @@ describe("Claude exact query process observation", () => {
     child.stdout.destroy();
     child.stderr.destroy();
   });
+
+  it("tracks stdin queued depth and observes outer MCP control_cancel_request frames without replacing child or dropping stdout", async () => {
+    const child = childFixture();
+    vi.mocked(spawn).mockReturnValue(child as unknown as ChildProcessWithoutNullStreams);
+    const cancels: Array<{ serverName: string; messageId: string | number }> = [];
+    const observer = makeClaudeQueryProcessObserver(undefined, (serverName, messageId) => {
+      cancels.push({ serverName, messageId });
+    });
+    const returned = observer.spawnClaudeCodeProcess({
+      command: "synthetic command",
+      args: [],
+      env: {},
+      signal: new AbortController().signal,
+    });
+    expect(returned).toBe(child);
+
+    // Measure queued stdin depth when writes back up in the stream buffer.
+    child.stdin.cork();
+    child.stdin.write("x".repeat(4096));
+    expect(observer.getStdinQueuedBytes()).toBe(4096);
+    child.stdin.uncork();
+
+    // Write BEFORE a data listener attaches, then verify both SDK consumer and observer see all lines.
+    const receivedChunks: string[] = [];
+    const req1 = JSON.stringify({
+      type: "control_request",
+      request_id: "ctrl-1",
+      request: {
+        subtype: "mcp_message",
+        server_name: "cafe-code-a",
+        message: { jsonrpc: "2.0", id: 7, method: "tools/call", params: {} },
+      },
+    });
+    const req2Oversized = JSON.stringify({
+      type: "control_request",
+      request_id: "ctrl-2",
+      request: {
+        subtype: "mcp_message",
+        server_name: "cafe-code-b",
+        message: {
+          jsonrpc: "2.0",
+          id: "big-id",
+          method: "tools/call",
+          params: { payload: "p".repeat(80_000) },
+        },
+      },
+    });
+    const cancel2 = JSON.stringify({
+      type: "control_cancel_request",
+      request_id: "ctrl-2",
+    });
+    child.stdout.write(`${req1}\n`);
+    child.stdout.on("data", (chunk: Buffer | string) => {
+      receivedChunks.push(chunk.toString("utf8"));
+    });
+    // Wait for nextTick delivery of req1 and its subsequent sameTurn clear.
+    await new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)));
+
+    // Cross-turn cancellation fires immediately; same-chunk oversized request+cancel fires after one turn.
+    child.stdout.write(
+      `${JSON.stringify({ type: "control_cancel_request", request_id: "ctrl-1" })}\n`,
+    );
+    expect(cancels).toEqual([{ serverName: "cafe-code-a", messageId: 7 }]);
+
+    child.stdout.write(`${req2Oversized}\n${cancel2}\n`);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(cancels).toEqual([
+      { serverName: "cafe-code-a", messageId: 7 },
+      { serverName: "cafe-code-b", messageId: "big-id" },
+    ]);
+    expect(receivedChunks.join("")).toContain('"request_id":"ctrl-1"');
+    expect(receivedChunks.join("")).toContain('"request_id":"ctrl-2"');
+
+    child.emit("exit", 0, null);
+    await observer.waitForExit();
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
+  });
 });

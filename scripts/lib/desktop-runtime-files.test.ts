@@ -94,6 +94,11 @@ describe("desktop runtime payload selection", () => {
     for (const [name, admitted] of [
       ["apps/server/dist/bin.mjs", true],
       ["apps/server/dist/bin.mjs.map", false],
+      ["apps/server/dist/application-build-version.json", false],
+      ["apps/server/dist/bin.mjs.debug-profile.json", false],
+      ["apps/server/dist/client/application-build-version.json", false],
+      ["apps/desktop/dist-electron/main.cjs.debug-profile.json", false],
+      ["apps/server/dist/cafe-mcp-bridge", true],
       ["apps/server/dist/client/assets/app.js", true],
       ["apps/server/dist/client/assets/app.js.br", true],
       ["apps/desktop/prod-resources/icon.png", true],

@@ -4,6 +4,11 @@
 export const DESKTOP_RUNTIME_FILES = [
   "!**/*.map",
   "!**/.source-runtime-dependencies.json",
+  // Build-staging and source-debug receipts are verified before electron-builder
+  // packs and signs artifacts; omitting them ensures signed macOS bundles never
+  // ship a stale pre-signing helper digest.
+  "!**/application-build-version.json",
+  "!**/*.debug-profile.json",
   // Both Claude query paths provide the selected system/managed executable.
   // Only the SDK's otherwise-unused fallback CLI packages are omitted.
   "!**/node_modules/@anthropic-ai/claude-agent-sdk-{darwin,linux,win32}-*{,/**/*}",

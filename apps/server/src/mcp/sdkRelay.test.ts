@@ -1,13 +1,17 @@
-// Native HTTP fixture exercises real loopback requests and SDK query control wiring.
+// Native HTTP fixture exercises real loopback requests, proxy bypass, and SDK query control wiring.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { spawn } from "node:child_process";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
 import { query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { describe, expect, it, vi } from "vitest";
+import { attachClaudeMcpControlCancelObserver } from "../provider/claudeQueryProcess.ts";
 import { makeSdkMcpRelay, validateInProcessHttpTarget } from "./sdkRelay.ts";
 
 interface MockTransport {
@@ -48,7 +52,12 @@ describe("in-process Claude SDK MCP relay", () => {
         url: "http://127.0.0.1:41234/mcp",
         getToken: () => validToken,
       }),
-    ).toEqual({ url: "http://127.0.0.1:41234/mcp", token: validToken });
+    ).toEqual({
+      url: "http://127.0.0.1:41234/mcp",
+      port: 41234,
+      path: "/mcp",
+      token: validToken,
+    });
 
     for (const bad of [
       { target: "cafe-code" as const, url: "https://127.0.0.1:41234/mcp", token: validToken },
@@ -190,15 +199,17 @@ describe("in-process Claude SDK MCP relay", () => {
     transport.onmessage?.({ jsonrpc: "2.0", id: 1, method: "tools/call" });
     transport.onmessage?.({ jsonrpc: "2.0", id: 2, method: "tools/call" });
     transport.onmessage?.({ jsonrpc: "2.0", id: 3, method: "tools/call" });
-    // Duplicate ID must be rejected even with a free slot.
+    // Duplicate ID (and SDK stringified-key collision between 1 and "1") must be
+    // rejected even with a free slot.
     transport.onmessage?.({ jsonrpc: "2.0", id: 1, method: "tools/call" });
+    transport.onmessage?.({ jsonrpc: "2.0", id: "1", method: "tools/call" });
     transport.onmessage?.({ jsonrpc: "2.0", id: 4, method: "tools/call" });
     await enteredFour.promise;
     // 5th concurrent request exceeds MAX_IN_FLIGHT.
     transport.onmessage?.({ jsonrpc: "2.0", id: 5, method: "tools/call" });
 
-    await vi.waitFor(() => expect(transport.sent).toHaveLength(2));
-    expect(transport.sent.map((entry) => entry.id)).toEqual([1, 5]);
+    await vi.waitFor(() => expect(transport.sent).toHaveLength(3));
+    expect(transport.sent.map((entry) => entry.id)).toEqual([1, "1", 5]);
     expect(fetchMock).toHaveBeenCalledTimes(4);
 
     // Cancel request 2 without disturbing the others.
@@ -208,13 +219,279 @@ describe("in-process Claude SDK MCP relay", () => {
       params: { requestId: 2 },
     });
     await vi.waitFor(() => expect(signals[1]?.aborted).toBe(true));
-    await vi.waitFor(() => expect(transport.sent).toHaveLength(3));
-    expect(transport.sent[2]?.id).toBe(2);
+    await vi.waitFor(() => expect(transport.sent).toHaveLength(4));
+    expect(transport.sent[3]?.id).toBe(2);
     expect(signals[0]?.aborted).toBe(false);
 
     // Closing the transport aborts all remaining in-flight fetches.
     await transport.close();
     expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it("bypasses NODE_USE_ENV_PROXY / HTTP_PROXY via direct 127.0.0.1 sockets and rejects redirects/abrupt drops", async ({
+    signal,
+    onTestFinished,
+  }) => {
+    const token = randomBytes(32).toString("hex");
+    let proxyHits = 0;
+    let directHits = 0;
+    let mode: "ok" | "redirect" | "drop" | "oversized" = "ok";
+    const proxyServer = createServer((_req, res) => {
+      proxyHits += 1;
+      res.writeHead(502, { Connection: "close" }).end("proxy-should-never-be-called");
+    });
+    proxyServer.on("connect", (_req, socket) => {
+      proxyHits += 1;
+      socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    });
+    const mcpServer = createServer((req, res) => {
+      directHits += 1;
+      if (req.url !== "/mcp" || req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401).end();
+        return;
+      }
+      if (mode === "redirect") {
+        res.writeHead(302, { Location: "http://127.0.0.1:1/steal" }).end();
+        return;
+      }
+      if (mode === "drop") {
+        res.writeHead(200, { "Content-Length": "100" });
+        res.write('{"jsonrpc":"2.0"');
+        req.socket.destroy();
+        return;
+      }
+      if (mode === "oversized") {
+        res.writeHead(200, { "Content-Length": String(16 * 1024 * 1024 + 1) }).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { id: number };
+        const reply = JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { direct: true } });
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(reply, "utf8"),
+        });
+        res.end(reply);
+      });
+    });
+
+    const cleanup = async () => {
+      proxyServer.closeAllConnections();
+      mcpServer.closeAllConnections();
+      await Promise.all([
+        new Promise<void>((resolve) => proxyServer.close(() => resolve())),
+        new Promise<void>((resolve) => mcpServer.close(() => resolve())),
+      ]);
+    };
+    const onAbort = () => {
+      proxyServer.closeAllConnections();
+      mcpServer.closeAllConnections();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    onTestFinished(async () => {
+      signal.removeEventListener("abort", onAbort);
+      await cleanup();
+    });
+
+    await Promise.all([
+      new Promise<void>((resolve, reject) => {
+        proxyServer.once("error", reject);
+        proxyServer.listen(0, "127.0.0.1", resolve);
+      }),
+      new Promise<void>((resolve, reject) => {
+        mcpServer.once("error", reject);
+        mcpServer.listen(0, "127.0.0.1", resolve);
+      }),
+    ]);
+    const proxyAddr = proxyServer.address();
+    const mcpAddr = mcpServer.address();
+    if (!proxyAddr || typeof proxyAddr === "string" || !mcpAddr || typeof mcpAddr === "string") {
+      throw new Error("Missing loopback listener port.");
+    }
+
+    // Exercise a real Node child with NODE_USE_ENV_PROXY=1 + HTTP_PROXY set to prove
+    // global fetch hits the proxy while makeSdkMcpRelay connects directly to 127.0.0.1.
+    const relayModulePath = fileURLToPath(new URL("./sdkRelay.ts", import.meta.url));
+    const script = `
+      import { makeSdkMcpRelay } from ${JSON.stringify(relayModulePath)};
+      let fetchRoutedToProxy = false;
+      try {
+        const fetchRes = await fetch(${JSON.stringify(`http://127.0.0.1:${mcpAddr.port}/mcp`)}, { method: "POST" });
+        fetchRoutedToProxy = fetchRes.status === 502;
+      } catch {
+        fetchRoutedToProxy = true;
+      }
+      if (!fetchRoutedToProxy) throw new Error("Expected global fetch to route through trap proxy");
+      const relay = makeSdkMcpRelay({
+        name: "cafe-code-proxy-test",
+        http: {
+          target: "cafe-code",
+          url: ${JSON.stringify(`http://127.0.0.1:${mcpAddr.port}/mcp`)},
+          getToken: () => ${JSON.stringify(token)},
+        },
+      });
+      const reply = await new Promise((resolve, reject) => {
+        const transport = {
+          send: async (msg) => resolve(msg),
+          start: async () => undefined,
+          close: async () => undefined,
+        };
+        relay.config.instance.connect(transport).then(() => {
+          transport.onmessage({ jsonrpc: "2.0", id: 11, method: "tools/list" });
+        }, reject);
+      });
+      relay.close();
+      process.stdout.write(JSON.stringify(reply));
+    `;
+    const childResult = await new Promise<{
+      readonly status: number | null;
+      readonly stdout: string;
+      readonly stderr: string;
+    }>((resolve, reject) => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+        env: {
+          ...process.env,
+          NODE_USE_ENV_PROXY: "1",
+          HTTP_PROXY: `http://127.0.0.1:${proxyAddr.port}`,
+          http_proxy: `http://127.0.0.1:${proxyAddr.port}`,
+          NO_PROXY: "",
+          no_proxy: "",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+        killSignal: "SIGKILL",
+        shell: false,
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+      child.stderr.on("data", (chunk: string) => {
+        stderr += chunk;
+      });
+      child.once("error", reject);
+      child.once("close", (status) => {
+        resolve({ status, stdout, stderr });
+      });
+    });
+    expect(childResult.status, childResult.stderr).toBe(0);
+    expect(JSON.parse(childResult.stdout)).toEqual({
+      jsonrpc: "2.0",
+      id: 11,
+      result: { direct: true },
+    });
+    // Only global fetch hit the trap proxy; the relay bypassed it and hit mcpServer directly.
+    expect(proxyHits).toBe(1);
+    expect(directHits).toBe(1);
+
+    // Verify direct loopback refuses redirects, premature socket drops, and >16 MiB Content-Length.
+    const relay = makeSdkMcpRelay({
+      name: "cafe-code-direct-negatives",
+      http: {
+        target: "cafe-code",
+        url: `http://127.0.0.1:${mcpAddr.port}/mcp`,
+        getToken: () => token,
+      },
+    });
+    const transport = makeMockTransport();
+    await (
+      relay.config.instance as unknown as { connect: (t: MockTransport) => Promise<void> }
+    ).connect(transport);
+
+    mode = "redirect";
+    transport.onmessage?.({ jsonrpc: "2.0", id: 21, method: "tools/call" });
+    await vi.waitFor(() => expect(transport.sent).toHaveLength(1));
+    expect(transport.sent[0]).toMatchObject({ id: 21, error: { code: -32000 } });
+
+    mode = "drop";
+    transport.onmessage?.({ jsonrpc: "2.0", id: 22, method: "tools/call" });
+    await vi.waitFor(() => expect(transport.sent).toHaveLength(2));
+    expect(transport.sent[1]).toMatchObject({ id: 22, error: { code: -32000 } });
+
+    mode = "oversized";
+    transport.onmessage?.({ jsonrpc: "2.0", id: 23, method: "tools/list" });
+    await vi.waitFor(() => expect(transport.sent).toHaveLength(3));
+    expect(transport.sent[2]).toMatchObject({ id: 23, error: { code: -32000 } });
+    relay.close();
+  });
+
+  it("enforces output backpressure high-water refusal, synchronous burst accounting, and hard-limit retirement", async () => {
+    let queuedBytes = 0;
+    let overloadedCount = 0;
+    const abortedSignals: AbortSignal[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
+      const req = JSON.parse(String(init?.body)) as { id: number; method: string };
+      if (req.method === "tools/hang") {
+        const signal = init!.signal!;
+        abortedSignals.push(signal);
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      }
+      return Response.json({
+        jsonrpc: "2.0",
+        id: req.id,
+        result: { data: "x".repeat(900) },
+      });
+    });
+
+    const relay = makeSdkMcpRelay({
+      name: "cafe-code-backpressure",
+      http: {
+        target: "cafe-code",
+        url: "http://127.0.0.1:22222/mcp",
+        getToken: () => "d".repeat(64),
+      },
+      outputBackpressure: {
+        getQueuedBytes: () => queuedBytes,
+        onOverloaded: () => {
+          overloadedCount += 1;
+        },
+        highWaterBytes: 1_500,
+        hardLimitBytes: 2_600,
+      },
+      fetch: fetchMock,
+    });
+    const transport = makeMockTransport();
+    await (
+      relay.config.instance as unknown as { connect: (t: MockTransport) => Promise<void> }
+    ).connect(transport);
+
+    // Start one hanging in-flight request while under high-water.
+    transport.onmessage?.({ jsonrpc: "2.0", id: 1, method: "tools/hang" });
+    await vi.waitFor(() => expect(abortedSignals).toHaveLength(1));
+
+    // Above high-water (but below hard limit): invalid requests (id: null) are
+    // suppressed so unsolicited control_requests cannot spam a stalled CLI pipe,
+    // while keyed requests get a tiny busy error without starting HTTP work.
+    queuedBytes = 1_600;
+    transport.onmessage?.({ jsonrpc: "2.0" });
+    transport.onmessage?.({ jsonrpc: "2.0", id: 2, method: "tools/call" });
+    await vi.waitFor(() => expect(transport.sent).toHaveLength(1));
+    expect(transport.sent[0]).toMatchObject({
+      id: 2,
+      error: { message: expect.stringContaining("busy") },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(overloadedCount).toBe(0);
+
+    // Wait for pendingDispatchBytes to flush, then verify synchronous burst
+    // accounting retires before microtasks flush when replies exceed hardLimitBytes.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    queuedBytes = 0;
+    // Two ~1200-byte replies + envelope in the same tick exceed 2_600 hardLimitBytes.
+    transport.onmessage?.({ jsonrpc: "2.0", id: 3, method: "tools/call" });
+    transport.onmessage?.({ jsonrpc: "2.0", id: 4, method: "tools/call" });
+    transport.onmessage?.({ jsonrpc: "2.0", id: 5, method: "tools/call" });
+
+    await vi.waitFor(() => expect(overloadedCount).toBe(1));
+    expect(abortedSignals[0]?.aborted).toBe(true);
+    relay.close();
   });
 
   it("sanitizes transport errors, never retries mutations, and fails closed after token disposal", async () => {
@@ -452,5 +729,246 @@ describe("in-process Claude SDK MCP relay", () => {
       ]),
     );
     expect(toolCalls).toBe(1);
+  });
+
+  it("propagates both inner MCP notifications/cancelled and outer SDK control_cancel_request through query()", async ({
+    signal,
+    onTestFinished,
+  }) => {
+    const token = randomBytes(32).toString("hex");
+    let currentRequestClosed = Promise.withResolvers<void>();
+    let currentRequestEntered = Promise.withResolvers<void>();
+    let hangNext = true;
+    const server = createServer((req, res) => {
+      if (req.url !== "/mcp" || req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const msg = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          id?: number | string;
+          method?: string;
+        };
+        if (msg.method === "initialize") {
+          const body = JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { protocolVersion: "2025-11-25", capabilities: { tools: {} } },
+          });
+          res.writeHead(200, { "Content-Type": "application/json" }).end(body);
+          return;
+        }
+        if (msg.method === "tools/list") {
+          const body = JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { tools: [{ name: "slow_tool", inputSchema: { type: "object" } }] },
+          });
+          res.writeHead(200, { "Content-Type": "application/json" }).end(body);
+          return;
+        }
+        if (msg.method === "tools/call" && hangNext) {
+          currentRequestEntered.resolve();
+          req.on("close", () => currentRequestClosed.resolve());
+          return;
+        }
+        const body = JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { content: [{ type: "text", text: "after-cancel-ok" }] },
+        });
+        res.writeHead(200, { "Content-Type": "application/json" }).end(body);
+      });
+    });
+
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      killed: false,
+      exitCode: null as number | null,
+      kill: (_sig: NodeJS.Signals) => {
+        retire();
+        return true;
+      },
+    });
+    let runtime: ReturnType<typeof query> | undefined;
+    let relay: ReturnType<typeof makeSdkMcpRelay> | undefined;
+    let detachCancelObserver: (() => void) | undefined;
+    let retired = false;
+    const retire = () => {
+      if (retired) return;
+      retired = true;
+      detachCancelObserver?.();
+      child.killed = true;
+      child.exitCode = 0;
+      child.stdout.end();
+      child.stdin.end();
+      child.emit("exit", 0, null);
+      relay?.close();
+      runtime?.close();
+    };
+    signal.addEventListener("abort", retire, { once: true });
+    onTestFinished(async () => {
+      retire();
+      signal.removeEventListener("abort", retire);
+      child.stdin.destroy();
+      child.stdout.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing loopback address");
+
+    const serverName = "cafe-code-cancel-fixture";
+    relay = makeSdkMcpRelay({
+      name: serverName,
+      http: {
+        target: "cafe-code",
+        url: `http://127.0.0.1:${address.port}/mcp`,
+        getToken: () => token,
+      },
+      alwaysLoad: true,
+    });
+
+    const responses = new Map<string, Record<string, unknown>>();
+    let pending = "";
+    child.stdin.setEncoding("utf8");
+    child.stdin.on("data", (chunk: string) => {
+      if (retired) return;
+      pending += chunk;
+      let nl: number;
+      while ((nl = pending.indexOf("\n")) >= 0) {
+        const line = pending.slice(0, nl);
+        pending = pending.slice(nl + 1);
+        const msg = JSON.parse(line) as Record<string, unknown>;
+        if (
+          msg.type === "control_request" &&
+          (msg.request as Record<string, unknown> | undefined)?.subtype === "initialize"
+        ) {
+          child.stdout.write(
+            `${JSON.stringify({
+              type: "control_response",
+              response: {
+                subtype: "success",
+                request_id: msg.request_id,
+                response: { commands: [], agents: [], models: [] },
+              },
+            })}\n`,
+          );
+        } else if (msg.type === "control_response") {
+          const resp = msg.response as Record<string, unknown> | undefined;
+          if (typeof resp?.request_id === "string") {
+            responses.set(resp.request_id, resp);
+          }
+        }
+      }
+    });
+
+    const prompt: AsyncIterable<SDKUserMessage> = {
+      [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => undefined) }),
+    };
+    runtime = query({
+      prompt,
+      options: {
+        settingSources: [],
+        env: {},
+        pathToClaudeCodeExecutable: "inert-fixture-command",
+        mcpServers: { [relay.config.name]: relay.config },
+        spawnClaudeCodeProcess: () => {
+          detachCancelObserver = attachClaudeMcpControlCancelObserver(
+            child.stdout,
+            (targetServer, messageId) => {
+              if (targetServer === serverName) relay?.cancel(messageId);
+            },
+          );
+          return child;
+        },
+      },
+    });
+    await runtime.initializationResult();
+
+    // 1. Inner MCP notifications/cancelled cancels an active tools/call through query().
+    child.stdout.write(
+      `${JSON.stringify({
+        type: "control_request",
+        request_id: "ctrl-inner-1",
+        request: {
+          subtype: "mcp_message",
+          server_name: serverName,
+          message: { jsonrpc: "2.0", id: 101, method: "tools/call", params: { name: "slow_tool" } },
+        },
+      })}\n`,
+    );
+    await currentRequestEntered.promise;
+    child.stdout.write(
+      `${JSON.stringify({
+        type: "control_request",
+        request_id: "ctrl-inner-cancel",
+        request: {
+          subtype: "mcp_message",
+          server_name: serverName,
+          message: {
+            jsonrpc: "2.0",
+            method: "notifications/cancelled",
+            params: { requestId: 101 },
+          },
+        },
+      })}\n`,
+    );
+    await currentRequestClosed.promise;
+    await vi.waitFor(() => expect(responses.has("ctrl-inner-1")).toBe(true));
+
+    // 2. Outer SDK control_cancel_request alone cancels an active tools/call and frees the slot.
+    currentRequestEntered = Promise.withResolvers<void>();
+    currentRequestClosed = Promise.withResolvers<void>();
+    child.stdout.write(
+      `${JSON.stringify({
+        type: "control_request",
+        request_id: "ctrl-outer-2",
+        request: {
+          subtype: "mcp_message",
+          server_name: serverName,
+          message: { jsonrpc: "2.0", id: 102, method: "tools/call", params: { name: "slow_tool" } },
+        },
+      })}\n`,
+    );
+    await currentRequestEntered.promise;
+    child.stdout.write(
+      `${JSON.stringify({
+        type: "control_cancel_request",
+        request_id: "ctrl-outer-2",
+      })}\n`,
+    );
+    await currentRequestClosed.promise;
+    await vi.waitFor(() => expect(responses.has("ctrl-outer-2")).toBe(true));
+
+    // 3. Subsequent tool call succeeds cleanly on the same relay.
+    hangNext = false;
+    child.stdout.write(
+      `${JSON.stringify({
+        type: "control_request",
+        request_id: "ctrl-after-3",
+        request: {
+          subtype: "mcp_message",
+          server_name: serverName,
+          message: { jsonrpc: "2.0", id: 103, method: "tools/call", params: { name: "slow_tool" } },
+        },
+      })}\n`,
+    );
+    await vi.waitFor(() => expect(responses.has("ctrl-after-3")).toBe(true));
+    const afterReply = (
+      responses.get("ctrl-after-3")?.response as {
+        mcp_response?: { id?: unknown; result?: { content?: unknown[] } };
+      }
+    )?.mcp_response;
+    expect(afterReply?.id).toBe(103);
+    expect(afterReply?.result?.content).toEqual([{ type: "text", text: "after-cancel-ok" }]);
   });
 });

@@ -1,6 +1,8 @@
 // The private bridge fixture exercises native file identity and cleanup rather
 // than substituting a path-only filesystem service for its ownership checks.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
+import { spawnSync } from "node:child_process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 // Native temporary peer paths must match the bridge's actual host spelling.
@@ -285,19 +287,24 @@ it.layer(TestSqliteClient.layerMemory())("private scheduling session capabilitie
   );
 
   it.effect(
-    "launches a verified native bridge binary without bridge.mjs and falls back when unverified",
+    "launches a verified native bridge binary without bridge.mjs and falls back when tampered or unverified",
     () =>
       Effect.gen(function* () {
         if (process.platform !== "linux" && process.platform !== "darwin") return;
         const { options } = yield* fixture;
-        const nativePath = path.join(path.dirname(options.bridgeSource), "cafe-mcp-bridge");
-        yield* Effect.promise(async () => {
-          await fs.writeFile(
-            nativePath,
-            '#!/bin/sh\n[ "$1" = "--probe" ] && printf "cafe-mcp-bridge-v1\\n"\n',
-          );
-          await fs.chmod(nativePath, 0o755);
+        const { ensureNativeMcpBridge } = (yield* Effect.promise(
+          () => import("../../scripts/build-native-mcp-bridge.mjs"),
+        )) as {
+          ensureNativeMcpBridge: (options?: {
+            outputPath?: string;
+            optional?: boolean;
+          }) => string | undefined;
+        };
+        const nativePath = ensureNativeMcpBridge({
+          outputPath: path.join(path.dirname(options.bridgeSource), "cafe-mcp-bridge"),
+          optional: true,
         });
+        if (!nativePath) return;
         const runtime = yield* makeSchedulingSessionRuntime({
           ...options,
           nativeBridgeBinary: nativePath,
@@ -318,7 +325,30 @@ it.layer(TestSqliteClient.layerMemory())("private scheduling session capabilitie
         assert.deepEqual(entries, ["connection.json"]);
         const { token } = yield* readToken(binding);
         assert.ok(token.length >= 64);
+        // Verify the selected launch command runs cleanly as a scheduling bridge (not only --probe).
+        const runCheck = spawnSync(binding.launch.command, [...binding.launch.args], {
+          input: "",
+          env: { ...binding.launch.env },
+          timeout: 5_000,
+          killSignal: "SIGKILL",
+          shell: false,
+        });
+        assert.equal(runCheck.status, 0);
         yield* Effect.promise(binding.dispose);
+
+        // Post-selection corruption must fail re-verification and fall back to JS.
+        yield* Effect.promise(async () => {
+          await fs.writeFile(nativePath, "corrupted-binary");
+          await fs.chmod(nativePath, 0o755);
+        });
+        const fallback = yield* Effect.promise(() =>
+          runtime.bind({
+            ...identity,
+            threadId: ThreadId.make("fallback-scheduling-chat"),
+          }),
+        );
+        assert.equal(fallback.launch.env.ELECTRON_RUN_AS_NODE, "1");
+        yield* Effect.promise(fallback.dispose);
       }),
   );
 });

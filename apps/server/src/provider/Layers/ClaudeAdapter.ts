@@ -1124,6 +1124,8 @@ interface ClaudeQueryRuntime extends AsyncIterable<SDKMessage> {
   readonly close: () => void;
   /** Cafe-owned exact process exit observation, never SDK close acknowledgement. */
   readonly waitForExit?: () => Promise<void>;
+  /** Exact queued byte depth on the bound Claude CLI stdin pipe for MCP relay backpressure. */
+  readonly getStdinQueuedBytes?: () => number;
 }
 
 export interface ClaudeAdapterLiveOptions {
@@ -1140,6 +1142,7 @@ export interface ClaudeAdapterLiveOptions {
   readonly createQuery?: (input: {
     readonly prompt: AsyncIterable<SDKUserMessage>;
     readonly options: ClaudeQueryOptions;
+    readonly onMcpControlCancel?: (serverName: string, messageId: string | number) => void;
   }) => ClaudeQueryRuntime;
   readonly forkNativeSession?: (
     sessionId: string,
@@ -10775,6 +10778,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       | VisualizationHttpSessionBinding
       | undefined;
     const mcpSdkRelays: SdkMcpRelayHandle[] = [];
+    const mcpSdkRelaysByName = new Map<string, SdkMcpRelayHandle>();
     let startedQuery: ClaudeQueryRuntime | undefined;
     let startedContext: ClaudeSessionContext | undefined;
     let sessionTransferred = false;
@@ -11659,8 +11663,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       name: binding.name,
                       http: binding.http,
                       alwaysLoad: true,
+                      outputBackpressure: {
+                        getQueuedBytes: () => startedQuery?.getStdinQueuedBytes?.() ?? 0,
+                        onOverloaded: () => {
+                          for (const handle of mcpSdkRelays) handle.close();
+                          if (startedContext) {
+                            startedContext.stopped = true;
+                            startedContext.queryClosureUncertain = true;
+                          }
+                          startedQuery?.close();
+                        },
+                      },
                     });
                     mcpSdkRelays.push(relay);
+                    mcpSdkRelaysByName.set(binding.name, relay);
                     return [binding.name, relay.config] as const;
                   }
                   return [
@@ -11799,6 +11815,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           startedQuery = createQuery({
             prompt,
             options: queryOptions,
+            ...(mcpSdkRelaysByName.size > 0
+              ? {
+                  onMcpControlCancel: (serverName, messageId) => {
+                    mcpSdkRelaysByName.get(serverName)?.cancel(messageId);
+                  },
+                }
+              : {}),
           });
           return startedQuery;
         },

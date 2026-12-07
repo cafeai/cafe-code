@@ -55,6 +55,19 @@ import {
   verifyApplicationBuildVersionManifest,
 } from "@cafecode/shared/applicationBuildVersion";
 
+export function shouldOmitStagedNativeMcpBridge(input: {
+  readonly targetPlatform: "mac" | "linux" | "win";
+  readonly targetArch: "arm64" | "x64" | "universal";
+  readonly hostPlatform?: NodeJS.Platform;
+  readonly hostArch?: string;
+}): boolean {
+  if (input.targetPlatform === "win") return true;
+  if (input.targetPlatform === "mac") return false;
+  const hostPlatform = input.hostPlatform ?? process.platform;
+  const hostArch = input.hostArch ?? process.arch;
+  return hostPlatform !== "linux" || input.targetArch !== hostArch;
+}
+
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
 const BuildArch = Schema.Literals(["arm64", "x64", "universal"]);
 
@@ -1357,6 +1370,10 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
         { cwd: repoRoot, ...commandOutputOptions(options.verbose), shell: false },
       ),
     );
+    // Verify the pre-signing staged target-arch Mach-O against the build
+    // version receipt before electron-builder packs app.asar (which omits the
+    // build-staging manifests via DESKTOP_RUNTIME_FILES) and @electron/osx-sign
+    // signs app.asar.unpacked/apps/server/dist/cafe-mcp-bridge in place.
     yield* Effect.try({
       try: () => {
         rebindServerNativeMcpBridgeInApplicationBuildVersion(stageServerDist, appVersion, "rebind");
@@ -1367,9 +1384,15 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
           message: "Staged macOS native MCP bridge version evidence is invalid.",
         }),
     });
-  } else if (options.platform === "win" || options.arch !== process.arch) {
-    // Never ship a host-architecture POSIX binary inside a Windows or
-    // cross-architecture Linux artifact; those builds fall back cleanly to JS.
+  } else if (
+    shouldOmitStagedNativeMcpBridge({
+      targetPlatform: options.platform,
+      targetArch: options.arch,
+    })
+  ) {
+    // Never ship a host-platform or wrong-architecture POSIX binary inside a
+    // Windows or cross-OS/cross-architecture Linux artifact; those builds fall
+    // back cleanly to JS.
     const stageServerDist = path.join(stageAppDir, "apps/server/dist");
     const stagedNativeBridge = path.join(stageServerDist, "cafe-mcp-bridge");
     if (yield* fs.exists(stagedNativeBridge)) {
