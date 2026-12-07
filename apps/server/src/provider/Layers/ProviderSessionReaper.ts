@@ -37,8 +37,10 @@ import { ProviderService, type ProviderServiceShape } from "../Services/Provider
 import type { ProviderServiceError } from "../Errors.ts";
 import type { PersistenceSqlError } from "../../persistence/Errors.ts";
 
-const DEFAULT_INACTIVITY_THRESHOLD_MS = 30 * 60 * 1000;
-const DEFAULT_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+const DEFAULT_INACTIVITY_THRESHOLD_MS = 10 * 60 * 1000;
+const DEFAULT_OVERFLOW_INACTIVITY_THRESHOLD_MS = 2 * 60 * 1000;
+const DEFAULT_MAX_WARM_IDLE_SESSIONS = 3;
+const DEFAULT_SWEEP_INTERVAL_MS = 2 * 60 * 1000;
 
 // Only these typed refusals establish that the reap/fence request was rejected
 // before crossing its native retirement boundary (matching RemoteProviderService's
@@ -185,6 +187,8 @@ function isProjectedSessionIdleForNativeReap(input: {
 
 export interface ProviderSessionReaperLiveOptions {
   readonly inactivityThresholdMs?: number;
+  readonly overflowInactivityThresholdMs?: number;
+  readonly maxWarmIdleSessions?: number;
   readonly sweepIntervalMs?: number;
 }
 
@@ -199,6 +203,17 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
     const inactivityThresholdMs = Math.max(
       1,
       options?.inactivityThresholdMs ?? DEFAULT_INACTIVITY_THRESHOLD_MS,
+    );
+    const overflowInactivityThresholdMs = Math.min(
+      inactivityThresholdMs,
+      Math.max(
+        1,
+        options?.overflowInactivityThresholdMs ?? DEFAULT_OVERFLOW_INACTIVITY_THRESHOLD_MS,
+      ),
+    );
+    const maxWarmIdleSessions = Math.max(
+      0,
+      Math.floor(options?.maxWarmIdleSessions ?? DEFAULT_MAX_WARM_IDLE_SESSIONS),
     );
     const sweepIntervalMs = Math.max(1, options?.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS);
 
@@ -220,11 +235,20 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
       const now = yield* Clock.currentTimeMillis;
       let reapedCount = 0;
 
+      // Parse active bindings and iterate oldest-first (LRU). Up to
+      // `maxWarmIdleSessions` live sessions remain warm until
+      // `inactivityThresholdMs`; older idle overflow sessions become eligible
+      // once idle for `overflowInactivityThresholdMs` while keeping every
+      // active-turn, pending-attention, subagent, subscriber, and native lock
+      // safety fence intact.
+      const activeCandidates: Array<{
+        readonly binding: (typeof bindings)[number];
+        readonly lastSeenMs: number;
+      }> = [];
       for (const binding of bindings) {
         if (binding.status === "stopped") {
           continue;
         }
-
         const lastSeenMs = Date.parse(binding.lastSeenAt);
         if (Number.isNaN(lastSeenMs)) {
           yield* Effect.logWarning("provider.session.reaper.invalid-last-seen", {
@@ -234,9 +258,21 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
           });
           continue;
         }
+        activeCandidates.push({ binding, lastSeenMs });
+      }
+      const orderedCandidates = activeCandidates.toSorted(
+        (left, right) => left.lastSeenMs - right.lastSeenMs,
+      );
 
+      let remainingLiveCount = orderedCandidates.length;
+
+      for (const { binding, lastSeenMs } of orderedCandidates) {
+        const lruOverflow = remainingLiveCount > maxWarmIdleSessions;
+        const effectiveThresholdMs = lruOverflow
+          ? overflowInactivityThresholdMs
+          : inactivityThresholdMs;
         const idleDurationMs = now - lastSeenMs;
-        if (idleDurationMs < inactivityThresholdMs) {
+        if (idleDurationMs < effectiveThresholdMs) {
           continue;
         }
 
@@ -257,8 +293,34 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
           });
           continue;
         }
+        if (thread?.hasPendingApprovals || thread?.hasPendingUserInput) {
+          yield* Effect.logDebug("provider.session.reaper.skipped-pending-attention", {
+            threadId: binding.threadId,
+            provider: binding.provider,
+            hasPendingApprovals: thread.hasPendingApprovals,
+            hasPendingUserInput: thread.hasPendingUserInput,
+            idleDurationMs,
+          });
+          continue;
+        }
 
-        let reapReason = "inactivity_threshold";
+        const hasNativeIdleReap =
+          binding.provider === "gemini" || binding.provider === "claudeAgent" || isCodex;
+        if (
+          !hasNativeIdleReap &&
+          thread?.session &&
+          (thread.session.status === "starting" || thread.session.status === "running")
+        ) {
+          yield* Effect.logDebug("provider.session.reaper.skipped-busy-session", {
+            threadId: binding.threadId,
+            provider: binding.provider,
+            sessionStatus: thread.session.status,
+            idleDurationMs,
+          });
+          continue;
+        }
+
+        let reapReason = lruOverflow ? "lru_overflow_inactivity" : "inactivity_threshold";
         let noSubscriberDurationMs: number | null = null;
         let reapIdleSession = Effect.suspend(() =>
           providerService.stopSession({ threadId: binding.threadId }).pipe(Effect.as(true)),
@@ -277,7 +339,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
           const noSubscribersSinceMs = subscription.noSubscribersSinceMs ?? now;
           noSubscriberDurationMs = now - noSubscribersSinceMs;
           const unloadEligibleAtMs =
-            Math.max(lastSeenMs, noSubscribersSinceMs) + inactivityThresholdMs;
+            Math.max(lastSeenMs, noSubscribersSinceMs) + effectiveThresholdMs;
 
           // Upstream Codex app-server unloads TUI sessions only after both
           // conditions have been true for the unload window: no subscribers
@@ -297,7 +359,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
             continue;
           }
         }
-        if (binding.provider === "gemini" || binding.provider === "claudeAgent" || isCodex) {
+        if (hasNativeIdleReap) {
           const reapNativeIdleSession =
             binding.provider === "gemini"
               ? providerService.reapIdleGeminiSession
@@ -400,7 +462,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
                       lockedSubscription.noSubscribersSinceMs ?? lockedNow;
                     noSubscriberDurationMs = lockedNow - lockedNoSubscribersSinceMs;
                     const lockedUnloadEligibleAtMs =
-                      Math.max(freshLastSeenMs, lockedNoSubscribersSinceMs) + inactivityThresholdMs;
+                      Math.max(freshLastSeenMs, lockedNoSubscribersSinceMs) + effectiveThresholdMs;
                     if (lockedNow < lockedUnloadEligibleAtMs) {
                       return undefined;
                     }
@@ -484,6 +546,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
                   provider: binding.provider,
                   idleDurationMs,
                   noSubscriberDurationMs,
+                  lruOverflow,
                   reason: reapReason,
                 })
               : Effect.void,
@@ -500,6 +563,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
 
         if (reaped) {
           reapedCount += 1;
+          remainingLiveCount -= 1;
         }
       }
 
@@ -535,6 +599,8 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
 
         yield* Effect.logInfo("provider.session.reaper.started", {
           inactivityThresholdMs,
+          overflowInactivityThresholdMs,
+          maxWarmIdleSessions,
           sweepIntervalMs,
         });
       });

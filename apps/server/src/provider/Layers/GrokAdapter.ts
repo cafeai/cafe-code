@@ -397,6 +397,8 @@ function settlePendingUserInputsAsCancelled(
   );
 }
 
+const MAX_GROK_RETAINED_TURNS = 200;
+
 function appendPromptResultToTurn(
   ctx: GrokSessionContext,
   turnId: TurnId,
@@ -404,13 +406,14 @@ function appendPromptResultToTurn(
   result: EffectAcpSchema.PromptResponse,
 ): void {
   const existingTurnRecord = ctx.turns.find((turn) => turn.id === turnId);
-  ctx.turns = existingTurnRecord
-    ? ctx.turns.map((turn) =>
-        turn.id === turnId
-          ? { ...turn, items: [...turn.items, { prompt: promptParts, result }] }
-          : turn,
-      )
-    : [...ctx.turns, { id: turnId, items: [{ prompt: promptParts, result }] }];
+  if (existingTurnRecord) {
+    existingTurnRecord.items.push({ prompt: promptParts, result });
+    return;
+  }
+  ctx.turns.push({ id: turnId, items: [{ prompt: promptParts, result }] });
+  if (ctx.turns.length > MAX_GROK_RETAINED_TURNS) {
+    ctx.turns.splice(0, ctx.turns.length - MAX_GROK_RETAINED_TURNS);
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

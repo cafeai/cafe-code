@@ -119,11 +119,6 @@ const runOpenCodeResumeSdk = <A>(operation: string, request: (signal: AbortSigna
     ),
   );
 
-interface OpenCodeTurnSnapshot {
-  readonly id: TurnId;
-  readonly items: Array<unknown>;
-}
-
 type OpenCodeSubscribedEvent =
   Awaited<ReturnType<OpencodeClient["event"]["subscribe"]>> extends {
     readonly stream: AsyncIterable<infer TEvent>;
@@ -190,7 +185,6 @@ interface OpenCodeSessionContext {
   /** Thinking rows of the active turn, bounded per turn and cleared at its end. */
   readonly reasoningBlocks: Map<string, OpenCodeReasoningBlock>;
   readonly retiredReasoningPartIds: Set<string>;
-  readonly turns: Array<OpenCodeTurnSnapshot>;
   readonly usage: ReturnType<typeof makeOpenCodeUsage>;
   manualCompaction?: OpenCodeManualCompaction;
   /** Retain the stopped generation until ordered native idle then busy edges. */
@@ -347,29 +341,34 @@ function mapPermissionDecision(reply: "once" | "always" | "reject"): string {
   }
 }
 
-function resolveTurnSnapshot(
-  context: OpenCodeSessionContext,
-  turnId: TurnId,
-): OpenCodeTurnSnapshot {
-  const existing = context.turns.find((turn) => turn.id === turnId);
-  if (existing) {
-    return existing;
-  }
+const MAX_OPENCODE_RETAINED_PARTS = 512;
+const MAX_OPENCODE_RETAINED_MESSAGES = 512;
 
-  const created: OpenCodeTurnSnapshot = { id: turnId, items: [] };
-  context.turns.push(created);
-  return created;
+function setBoundedMapEntry<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxSize: number,
+  onEvict?: (evictedKey: K) => void,
+): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+    onEvict?.(oldest);
+  }
 }
 
-function appendTurnItem(
-  context: OpenCodeSessionContext,
-  turnId: TurnId | undefined,
-  item: unknown,
-): void {
-  if (!turnId) {
-    return;
+function addBoundedSetEntry<K>(set: Set<K>, key: K, maxSize: number): void {
+  set.delete(key);
+  set.add(key);
+  while (set.size > maxSize) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
   }
-  resolveTurnSnapshot(context, turnId).items.push(item);
 }
 
 function ensureSessionContext(
@@ -992,13 +991,21 @@ export function makeOpenCodeAdapter(
       }
       const previousText = context.emittedTextByPartId.get(part.id);
       const { latestText, deltaToEmit } = mergeOpenCodeAssistantText(previousText, text);
-      context.emittedTextByPartId.set(part.id, latestText);
+      setBoundedMapEntry(
+        context.emittedTextByPartId,
+        part.id,
+        latestText,
+        MAX_OPENCODE_RETAINED_PARTS,
+      );
       if (latestText !== text) {
-        context.partById.set(
+        setBoundedMapEntry(
+          context.partById,
           part.id,
           (part.type === "text" || part.type === "reasoning"
             ? { ...part, text: latestText }
             : part) satisfies Part,
+          MAX_OPENCODE_RETAINED_PARTS,
+          (evictedId) => context.emittedTextByPartId.delete(evictedId),
         );
       }
       if (deltaToEmit.length > 0) {
@@ -1030,7 +1037,7 @@ export function makeOpenCodeAdapter(
         part.time?.end !== undefined &&
         !context.completedAssistantPartIds.has(part.id)
       ) {
-        context.completedAssistantPartIds.add(part.id);
+        addBoundedSetEntry(context.completedAssistantPartIds, part.id, MAX_OPENCODE_RETAINED_PARTS);
         yield* emit({
           ...(yield* buildEventBase({
             threadId: context.session.threadId,
@@ -1117,7 +1124,12 @@ export function makeOpenCodeAdapter(
           const usage = context.usage.observeMessage(event.properties.info);
           for (const snapshot of usage.accounting) yield* emitUsageAccounting(context, snapshot);
           if (usage.context) yield* emitContextUsage(context, usage.context);
-          context.messageRoleById.set(event.properties.info.id, event.properties.info.role);
+          setBoundedMapEntry(
+            context.messageRoleById,
+            event.properties.info.id,
+            event.properties.info.role,
+            MAX_OPENCODE_RETAINED_MESSAGES,
+          );
           if (event.properties.info.role === "assistant") {
             for (const part of context.partById.values()) {
               if (part.messageID !== event.properties.info.id) {
@@ -1131,6 +1143,13 @@ export function makeOpenCodeAdapter(
 
         case "message.removed": {
           context.messageRoleById.delete(event.properties.messageID);
+          for (const [partId, part] of context.partById) {
+            if (part.messageID === event.properties.messageID) {
+              context.partById.delete(partId);
+              context.emittedTextByPartId.delete(partId);
+              context.completedAssistantPartIds.delete(partId);
+            }
+          }
           break;
         }
 
@@ -1156,12 +1175,23 @@ export function makeOpenCodeAdapter(
           if (deltaToEmit.length === 0) {
             break;
           }
-          context.emittedTextByPartId.set(event.properties.partID, nextText);
+          setBoundedMapEntry(
+            context.emittedTextByPartId,
+            event.properties.partID,
+            nextText,
+            MAX_OPENCODE_RETAINED_PARTS,
+          );
           if (existingPart.type === "text" || existingPart.type === "reasoning") {
-            context.partById.set(event.properties.partID, {
-              ...existingPart,
-              text: nextText,
-            });
+            setBoundedMapEntry(
+              context.partById,
+              event.properties.partID,
+              {
+                ...existingPart,
+                text: nextText,
+              },
+              MAX_OPENCODE_RETAINED_PARTS,
+              (evictedId) => context.emittedTextByPartId.delete(evictedId),
+            );
           }
           if (existingPart.type === "reasoning") {
             yield* observeReasoningPart(
@@ -1193,7 +1223,13 @@ export function makeOpenCodeAdapter(
             const snapshot = context.usage.observeStep(part);
             if (snapshot) yield* emitUsageAccounting(context, snapshot);
           }
-          context.partById.set(part.id, part);
+          setBoundedMapEntry(
+            context.partById,
+            part.id,
+            part,
+            MAX_OPENCODE_RETAINED_PARTS,
+            (evictedId) => context.emittedTextByPartId.delete(evictedId),
+          );
           const messageRole = messageRoleForPart(context, part);
 
           if (messageRole === "assistant") {
@@ -1235,7 +1271,6 @@ export function makeOpenCodeAdapter(
                     : "item.updated",
               payload,
             };
-            appendTurnItem(context, turnId, part);
             yield* emit(runtimeEvent);
           }
           break;
@@ -1728,7 +1763,6 @@ export function makeOpenCodeAdapter(
           completedAssistantPartIds: new Set(),
           reasoningBlocks: new Map(),
           retiredReasoningPartIds: new Set(),
-          turns: [],
           usage: makeOpenCodeUsage({
             instanceId: boundInstanceId,
             threadId: input.threadId,

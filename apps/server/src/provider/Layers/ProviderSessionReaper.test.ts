@@ -67,7 +67,7 @@ function makeReadModel(
     readonly session: {
       readonly threadId: ThreadId;
       readonly status: "starting" | "running" | "ready" | "interrupted" | "stopped" | "error";
-      readonly providerName: "codex" | "claudeAgent" | "gemini";
+      readonly providerName: "codex" | "claudeAgent" | "gemini" | "opencode" | "grok";
       readonly providerInstanceId?: ProviderInstanceId;
       readonly subagentRuntimeId?: SubagentRuntimeId;
       readonly runtimeMode: "approval-required" | "full-access" | "auto-accept-edits";
@@ -139,6 +139,8 @@ describe("ProviderSessionReaper", () => {
   async function createHarness(input: {
     readonly readModel: ReturnType<typeof makeReadModel>;
     readonly inactivityThresholdMs?: number;
+    readonly overflowInactivityThresholdMs?: number;
+    readonly maxWarmIdleSessions?: number;
     readonly useRealSubscriptionRegistry?: boolean;
     readonly sqlLayer?: Layer.Layer<SqlClient.SqlClient>;
     readonly onGetThreadShellById?: (threadId: ThreadId, callIndex: number) => Effect.Effect<void>;
@@ -226,6 +228,12 @@ describe("ProviderSessionReaper", () => {
     );
     const layer = makeProviderSessionReaperLive({
       inactivityThresholdMs: input.inactivityThresholdMs ?? 1_000,
+      ...(input.overflowInactivityThresholdMs !== undefined
+        ? { overflowInactivityThresholdMs: input.overflowInactivityThresholdMs }
+        : {}),
+      ...(input.maxWarmIdleSessions !== undefined
+        ? { maxWarmIdleSessions: input.maxWarmIdleSessions }
+        : {}),
       sweepIntervalMs: 60_000,
     }).pipe(
       Layer.provideMerge(providerSessionDirectoryLayer),
@@ -1941,5 +1949,159 @@ describe("ProviderSessionReaper", () => {
     } finally {
       await sqlRuntime.dispose();
     }
+  });
+
+  it("reaps oldest idle overflow sessions beyond maxWarmIdleSessions while preserving warm and pending-attention sessions", async () => {
+    const nowMs = await Effect.runPromise(Clock.currentTimeMillis);
+    const isoAgo = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(nowMs - ms));
+
+    const oldestPending = ThreadId.make("thread-lru-pending-approval");
+    const oldestEvictable = ThreadId.make("thread-lru-evict-1");
+    const secondEvictable = ThreadId.make("thread-lru-evict-2");
+    const warmNewestA = ThreadId.make("thread-lru-warm-a");
+    const warmNewestB = ThreadId.make("thread-lru-warm-b");
+    const updatedAt = isoAgo(60_000);
+
+    const harness = await createHarness({
+      inactivityThresholdMs: 10 * 60 * 1_000,
+      overflowInactivityThresholdMs: 2 * 60 * 1_000,
+      maxWarmIdleSessions: 3,
+      readModel: makeReadModel([
+        {
+          id: oldestPending,
+          hasPendingApprovals: true,
+          session: {
+            threadId: oldestPending,
+            status: "ready",
+            providerName: "opencode" as const,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt,
+          },
+        },
+        ...[oldestEvictable, secondEvictable, warmNewestA, warmNewestB].map((id) => ({
+          id,
+          session: {
+            threadId: id,
+            status: "ready" as const,
+            providerName: "opencode" as const,
+            runtimeMode: "full-access" as const,
+            activeTurnId: null,
+            lastError: null,
+            updatedAt,
+          },
+        })),
+      ]),
+    });
+
+    const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
+    const entries: ReadonlyArray<readonly [ThreadId, number]> = [
+      [oldestPending, 8 * 60 * 1_000],
+      [oldestEvictable, 6 * 60 * 1_000],
+      [secondEvictable, 4 * 60 * 1_000],
+      [warmNewestA, 3 * 60 * 1_000],
+      [warmNewestB, 1 * 60 * 1_000],
+    ];
+    for (const [threadId, ageMs] of entries) {
+      await runtime!.runPromise(
+        repository.upsert({
+          threadId,
+          providerName: "opencode",
+          providerInstanceId: null,
+          adapterKey: "opencode",
+          runtimeMode: "full-access",
+          status: "running",
+          lastSeenAt: isoAgo(ageMs),
+          resumeCursor: { sessionId: `oc-${threadId}` },
+          runtimePayload: null,
+        }),
+      );
+    }
+
+    const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
+    await runtime!.runPromise(reaper.runSweepOnce);
+
+    // 5 live sessions with cap=3: oldestPending has pending approval so it is skipped,
+    // leaving oldestEvictable and secondEvictable (>2m idle) reaped to reach 3 live sessions.
+    // warmNewestA (3m < 10m) and warmNewestB (1m < 10m) remain warm.
+    expect([...harness.stoppedThreadIds]).toEqual([oldestEvictable, secondEvictable]);
+  });
+
+  it("never reaps idle OpenCode or Grok sessions while approvals or user input are pending", async () => {
+    const approvalThread = ThreadId.make("thread-opencode-pending-approval");
+    const questionThread = ThreadId.make("thread-grok-pending-question");
+    const busyThread = ThreadId.make("thread-opencode-starting");
+    const staleAt = "2026-04-14T00:00:00.000Z";
+
+    const harness = await createHarness({
+      inactivityThresholdMs: 1_000,
+      readModel: makeReadModel([
+        {
+          id: approvalThread,
+          hasPendingApprovals: true,
+          session: {
+            threadId: approvalThread,
+            status: "ready",
+            providerName: "opencode" as const,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: staleAt,
+          },
+        },
+        {
+          id: questionThread,
+          hasPendingUserInput: true,
+          session: {
+            threadId: questionThread,
+            status: "ready",
+            providerName: "grok",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: staleAt,
+          },
+        },
+        {
+          id: busyThread,
+          session: {
+            threadId: busyThread,
+            status: "starting",
+            providerName: "opencode" as const,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: staleAt,
+          },
+        },
+      ]),
+    });
+
+    const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
+    for (const [threadId, providerName] of [
+      [approvalThread, "opencode"],
+      [questionThread, "grok"],
+      [busyThread, "opencode"],
+    ] as const) {
+      await runtime!.runPromise(
+        repository.upsert({
+          threadId,
+          providerName,
+          providerInstanceId: null,
+          adapterKey: providerName,
+          runtimeMode: "full-access",
+          status: "running",
+          lastSeenAt: staleAt,
+          resumeCursor: { opaque: threadId },
+          runtimePayload: null,
+        }),
+      );
+    }
+
+    const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
+    await runtime!.runPromise(reaper.runSweepOnce);
+
+    expect(harness.stopSession).not.toHaveBeenCalled();
   });
 });
