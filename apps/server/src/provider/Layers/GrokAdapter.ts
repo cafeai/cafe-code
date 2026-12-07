@@ -3213,6 +3213,33 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         }),
       );
 
+    const reapIdleSessionIfIdle: NonNullable<GrokAdapterShape["reapIdleSessionIfIdle"]> = (
+      threadId,
+    ) =>
+      withThreadLock(
+        threadId,
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            const ctx = sessions.get(threadId);
+            if (
+              !ctx ||
+              ctx.stopped ||
+              ctx.session.status !== "ready" ||
+              ctx.activeTurnId !== undefined ||
+              ctx.session.activeTurnId !== undefined ||
+              ctx.promptsInFlight > 0 ||
+              ctx.pendingApprovals.size > 0 ||
+              ctx.pendingUserInputs.size > 0 ||
+              ctx.publicThought !== undefined
+            ) {
+              return false;
+            }
+            yield* stopSessionInternal(ctx);
+            return true;
+          }),
+        ),
+      );
+
     const listSessions: GrokAdapterShape["listSessions"] = () =>
       Effect.sync(() => Array.from(sessions.values(), (c) => ({ ...c.session })));
 
@@ -3255,6 +3282,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
       respondToRequest,
       respondToUserInput,
       stopSession,
+      reapIdleSessionIfIdle,
       listSessions,
       hasSession,
       stopAll,

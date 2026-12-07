@@ -277,10 +277,9 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
         }
 
         const isCodex = String(binding.provider) === "codex";
-        const lookupThreadShellById = isCodex
-          ? (projectionSnapshotQuery.getThreadShellForIdleReap ??
-            projectionSnapshotQuery.getThreadShellById)
-          : projectionSnapshotQuery.getThreadShellById;
+        const lookupThreadShellById =
+          projectionSnapshotQuery.getThreadShellForIdleReap ??
+          projectionSnapshotQuery.getThreadShellById;
         const thread = yield* lookupThreadShellById(binding.threadId).pipe(
           Effect.map(Option.getOrUndefined),
         );
@@ -322,9 +321,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
 
         let reapReason = lruOverflow ? "lru_overflow_inactivity" : "inactivity_threshold";
         let noSubscriberDurationMs: number | null = null;
-        let reapIdleSession = Effect.suspend(() =>
-          providerService.stopSession({ threadId: binding.threadId }).pipe(Effect.as(true)),
-        );
+        let reapIdleSession: Effect.Effect<boolean, ProviderServiceError | PersistenceSqlError>;
         if (isCodex) {
           const subscription = yield* threadDetailSubscriptionRegistry.snapshot(binding.threadId);
           if (subscription.subscriberCount > 0) {
@@ -536,6 +533,30 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
               runtimeId,
             });
           }
+        } else {
+          const reapManagedIdleSession = providerService.reapIdleSession;
+          const session = thread?.session;
+          const instanceId = binding.providerInstanceId;
+          // Never fall back to unconditional stopSession: the provider service
+          // must re-check `expectedLastSeenAt` and native adapter idleness
+          // atomically under its per-thread lifecycle lock.
+          if (
+            !reapManagedIdleSession ||
+            !instanceId ||
+            !thread ||
+            !session ||
+            session.status !== "ready" ||
+            session.providerName !== binding.provider ||
+            (session.providerInstanceId !== undefined && session.providerInstanceId !== instanceId)
+          ) {
+            continue;
+          }
+          reapIdleSession = reapManagedIdleSession({
+            threadId: binding.threadId,
+            provider: binding.provider,
+            providerInstanceId: instanceId,
+            expectedLastSeenAt: binding.lastSeenAt,
+          });
         }
 
         const reaped = yield* reapIdleSession.pipe(

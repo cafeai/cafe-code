@@ -281,6 +281,9 @@ export interface ProviderAdapterShape<TError> {
     expectedRuntimeId: SubagentRuntimeId,
   ) => Effect.Effect<boolean, TError>;
 
+  /** Lock-checked native idle cleanup for providers without a subagent runtime generation. */
+  readonly reapIdleSessionIfIdle?: (threadId: ThreadId) => Effect.Effect<boolean, TError>;
+
   /**
    * Read the provider-owned goal for a materialized thread.
    *

@@ -1172,6 +1172,8 @@ const executeRpcRequest = (
       return providerService.reapIdleClaudeSession?.(request.payload) ?? Effect.succeed(false);
     case "reapIdleCodexSession":
       return providerService.reapIdleCodexSession?.(request.payload) ?? Effect.succeed(false);
+    case "reapIdleSession":
+      return providerService.reapIdleSession?.(request.payload) ?? Effect.succeed(false);
     case "fenceIdleCodexReap":
       return (
         providerService.fenceIdleCodexReap?.(request.payload) ??

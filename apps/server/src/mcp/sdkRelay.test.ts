@@ -971,4 +971,121 @@ describe("in-process Claude SDK MCP relay", () => {
     expect(afterReply?.id).toBe(103);
     expect(afterReply?.result?.content).toEqual([{ type: "text", text: "after-cancel-ok" }]);
   });
+
+  it("times out hung direct loopback HTTP sockets and frees the in-flight slot", async ({
+    signal,
+    onTestFinished,
+  }) => {
+    const token = randomBytes(32).toString("hex");
+    let hangFirst = true;
+    const server = createServer((req, res) => {
+      if (req.url !== "/mcp" || req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        const msg = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { id: number };
+        if (hangFirst) {
+          hangFirst = false;
+          // Intentionally never write headers/body to simulate a stalled backend socket.
+          return;
+        }
+        const reply = JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { recovered: true } });
+        res.writeHead(200, { "Content-Type": "application/json" }).end(reply);
+      });
+    });
+
+    const closeServer = () => {
+      server.closeAllConnections();
+    };
+    signal.addEventListener("abort", closeServer, { once: true });
+    onTestFinished(async () => {
+      signal.removeEventListener("abort", closeServer);
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Missing loopback port.");
+
+    const settledIds: Array<{ id: string | number; latestOnly?: boolean }> = [];
+    const relay = makeSdkMcpRelay({
+      name: "cafe-code-timeout-fixture",
+      http: {
+        target: "cafe-code",
+        url: `http://127.0.0.1:${addr.port}/mcp`,
+        getToken: () => token,
+      },
+      idleTimeoutMs: 120,
+      onRequestSettled: (id, opts) => {
+        settledIds.push({ id, ...(opts?.latestOnly ? { latestOnly: true } : {}) });
+      },
+    });
+    const transport = makeMockTransport();
+    await (
+      relay.config.instance as unknown as { connect: (t: MockTransport) => Promise<void> }
+    ).connect(transport);
+
+    transport.onmessage?.({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {} });
+    await vi.waitFor(() => expect(transport.sent).toHaveLength(1), { timeout: 3_000 });
+    expect(transport.sent[0]).toMatchObject({
+      jsonrpc: "2.0",
+      id: 1,
+      error: { code: -32000 },
+    });
+
+    transport.onmessage?.({ jsonrpc: "2.0", id: 2, method: "tools/call", params: {} });
+    await vi.waitFor(() => expect(transport.sent).toHaveLength(2), { timeout: 3_000 });
+    expect(transport.sent[1]).toEqual({
+      jsonrpc: "2.0",
+      id: 2,
+      result: { recovered: true },
+    });
+    expect(settledIds).toEqual([{ id: 1 }, { id: 2 }]);
+    relay.close();
+  });
+
+  it("suppresses the late reply of an in-flight request superseded by a duplicate ID so no stray frame is sent", async () => {
+    const firstResponse = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn<typeof fetch>(() => firstResponse.promise);
+    const settledIds: Array<{ id: string | number; latestOnly?: boolean }> = [];
+    const relay = makeSdkMcpRelay({
+      name: "cafe-code-dup-suppress",
+      http: {
+        target: "cafe-code",
+        url: "http://127.0.0.1:22222/mcp",
+        getToken: () => "c".repeat(64),
+      },
+      fetch: fetchMock,
+      onRequestSettled: (id, opts) => {
+        settledIds.push({ id, ...(opts?.latestOnly ? { latestOnly: true } : {}) });
+      },
+    });
+    const transport = makeMockTransport();
+    await (
+      relay.config.instance as unknown as { connect: (t: MockTransport) => Promise<void> }
+    ).connect(transport);
+
+    transport.onmessage?.({ jsonrpc: "2.0", id: 7, method: "tools/call" });
+    transport.onmessage?.({ jsonrpc: "2.0", id: "7", method: "tools/call" });
+    await vi.waitFor(() => expect(transport.sent).toHaveLength(1));
+    expect(transport.sent[0]).toMatchObject({
+      jsonrpc: "2.0",
+      id: "7",
+      error: { code: -32000 },
+    });
+
+    // Now finish the original request 7; its late reply must NOT be emitted after overwrite.
+    firstResponse.resolve(Response.json({ jsonrpc: "2.0", id: 7, result: { late: true } }));
+    await vi.waitFor(() => expect(settledIds).toEqual([{ id: "7", latestOnly: true }, { id: 7 }]));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(transport.sent).toHaveLength(1);
+    relay.close();
+  });
 });

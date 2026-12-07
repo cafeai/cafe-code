@@ -2599,4 +2599,204 @@ it.layer(IsolatedOpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
       assert.deepEqual(closeCallsDuringRun, []);
     }),
   );
+
+  it.effect(
+    "preserves active text-part deltas across >512 tool/completed parts and never duplicates text on returning completed snapshots",
+    () =>
+      Effect.gen(function* () {
+        const sessionID = "http://127.0.0.1:9999/session";
+        const messageID = "msg-tool-heavy";
+        const events: Array<Record<string, unknown>> = [
+          {
+            type: "message.updated",
+            properties: {
+              sessionID,
+              info: { id: messageID, role: "assistant" },
+            },
+          },
+          // Start a live uncompleted text part and a completed text part that will later be pruned.
+          {
+            type: "message.part.updated",
+            properties: {
+              sessionID,
+              part: {
+                id: "part-live-text",
+                sessionID,
+                messageID,
+                type: "text",
+                text: "Start ",
+                time: { start: 1_700_000_000_000 },
+              },
+            },
+          },
+          {
+            type: "message.part.updated",
+            properties: {
+              sessionID,
+              part: {
+                id: "part-completed-early",
+                sessionID,
+                messageID,
+                type: "text",
+                text: "Done early.",
+                time: { start: 1_700_000_000_010, end: 1_700_000_000_020 },
+              },
+            },
+          },
+        ];
+
+        // Flood 550 tool parts and 550 completed text parts (both well above the 512 cap).
+        for (let i = 0; i < 550; i += 1) {
+          events.push({
+            type: "message.part.updated",
+            properties: {
+              sessionID,
+              part: {
+                id: `part-tool-${i}`,
+                sessionID,
+                messageID,
+                type: "tool",
+                callID: `call-${i}`,
+                tool: "bash",
+                state: {
+                  status: "completed",
+                  input: {},
+                  output: "ok",
+                  title: "bash",
+                  metadata: {},
+                  time: { start: 1_700_000_000_100 + i, end: 1_700_000_000_101 + i },
+                },
+              },
+            },
+          });
+          events.push({
+            type: "message.part.updated",
+            properties: {
+              sessionID,
+              part: {
+                id: `part-done-${i}`,
+                sessionID,
+                messageID,
+                type: "text",
+                text: `c${i}`,
+                time: { start: 1_700_000_001_000 + i, end: 1_700_000_001_001 + i },
+              },
+            },
+          });
+        }
+
+        // Send a late streaming delta for the still-open live part AND replay the pruned early completed part.
+        events.push(
+          {
+            type: "message.part.delta",
+            properties: {
+              sessionID,
+              messageID,
+              partID: "part-live-text",
+              field: "text",
+              delta: "End!",
+            },
+          },
+          {
+            type: "message.part.updated",
+            properties: {
+              sessionID,
+              part: {
+                id: "part-completed-early",
+                sessionID,
+                messageID,
+                type: "text",
+                text: "Done early.",
+                time: { start: 1_700_000_000_010, end: 1_700_000_000_020 },
+              },
+            },
+          },
+          {
+            type: "session.status",
+            properties: { sessionID, status: { type: "idle" } },
+          },
+        );
+
+        runtimeMock.state.subscribedEvents = events;
+
+        const adapterLayer = Layer.effect(
+          OpenCodeAdapter,
+          makeOpenCodeAdapter(openCodeAdapterTestSettings),
+        ).pipe(
+          Layer.provideMerge(Layer.succeed(OpenCodeRuntime, OpenCodeRuntimeTestDouble)),
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), { prefix: "cafe-opencode-lru-test-" }),
+          ),
+          Layer.provideMerge(
+            ServerSettingsService.layerTest({
+              providers: {
+                opencode: {
+                  binaryPath: "fake-opencode",
+                  serverUrl: "http://127.0.0.1:9999",
+                  serverPassword: "secret-password",
+                },
+              },
+            }),
+          ),
+          Layer.provideMerge(providerSessionDirectoryTestLayer),
+          Layer.provideMerge(NodeServices.layer),
+        );
+
+        const observed = yield* Effect.gen(function* () {
+          const adapter = yield* OpenCodeAdapter;
+          const threadId = asThreadId("thread-opencode-lru-safety");
+          const deltas: Array<{ readonly itemId: string | undefined; readonly delta: string }> = [];
+          const completedIds: Array<string | undefined> = [];
+          const collector = yield* adapter.streamEvents.pipe(
+            Stream.filter((event) => event.threadId === threadId),
+            Stream.runForEach((event) =>
+              Effect.sync(() => {
+                if (event.type === "content.delta") {
+                  deltas.push({ itemId: event.itemId, delta: event.payload.delta });
+                } else if (
+                  event.type === "item.completed" &&
+                  event.payload.itemType === "assistant_message"
+                ) {
+                  completedIds.push(event.itemId);
+                }
+              }),
+            ),
+            Effect.forkChild,
+          );
+
+          yield* adapter.startSession({
+            provider: ProviderDriverKind.make("opencode"),
+            threadId,
+            runtimeMode: "full-access",
+          });
+          yield* adapter.sendTurn({
+            threadId,
+            input: "run many tools",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("opencode"),
+              model: "openai/gpt-5",
+            },
+          });
+          yield* advanceTestClock(50);
+          yield* Fiber.interrupt(collector);
+          yield* adapter.stopSession(threadId);
+          return { deltas, completedIds };
+        }).pipe(Effect.provide(adapterLayer));
+
+        const liveText = observed.deltas
+          .filter((entry) => entry.itemId === "part-live-text")
+          .map((entry) => entry.delta)
+          .join("");
+        const earlyTextDeltas = observed.deltas
+          .filter((entry) => entry.itemId === "part-completed-early")
+          .map((entry) => entry.delta);
+        const earlyCompletions = observed.completedIds.filter(
+          (id) => id === "part-completed-early",
+        );
+
+        assert.equal(liveText, "Start End!");
+        assert.deepEqual(earlyTextDeltas, ["Done early."]);
+        assert.equal(earlyCompletions.length, 1);
+      }),
+  );
 });

@@ -16,8 +16,14 @@ export type ClaudeMcpControlCancelHandler = (
   messageId: string | number,
 ) => void;
 
+export type ClaudeMcpControlForgetHandler = (
+  serverName: string,
+  messageId: string | number,
+  options?: { readonly latestOnly?: boolean },
+) => void;
+
 const MAX_OBSERVED_CONTROL_LINE_CHARS = 64 * 1024;
-const MAX_TRACKED_MCP_CONTROL_REQUESTS = 64;
+const MAX_TRACKED_MCP_CONTROL_REQUESTS = 256;
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -69,6 +75,10 @@ function extractOversizedMcpControlMeta(prefix: string): {
 export function attachClaudeMcpControlCancelObserver(
   stdout: Readable,
   onMcpControlCancel: ClaudeMcpControlCancelHandler,
+  options?: {
+    readonly isTrackedServer?: (serverName: string) => boolean;
+    readonly onRegisterForget?: (forget: ClaudeMcpControlForgetHandler) => void;
+  },
 ): () => void {
   const decoder = new StringDecoder("utf8");
   const tracked = new Map<
@@ -80,11 +90,31 @@ export function attachClaudeMcpControlCancelObserver(
   let discardingLine = false;
   let disposed = false;
 
+  const forgetControlRequest: ClaudeMcpControlForgetHandler = (
+    serverName,
+    messageId,
+    forgetOptions,
+  ) => {
+    if (disposed || tracked.size === 0) return;
+    let matchedKey: string | undefined;
+    for (const [key, entry] of tracked) {
+      if (entry.serverName === serverName && entry.messageId === messageId) {
+        matchedKey = key;
+        if (!forgetOptions?.latestOnly) break;
+      }
+    }
+    if (matchedKey !== undefined) {
+      tracked.delete(matchedKey);
+    }
+  };
+  options?.onRegisterForget?.(forgetControlRequest);
+
   const trackControlRequest = (
     controlRequestId: string,
     serverName: string,
     messageId: string | number,
   ) => {
+    if (options?.isTrackedServer && !options.isTrackedServer(serverName)) return;
     if (tracked.size >= MAX_TRACKED_MCP_CONTROL_REQUESTS && !tracked.has(controlRequestId)) {
       const oldest = tracked.keys().next().value;
       if (oldest !== undefined) tracked.delete(oldest);
@@ -238,6 +268,7 @@ export function resolveClaudeMcpServersDelivery(
 export function makeClaudeQueryProcessObserver(
   stderr: Options["stderr"],
   onMcpControlCancel?: ClaudeMcpControlCancelHandler,
+  isTrackedMcpServer?: (serverName: string) => boolean,
 ) {
   let resolveExit!: () => void;
   let rejectExit!: (cause: unknown) => void;
@@ -251,6 +282,7 @@ export function makeClaudeQueryProcessObserver(
   let spawned = false;
   let observedChild: ChildProcess | undefined;
   let detachCancelObserver: (() => void) | undefined;
+  let forgetObservedMcpControlRequest: ClaudeMcpControlForgetHandler | undefined;
   const spawnClaudeCodeProcess: NonNullable<Options["spawnClaudeCodeProcess"]> = ({
     command,
     args,
@@ -272,11 +304,21 @@ export function makeClaudeQueryProcessObserver(
     });
     observedChild = child;
     if (onMcpControlCancel) {
-      detachCancelObserver = attachClaudeMcpControlCancelObserver(child.stdout, onMcpControlCancel);
+      detachCancelObserver = attachClaudeMcpControlCancelObserver(
+        child.stdout,
+        onMcpControlCancel,
+        {
+          ...(isTrackedMcpServer ? { isTrackedServer: isTrackedMcpServer } : {}),
+          onRegisterForget: (forget) => {
+            forgetObservedMcpControlRequest = forget;
+          },
+        },
+      );
     }
     child.once("exit", () => {
       detachCancelObserver?.();
       detachCancelObserver = undefined;
+      forgetObservedMcpControlRequest = undefined;
       resolveExit();
     });
     child.on("error", (cause) => {
@@ -286,6 +328,7 @@ export function makeClaudeQueryProcessObserver(
       if (child.pid === undefined) {
         detachCancelObserver?.();
         detachCancelObserver = undefined;
+        forgetObservedMcpControlRequest = undefined;
         rejectExit(cause);
       }
     });
@@ -297,10 +340,18 @@ export function makeClaudeQueryProcessObserver(
     child.stderr.on("error", () => undefined);
     return child;
   };
+  const forgetMcpControlRequest: ClaudeMcpControlForgetHandler = (
+    serverName,
+    messageId,
+    forgetOptions,
+  ) => {
+    forgetObservedMcpControlRequest?.(serverName, messageId, forgetOptions);
+  };
   return {
     spawnClaudeCodeProcess,
     waitForExit: () => exited,
     getStdinQueuedBytes: () => observedChild?.stdin?.writableLength ?? 0,
+    forgetMcpControlRequest,
   };
 }
 
@@ -308,8 +359,13 @@ export function createObservedClaudeQuery(input: {
   readonly prompt: AsyncIterable<SDKUserMessage>;
   readonly options: Options;
   readonly onMcpControlCancel?: ClaudeMcpControlCancelHandler;
+  readonly isTrackedMcpServer?: (serverName: string) => boolean;
 }) {
-  const observer = makeClaudeQueryProcessObserver(input.options.stderr, input.onMcpControlCancel);
+  const observer = makeClaudeQueryProcessObserver(
+    input.options.stderr,
+    input.onMcpControlCancel,
+    input.isTrackedMcpServer,
+  );
   const runtime = query({
     prompt: input.prompt,
     options: { ...input.options, spawnClaudeCodeProcess: observer.spawnClaudeCodeProcess },
@@ -317,5 +373,6 @@ export function createObservedClaudeQuery(input: {
   return Object.assign(runtime, {
     waitForExit: observer.waitForExit,
     getStdinQueuedBytes: observer.getStdinQueuedBytes,
+    forgetMcpControlRequest: observer.forgetMcpControlRequest,
   });
 }

@@ -6,7 +6,11 @@ import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs/promises";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { createServer as createNetServer } from "node:net";
+import {
+  createConnection as createNetConnection,
+  createServer as createNetServer,
+  type Socket,
+} from "node:net";
 import * as os from "node:os";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import * as path from "node:path";
@@ -957,6 +961,87 @@ describe.skipIf(!isPosix)("native C11 loopback MCP bridge", () => {
     await vi.waitFor(() => requestClosed.promise, { timeout: 5_000 });
     expect((await exited).code).toBe(0);
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "detects Linux Unix-socket stdin half-close (POLLRDHUP) while stdout is backpressured and closes live HTTP sockets promptly",
+    async () => {
+      const binary = ensureCompiledBinary();
+      const dir = await makeTempDir();
+      const token = randomBytes(32).toString("hex");
+      const requestEntered = Promise.withResolvers<void>();
+      const requestClosed = Promise.withResolvers<void>();
+      const server = await startLoopbackServer((req, _res) => {
+        requestEntered.resolve();
+        req.on("close", () => requestClosed.resolve());
+      });
+
+      const connectionPath = path.join(dir, "connection.json");
+      await writeMcpFile(
+        connectionPath,
+        JSON.stringify({ url: `http://127.0.0.1:${server.port}/mcp`, token }),
+        undefined,
+      );
+
+      // Build a real AF_UNIX SOCK_STREAM pair with allowHalfOpen so end() sends
+      // shutdown(SHUT_WR) (POLLRDHUP) while keeping the read side open (no POLLHUP).
+      const sockPath = path.join(dir, "stdin.sock");
+      const accepted = Promise.withResolvers<Socket>();
+      const unixServer = createNetServer({ allowHalfOpen: true }, (socket) => {
+        accepted.resolve(socket);
+      });
+      await new Promise<void>((resolve, reject) => {
+        unixServer.once("error", reject);
+        unixServer.listen(sockPath, resolve);
+      });
+      const childEnd = createNetConnection(sockPath);
+      await new Promise<void>((resolve, reject) => {
+        childEnd.once("error", reject);
+        childEnd.once("connect", resolve);
+      });
+      const parentEnd = await accepted.promise;
+
+      const child = spawn(binary, ["cafe-code", connectionPath], {
+        stdio: [childEnd, "pipe", "pipe"],
+        env: {},
+      });
+      // Release the parent's duplicate of childEnd now that the child owns fd 0.
+      childEnd.destroy();
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+        (resolve) => {
+          child.once("close", (code, signal) => resolve({ code, signal }));
+        },
+      );
+      cleanups.push(async () => {
+        parentEnd.destroy();
+        await new Promise<void>((resolve) => unixServer.close(() => resolve()));
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill("SIGKILL");
+          await exited;
+        }
+      });
+
+      child.stdout.pause();
+      parentEnd.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call" })}\n`);
+      await requestEntered.promise;
+
+      // Saturate stdout past the 16 MiB backpressure high-water mark.
+      await new Promise<void>((resolve, reject) => {
+        parentEnd.write("x\n".repeat(197_000), (err) => (err ? reject(err) : resolve()));
+      });
+      await new Promise<void>((resolve, reject) => {
+        parentEnd.write("x\n".repeat(3_000), (err) => (err ? reject(err) : resolve()));
+      });
+      // Native child socket boundary: yield briefly so the bridge enters output backpressure.
+      // @effect-diagnostics-next-line globalTimers:off
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+
+      // Half-close only (shutdown(SHUT_WR)): POLLHUP is NOT set on Linux AF_UNIX,
+      // only POLLRDHUP is raised. Bridge must abort the hanging HTTP socket and exit.
+      parentEnd.end();
+      await vi.waitFor(() => requestClosed.promise, { timeout: 5_000 });
+      expect((await exited).code).toBe(0);
+    },
+  );
 
   it("applies stdout backpressure on pipelined stdin bursts exceeding MAX_STDOUT_QUEUE_BYTES without crashing", async () => {
     const binary = ensureCompiledBinary();

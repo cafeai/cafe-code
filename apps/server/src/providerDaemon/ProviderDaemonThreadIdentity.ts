@@ -33,6 +33,7 @@ export function providerDaemonRequestThreadIds(
     case "reapIdleGeminiSession":
     case "reapIdleClaudeSession":
     case "reapIdleCodexSession":
+    case "reapIdleSession":
     case "fenceIdleCodexReap":
     case "quiesceThreadForHardDelete":
     case "compactThread":

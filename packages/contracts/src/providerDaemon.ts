@@ -46,6 +46,7 @@ import {
   ProviderSessionStartInput,
   ProviderSteerTurnInput,
   ProviderStopSessionInput,
+  ProviderReapIdleManagedSessionInput,
   ProviderReapIdleSessionInput,
   ProviderFenceIdleSessionReapInput,
   ProviderTurnSteerResult,
@@ -798,6 +799,11 @@ export const ProviderDaemonRpcRequest = Schema.Union([
     payload: ProviderReapIdleSessionInput,
   }),
   Schema.Struct({
+    method: Schema.Literal("reapIdleSession"),
+    commandId: Schema.optional(ProviderDaemonCommandId),
+    payload: ProviderReapIdleManagedSessionInput,
+  }),
+  Schema.Struct({
     method: Schema.Literal("fenceIdleCodexReap"),
     commandId: Schema.optional(ProviderDaemonCommandId),
     payload: ProviderFenceIdleSessionReapInput,
@@ -900,6 +906,7 @@ export const ProviderDaemonRpcResultByMethod = {
   reapIdleGeminiSession: Schema.Boolean,
   reapIdleClaudeSession: Schema.Boolean,
   reapIdleCodexSession: Schema.Boolean,
+  reapIdleSession: Schema.Boolean,
   fenceIdleCodexReap: Schema.Void,
   quiesceThreadForHardDelete: Schema.Void,
   restartProviderRuntime: ProviderDaemonRuntimeRestartResult,

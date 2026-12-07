@@ -192,6 +192,7 @@ interface OpenCodeSessionContext {
   activeTurnId: TurnId | undefined;
   activeAgent: string | undefined;
   activeVariant: string | undefined;
+  sendingTurnCount: number;
   /**
    * One-shot guard flipped by `stopOpenCodeContext` / `emitUnexpectedExit`.
    * The session lifecycle is owned by `sessionScope`; this Ref exists only
@@ -342,7 +343,74 @@ function mapPermissionDecision(reply: "once" | "always" | "reject"): string {
 }
 
 const MAX_OPENCODE_RETAINED_PARTS = 512;
+const MAX_OPENCODE_ACTIVE_PARTS = 2_048;
+const MAX_OPENCODE_COMPLETED_PART_IDS = 4_096;
 const MAX_OPENCODE_RETAINED_MESSAGES = 512;
+
+function isOpenCodeTextOrReasoningPart(
+  part: Part,
+): part is Extract<Part, { type: "text" | "reasoning" }> {
+  return part.type === "text" || part.type === "reasoning";
+}
+
+function isOpenCodePartCompleted(
+  context: OpenCodeSessionContext,
+  partId: string,
+  part: Part,
+): boolean {
+  if (
+    context.completedAssistantPartIds.has(partId) ||
+    context.retiredReasoningPartIds.has(partId)
+  ) {
+    return true;
+  }
+  return isOpenCodeTextOrReasoningPart(part) && part.time?.end !== undefined;
+}
+
+function isPrunedCompletedOpenCodePart(context: OpenCodeSessionContext, part: Part): boolean {
+  if (context.emittedTextByPartId.has(part.id)) {
+    return false;
+  }
+  return (
+    (part.type === "text" && context.completedAssistantPartIds.has(part.id)) ||
+    (part.type === "reasoning" && context.retiredReasoningPartIds.has(part.id))
+  );
+}
+
+function retainOpenCodeTextPart(
+  context: OpenCodeSessionContext,
+  part: Extract<Part, { type: "text" | "reasoning" }>,
+): void {
+  context.partById.delete(part.id);
+  context.partById.set(part.id, part);
+  if (context.partById.size <= MAX_OPENCODE_RETAINED_PARTS) {
+    return;
+  }
+  // Evict completed/retired parts first so live streaming text/reasoning parts
+  // in an active turn are never dropped during a tool-heavy or multi-part turn.
+  for (const [candidateId, candidate] of context.partById) {
+    if (context.partById.size <= MAX_OPENCODE_RETAINED_PARTS) {
+      return;
+    }
+    if (candidateId === part.id) {
+      continue;
+    }
+    if (
+      context.activeTurnId === undefined ||
+      isOpenCodePartCompleted(context, candidateId, candidate)
+    ) {
+      context.partById.delete(candidateId);
+      context.emittedTextByPartId.delete(candidateId);
+    }
+  }
+  // Hard ceiling so an adversarial stream with thousands of uncompleted parts stays bounded.
+  while (context.partById.size > MAX_OPENCODE_ACTIVE_PARTS) {
+    const oldest = context.partById.keys().next().value;
+    if (oldest === undefined || oldest === part.id) break;
+    context.partById.delete(oldest);
+    context.emittedTextByPartId.delete(oldest);
+  }
+}
 
 function setBoundedMapEntry<K, V>(
   map: Map<K, V>,
@@ -985,39 +1053,24 @@ export function makeOpenCodeAdapter(
       turnId: TurnId | undefined,
       raw: unknown,
     ) {
+      if (!isOpenCodeTextOrReasoningPart(part) || isPrunedCompletedOpenCodePart(context, part)) {
+        return;
+      }
       const text = textFromPart(part);
       if (text === undefined) {
         return;
       }
       const previousText = context.emittedTextByPartId.get(part.id);
       const { latestText, deltaToEmit } = mergeOpenCodeAssistantText(previousText, text);
-      setBoundedMapEntry(
-        context.emittedTextByPartId,
-        part.id,
-        latestText,
-        MAX_OPENCODE_RETAINED_PARTS,
-      );
-      if (latestText !== text) {
-        setBoundedMapEntry(
-          context.partById,
-          part.id,
-          (part.type === "text" || part.type === "reasoning"
-            ? { ...part, text: latestText }
-            : part) satisfies Part,
-          MAX_OPENCODE_RETAINED_PARTS,
-          (evictedId) => context.emittedTextByPartId.delete(evictedId),
-        );
-      }
+      context.emittedTextByPartId.set(part.id, latestText);
+      retainOpenCodeTextPart(context, latestText !== text ? { ...part, text: latestText } : part);
       if (deltaToEmit.length > 0) {
         yield* emit({
           ...(yield* buildEventBase({
             threadId: context.session.threadId,
             turnId,
             itemId: part.id,
-            createdAt:
-              (part.type === "text" || part.type === "reasoning") && part.time !== undefined
-                ? isoFromEpochMs(part.time.start)
-                : undefined,
+            createdAt: part.time !== undefined ? isoFromEpochMs(part.time.start) : undefined,
             raw,
           })),
           type: "content.delta",
@@ -1037,7 +1090,11 @@ export function makeOpenCodeAdapter(
         part.time?.end !== undefined &&
         !context.completedAssistantPartIds.has(part.id)
       ) {
-        addBoundedSetEntry(context.completedAssistantPartIds, part.id, MAX_OPENCODE_RETAINED_PARTS);
+        addBoundedSetEntry(
+          context.completedAssistantPartIds,
+          part.id,
+          MAX_OPENCODE_COMPLETED_PART_IDS,
+        );
         yield* emit({
           ...(yield* buildEventBase({
             threadId: context.session.threadId,
@@ -1131,11 +1188,19 @@ export function makeOpenCodeAdapter(
             MAX_OPENCODE_RETAINED_MESSAGES,
           );
           if (event.properties.info.role === "assistant") {
-            for (const part of context.partById.values()) {
+            const bufferedParts = Array.from(context.partById.values());
+            for (const part of bufferedParts) {
               if (part.messageID !== event.properties.info.id) {
                 continue;
               }
               yield* emitAssistantTextDelta(context, part, turnId, event);
+            }
+          } else {
+            for (const [partId, part] of context.partById) {
+              if (part.messageID === event.properties.info.id) {
+                context.partById.delete(partId);
+                context.emittedTextByPartId.delete(partId);
+              }
             }
           }
           break;
@@ -1175,23 +1240,12 @@ export function makeOpenCodeAdapter(
           if (deltaToEmit.length === 0) {
             break;
           }
-          setBoundedMapEntry(
-            context.emittedTextByPartId,
-            event.properties.partID,
-            nextText,
-            MAX_OPENCODE_RETAINED_PARTS,
-          );
-          if (existingPart.type === "text" || existingPart.type === "reasoning") {
-            setBoundedMapEntry(
-              context.partById,
-              event.properties.partID,
-              {
-                ...existingPart,
-                text: nextText,
-              },
-              MAX_OPENCODE_RETAINED_PARTS,
-              (evictedId) => context.emittedTextByPartId.delete(evictedId),
-            );
+          context.emittedTextByPartId.set(event.properties.partID, nextText);
+          if (isOpenCodeTextOrReasoningPart(existingPart)) {
+            retainOpenCodeTextPart(context, {
+              ...existingPart,
+              text: nextText,
+            });
           }
           if (existingPart.type === "reasoning") {
             yield* observeReasoningPart(
@@ -1223,14 +1277,14 @@ export function makeOpenCodeAdapter(
             const snapshot = context.usage.observeStep(part);
             if (snapshot) yield* emitUsageAccounting(context, snapshot);
           }
-          setBoundedMapEntry(
-            context.partById,
-            part.id,
-            part,
-            MAX_OPENCODE_RETAINED_PARTS,
-            (evictedId) => context.emittedTextByPartId.delete(evictedId),
-          );
           const messageRole = messageRoleForPart(context, part);
+          if (
+            isOpenCodeTextOrReasoningPart(part) &&
+            messageRole !== "user" &&
+            !isPrunedCompletedOpenCodePart(context, part)
+          ) {
+            retainOpenCodeTextPart(context, part);
+          }
 
           if (messageRole === "assistant") {
             yield* emitAssistantTextDelta(context, part, turnId, event);
@@ -1773,6 +1827,7 @@ export function makeOpenCodeAdapter(
           activeTurnId: undefined,
           activeAgent: undefined,
           activeVariant: undefined,
+          sendingTurnCount: 0,
           stopped: yield* Ref.make(false),
           retirementDone: yield* Deferred.make<void, ProviderAdapterProcessError>(),
           sessionScope: started.sessionScope,
@@ -1842,6 +1897,12 @@ export function makeOpenCodeAdapter(
 
     const sendTurn: OpenCodeAdapterShape["sendTurn"] = Effect.fn("sendTurn")(function* (input) {
       const context = ensureSessionContext(sessions, input.threadId);
+      if (yield* Ref.get(context.stopped)) {
+        return yield* new ProviderAdapterSessionNotFoundError({
+          provider: PROVIDER,
+          threadId: input.threadId,
+        });
+      }
       if (context.manualCompaction) {
         return yield* new ProviderAdapterValidationError({
           provider: PROVIDER,
@@ -1849,164 +1910,172 @@ export function makeOpenCodeAdapter(
           issue: "Wait for compaction to finish before sending a message.",
         });
       }
-      const turnId = TurnId.make(`opencode-turn-${yield* Random.nextUUIDv4}`);
-      const modelSelection =
-        input.modelSelection ??
-        context.session.modelSelection ??
-        (context.session.model
-          ? { instanceId: boundInstanceId, model: context.session.model }
-          : undefined);
-      if (modelSelection !== undefined && modelSelection.instanceId !== boundInstanceId) {
-        return yield* new ProviderAdapterValidationError({
-          provider: PROVIDER,
-          operation: "sendTurn",
-          issue: `OpenCode model selection is bound to instance '${modelSelection?.instanceId}', expected '${boundInstanceId}'.`,
-        });
-      }
-      const parsedModel = parseOpenCodeModelSlug(modelSelection?.model);
-      if (!parsedModel) {
-        return yield* new ProviderAdapterValidationError({
-          provider: PROVIDER,
-          operation: "sendTurn",
-          issue: "OpenCode model selection must use the 'provider/model' format.",
-        });
-      }
-
-      // File manifests name this backend's local private files. An explicitly
-      // hosted OpenCode endpoint has no proven shared filesystem, even when its
-      // URL happens to resolve to loopback through a tunnel. Never claim that a
-      // remote server received a local path or silently omit the attachment.
-      if (
-        openCodeSettings.serverUrl.trim().length > 0 &&
-        input.attachments?.some((attachment) => attachment.type === "file")
-      ) {
-        return yield* new ProviderAdapterValidationError({
-          provider: PROVIDER,
-          operation: "sendTurn",
-          issue: "File attachments require a locally managed OpenCode runtime.",
-        });
-      }
-      if (
-        openCodeSettings.serverUrl.trim().length > 0 &&
-        input.attachments?.some((attachment) => attachment.type === "image")
-      ) {
-        return yield* new ProviderAdapterValidationError({
-          provider: PROVIDER,
-          operation: "sendTurn",
-          issue:
-            "Image attachments require a locally managed OpenCode runtime. The configured server cannot read this backend's private image files.",
-        });
-      }
-      const fileManifest = yield* Effect.tryPromise({
-        try: () =>
-          prepareFileAttachmentPrompt({
-            attachmentsDir: serverConfig.attachmentsDir,
-            threadId: input.threadId,
-            attachments: input.attachments,
-          }),
-        catch: () =>
-          new ProviderAdapterRequestError({
-            provider: PROVIDER,
-            method: "sendTurn",
-            detail: "Failed to prepare a validated file attachment.",
-          }),
-      });
-      const text = appendFileAttachmentPrompt(input.input?.trim(), fileManifest);
-      const fileParts = toOpenCodeFileParts({
-        attachments: input.attachments?.filter((attachment) => attachment.type === "image"),
-        resolveAttachmentPath: (attachment) =>
-          resolveAttachmentPath({
-            attachmentsDir: serverConfig.attachmentsDir,
-            attachment,
-          }),
-      });
-      if ((!text || text.length === 0) && fileParts.length === 0) {
-        return yield* new ProviderAdapterValidationError({
-          provider: PROVIDER,
-          operation: "sendTurn",
-          issue: "OpenCode turns require text input or at least one attachment.",
-        });
-      }
-
-      const agent = getModelSelectionStringOptionValue(modelSelection, "agent");
-      const variant = getModelSelectionStringOptionValue(modelSelection, "variant");
-
-      // A turn that never reached a native boundary cannot lend its rows.
-      yield* settleReasoningBlocks(context, "failed");
-      context.activeTurnId = turnId;
-      context.activeAgent = agent ?? (input.interactionMode === "plan" ? "plan" : undefined);
-      context.activeVariant = variant;
-      yield* updateProviderSession(
-        context,
-        {
-          status: "running",
-          activeTurnId: turnId,
-          model: modelSelection?.model ?? context.session.model,
-          ...(modelSelection ? { modelSelection } : {}),
-        },
-        { clearLastError: true },
-      );
-
-      yield* emit({
-        ...(yield* buildEventBase({ threadId: input.threadId, turnId })),
-        type: "turn.started",
-        payload: {
-          model: modelSelection?.model ?? context.session.model,
-          ...(variant ? { effort: variant } : {}),
-        },
-      });
-
-      yield* runOpenCodeSdk("session.promptAsync", (signal) =>
-        context.client.session.promptAsync(
-          {
-            sessionID: context.openCodeSessionId,
-            model: parsedModel,
-            ...(context.activeAgent ? { agent: context.activeAgent } : {}),
-            ...(context.activeVariant ? { variant: context.activeVariant } : {}),
-            parts: [...(text ? [{ type: "text" as const, text }] : []), ...fileParts],
-          },
-          { signal },
-        ),
-      ).pipe(
-        Effect.mapError(toRequestError),
-        // On failure: clear active-turn state, flip the session back to ready
-        // with lastError set, emit turn.aborted, then let the typed error
-        // propagate. We don't need to rebuild the error here — `toRequestError`
-        // already produced the right shape.
-        Effect.tapError((requestError) =>
-          Effect.gen(function* () {
-            context.activeTurnId = undefined;
-            context.activeAgent = undefined;
-            context.activeVariant = undefined;
-            yield* settleReasoningBlocks(context, "failed");
-            yield* updateProviderSession(
-              context,
-              {
-                status: "ready",
-                model: modelSelection?.model ?? context.session.model,
-                lastError: requestError.detail,
-              },
-              { clearActiveTurnId: true },
-            );
-            yield* emit({
-              ...(yield* buildEventBase({
-                threadId: input.threadId,
-                turnId,
-              })),
-              type: "turn.aborted",
-              payload: {
-                reason: requestError.detail,
-              },
+      context.sendingTurnCount += 1;
+      return yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const turnId = TurnId.make(`opencode-turn-${yield* Random.nextUUIDv4}`);
+          const modelSelection =
+            input.modelSelection ??
+            context.session.modelSelection ??
+            (context.session.model
+              ? { instanceId: boundInstanceId, model: context.session.model }
+              : undefined);
+          if (modelSelection !== undefined && modelSelection.instanceId !== boundInstanceId) {
+            return yield* new ProviderAdapterValidationError({
+              provider: PROVIDER,
+              operation: "sendTurn",
+              issue: `OpenCode model selection is bound to instance '${modelSelection?.instanceId}', expected '${boundInstanceId}'.`,
             });
-          }),
-        ),
-      );
+          }
+          const parsedModel = parseOpenCodeModelSlug(modelSelection?.model);
+          if (!parsedModel) {
+            return yield* new ProviderAdapterValidationError({
+              provider: PROVIDER,
+              operation: "sendTurn",
+              issue: "OpenCode model selection must use the 'provider/model' format.",
+            });
+          }
 
-      return {
-        threadId: input.threadId,
-        turnId,
-        resumeCursor: context.session.resumeCursor,
-      };
+          // File manifests name this backend's local private files. An explicitly
+          // hosted OpenCode endpoint has no proven shared filesystem, even when its
+          // URL happens to resolve to loopback through a tunnel. Never claim that a
+          // remote server received a local path or silently omit the attachment.
+          if (
+            openCodeSettings.serverUrl.trim().length > 0 &&
+            input.attachments?.some((attachment) => attachment.type === "file")
+          ) {
+            return yield* new ProviderAdapterValidationError({
+              provider: PROVIDER,
+              operation: "sendTurn",
+              issue: "File attachments require a locally managed OpenCode runtime.",
+            });
+          }
+          if (
+            openCodeSettings.serverUrl.trim().length > 0 &&
+            input.attachments?.some((attachment) => attachment.type === "image")
+          ) {
+            return yield* new ProviderAdapterValidationError({
+              provider: PROVIDER,
+              operation: "sendTurn",
+              issue:
+                "Image attachments require a locally managed OpenCode runtime. The configured server cannot read this backend's private image files.",
+            });
+          }
+          const fileManifest = yield* Effect.tryPromise({
+            try: () =>
+              prepareFileAttachmentPrompt({
+                attachmentsDir: serverConfig.attachmentsDir,
+                threadId: input.threadId,
+                attachments: input.attachments,
+              }),
+            catch: () =>
+              new ProviderAdapterRequestError({
+                provider: PROVIDER,
+                method: "sendTurn",
+                detail: "Failed to prepare a validated file attachment.",
+              }),
+          });
+          const text = appendFileAttachmentPrompt(input.input?.trim(), fileManifest);
+          const fileParts = toOpenCodeFileParts({
+            attachments: input.attachments?.filter((attachment) => attachment.type === "image"),
+            resolveAttachmentPath: (attachment) =>
+              resolveAttachmentPath({
+                attachmentsDir: serverConfig.attachmentsDir,
+                attachment,
+              }),
+          });
+          if ((!text || text.length === 0) && fileParts.length === 0) {
+            return yield* new ProviderAdapterValidationError({
+              provider: PROVIDER,
+              operation: "sendTurn",
+              issue: "OpenCode turns require text input or at least one attachment.",
+            });
+          }
+
+          const agent = getModelSelectionStringOptionValue(modelSelection, "agent");
+          const variant = getModelSelectionStringOptionValue(modelSelection, "variant");
+
+          // A turn that never reached a native boundary cannot lend its rows.
+          yield* settleReasoningBlocks(context, "failed");
+          context.activeTurnId = turnId;
+          context.activeAgent = agent ?? (input.interactionMode === "plan" ? "plan" : undefined);
+          context.activeVariant = variant;
+          yield* updateProviderSession(
+            context,
+            {
+              status: "running",
+              activeTurnId: turnId,
+              model: modelSelection?.model ?? context.session.model,
+              ...(modelSelection ? { modelSelection } : {}),
+            },
+            { clearLastError: true },
+          );
+
+          yield* emit({
+            ...(yield* buildEventBase({ threadId: input.threadId, turnId })),
+            type: "turn.started",
+            payload: {
+              model: modelSelection?.model ?? context.session.model,
+              ...(variant ? { effort: variant } : {}),
+            },
+          });
+
+          yield* runOpenCodeSdk("session.promptAsync", (signal) =>
+            context.client.session.promptAsync(
+              {
+                sessionID: context.openCodeSessionId,
+                model: parsedModel,
+                ...(context.activeAgent ? { agent: context.activeAgent } : {}),
+                ...(context.activeVariant ? { variant: context.activeVariant } : {}),
+                parts: [...(text ? [{ type: "text" as const, text }] : []), ...fileParts],
+              },
+              { signal },
+            ),
+          ).pipe(
+            Effect.mapError(toRequestError),
+            // On failure: clear active-turn state, flip the session back to ready
+            // with lastError set, emit turn.aborted, then let the typed error
+            // propagate. We don't need to rebuild the error here — `toRequestError`
+            // already produced the right shape.
+            Effect.tapError((requestError) =>
+              Effect.gen(function* () {
+                context.activeTurnId = undefined;
+                context.activeAgent = undefined;
+                context.activeVariant = undefined;
+                yield* settleReasoningBlocks(context, "failed");
+                yield* updateProviderSession(
+                  context,
+                  {
+                    status: "ready",
+                    model: modelSelection?.model ?? context.session.model,
+                    lastError: requestError.detail,
+                  },
+                  { clearActiveTurnId: true },
+                );
+                yield* emit({
+                  ...(yield* buildEventBase({
+                    threadId: input.threadId,
+                    turnId,
+                  })),
+                  type: "turn.aborted",
+                  payload: {
+                    reason: requestError.detail,
+                  },
+                });
+              }),
+            ),
+          );
+
+          return {
+            threadId: input.threadId,
+            turnId,
+            resumeCursor: context.session.resumeCursor,
+          };
+        }),
+        Effect.sync(() => {
+          context.sendingTurnCount -= 1;
+        }),
+      );
     });
 
     const steerTurn: OpenCodeAdapterShape["steerTurn"] = (input) =>
@@ -2022,8 +2091,15 @@ export function makeOpenCodeAdapter(
       "compactThread",
     )(function* (threadId) {
       const context = ensureSessionContext(sessions, threadId);
+      if (yield* Ref.get(context.stopped)) {
+        return yield* new ProviderAdapterSessionNotFoundError({
+          provider: PROVIDER,
+          threadId,
+        });
+      }
       const model = parseOpenCodeModelSlug(context.session.model);
       if (
+        context.sendingTurnCount > 0 ||
         context.session.status !== "ready" ||
         context.activeTurnId ||
         context.manualCompaction ||
@@ -2228,6 +2304,50 @@ export function makeOpenCodeAdapter(
       },
     );
 
+    const reapIdleSessionIfIdle: NonNullable<OpenCodeAdapterShape["reapIdleSessionIfIdle"]> = (
+      threadId,
+    ) =>
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          if (startingSessions.has(threadId)) {
+            return false;
+          }
+          const context = sessions.get(threadId);
+          if (
+            !context ||
+            context.sendingTurnCount > 0 ||
+            context.session.status !== "ready" ||
+            context.activeTurnId !== undefined ||
+            context.manualCompaction !== undefined ||
+            context.interruption !== undefined ||
+            context.pendingPermissions.size > 0 ||
+            context.pendingQuestions.size > 0 ||
+            context.claimedQuestionResponses.size > 0 ||
+            context.reasoningBlocks.size > 0
+          ) {
+            return false;
+          }
+          const retired = yield* stopOpenCodeContext(
+            context,
+            Effect.gen(function* () {
+              yield* emit({
+                ...(yield* buildEventBase({ threadId })),
+                type: "session.exited",
+                payload: {
+                  reason: "Idle session reaped.",
+                  recoverable: false,
+                  exitKind: "graceful",
+                },
+              });
+            }),
+          );
+          if (retired && sessions.get(threadId) === context) {
+            sessions.delete(threadId);
+          }
+          return retired;
+        }),
+      );
+
     const listSessions: OpenCodeAdapterShape["listSessions"] = () =>
       Effect.sync(() => [...sessions.values()].map((context) => context.session));
 
@@ -2315,6 +2435,7 @@ export function makeOpenCodeAdapter(
       respondToRequest,
       respondToUserInput,
       stopSession,
+      reapIdleSessionIfIdle,
       listSessions,
       hasSession,
       readThread,

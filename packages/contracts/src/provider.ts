@@ -529,6 +529,15 @@ export const ProviderReapIdleSessionInput = Schema.Struct({
 });
 export type ProviderReapIdleSessionInput = typeof ProviderReapIdleSessionInput.Type;
 
+/** Private maintenance request bound to one routed idle provider binding. */
+export const ProviderReapIdleManagedSessionInput = Schema.Struct({
+  threadId: ThreadId,
+  provider: ProviderDriverKind,
+  providerInstanceId: ProviderInstanceId,
+  expectedLastSeenAt: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+});
+export type ProviderReapIdleManagedSessionInput = typeof ProviderReapIdleManagedSessionInput.Type;
+
 /** Private fence that joins or cancels an uncertain idle Codex reap attempt on the daemon. */
 export const ProviderFenceIdleSessionReapInput = Schema.Struct({
   threadId: ThreadId,

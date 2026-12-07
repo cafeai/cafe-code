@@ -7468,3 +7468,89 @@ it.effect(
       }).pipe(Effect.provide(Layer.merge(providerLayer, directoryLayer)));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "reapIdleSession verifies expectedLastSeenAt and native adapter idleness atomically under lock",
+  () =>
+    Effect.gen(function* () {
+      const openCodeDriver = ProviderDriverKind.make("opencode");
+      const openCodeInstanceId = ProviderInstanceId.make("opencode");
+      const openCode = makeFakeCodexAdapter(openCodeDriver);
+      let nativeIdle = false;
+      const reapCalls: Array<ThreadId> = [];
+      const adapterWithIdleReap = {
+        ...openCode.adapter,
+        reapIdleSessionIfIdle: (threadId: ThreadId) =>
+          Effect.sync(() => {
+            reapCalls.push(threadId);
+            return nativeIdle;
+          }),
+      };
+      const registry = makeAdapterRegistryMock({
+        [openCodeDriver]: adapterWithIdleReap,
+      });
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provide(runtimeRepositoryLayer),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provide(directoryLayer),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-opencode-atomic-reap");
+        yield* provider.startSession(threadId, {
+          provider: openCodeDriver,
+          providerInstanceId: openCodeInstanceId,
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+
+        const initialBinding = Option.getOrThrow(
+          yield* directory.getBindingWithMetadata!(threadId),
+        );
+
+        // 1. Stale expectedLastSeenAt (e.g. concurrent turn activity) aborts before calling adapter.
+        const staleResult = yield* provider.reapIdleSession!({
+          threadId,
+          provider: openCodeDriver,
+          providerInstanceId: openCodeInstanceId,
+          expectedLastSeenAt: "2020-01-01T00:00:00.000Z",
+        });
+        assert.isFalse(staleResult);
+        assert.equal(reapCalls.length, 0);
+
+        // 2. Native adapter reporting busy keeps the binding running.
+        nativeIdle = false;
+        const busyResult = yield* provider.reapIdleSession!({
+          threadId,
+          provider: openCodeDriver,
+          providerInstanceId: openCodeInstanceId,
+          expectedLastSeenAt: initialBinding.lastSeenAt,
+        });
+        assert.isFalse(busyResult);
+        assert.equal(reapCalls.length, 1);
+        assert.equal(Option.getOrThrow(yield* directory.getBinding(threadId)).status, "running");
+
+        // 3. Matching lastSeenAt + idle native adapter retires cleanly and marks directory stopped.
+        nativeIdle = true;
+        const reaped = yield* provider.reapIdleSession!({
+          threadId,
+          provider: openCodeDriver,
+          providerInstanceId: openCodeInstanceId,
+          expectedLastSeenAt: initialBinding.lastSeenAt,
+        });
+        assert.isTrue(reaped);
+        assert.equal(reapCalls.length, 2);
+        assert.equal(Option.getOrThrow(yield* directory.getBinding(threadId)).status, "stopped");
+      }).pipe(Effect.provide(Layer.merge(providerLayer, directoryLayer)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

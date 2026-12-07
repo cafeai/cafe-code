@@ -19,7 +19,12 @@
  *     requests, zero mutation retries, and fixed sanitized error responses.
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+#ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#endif
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -40,6 +45,14 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef POLLRDHUP
+#define STDIN_HUP_EVENTS POLLRDHUP
+#define STDIN_EOF_REVENTS (POLLHUP | POLLRDHUP)
+#else
+#define STDIN_HUP_EVENTS 0
+#define STDIN_EOF_REVENTS POLLHUP
+#endif
 
 #define MAX_MESSAGE_BYTES (16u * 1024u * 1024u)
 #define MAX_CONNECTION_BYTES (16u * 1024u)
@@ -2166,12 +2179,14 @@ int main(int argc, char **argv) {
     nfds_t nfds = 0;
     bool output_pressured = (wq.len - wq.sent) >= MAX_STDOUT_BACKPRESSURE;
 
-    /* Always retain STDIN_FILENO in poll() with events=0 under backpressure so
-     * POSIX POLLHUP/POLLERR still wakes the loop and aborts live HTTP sockets
-     * immediately if the parent closes stdin while stdout is undrained. */
+    /* Always retain STDIN_FILENO in poll() with POLLRDHUP (on Linux) even under
+     * backpressure so both full pipe/socket closure (POLLHUP) and Linux Unix
+     * socketpair half-close (shutdown(SHUT_WR) -> POLLRDHUP) wake the loop and
+     * abort live HTTP sockets immediately while stdout is undrained. */
     int stdin_poll_idx = (int)nfds;
     fds[nfds].fd = STDIN_FILENO;
-    fds[nfds].events = output_pressured ? 0 : POLLIN;
+    fds[nfds].events = output_pressured ? (short)STDIN_HUP_EVENTS
+                                        : (short)(POLLIN | STDIN_HUP_EVENTS);
     fds[nfds].revents = 0;
     slot_for_fd[nfds] = -1;
     nfds++;
@@ -2272,10 +2287,10 @@ int main(int argc, char **argv) {
     if (stdin_rev & (POLLERR | POLLNVAL)) {
       fatal_error = true;
     } else if ((wq.len - wq.sent) >= MAX_STDOUT_BACKPRESSURE) {
-      if (stdin_rev & POLLHUP) {
+      if (stdin_rev & STDIN_EOF_REVENTS) {
         stdin_eof = true;
       }
-    } else if (stdin_rev & (POLLIN | POLLHUP)) {
+    } else if (stdin_rev & (POLLIN | STDIN_EOF_REVENTS)) {
       char inbuf[16384];
       while (!stdin_eof && !fatal_error && !stdout_broken &&
              (wq.len - wq.sent) < MAX_STDOUT_BACKPRESSURE) {

@@ -144,6 +144,9 @@ describe("ProviderSessionReaper", () => {
     readonly useRealSubscriptionRegistry?: boolean;
     readonly sqlLayer?: Layer.Layer<SqlClient.SqlClient>;
     readonly onGetThreadShellById?: (threadId: ThreadId, callIndex: number) => Effect.Effect<void>;
+    readonly getThreadShellForIdleReap?: (
+      threadId: ThreadId,
+    ) => Effect.Effect<Option.Option<ReturnType<typeof makeReadModel>["threads"][number]>>;
     readonly threadDetailSubscriptionSnapshot?: (
       threadId: ThreadId,
     ) => ThreadDetailSubscriptionSnapshot;
@@ -155,6 +158,7 @@ describe("ProviderSessionReaper", () => {
       | "reapIdleGeminiSession"
       | "reapIdleClaudeSession"
       | "reapIdleCodexSession"
+      | "reapIdleSession"
       | "fenceIdleCodexReap"
     >;
   }) {
@@ -258,6 +262,9 @@ describe("ProviderSessionReaper", () => {
           getProjectShellById: () => Effect.die("unused"),
           getFirstActiveThreadIdByProjectId: () => Effect.die("unused"),
           getThreadCheckpointContext: () => Effect.die("unused"),
+          ...(input.getThreadShellForIdleReap
+            ? { getThreadShellForIdleReap: input.getThreadShellForIdleReap }
+            : {}),
           getThreadShellById: (threadId) =>
             Effect.gen(function* () {
               threadShellReadCount += 1;
@@ -1951,7 +1958,7 @@ describe("ProviderSessionReaper", () => {
     }
   });
 
-  it("reaps oldest idle overflow sessions beyond maxWarmIdleSessions while preserving warm and pending-attention sessions", async () => {
+  it("reaps oldest idle overflow sessions beyond maxWarmIdleSessions via locked reapIdleSession while preserving warm and pending-attention sessions", async () => {
     const nowMs = await Effect.runPromise(Clock.currentTimeMillis);
     const isoAgo = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(nowMs - ms));
 
@@ -1961,11 +1968,24 @@ describe("ProviderSessionReaper", () => {
     const warmNewestA = ThreadId.make("thread-lru-warm-a");
     const warmNewestB = ThreadId.make("thread-lru-warm-b");
     const updatedAt = isoAgo(60_000);
+    const reapedCalls: Array<{
+      readonly threadId: ThreadId;
+      readonly provider: string;
+      readonly providerInstanceId: ProviderInstanceId;
+      readonly expectedLastSeenAt: string;
+    }> = [];
+    const reapIdleSession = vi.fn<NonNullable<ProviderServiceShape["reapIdleSession"]>>((input) =>
+      Effect.sync(() => {
+        reapedCalls.push(input);
+        return true;
+      }),
+    );
 
     const harness = await createHarness({
       inactivityThresholdMs: 10 * 60 * 1_000,
       overflowInactivityThresholdMs: 2 * 60 * 1_000,
       maxWarmIdleSessions: 3,
+      idleSessionImplementations: { reapIdleSession },
       readModel: makeReadModel([
         {
           id: oldestPending,
@@ -2023,9 +2043,131 @@ describe("ProviderSessionReaper", () => {
     await runtime!.runPromise(reaper.runSweepOnce);
 
     // 5 live sessions with cap=3: oldestPending has pending approval so it is skipped,
-    // leaving oldestEvictable and secondEvictable (>2m idle) reaped to reach 3 live sessions.
-    // warmNewestA (3m < 10m) and warmNewestB (1m < 10m) remain warm.
-    expect([...harness.stoppedThreadIds]).toEqual([oldestEvictable, secondEvictable]);
+    // leaving oldestEvictable and secondEvictable (>2m idle) reaped via locked
+    // reapIdleSession to reach 3 live sessions. warmNewestA (3m < 10m) and
+    // warmNewestB (1m < 10m) remain warm, and unconditional stopSession is never used.
+    expect(harness.stopSession).not.toHaveBeenCalled();
+    expect(reapedCalls.map((call) => call.threadId)).toEqual([oldestEvictable, secondEvictable]);
+    expect(reapedCalls.map((call) => call.expectedLastSeenAt)).toEqual([
+      isoAgo(6 * 60 * 1_000),
+      isoAgo(4 * 60 * 1_000),
+    ]);
+  });
+
+  it("never falls back to unconditional stopSession when reapIdleSession is unavailable", async () => {
+    const threadId = ThreadId.make("thread-opencode-no-reap-method");
+    const staleAt = "2026-04-14T00:00:00.000Z";
+
+    const harness = await createHarness({
+      inactivityThresholdMs: 1_000,
+      readModel: makeReadModel([
+        {
+          id: threadId,
+          session: {
+            threadId,
+            status: "ready",
+            providerName: "opencode" as const,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: staleAt,
+          },
+        },
+      ]),
+    });
+
+    const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
+    await runtime!.runPromise(
+      repository.upsert({
+        threadId,
+        providerName: "opencode",
+        providerInstanceId: null,
+        adapterKey: "opencode",
+        runtimeMode: "full-access",
+        status: "running",
+        lastSeenAt: staleAt,
+        resumeCursor: { sessionId: "oc-no-reap" },
+        runtimePayload: null,
+      }),
+    );
+
+    const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
+    await runtime!.runPromise(reaper.runSweepOnce);
+
+    expect(harness.stopSession).not.toHaveBeenCalled();
+  });
+
+  it("checks archived/deleted thread shells via getThreadShellForIdleReap for non-Codex providers", async () => {
+    const archivedBusyThread = ThreadId.make("thread-opencode-archived-busy");
+    const archivedPendingThread = ThreadId.make("thread-grok-archived-pending");
+    const staleAt = "2026-04-14T00:00:00.000Z";
+    const reapIdleSession = vi.fn<NonNullable<ProviderServiceShape["reapIdleSession"]>>(() =>
+      Effect.succeed(true),
+    );
+    const archivedShells = makeReadModel([
+      {
+        id: archivedBusyThread,
+        session: {
+          threadId: archivedBusyThread,
+          status: "running",
+          providerName: "opencode" as const,
+          runtimeMode: "full-access",
+          activeTurnId: TurnId.make("turn-archived-active"),
+          lastError: null,
+          updatedAt: staleAt,
+        },
+      },
+      {
+        id: archivedPendingThread,
+        hasPendingApprovals: true,
+        session: {
+          threadId: archivedPendingThread,
+          status: "ready",
+          providerName: "grok",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: staleAt,
+        },
+      },
+    ]);
+
+    const harness = await createHarness({
+      inactivityThresholdMs: 1_000,
+      idleSessionImplementations: { reapIdleSession },
+      // Active-only getThreadShellById omits archived/deleted threads.
+      readModel: makeReadModel([]),
+      getThreadShellForIdleReap: (threadId) =>
+        Effect.succeed(
+          Option.fromNullishOr(archivedShells.threads.find((thread) => thread.id === threadId)),
+        ),
+    });
+
+    const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
+    for (const [threadId, providerName] of [
+      [archivedBusyThread, "opencode"],
+      [archivedPendingThread, "grok"],
+    ] as const) {
+      await runtime!.runPromise(
+        repository.upsert({
+          threadId,
+          providerName,
+          providerInstanceId: null,
+          adapterKey: providerName,
+          runtimeMode: "full-access",
+          status: "running",
+          lastSeenAt: staleAt,
+          resumeCursor: { opaque: threadId },
+          runtimePayload: null,
+        }),
+      );
+    }
+
+    const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
+    await runtime!.runPromise(reaper.runSweepOnce);
+
+    expect(reapIdleSession).not.toHaveBeenCalled();
+    expect(harness.stopSession).not.toHaveBeenCalled();
   });
 
   it("never reaps idle OpenCode or Grok sessions while approvals or user input are pending", async () => {
@@ -2033,9 +2175,13 @@ describe("ProviderSessionReaper", () => {
     const questionThread = ThreadId.make("thread-grok-pending-question");
     const busyThread = ThreadId.make("thread-opencode-starting");
     const staleAt = "2026-04-14T00:00:00.000Z";
+    const reapIdleSession = vi.fn<NonNullable<ProviderServiceShape["reapIdleSession"]>>(() =>
+      Effect.succeed(true),
+    );
 
     const harness = await createHarness({
       inactivityThresholdMs: 1_000,
+      idleSessionImplementations: { reapIdleSession },
       readModel: makeReadModel([
         {
           id: approvalThread,
@@ -2102,6 +2248,7 @@ describe("ProviderSessionReaper", () => {
     const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
     await runtime!.runPromise(reaper.runSweepOnce);
 
+    expect(reapIdleSession).not.toHaveBeenCalled();
     expect(harness.stopSession).not.toHaveBeenCalled();
   });
 });

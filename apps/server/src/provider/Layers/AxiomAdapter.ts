@@ -1939,6 +1939,30 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           if (ctx) yield* close(ctx);
         }),
       ),
+    reapIdleSessionIfIdle: (threadId) =>
+      lock(
+        threadId,
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            const ctx = sessions.get(threadId);
+            if (
+              !ctx ||
+              ctx.closed ||
+              ctx.session.status !== "ready" ||
+              ctx.session.activeTurnId !== undefined ||
+              ctx.turn !== undefined ||
+              ctx.nativeTurn !== undefined ||
+              ctx.verificationBusy ||
+              ctx.approvals.size > 0 ||
+              ctx.questions.size > 0
+            ) {
+              return false;
+            }
+            yield* close(ctx);
+            return true;
+          }),
+        ),
+      ),
     stopAll: () =>
       Effect.forEach([...sessions.values()], (ctx) => lock(ctx.session.threadId, close(ctx)), {
         discard: true,

@@ -492,11 +492,16 @@ function flushPendingThreadDetailEvents(): void {
     applyRecoveredEventBatch(applicableEvents, environmentId);
     for (const event of applicableEvents) {
       if (event.aggregateKind === "thread") {
-        markAppliedThreadDetailSequence(
-          environmentId,
-          ThreadId.make(event.aggregateId),
-          event.sequence,
-        );
+        const threadId = ThreadId.make(event.aggregateId);
+        // Do not re-seed the sequence watermark if applying this batch evicted
+        // or disposed the thread's detail subscription (for example, when an
+        // over-capacity background thread settles to idle); otherwise reopening
+        // it at the same snapshotSequence would be rejected as stale.
+        if (
+          threadDetailSubscriptions.has(getThreadDetailSubscriptionKey(environmentId, threadId))
+        ) {
+          markAppliedThreadDetailSequence(environmentId, threadId, event.sequence);
+        }
       }
     }
   }

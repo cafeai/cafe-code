@@ -1069,6 +1069,9 @@ interface ClaudeSessionContext {
   lastThreadStartedId: string | undefined;
   hasSubmittedUserPrompt: boolean;
   authFailureSeen: boolean;
+  mcpOverloaded: boolean;
+  mcpOverloadSettlementStarted: boolean;
+  mcpOverloadQueryAlreadyClosed: boolean;
   stopped: boolean;
 }
 
@@ -1076,6 +1079,7 @@ interface ClaudeSessionContext {
 function isClaudeTreeIdle(context: ClaudeSessionContext): boolean {
   if (
     context.stopped ||
+    context.mcpOverloaded ||
     context.session.status !== "ready" ||
     context.session.activeTurnId !== undefined ||
     context.turnState !== undefined ||
@@ -1126,6 +1130,12 @@ interface ClaudeQueryRuntime extends AsyncIterable<SDKMessage> {
   readonly waitForExit?: () => Promise<void>;
   /** Exact queued byte depth on the bound Claude CLI stdin pipe for MCP relay backpressure. */
   readonly getStdinQueuedBytes?: () => number;
+  /** Prune settled in-process MCP control requests from the outer cancel map. */
+  readonly forgetMcpControlRequest?: (
+    serverName: string,
+    messageId: string | number,
+    options?: { readonly latestOnly?: boolean },
+  ) => void;
 }
 
 export interface ClaudeAdapterLiveOptions {
@@ -1143,6 +1153,7 @@ export interface ClaudeAdapterLiveOptions {
     readonly prompt: AsyncIterable<SDKUserMessage>;
     readonly options: ClaudeQueryOptions;
     readonly onMcpControlCancel?: (serverName: string, messageId: string | number) => void;
+    readonly isTrackedMcpServer?: (serverName: string) => boolean;
   }) => ClaudeQueryRuntime;
   readonly forkNativeSession?: (
     sessionId: string,
@@ -10510,11 +10521,35 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       ),
     );
 
+  const handleMcpOverloadExit = Effect.fn("handleMcpOverloadExit")(function* (
+    context: ClaudeSessionContext,
+    options?: { readonly interruptStreamFiber?: boolean },
+  ) {
+    if (context.stopped || context.mcpOverloadSettlementStarted) {
+      return;
+    }
+    context.mcpOverloadSettlementStarted = true;
+    const message = "Claude MCP output buffer exceeded its limit; session closed.";
+    yield* emitRuntimeError(context, message, message, "claude/stream/failed", message);
+    if (context.turnState) {
+      yield* completeTurn(context, "failed", message);
+    }
+    yield* stopSessionInternal(context, {
+      emitExitEvent: true,
+      interruptStreamFiber: options?.interruptStreamFiber ?? true,
+      queryAlreadyClosed: context.mcpOverloadQueryAlreadyClosed,
+    });
+  });
+
   const handleStreamExit = Effect.fn("handleStreamExit")(function* (
     context: ClaudeSessionContext,
     exit: Exit.Exit<void, ProviderAdapterProcessError>,
   ) {
     if (context.stopped) {
+      return;
+    }
+    if (context.mcpOverloaded) {
+      yield* handleMcpOverloadExit(context, { interruptStreamFiber: false });
       return;
     }
 
@@ -10781,6 +10816,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     const mcpSdkRelaysByName = new Map<string, SdkMcpRelayHandle>();
     let startedQuery: ClaudeQueryRuntime | undefined;
     let startedContext: ClaudeSessionContext | undefined;
+    let mcpOverloadedBeforeContext = false;
+    let overloadNotified = false;
     let sessionTransferred = false;
     let secretRunner: SecretRunnerSession | undefined;
     let secretHooks: ReturnType<typeof makeClaudeSecretHooks> | undefined;
@@ -11663,15 +11700,48 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       name: binding.name,
                       http: binding.http,
                       alwaysLoad: true,
+                      onRequestSettled: (requestId, settleOptions) => {
+                        startedQuery?.forgetMcpControlRequest?.(
+                          binding.name,
+                          requestId,
+                          settleOptions,
+                        );
+                      },
                       outputBackpressure: {
                         getQueuedBytes: () => startedQuery?.getStdinQueuedBytes?.() ?? 0,
                         onOverloaded: () => {
+                          if (overloadNotified) return;
+                          overloadNotified = true;
                           for (const handle of mcpSdkRelays) handle.close();
-                          if (startedContext) {
-                            startedContext.stopped = true;
-                            startedContext.queryClosureUncertain = true;
+                          let queryClosedOk = false;
+                          if (startedQuery) {
+                            try {
+                              startedQuery.close();
+                              queryClosedOk = true;
+                            } catch {
+                              queryClosedOk = false;
+                            }
                           }
-                          startedQuery?.close();
+                          if (startedContext) {
+                            startedContext.mcpOverloaded = true;
+                            startedContext.mcpOverloadQueryAlreadyClosed = queryClosedOk;
+                            startedContext.queryClosureUncertain = true;
+                            const overloadedContext = startedContext;
+                            overloadedContext.runFork(
+                              handleMcpOverloadExit(overloadedContext, {
+                                interruptStreamFiber: true,
+                              }).pipe(
+                                Effect.catchCause((cause) =>
+                                  Effect.logWarning("claude.mcp.overload-retirement-failed", {
+                                    threadId,
+                                    cause: Cause.pretty(cause),
+                                  }),
+                                ),
+                              ),
+                            );
+                          } else {
+                            mcpOverloadedBeforeContext = true;
+                          }
                         },
                       },
                     });
@@ -11820,6 +11890,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   onMcpControlCancel: (serverName, messageId) => {
                     mcpSdkRelaysByName.get(serverName)?.cancel(messageId);
                   },
+                  isTrackedMcpServer: (serverName) => mcpSdkRelaysByName.has(serverName),
                 }
               : {}),
           });
@@ -11964,8 +12035,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         lastThreadStartedId: undefined,
         hasSubmittedUserPrompt: false,
         authFailureSeen: false,
+        mcpOverloaded: false,
+        mcpOverloadSettlementStarted: false,
+        mcpOverloadQueryAlreadyClosed: false,
         stopped: false,
       };
+      if (mcpOverloadedBeforeContext) {
+        return yield* new ProviderAdapterProcessError({
+          provider: PROVIDER,
+          threadId,
+          detail: "Claude MCP output buffer exceeded its limit; session closed.",
+        });
+      }
       startedContext = context;
       yield* Ref.set(contextRef, context);
       sessions.set(threadId, context);

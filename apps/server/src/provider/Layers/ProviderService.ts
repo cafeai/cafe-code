@@ -44,6 +44,7 @@ import {
   ProviderSteerTurnInput,
   ProviderTaskControlInput,
   ProviderStopSessionInput,
+  ProviderReapIdleManagedSessionInput,
   ProviderReapIdleSessionInput,
   ProviderFenceIdleSessionReapInput,
   TurnId,
@@ -3411,6 +3412,71 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     );
   });
 
+  const reapIdleManagedSession = Effect.fn("reapIdleManagedSession")(function* (
+    rawInput: ProviderReapIdleManagedSessionInput,
+  ) {
+    const operation = "ProviderService.reapIdleSession";
+    const input = yield* decodeInputOrValidationError({
+      operation,
+      schema: ProviderReapIdleManagedSessionInput,
+      payload: rawInput,
+    });
+    // Re-read the durable runtime binding under the per-thread lifecycle lock.
+    // Any concurrent sendTurn, startSession, steerTurn, compactThread, or
+    // runtime-event persistence that ran while the reaper was deciding updates
+    // `lastSeenAt` (or replaces the binding/instance), rejecting a stale reap.
+    const currentBinding = Option.getOrUndefined(
+      directory.getBindingWithMetadata
+        ? yield* directory.getBindingWithMetadata(input.threadId)
+        : Option.fromNullishOr(
+            (yield* directory.listBindings()).find(
+              (candidate) => candidate.threadId === input.threadId,
+            ),
+          ),
+    );
+    if (
+      !currentBinding ||
+      currentBinding.status === "stopped" ||
+      currentBinding.provider !== input.provider ||
+      currentBinding.providerInstanceId !== input.providerInstanceId ||
+      currentBinding.lastSeenAt !== input.expectedLastSeenAt
+    ) {
+      return false;
+    }
+    const routed = yield* resolveRoutableSession({
+      threadId: input.threadId,
+      operation,
+      allowRecovery: false,
+    });
+    if (
+      !routed.isActive ||
+      routed.adapter.provider !== input.provider ||
+      routed.instanceId !== input.providerInstanceId ||
+      !routed.adapter.reapIdleSessionIfIdle
+    ) {
+      return false;
+    }
+    const adapterReapIdleSessionIfIdle = routed.adapter.reapIdleSessionIfIdle;
+    // Keep adapter retirement through the stopped directory transition
+    // uninterruptible so client/RPC disconnects cannot leave a closed native
+    // session registered as running.
+    return yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        if (!(yield* adapterReapIdleSessionIfIdle(routed.threadId))) {
+          return false;
+        }
+        yield* directory.upsert({
+          threadId: input.threadId,
+          provider: routed.adapter.provider,
+          providerInstanceId: routed.instanceId,
+          status: "stopped",
+          runtimePayload: { activeTurnId: null },
+        });
+        return true;
+      }),
+    );
+  });
+
   const restartProviderRuntime: ProviderServiceShape["restartProviderRuntime"] = Effect.fn(
     "restartProviderRuntime",
   )(function* (rawInput) {
@@ -4624,6 +4690,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         operation: "ProviderService.reapIdleCodexSession",
         threadId: input.threadId,
         effect: reapIdleSession(input, "codex", "ProviderService.reapIdleCodexSession"),
+      }),
+    reapIdleSession: (input) =>
+      whileThreadAcceptsProviderWork({
+        operation: "ProviderService.reapIdleSession",
+        threadId: input.threadId,
+        effect: reapIdleManagedSession(input),
       }),
     fenceIdleCodexReap: (rawInput) =>
       Effect.gen(function* () {

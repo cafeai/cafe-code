@@ -10,6 +10,7 @@ const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const MAX_IN_FLIGHT = 4;
 const DEFAULT_BACKPRESSURE_HIGH_WATER_BYTES = 16 * 1024 * 1024;
 const DEFAULT_BACKPRESSURE_HARD_LIMIT_BYTES = 32 * 1024 * 1024;
+const DEFAULT_LOOPBACK_IDLE_TIMEOUT_MS = 120_000;
 
 type RequestId = string | number;
 type RpcMessage = { jsonrpc: "2.0"; id?: RequestId; method: string; params?: unknown };
@@ -97,6 +98,7 @@ function postDirectLoopback(
   protocolVersion: string,
   body: string,
   signal: AbortSignal,
+  idleTimeoutMs: number,
 ): Promise<LoopbackResponse> {
   return new Promise<LoopbackResponse>((resolve, reject) => {
     if (signal.aborted) {
@@ -109,6 +111,7 @@ function postDirectLoopback(
       if (settled) return;
       settled = true;
       signal.removeEventListener("abort", onAbort);
+      if (!req.destroyed) req.setTimeout(0);
       if (outcome.ok) resolve(outcome.value);
       else reject(new Error("loopback_failed"));
     };
@@ -130,6 +133,11 @@ function postDirectLoopback(
         "Content-Length": String(bodyBuffer.byteLength),
         Connection: "close",
       },
+    });
+
+    req.setTimeout(idleTimeoutMs, () => {
+      req.destroy();
+      finish({ ok: false });
     });
 
     const onAbort = () => {
@@ -271,6 +279,13 @@ export function makeSdkMcpRelay(options: {
   readonly http: McpInProcessHttpTarget;
   readonly alwaysLoad?: boolean;
   readonly outputBackpressure?: SdkMcpOutputBackpressure;
+  /** Idle socket timeout for direct loopback HTTP requests (defaults to 120s). */
+  readonly idleTimeoutMs?: number;
+  /** Invoked when a request with an id settles or is rejected so outer cancel maps can prune it. */
+  readonly onRequestSettled?: (
+    requestId: RequestId,
+    options?: { readonly latestOnly?: boolean },
+  ) => void;
   /** Test-only override; production always uses direct loopback node:http. */
   readonly fetch?: typeof fetch;
 }): SdkMcpRelayHandle {
@@ -278,9 +293,10 @@ export function makeSdkMcpRelay(options: {
   // `${serverName}:${id}`, so concurrent `1` and `"1"` would otherwise collide.
   const pending = new Map<
     string,
-    { readonly id: RequestId; readonly controller: AbortController }
+    { readonly id: RequestId; readonly controller: AbortController; superseded: boolean }
   >();
   const controllers = new Set<AbortController>();
+  const idleTimeoutMs = Math.max(1, options.idleTimeoutMs ?? DEFAULT_LOOPBACK_IDLE_TIMEOUT_MS);
   const highWaterBytes =
     options.outputBackpressure?.highWaterBytes ?? DEFAULT_BACKPRESSURE_HIGH_WATER_BYTES;
   const hardLimitBytes = Math.max(
@@ -413,6 +429,9 @@ export function makeSdkMcpRelay(options: {
     message: RpcMessage,
     body: string,
     controller: AbortController,
+    pendingEntry:
+      | { readonly id: RequestId; readonly controller: AbortController; superseded: boolean }
+      | undefined,
   ): Promise<void> => {
     let requestStarted = false;
     try {
@@ -446,12 +465,13 @@ export function makeSdkMcpRelay(options: {
           protocolVersion,
           body,
           controller.signal,
+          idleTimeoutMs,
         );
         status = response.status;
         text = response.body;
       }
       if (status < 200 || status >= 300) {
-        if (message.id !== undefined) {
+        if (message.id !== undefined && !pendingEntry?.superseded) {
           await fail(
             transport,
             message.id,
@@ -475,13 +495,14 @@ export function makeSdkMcpRelay(options: {
       ) {
         protocolVersion = negotiated;
       }
+      if (pendingEntry?.superseded) return;
       const outgoing =
         options.alwaysLoad && message.method === "tools/list"
           ? applyAlwaysLoadMeta(parsed)
           : parsed;
       await sendSafe(transport, outgoing);
     } catch {
-      if (message.id !== undefined) {
+      if (message.id !== undefined && !pendingEntry?.superseded) {
         await fail(
           transport,
           message.id,
@@ -497,6 +518,7 @@ export function makeSdkMcpRelay(options: {
       if (message.id !== undefined) {
         const key = String(message.id);
         if (pending.get(key)?.controller === controller) pending.delete(key);
+        options.onRequestSettled?.(message.id);
       }
     }
   };
@@ -524,15 +546,27 @@ export function makeSdkMcpRelay(options: {
       return;
     }
     const key = message.id !== undefined ? String(message.id) : undefined;
+    const duplicateEntry = key !== undefined ? pending.get(key) : undefined;
+    if (duplicateEntry !== undefined) {
+      // The pinned SDK overwrote pendingMcpResponses for this stringified key
+      // before invoking onmessage; suppress the superseded original's late
+      // reply so sendMcpServerMessageToCli cannot turn it into a stray request.
+      duplicateEntry.superseded = true;
+      if (message.id !== undefined) {
+        void fail(transport, message.id, "Cafe MCP is busy. Wait for the pending requests.", false);
+        options.onRequestSettled?.(message.id, { latestOnly: true });
+      }
+      return;
+    }
     if (
       (options.outputBackpressure !== undefined && getEffectiveQueuedBytes() >= highWaterBytes) ||
-      controllers.size >= MAX_IN_FLIGHT ||
-      (key !== undefined && pending.has(key))
+      controllers.size >= MAX_IN_FLIGHT
     ) {
       if (message.id !== undefined) {
         // Settle the SDK's pendingMcpResponses entry cleanly; sendSafe still
         // retires the query if accumulated output exceeds hardLimitBytes.
         void fail(transport, message.id, "Cafe MCP is busy. Wait for the pending requests.", false);
+        options.onRequestSettled?.(message.id, { latestOnly: true });
       }
       return;
     }
@@ -540,21 +574,29 @@ export function makeSdkMcpRelay(options: {
     try {
       body = JSON.stringify(message);
     } catch {
-      if (message.id !== undefined) void fail(transport, message.id, "Invalid MCP request.", false);
+      if (message.id !== undefined) {
+        void fail(transport, message.id, "Invalid MCP request.", false);
+        options.onRequestSettled?.(message.id, { latestOnly: true });
+      }
       return;
     }
     if (Buffer.byteLength(body, "utf8") > MAX_MESSAGE_BYTES) {
       if (message.id !== undefined) {
         void fail(transport, message.id, "Cafe MCP input is too large.", false);
+        options.onRequestSettled?.(message.id, { latestOnly: true });
       }
       return;
     }
     const controller = new AbortController();
     controllers.add(controller);
+    let pendingEntry:
+      | { readonly id: RequestId; readonly controller: AbortController; superseded: boolean }
+      | undefined;
     if (key !== undefined && message.id !== undefined) {
-      pending.set(key, { id: message.id, controller });
+      pendingEntry = { id: message.id, controller, superseded: false };
+      pending.set(key, pendingEntry);
     }
-    void forward(transport, message, body, controller);
+    void forward(transport, message, body, controller, pendingEntry);
   };
 
   // Claude Agent SDK's connectSdkMcpServer() interacts with `instance` strictly

@@ -111,6 +111,7 @@ const MUTATING_RPC_METHODS = new Set<ProviderDaemonRpcRequest["method"]>([
   "reapIdleGeminiSession",
   "reapIdleClaudeSession",
   "reapIdleCodexSession",
+  "reapIdleSession",
   "fenceIdleCodexReap",
   "quiesceThreadForHardDelete",
   "restartProviderRuntime",
@@ -439,6 +440,7 @@ export async function requestProviderDaemonRpcJsonWithStableRetry<
       request.method === "refreshSecurity" ||
       request.method === "manageMcp" ||
       request.method === "reapIdleCodexSession" ||
+      request.method === "reapIdleSession" ||
       isPrivateFailedRootRecoveryRequest(request) ||
       !isRetryableProviderDaemonControlError(cause)
     ) {
@@ -1133,6 +1135,11 @@ const makeRemoteProviderService = Effect.gen(function* () {
     reapIdleCodexSession: (input) =>
       guardedRpc(
         { method: "reapIdleCodexSession", payload: input },
+        { timeoutMs: PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS },
+      ),
+    reapIdleSession: (input) =>
+      guardedRpc(
+        { method: "reapIdleSession", payload: input },
         { timeoutMs: PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS },
       ),
     fenceIdleCodexReap: (input) =>

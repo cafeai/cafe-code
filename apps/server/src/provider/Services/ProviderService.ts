@@ -50,6 +50,7 @@ import type {
   ServerProviderRuntimeRestartInput,
   ProviderSteerTurnInput,
   ProviderStopSessionInput,
+  ProviderReapIdleManagedSessionInput,
   ProviderReapIdleSessionInput,
   ProviderFenceIdleSessionReapInput,
   ThreadId,
@@ -200,6 +201,11 @@ export interface ProviderServiceShape {
   /** True only after the exact Codex owner joined idle retirement. */
   readonly reapIdleCodexSession?: (
     input: ProviderReapIdleSessionInput,
+  ) => Effect.Effect<boolean, ProviderServiceError>;
+
+  /** True only after the exact managed binding and native owner confirmed idleness under lock. */
+  readonly reapIdleSession?: (
+    input: ProviderReapIdleManagedSessionInput,
   ) => Effect.Effect<boolean, ProviderServiceError>;
 
   /** Join any in-flight Codex idle reap and fence a delayed attempt id from running. */

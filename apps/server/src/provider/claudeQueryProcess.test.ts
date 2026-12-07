@@ -199,4 +199,98 @@ describe("Claude exact query process observation", () => {
     child.stdout.destroy();
     child.stderr.destroy();
   });
+
+  it("prunes settled MCP control requests so long-running requests are not evicted and reused IDs are not cancelled by stale frames", async () => {
+    const child = childFixture();
+    vi.mocked(spawn).mockReturnValue(child as unknown as ChildProcessWithoutNullStreams);
+    const cancels: Array<{ serverName: string; messageId: string | number }> = [];
+    const observer = makeClaudeQueryProcessObserver(
+      undefined,
+      (serverName, messageId) => {
+        cancels.push({ serverName, messageId });
+      },
+      (serverName) => serverName === "cafe-code-a",
+    );
+    observer.spawnClaudeCodeProcess({
+      command: "synthetic command",
+      args: [],
+      env: {},
+      signal: new AbortController().signal,
+    });
+    child.stdout.on("data", () => undefined);
+
+    // 1. Start a long-running request on cafe-code-a (ctrl-long, id 1).
+    child.stdout.write(
+      `${JSON.stringify({
+        type: "control_request",
+        request_id: "ctrl-long",
+        request: {
+          subtype: "mcp_message",
+          server_name: "cafe-code-a",
+          message: { jsonrpc: "2.0", id: 1, method: "tools/call", params: {} },
+        },
+      })}\n`,
+    );
+
+    // 2. Churn 300 completed requests (exceeding the 256 cap) plus an untracked server's requests.
+    for (let i = 2; i <= 301; i += 1) {
+      child.stdout.write(
+        `${JSON.stringify({
+          type: "control_request",
+          request_id: `ctrl-short-${i}`,
+          request: {
+            subtype: "mcp_message",
+            server_name: "cafe-code-a",
+            message: { jsonrpc: "2.0", id: i, method: "tools/call", params: {} },
+          },
+        })}\n`,
+      );
+      observer.forgetMcpControlRequest("cafe-code-a", i);
+    }
+    child.stdout.write(
+      `${JSON.stringify({
+        type: "control_request",
+        request_id: "ctrl-untracked",
+        request: {
+          subtype: "mcp_message",
+          server_name: "external-other-server",
+          message: { jsonrpc: "2.0", id: 99, method: "tools/call", params: {} },
+        },
+      })}\n`,
+    );
+    await new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)));
+
+    // 3. Stale cancel for already-settled ctrl-short-2 (and untracked server) must NOT fire,
+    // even if messageId 2 is reused later.
+    child.stdout.write(
+      `${JSON.stringify({
+        type: "control_request",
+        request_id: "ctrl-reused-2",
+        request: {
+          subtype: "mcp_message",
+          server_name: "cafe-code-a",
+          message: { jsonrpc: "2.0", id: 2, method: "tools/call", params: {} },
+        },
+      })}\n`,
+    );
+    child.stdout.write(
+      `${JSON.stringify({ type: "control_cancel_request", request_id: "ctrl-short-2" })}\n`,
+    );
+    child.stdout.write(
+      `${JSON.stringify({ type: "control_cancel_request", request_id: "ctrl-untracked" })}\n`,
+    );
+    // 4. Long-running ctrl-long survived all 300 completed requests and still cancels cleanly.
+    child.stdout.write(
+      `${JSON.stringify({ type: "control_cancel_request", request_id: "ctrl-long" })}\n`,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(cancels).toEqual([{ serverName: "cafe-code-a", messageId: 1 }]);
+
+    child.emit("exit", 0, null);
+    await observer.waitForExit();
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
+  });
 });

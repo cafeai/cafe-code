@@ -138,6 +138,7 @@ class FakeClaudeQuery implements AsyncIterable<SDKMessage> {
   public closeCalls = 0;
   public waitForExitCalls = 0;
   public exitFailure: unknown = undefined;
+  public getStdinQueuedBytes?: () => number;
   public beforeExit: (() => void) | undefined;
 
   readonly waitForExit = async (): Promise<void> => {
@@ -2621,6 +2622,103 @@ describe("ClaudeAdapterLive", () => {
       },
     );
   }
+
+  it.effect(
+    "settles an active turn, disposes bindings, and emits session.exited when an in-process MCP relay hits output overload",
+    () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        let queuedBytes = 0;
+        harness.query.getStdinQueuedBytes = () => queuedBytes;
+        let managementDisposed = false;
+        const management = {
+          name: "cafe-code-overload-fixture",
+          http: {
+            target: "cafe-code" as const,
+            url: "http://127.0.0.1:12345/mcp",
+            getToken: () => "a".repeat(64),
+          },
+          dispose: Effect.sync(() => {
+            managementDisposed = true;
+          }),
+        };
+        const managerSpy = vi
+          .spyOn(ManagementMcp, "makeInProcessManagementMcpSession")
+          .mockReturnValue(Effect.succeed(management));
+        yield* Effect.addFinalizer(() => Effect.sync(() => managerSpy.mockRestore()));
+
+        const adapter = yield* ClaudeAdapter;
+        const events: Array<ProviderRuntimeEvent> = [];
+        const collector = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+          Effect.sync(() => {
+            events.push(event);
+          }),
+        ).pipe(Effect.forkChild);
+
+        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+        const mgmtServer = harness.createInputs[0]!.options.mcpServers?.[management.name];
+        assert.equal(mgmtServer?.type, "sdk");
+
+        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "run overloaded tool" });
+        assert.equal(yield* adapter.hasSession(THREAD_ID), true);
+
+        // Connect a mock SDK transport to the in-process relay and push stdin depth over the 32 MiB ceiling.
+        const transport: {
+          send: (msg: unknown) => Promise<void>;
+          start: () => Promise<void>;
+          close: () => Promise<void>;
+          onmessage?: (msg: unknown) => void;
+        } = {
+          send: async () => undefined,
+          start: async () => undefined,
+          close: async () => undefined,
+        };
+        const relayInstance = (
+          mgmtServer as {
+            readonly instance: { readonly connect: (t: typeof transport) => Promise<void> };
+          }
+        ).instance;
+        yield* Effect.promise(() => relayInstance.connect(transport));
+
+        queuedBytes = 64 * 1024 * 1024;
+        transport.onmessage?.({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+
+        // Wait for overload retirement to settle the active turn, dispose bindings, and clear the session.
+        for (let attempt = 0; attempt < 50; attempt += 1) {
+          if (
+            managementDisposed &&
+            !(yield* adapter.hasSession(THREAD_ID)) &&
+            events.some((event) => event.type === "turn.completed") &&
+            events.some((event) => event.type === "session.exited")
+          ) {
+            break;
+          }
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                setImmediate(resolve);
+              }),
+          );
+        }
+
+        const completed = events.find((event) => event.type === "turn.completed");
+        assert.ok(completed, "expected active turn to settle on MCP overload");
+        if (completed?.type === "turn.completed") {
+          assert.equal(completed.payload.state, "failed");
+        }
+        assert.ok(
+          events.some((event) => event.type === "session.exited"),
+          "expected session.exited on MCP overload",
+        );
+        assert.equal(managementDisposed, true);
+        assert.equal(yield* adapter.hasSession(THREAD_ID), false);
+        assert.equal(harness.query.closeCalls, 1);
+
+        yield* Fiber.interrupt(collector);
+        yield* adapter.stopAll();
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
 
   for (const available of [false, true]) {
     for (const runtimeMode of ["approval-required", "full-access"] as const) {
