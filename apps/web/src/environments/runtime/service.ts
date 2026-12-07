@@ -12,6 +12,7 @@ import {
   type OrchestrationThreadDetailSnapshotChunk,
   type ServerConfig,
   ThreadId,
+  type RemoteCertificateInspection,
 } from "@cafecode/contracts";
 import {
   encodedJsonByteLength,
@@ -158,6 +159,7 @@ const pendingSavedEnvironmentConnections = new Map<
   EnvironmentId,
   PendingSavedEnvironmentConnection
 >();
+const pendingSavedCertificateReviews = new WeakMap<SavedEnvironmentRecord, Promise<void>>();
 const environmentConnectionListeners = new Set<() => void>();
 const threadDetailSubscriptions = new Map<string, ThreadDetailSubscriptionEntry>();
 const lastAppliedProjectionVersionByEnvironment = new Map<
@@ -1932,11 +1934,8 @@ export async function disconnectSavedEnvironment(environmentId: EnvironmentId): 
   setRuntimeDisconnected(environmentId);
 }
 
-export async function reconnectSavedEnvironment(environmentId: EnvironmentId): Promise<void> {
-  const record = getSavedEnvironmentRecord(environmentId);
-  if (!record) {
-    throw new Error(uiText("Saved environment not found."));
-  }
+async function reconnectSavedEnvironmentTransport(record: SavedEnvironmentRecord): Promise<void> {
+  const { environmentId } = record;
 
   const connection = environmentConnections.get(environmentId);
   if (!connection) {
@@ -1962,17 +1961,69 @@ export async function reconnectSavedEnvironment(environmentId: EnvironmentId): P
   }
 }
 
-/** Trust changes are admitted only by this explicit user action, never by retrying. */
+function needsSavedCertificateReview(
+  status: RemoteCertificateInspection | null | undefined,
+): status is "changed" | "untrusted" {
+  return status === "changed" || status === "untrusted";
+}
+
+/** Explicit UI action. Startup, background retries and sign-in renewal use the transport. */
+export async function reconnectSavedEnvironment(environmentId: EnvironmentId): Promise<void> {
+  const record = getSavedEnvironmentRecord(environmentId);
+  if (!record) throw new Error(uiText("Saved environment not found."));
+
+  const desktop = globalThis.window?.desktopBridge;
+  if (
+    record.transport === "relay" ||
+    !record.httpBaseUrl.startsWith("https://") ||
+    !desktop?.prepareRemoteCertificate
+  ) {
+    return reconnectSavedEnvironmentTransport(record);
+  }
+
+  const inspection = await desktop
+    .inspectRemoteCertificate?.(record.httpBaseUrl)
+    .catch(() => undefined);
+  if (getSavedEnvironmentRecord(environmentId) !== record) return;
+  if (needsSavedCertificateReview(inspection)) {
+    setRuntimeError(environmentId, new RemoteEnvironmentCertificateError(inspection));
+    return reviewSavedEnvironmentCertificate(environmentId);
+  }
+
+  // The certificate can change between inspection and the connection attempt.
+  // Preserve normal browser trust and reuse its finite TLS failure classification.
+  try {
+    await reconnectSavedEnvironmentTransport(record);
+  } catch (error) {
+    if (getSavedEnvironmentRecord(environmentId) !== record) return;
+    const status =
+      error instanceof RemoteEnvironmentCertificateError
+        ? error.certificateStatus
+        : useSavedEnvironmentRuntimeStore.getState().byId?.[environmentId]?.certificateStatus;
+    if (!needsSavedCertificateReview(status)) throw error;
+    return reviewSavedEnvironmentCertificate(environmentId);
+  }
+}
+
+/** Only explicit Reconnect and Review certificate actions can enter this path. */
 export async function reviewSavedEnvironmentCertificate(
   environmentId: EnvironmentId,
 ): Promise<void> {
   const record = getSavedEnvironmentRecord(environmentId);
   const prepare = window.desktopBridge?.prepareRemoteCertificate;
-  if (!record || new URL(record.httpBaseUrl).protocol !== "https:" || !prepare) {
+  if (
+    !record ||
+    record.transport === "relay" ||
+    new URL(record.httpBaseUrl).protocol !== "https:" ||
+    !prepare
+  ) {
     throw new RemoteCertificateReviewError(
       uiText("Certificate review is available only for saved HTTPS servers in the desktop app."),
     );
   }
+  const pending = pendingSavedCertificateReviews.get(record);
+  if (pending) return pending;
+
   const assertCurrent = () => {
     if (getSavedEnvironmentRecord(environmentId) !== record) {
       throw new RemoteCertificateReviewError(
@@ -1982,27 +2033,35 @@ export async function reviewSavedEnvironmentCertificate(
       );
     }
   };
-  const result = await prepare(record.httpBaseUrl);
-  assertCurrent();
-  if (result === "declined") return;
-  if (result !== "approved" && result !== "unchanged") {
-    throw new RemoteCertificateReviewError(remoteCertificatePreparationMessage(result));
+  const review = (async () => {
+    const result = await prepare(record.httpBaseUrl);
+    assertCurrent();
+    if (result === "declined") return;
+    if (result !== "approved" && result !== "unchanged") {
+      throw new RemoteCertificateReviewError(remoteCertificatePreparationMessage(result));
+    }
+    // Check the public identity before allowing the saved bearer to be used again.
+    const descriptor = await fetchRemoteEnvironmentDescriptor({ httpBaseUrl: record.httpBaseUrl });
+    assertCurrent();
+    if (descriptor.environmentId !== environmentId) {
+      throw new RemoteCertificateReviewError(
+        uiText(
+          "This address now belongs to a different Cafe Code server. Add it separately to sign in.",
+        ),
+      );
+    }
+    // A failed first connection may still be awaiting its config snapshot. Retire
+    // that exact session so approval cannot rejoin the already failed attempt.
+    await disconnectSavedEnvironment(environmentId);
+    assertCurrent();
+    await reconnectSavedEnvironmentTransport(record);
+  })();
+  pendingSavedCertificateReviews.set(record, review);
+  try {
+    await review;
+  } finally {
+    pendingSavedCertificateReviews.delete(record);
   }
-  // Check the public identity before allowing the saved bearer to be used again.
-  const descriptor = await fetchRemoteEnvironmentDescriptor({ httpBaseUrl: record.httpBaseUrl });
-  assertCurrent();
-  if (descriptor.environmentId !== environmentId) {
-    throw new RemoteCertificateReviewError(
-      uiText(
-        "This address now belongs to a different Cafe Code server. Add it separately to sign in.",
-      ),
-    );
-  }
-  // A failed first connection may still be awaiting its config snapshot. Retire
-  // that exact session so approval cannot rejoin the already failed attempt.
-  await disconnectSavedEnvironment(environmentId);
-  assertCurrent();
-  await reconnectSavedEnvironment(environmentId);
 }
 
 export async function removeSavedEnvironment(environmentId: EnvironmentId): Promise<void> {

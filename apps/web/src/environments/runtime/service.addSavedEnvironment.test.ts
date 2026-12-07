@@ -1,5 +1,6 @@
 import { EnvironmentId } from "@cafecode/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RemoteEnvironmentCertificateError } from "../remote/certificate";
 
 let mockSavedRecords: Array<Record<string, unknown>> = [];
 
@@ -324,6 +325,98 @@ describe("direct saved environments", () => {
     expect(mockBootstrapRemotePasswordBearerSession).not.toHaveBeenCalled();
     expect(mockWriteSavedEnvironmentBearerToken).not.toHaveBeenCalled();
   });
+
+  it.each(["changed", "untrusted"] as const)(
+    "opens certificate review from Reconnect when inspection reports %s",
+    async (inspection) => {
+      const record = remoteRecord();
+      mockSavedRecords = [record];
+      mockReadSavedEnvironmentBearerToken.mockResolvedValue("existing-bearer");
+      const inspectRemoteCertificate = vi.fn().mockResolvedValue(inspection);
+      const prepareRemoteCertificate = vi.fn(async () => {
+        expect(mockFetchRemoteEnvironmentDescriptor).not.toHaveBeenCalled();
+        expect(mockReadSavedEnvironmentBearerToken).not.toHaveBeenCalled();
+        return "approved";
+      });
+      window.desktopBridge = {
+        inspectRemoteCertificate,
+        prepareRemoteCertificate,
+      } as unknown as NonNullable<typeof window.desktopBridge>;
+      const { reconnectSavedEnvironment } = await import("./service");
+      await reconnectSavedEnvironment(record.environmentId);
+      expect(inspectRemoteCertificate).toHaveBeenCalledExactlyOnceWith(record.httpBaseUrl);
+      expect(prepareRemoteCertificate).toHaveBeenCalledExactlyOnceWith(record.httpBaseUrl);
+      expect(mockFetchRemoteEnvironmentDescriptor).toHaveBeenCalledExactlyOnceWith({
+        httpBaseUrl: record.httpBaseUrl,
+      });
+      expect(mockReadSavedEnvironmentBearerToken).toHaveBeenCalledExactlyOnceWith(
+        record.environmentId,
+      );
+      expect(mockBootstrapRemoteBearerSession).not.toHaveBeenCalled();
+      expect(mockBootstrapRemotePasswordBearerSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it("shares one review across simultaneous reconnect clicks and preserves the sign-in on cancel", async () => {
+    const record = remoteRecord();
+    mockSavedRecords = [record];
+    let decline!: () => void;
+    const approval = new Promise<"declined">((resolve) => {
+      decline = () => resolve("declined");
+    });
+    const inspectRemoteCertificate = vi.fn().mockResolvedValue("changed");
+    const prepareRemoteCertificate = vi.fn(() => approval);
+    window.desktopBridge = {
+      inspectRemoteCertificate,
+      prepareRemoteCertificate,
+    } as unknown as NonNullable<typeof window.desktopBridge>;
+    const { reconnectSavedEnvironment } = await import("./service");
+    const first = reconnectSavedEnvironment(record.environmentId);
+    const second = reconnectSavedEnvironment(record.environmentId);
+    try {
+      await vi.waitFor(() => expect(prepareRemoteCertificate).toHaveBeenCalledTimes(1));
+      expect(inspectRemoteCertificate).toHaveBeenCalledTimes(2);
+    } finally {
+      decline();
+      await Promise.all([first, second]);
+    }
+    expect(prepareRemoteCertificate).toHaveBeenCalledTimes(1);
+    expect(mockFetchRemoteEnvironmentDescriptor).not.toHaveBeenCalled();
+    expect(mockReadSavedEnvironmentBearerToken).not.toHaveBeenCalled();
+    expect(mockRemoveSavedEnvironmentBearerToken).not.toHaveBeenCalled();
+    expect(mockPatchRuntime).toHaveBeenCalledWith(
+      record.environmentId,
+      expect.objectContaining({ certificateStatus: "changed" }),
+    );
+  });
+
+  it.each(["changed", "invalid-certificate"] as const)(
+    "uses the actual connection failure if the certificate becomes %s after inspection",
+    async (status) => {
+      const record = remoteRecord();
+      mockSavedRecords = [record];
+      mockReadSavedEnvironmentBearerToken.mockResolvedValue("existing-bearer");
+      mockFetchRemoteSessionState.mockRejectedValueOnce(
+        new RemoteEnvironmentCertificateError(status),
+      );
+      const prepareRemoteCertificate = vi.fn().mockResolvedValue("approved");
+      window.desktopBridge = {
+        inspectRemoteCertificate: vi.fn().mockResolvedValue("unchanged"),
+        prepareRemoteCertificate,
+      } as unknown as NonNullable<typeof window.desktopBridge>;
+      const { reconnectSavedEnvironment } = await import("./service");
+      const result = reconnectSavedEnvironment(record.environmentId);
+      if (status === "invalid-certificate") {
+        await expect(result).rejects.toBeInstanceOf(RemoteEnvironmentCertificateError);
+        expect(prepareRemoteCertificate).not.toHaveBeenCalled();
+        expect(mockFetchRemoteEnvironmentDescriptor).not.toHaveBeenCalled();
+        return;
+      }
+      await result;
+      expect(prepareRemoteCertificate).toHaveBeenCalledExactlyOnceWith(record.httpBaseUrl);
+      expect(mockFetchRemoteSessionState).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("retires a pending failed attempt before starting the approved connection", async () => {
     mockSavedRecords = [remoteRecord()];

@@ -8,6 +8,7 @@ import {
   useSavedEnvironmentRuntimeStore,
 } from "../environments/runtime/catalog";
 import { EnvironmentId } from "@cafecode/contracts";
+import { remoteEnvironmentErrorMessage } from "../environments/remote/api";
 import { reconnectSavedEnvironment } from "../environments/runtime/service";
 import { Button } from "./ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
@@ -103,15 +104,18 @@ export function WorkspaceEnvironmentSelector() {
           size="xs"
           variant="outline"
           onClick={() =>
-            void reconnectSavedEnvironment(selected).catch(() =>
+            void reconnectSavedEnvironment(selected).catch((error: unknown) =>
               toastManager.add({
                 type: "error",
                 title: uiText("Could not reconnect", undefined, undefined, uiLocale),
-                description: uiText(
-                  "Check this server''s address and saved login in Connections.",
-                  undefined,
-                  undefined,
-                  uiLocale,
+                description: remoteEnvironmentErrorMessage(
+                  error,
+                  uiText(
+                    "Check this server''s address and saved login in Connections.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  ),
                 ),
               }),
             )

@@ -1,7 +1,7 @@
 {
   " (offline)": {
     "message": " (offline)",
-    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:37"]
+    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:38"]
   },
   " (optional)": {
     "message": " (optional)",
@@ -1931,7 +1931,7 @@
   },
   "Certificate review is available only for saved HTTPS servers in the desktop app.": {
     "message": "Certificate review is available only for saved HTTPS servers in the desktop app.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1973"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2021"]
   },
   "Change": {
     "message": "Change",
@@ -2164,7 +2164,7 @@
   },
   "Check this server''s address and saved login in Connections.": {
     "message": "Check this server''s address and saved login in Connections.",
-    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:110"]
+    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:113"]
   },
   "Check your authenticator code or use an unused recovery code.": {
     "message": "Check your authenticator code or use an unused recovery code.",
@@ -2300,7 +2300,7 @@
   },
   "Choose one remote sign-in method.": {
     "message": "Choose one remote sign-in method.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:2087"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2146"]
   },
   "Choose question": {
     "message": "Choose question",
@@ -3743,7 +3743,7 @@
   },
   "Could not reconnect": {
     "message": "Could not reconnect",
-    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:109"]
+    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:110"]
   },
   "Could not refresh Gemini status. Close this dialog and refresh providers manually.": {
     "message": "Could not refresh Gemini status. Close this dialog and refresh providers manually.",
@@ -5452,7 +5452,7 @@
   },
   "Enter the server admin password.": {
     "message": "Enter the server admin password.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:2081"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2140"]
   },
   "Enter {source} repository ({pathHint})": {
     "message": "Enter {source} repository ({pathHint})",
@@ -7393,7 +7393,7 @@
   "Local server": {
     "message": "Local server",
     "locations": [
-      "apps/web/src/components/WorkspaceEnvironmentSelector.tsx:33",
+      "apps/web/src/components/WorkspaceEnvironmentSelector.tsx:34",
       "apps/web/src/components/settings/ConnectionsSettings.tsx:2234",
       "apps/web/src/components/settings/settingsSearchIndex.ts:53"
     ]
@@ -8106,7 +8106,7 @@
   },
   "Next server": {
     "message": "Next server",
-    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:93"]
+    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:94"]
   },
   "Next subagents page": {
     "message": "Next subagents page",
@@ -8453,7 +8453,7 @@
   },
   "No websocket client registered for environment {environmentId}.": {
     "message": "No websocket client registered for environment {environmentId}.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1908"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1910"]
   },
   "No workspace directory is available.": {
     "message": "No workspace directory is available.",
@@ -9519,7 +9519,7 @@
   },
   "Previous server": {
     "message": "Previous server",
-    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:83"]
+    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:84"]
   },
   "Previous subagents page": {
     "message": "Previous subagents page",
@@ -10106,7 +10106,7 @@
   },
   "Reconnect selected server": {
     "message": "Reconnect selected server",
-    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:120"]
+    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:124"]
   },
   "Reconnect to Cafe Code and try again.": {
     "message": "Reconnect to Cafe Code and try again.",
@@ -11294,28 +11294,28 @@
   },
   "Saved environment connection closed unexpectedly.": {
     "message": "Saved environment connection closed unexpectedly.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1449"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1451"]
   },
   "Saved environment connection failed.": {
     "message": "Saved environment connection failed.",
     "locations": [
-      "apps/web/src/environments/runtime/service.ts:1002",
-      "apps/web/src/environments/runtime/service.ts:1436"
+      "apps/web/src/environments/runtime/service.ts:1004",
+      "apps/web/src/environments/runtime/service.ts:1438"
     ]
   },
   "Saved environment connection heartbeat timed out.": {
     "message": "Saved environment connection heartbeat timed out.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1460"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1462"]
   },
   "Saved environment credential is missing or expired. Add it again to sign in.": {
     "message": "Saved environment credential is missing or expired. Add it again to sign in.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1001"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1003"]
   },
   "Saved environment not found.": {
     "message": "Saved environment not found.",
     "locations": [
-      "apps/web/src/environments/runtime/service.ts:1938",
-      "apps/web/src/environments/runtime/service.ts:2022"
+      "apps/web/src/environments/runtime/service.ts:1973",
+      "apps/web/src/environments/runtime/service.ts:2081"
     ]
   },
   "Saved environment order": {
@@ -11324,13 +11324,13 @@
   },
   "Saved environment {environmentId} connection was cancelled.": {
     "message": "Saved environment {environmentId} connection was cancelled.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:137"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:138"]
   },
   "Saved environment {environmentId} not found.": {
     "message": "Saved environment {environmentId} not found.",
     "locations": [
-      "apps/web/src/environments/runtime/service.ts:1380",
-      "apps/web/src/environments/runtime/service.ts:1483"
+      "apps/web/src/environments/runtime/service.ts:1382",
+      "apps/web/src/environments/runtime/service.ts:1485"
     ]
   },
   "Saved environments": {
@@ -11716,7 +11716,7 @@
   },
   "Server": {
     "message": "Server",
-    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:51"]
+    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:52"]
   },
   "Server PID": {
     "message": "Server PID",
@@ -13353,7 +13353,7 @@
   },
   "The saved server changed during certificate review. Review its current address before reconnecting.": {
     "message": "The saved server changed during certificate review. Review its current address before reconnecting.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1979"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2030"]
   },
   "The secret could not be copied. Try again.": {
     "message": "The secret could not be copied. Try again.",
@@ -13597,7 +13597,7 @@
   },
   "This address now belongs to a different Cafe Code server. Add it separately to sign in.": {
     "message": "This address now belongs to a different Cafe Code server. Add it separately to sign in.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1996"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:2048"]
   },
   "This attachment is unavailable. Remove it and attach the file again.": {
     "message": "This attachment is unavailable. Remove it and attach the file again.",
@@ -14265,8 +14265,8 @@
   "Unable to persist saved environment credentials.": {
     "message": "Unable to persist saved environment credentials.",
     "locations": [
-      "apps/web/src/environments/runtime/service.ts:2070",
-      "apps/web/src/environments/runtime/service.ts:2144"
+      "apps/web/src/environments/runtime/service.ts:2129",
+      "apps/web/src/environments/runtime/service.ts:2203"
     ]
   },
   "Unable to remove keybinding": {
@@ -14283,11 +14283,11 @@
   },
   "Unable to resolve the primary environment.": {
     "message": "Unable to resolve the primary environment.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1541"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1543"]
   },
   "Unable to resolve websocket URL for {value1}.": {
     "message": "Unable to resolve websocket URL for {value1}.",
-    "locations": ["apps/web/src/environments/runtime/service.ts:1348"]
+    "locations": ["apps/web/src/environments/runtime/service.ts:1350"]
   },
   "Unable to reveal file.": {
     "message": "Unable to reveal file.",
@@ -15427,7 +15427,7 @@
   },
   "Workspace server": {
     "message": "Workspace server",
-    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:57"]
+    "locations": ["apps/web/src/components/WorkspaceEnvironmentSelector.tsx:58"]
   },
   "Worktree": {
     "message": "Worktree",

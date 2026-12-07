@@ -402,6 +402,8 @@ describe("saved environment startup", () => {
   it("publishes a terminal certificate warning and preserves the saved credential", async () => {
     const { startEnvironmentConnectionService } = await import("./service");
     const { removeSavedEnvironmentBearerToken } = await import("./catalog");
+    const prepareRemoteCertificate = vi.fn();
+    vi.stubGlobal("window", { desktopBridge: { prepareRemoteCertificate } });
     const stop = startEnvironmentConnectionService(new QueryClient());
     try {
       await savedConnectionCreated;
@@ -416,8 +418,10 @@ describe("saved environment startup", () => {
         lastError: error.message,
       });
       expect(removeSavedEnvironmentBearerToken).not.toHaveBeenCalled();
+      expect(prepareRemoteCertificate).not.toHaveBeenCalled();
     } finally {
       stop();
+      vi.unstubAllGlobals();
     }
   });
 

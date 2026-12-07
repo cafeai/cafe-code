@@ -137,10 +137,11 @@ origin (including its port) and certificate, is stored privately in the local
 Cafe app data, and does not change operating-system trust. A changed certificate
 needs new approval. Expired certificates, wrong addresses and other TLS failures
 cannot be overridden. Pure browser clients use their browser/OS certificate trust.
-Approval is offered when explicitly adding a saved environment or selecting **Review
-certificate** on a saved connection. When a failed connection presents a changed or
-untrusted certificate, Cafe stops retrying and displays a security warning. Background
-inspection sends no HTTP credentials, never displays a dialog, and never grants trust.
+Approval is offered when explicitly adding a saved environment, reconnecting from the
+workspace selector or connection status control, or selecting **Review certificate**
+in Connections. When a background connection presents a changed or untrusted certificate,
+Cafe stops retrying and displays a security warning. Background inspection opens no
+dialog and sends no HTTP credentials.
 The explicit review warns about interception and disclosure of the saved sign-in, shows
 the previous and new SHA-256 fingerprints, and defaults to **Cancel**. Accepting pins
 only the displayed certificate and origin; Cafe verifies the public server identity
@@ -168,8 +169,8 @@ not move its origin-bound approval there or change global TLS trust.
 Cafe refreshes its generated self-signed certificate on backend startup when
 the current LAN addresses are missing from it. After a DHCP address change,
 restart/update Cafe on the server before connecting to the new address. That
-refresh changes its fingerprint, so saved desktop clients need to select **Review
-certificate** and explicitly approve the new identity. Pairing again is unnecessary
+refresh changes its fingerprint, so saved desktop clients need to reconnect and
+explicitly approve the new identity. Pairing again is unnecessary
 while the saved session remains valid. Externally provisioned certificates keep
 their existing identity policy.
 
