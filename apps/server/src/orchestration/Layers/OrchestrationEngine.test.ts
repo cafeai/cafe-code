@@ -48,7 +48,8 @@ import {
   type OrchestrationEventStoreShape,
 } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { RepositoryIdentityResolverLive } from "../../project/Layers/RepositoryIdentityResolver.ts";
-import { OrchestrationEngineLive } from "./OrchestrationEngine.ts";
+import { OrchestrationEngineLive, projectCommandReadModelEvent } from "./OrchestrationEngine.ts";
+import { createEmptyReadModel } from "../projector.ts";
 import { OrchestrationProjectionPipelineLive } from "./ProjectionPipeline.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "./ProjectionSnapshotQuery.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
@@ -5115,5 +5116,164 @@ describe("OrchestrationEngine", () => {
     expect(Array.from(events).some((event) => event.aggregateId === targetThreadId)).toBe(false);
 
     await system.dispose();
+  });
+
+  it("keeps commandReadModel lean across message streams, tool activities, and checkpoints", async () => {
+    const projectId = ProjectId.make("project-lean-rm");
+    const threadId = ThreadId.make("thread-lean-rm");
+    const turnId = TurnId.make("turn-lean-rm");
+    const t0 = "2026-06-01T00:00:00.000Z";
+    const t1 = "2026-06-01T00:00:01.000Z";
+    const t2 = "2026-06-01T00:00:02.000Z";
+    const t3 = "2026-06-01T00:00:03.000Z";
+    const t4 = "2026-06-01T00:00:04.000Z";
+
+    let model = createEmptyReadModel(t0);
+    model = await Effect.runPromise(
+      projectCommandReadModelEvent(model, {
+        sequence: 1,
+        eventId: EventId.make("evt-lean-1"),
+        type: "thread.created",
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: t0,
+        commandId: CommandId.make("cmd-lean-1"),
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          threadId,
+          projectId,
+          title: "Lean Thread",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5-codex",
+          },
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          branch: null,
+          worktreePath: null,
+          createdAt: t0,
+          updatedAt: t0,
+        },
+      }),
+    );
+
+    // Streaming message bodies are omitted while sequence & updatedAt advance.
+    model = await Effect.runPromise(
+      projectCommandReadModelEvent(model, {
+        sequence: 2,
+        eventId: EventId.make("evt-lean-2"),
+        type: "thread.message-sent",
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: t1,
+        commandId: CommandId.make("cmd-lean-2"),
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          threadId,
+          messageId: MessageId.make("msg-lean-1"),
+          role: "assistant",
+          text: "huge streamed chunk",
+          turnId,
+          streaming: true,
+          createdAt: t1,
+          updatedAt: t1,
+        },
+      }),
+    );
+    expect(model.snapshotSequence).toBe(2);
+    expect(model.threads[0]?.messages).toEqual([]);
+    expect(model.threads[0]?.updatedAt).toBe(t1);
+
+    // Non-question tool activities are omitted, while user-input.requested is retained.
+    model = await Effect.runPromise(
+      projectCommandReadModelEvent(model, {
+        sequence: 3,
+        eventId: EventId.make("evt-lean-3"),
+        type: "thread.activity-appended",
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: t2,
+        commandId: CommandId.make("cmd-lean-3"),
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          threadId,
+          activity: {
+            id: EventId.make("act-tool-1"),
+            tone: "tool",
+            kind: "tool.completed",
+            summary: "Ran large command",
+            payload: { output: "x".repeat(4_096) },
+            turnId,
+            createdAt: t2,
+          },
+        },
+      }),
+    );
+    expect(model.threads[0]?.activities).toEqual([]);
+
+    model = await Effect.runPromise(
+      projectCommandReadModelEvent(model, {
+        sequence: 4,
+        eventId: EventId.make("evt-lean-4"),
+        type: "thread.activity-appended",
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: t3,
+        commandId: CommandId.make("cmd-lean-4"),
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          threadId,
+          activity: {
+            id: EventId.make("act-question-1"),
+            tone: "info",
+            kind: "user-input.requested",
+            summary: "Question",
+            payload: { requestId: ApprovalRequestId.make("req-lean-1") },
+            turnId,
+            createdAt: t3,
+          },
+        },
+      }),
+    );
+    expect(model.threads[0]?.activities.map((entry) => entry.kind)).toEqual([
+      "user-input.requested",
+    ]);
+
+    // Checkpoints retain turn metadata (for revert) with files stripped.
+    model = await Effect.runPromise(
+      projectCommandReadModelEvent(model, {
+        sequence: 5,
+        eventId: EventId.make("evt-lean-5"),
+        type: "thread.turn-diff-completed",
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: t4,
+        commandId: CommandId.make("cmd-lean-5"),
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          threadId,
+          turnId,
+          checkpointTurnCount: 1,
+          checkpointRef: CheckpointRef.make("refs/cafe/checkpoints/1"),
+          status: "ready",
+          files: [{ path: "src/index.ts", kind: "modified", additions: 10, deletions: 2 }],
+          assistantMessageId: MessageId.make("msg-lean-1"),
+          completedAt: t4,
+        },
+      }),
+    );
+    expect(model.threads[0]?.checkpoints).toHaveLength(1);
+    expect(model.threads[0]?.checkpoints[0]?.turnId).toBe(turnId);
+    expect(model.threads[0]?.checkpoints[0]?.files).toEqual([]);
   });
 });

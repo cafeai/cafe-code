@@ -378,6 +378,134 @@ function withoutHardDeletedThreads(
   };
 }
 
+const COMMAND_READ_MODEL_RETAINED_ACTIVITY_KINDS = new Set<string>([
+  "user-input.requested",
+  "user-input.resolved",
+  "provider.async-questions",
+]);
+
+function trimThreadForCommandReadModel(
+  thread: OrchestrationReadModel["threads"][number],
+): OrchestrationReadModel["threads"][number] {
+  const needsMessageTrim = thread.messages.length > 0;
+  const needsActivityTrim = thread.activities.some(
+    (entry) => !COMMAND_READ_MODEL_RETAINED_ACTIVITY_KINDS.has(entry.kind),
+  );
+  const needsCheckpointFileTrim = thread.checkpoints.some((entry) => entry.files.length > 0);
+  if (!needsMessageTrim && !needsActivityTrim && !needsCheckpointFileTrim) {
+    return thread;
+  }
+  return {
+    ...thread,
+    ...(needsMessageTrim ? { messages: [] } : {}),
+    ...(needsActivityTrim
+      ? {
+          activities: thread.activities.filter((entry) =>
+            COMMAND_READ_MODEL_RETAINED_ACTIVITY_KINDS.has(entry.kind),
+          ),
+        }
+      : {}),
+    ...(needsCheckpointFileTrim
+      ? {
+          checkpoints: thread.checkpoints.map((entry) =>
+            entry.files.length > 0 ? { ...entry, files: [] } : entry,
+          ),
+        }
+      : {}),
+  };
+}
+
+/**
+ * Advances the in-memory command decision cache without retaining full message
+ * bodies, non-question tool/reasoning activities, or checkpoint file lists.
+ * Matches `getCommandReadModel()` at startup: fork and question commands
+ * hydrate their exact bounded source records from SQLite under the writer lock.
+ */
+export function projectCommandReadModelEvent(
+  readModel: OrchestrationReadModel,
+  event: OrchestrationEvent,
+): Effect.Effect<OrchestrationReadModel, OrchestrationProjectorDecodeError, never> {
+  if (
+    event.type === "thread.message-sent" ||
+    event.type === "thread.message.assistant-repair-applied"
+  ) {
+    const threadId = event.payload.threadId;
+    const threadIndex = readModel.threads.findIndex((thread) => thread.id === threadId);
+    if (threadIndex === -1) {
+      return Effect.succeed({
+        ...readModel,
+        snapshotSequence: event.sequence,
+        updatedAt: event.occurredAt,
+      });
+    }
+    const existing = readModel.threads[threadIndex]!;
+    const nextThreads =
+      existing.updatedAt === event.occurredAt
+        ? readModel.threads
+        : readModel.threads.map((thread, index) =>
+            index === threadIndex ? { ...thread, updatedAt: event.occurredAt } : thread,
+          );
+    return Effect.succeed({
+      ...readModel,
+      snapshotSequence: event.sequence,
+      updatedAt: event.occurredAt,
+      threads: nextThreads,
+    });
+  }
+
+  if (
+    event.type === "thread.activity-appended" &&
+    !COMMAND_READ_MODEL_RETAINED_ACTIVITY_KINDS.has(event.payload.activity.kind)
+  ) {
+    const threadId = event.payload.threadId;
+    const threadIndex = readModel.threads.findIndex((thread) => thread.id === threadId);
+    if (threadIndex === -1) {
+      return Effect.succeed({
+        ...readModel,
+        snapshotSequence: event.sequence,
+        updatedAt: event.occurredAt,
+      });
+    }
+    const existing = readModel.threads[threadIndex]!;
+    const nextThreads =
+      existing.updatedAt === event.occurredAt
+        ? readModel.threads
+        : readModel.threads.map((thread, index) =>
+            index === threadIndex ? { ...thread, updatedAt: event.occurredAt } : thread,
+          );
+    return Effect.succeed({
+      ...readModel,
+      snapshotSequence: event.sequence,
+      updatedAt: event.occurredAt,
+      threads: nextThreads,
+    });
+  }
+
+  if (event.type === "thread.turn-diff-completed" && event.payload.files.length > 0) {
+    return projectEvent(readModel, {
+      ...event,
+      payload: {
+        ...event.payload,
+        files: [],
+      },
+    });
+  }
+
+  if (event.type === "thread.forked" || event.type === "thread.duplicated") {
+    const targetThreadId = event.payload.targetThreadId;
+    return projectEvent(readModel, event).pipe(
+      Effect.map((projected) => ({
+        ...projected,
+        threads: projected.threads.map((thread) =>
+          thread.id === targetThreadId ? trimThreadForCommandReadModel(thread) : thread,
+        ),
+      })),
+    );
+  }
+
+  return projectEvent(readModel, event);
+}
+
 const makeOrchestrationEngine = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const eventStore = yield* OrchestrationEventStore;
@@ -535,7 +663,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
     Effect.gen(function* () {
       let nextReadModel = baseReadModel;
       for (const event of events) {
-        nextReadModel = yield* projectEvent(nextReadModel, event);
+        nextReadModel = yield* projectCommandReadModelEvent(nextReadModel, event);
       }
       return nextReadModel;
     });
@@ -1058,7 +1186,10 @@ const makeOrchestrationEngine = Effect.gen(function* () {
 
               for (const nextEvent of eventBases) {
                 const savedEvent = yield* eventStore.append(nextEvent);
-                nextCommandReadModel = yield* projectEvent(nextCommandReadModel, savedEvent);
+                nextCommandReadModel = yield* projectCommandReadModelEvent(
+                  nextCommandReadModel,
+                  savedEvent,
+                );
                 yield* projectionPipeline.projectEvent(savedEvent);
                 if (
                   savedEvent.type === "thread.turn-start-requested" &&

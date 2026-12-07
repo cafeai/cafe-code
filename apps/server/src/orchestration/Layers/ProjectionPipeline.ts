@@ -1609,11 +1609,6 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
     )(function* (event, attachmentSideEffects) {
       switch (event.type) {
         case "thread.message-sent": {
-          const existingMessage = yield* projectionThreadMessageRepository.getByThreadAndMessageId({
-            threadId: event.payload.threadId,
-            messageId: event.payload.messageId,
-          });
-          const previousMessage = Option.getOrUndefined(existingMessage);
           const eventTurn =
             event.payload.turnId === null
               ? Option.none<ProjectionTurnById>()
@@ -1624,6 +1619,28 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           const terminalTurnCompletedAt = completedAtForTerminalTurn(
             Option.getOrUndefined(eventTurn),
           );
+          if (
+            event.payload.streaming &&
+            terminalTurnCompletedAt === null &&
+            event.payload.attachments === undefined &&
+            projectionThreadMessageRepository.appendStreamingDelta !== undefined
+          ) {
+            yield* projectionThreadMessageRepository.appendStreamingDelta({
+              messageId: event.payload.messageId,
+              threadId: event.payload.threadId,
+              turnId: event.payload.turnId,
+              role: event.payload.role,
+              deltaText: event.payload.text,
+              createdAt: event.payload.createdAt,
+              updatedAt: event.payload.updatedAt,
+            });
+            return;
+          }
+          const existingMessage = yield* projectionThreadMessageRepository.getByThreadAndMessageId({
+            threadId: event.payload.threadId,
+            messageId: event.payload.messageId,
+          });
+          const previousMessage = Option.getOrUndefined(existingMessage);
           const streamingReplayForTerminalTurn =
             event.payload.streaming && terminalTurnCompletedAt !== null;
           const shouldKeepCompletedMessageText =

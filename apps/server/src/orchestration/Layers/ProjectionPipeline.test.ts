@@ -3175,6 +3175,202 @@ it.layer(BaseTestLayer)("OrchestrationProjectionPipeline", (it) => {
     }),
   );
 
+  it.effect("appends streaming assistant deltas directly in SQLite and preserves createdAt", () =>
+    Effect.gen(function* () {
+      const pipeline = yield* OrchestrationProjectionPipeline;
+      const eventStore = yield* OrchestrationEventStore;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project-stream-delta");
+      const threadId = ThreadId.make("thread-stream-delta");
+      const turnId = TurnId.make("turn-stream-delta");
+      const messageId = MessageId.make("msg-stream-delta");
+
+      const appendAndProject = (event: Parameters<typeof eventStore.append>[0]) =>
+        eventStore.append(event).pipe(Effect.flatMap((saved) => pipeline.projectEvent(saved)));
+
+      yield* appendAndProject({
+        type: "project.created",
+        eventId: EventId.make("evt-sd-1"),
+        aggregateKind: "project",
+        aggregateId: projectId,
+        occurredAt: "2026-06-01T00:00:00.000Z",
+        commandId: CommandId.make("cmd-sd-1"),
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          projectId,
+          title: "Stream Delta",
+          workspaceRoot: "/tmp/stream-delta",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: "2026-06-01T00:00:00.000Z",
+          updatedAt: "2026-06-01T00:00:00.000Z",
+        },
+      });
+      yield* appendAndProject({
+        type: "thread.created",
+        eventId: EventId.make("evt-sd-2"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: "2026-06-01T00:00:01.000Z",
+        commandId: CommandId.make("cmd-sd-2"),
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          threadId,
+          projectId,
+          title: "Stream Thread",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5-codex",
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: "2026-06-01T00:00:01.000Z",
+          updatedAt: "2026-06-01T00:00:01.000Z",
+        },
+      });
+
+      yield* appendAndProject({
+        type: "thread.message-sent",
+        eventId: EventId.make("evt-sd-3"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: "2026-06-01T00:00:02.000Z",
+        commandId: CommandId.make("cmd-sd-3"),
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          threadId,
+          messageId,
+          role: "assistant",
+          text: "Hello, ",
+          turnId,
+          streaming: true,
+          createdAt: "2026-06-01T00:00:02.000Z",
+          updatedAt: "2026-06-01T00:00:02.000Z",
+        },
+      });
+      yield* appendAndProject({
+        type: "thread.message-sent",
+        eventId: EventId.make("evt-sd-4"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: "2026-06-01T00:00:03.000Z",
+        commandId: CommandId.make("cmd-sd-4"),
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          threadId,
+          messageId,
+          role: "assistant",
+          text: "world!",
+          turnId,
+          streaming: true,
+          createdAt: "2026-06-01T00:00:03.000Z",
+          updatedAt: "2026-06-01T00:00:03.000Z",
+        },
+      });
+      // Out-of-order older updatedAt must not regress updated_at.
+      yield* appendAndProject({
+        type: "thread.message-sent",
+        eventId: EventId.make("evt-sd-5"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: "2026-06-01T00:00:02.500Z",
+        commandId: CommandId.make("cmd-sd-5"),
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          threadId,
+          messageId,
+          role: "assistant",
+          text: " 🙂",
+          turnId,
+          streaming: true,
+          createdAt: "2026-06-01T00:00:02.500Z",
+          updatedAt: "2026-06-01T00:00:02.500Z",
+        },
+      });
+
+      const streamingRows = yield* sql<{
+        readonly text: string;
+        readonly isStreaming: number;
+        readonly createdAt: string;
+        readonly updatedAt: string;
+      }>`
+        SELECT
+          text,
+          is_streaming AS "isStreaming",
+          created_at AS "createdAt",
+          updated_at AS "updatedAt"
+        FROM projection_thread_messages
+        WHERE thread_id = ${threadId} AND message_id = ${messageId}
+      `;
+      assert.deepEqual(streamingRows, [
+        {
+          text: "Hello, world! 🙂",
+          isStreaming: 1,
+          createdAt: "2026-06-01T00:00:02.000Z",
+          updatedAt: "2026-06-01T00:00:03.000Z",
+        },
+      ]);
+
+      // Empty non-streaming completion closes streaming while keeping accumulated text.
+      yield* appendAndProject({
+        type: "thread.message-sent",
+        eventId: EventId.make("evt-sd-6"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: "2026-06-01T00:00:04.000Z",
+        commandId: CommandId.make("cmd-sd-6"),
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        payload: {
+          threadId,
+          messageId,
+          role: "assistant",
+          text: "",
+          turnId,
+          streaming: false,
+          createdAt: "2026-06-01T00:00:04.000Z",
+          updatedAt: "2026-06-01T00:00:04.000Z",
+        },
+      });
+
+      const completedRows = yield* sql<{
+        readonly text: string;
+        readonly isStreaming: number;
+        readonly createdAt: string;
+        readonly updatedAt: string;
+      }>`
+        SELECT
+          text,
+          is_streaming AS "isStreaming",
+          created_at AS "createdAt",
+          updated_at AS "updatedAt"
+        FROM projection_thread_messages
+        WHERE thread_id = ${threadId} AND message_id = ${messageId}
+      `;
+      assert.deepEqual(completedRows, [
+        {
+          text: "Hello, world! 🙂",
+          isStreaming: 0,
+          createdAt: "2026-06-01T00:00:02.000Z",
+          updatedAt: "2026-06-01T00:00:04.000Z",
+        },
+      ]);
+    }),
+  );
+
   it.effect("keeps accumulated assistant text when completion payload text is empty", () =>
     Effect.gen(function* () {
       const projectionPipeline = yield* OrchestrationProjectionPipeline;
