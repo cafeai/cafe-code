@@ -9,6 +9,7 @@ import {
   acceptsPinnedRemoteCertificate,
   decodeRemoteCertificatePins,
   eligibleRemoteCertificate,
+  MAX_REMOTE_CERTIFICATE_REGISTRY_BYTES,
   probeRemoteCertificate,
   remoteCertificateOrigin,
 } from "./remoteCertificatePolicy.ts";
@@ -25,7 +26,7 @@ const key = readFileSync(
 );
 const certificate = new X509Certificate(cert);
 const origin = "https://127.0.0.1:3775";
-const pins = new Map([[origin, certificate.fingerprint256]]);
+const pins = new Map([[origin, { fingerprint256: certificate.fingerprint256 }]]);
 const duringValidity = certificate.validFromDate.getTime() + 60_000;
 
 describe("remote certificate policy", () => {
@@ -67,7 +68,7 @@ describe("remote certificate policy", () => {
     }
     expect(
       acceptsPinnedRemoteCertificate(
-        new Map([[origin, "changed"]]),
+        new Map([[origin, { fingerprint256: "changed" }]]),
         origin,
         "net::ERR_CERT_AUTHORITY_INVALID",
         cert,
@@ -121,7 +122,7 @@ describe("remote certificate policy", () => {
       "invalid",
       "null",
       JSON.stringify({ version: 2, records: [record] }),
-      " ".repeat(65_537),
+      " ".repeat(MAX_REMOTE_CERTIFICATE_REGISTRY_BYTES + 1),
       JSON.stringify({ version: 1, records: Array(129).fill(record) }),
     ]) {
       expect(decodeRemoteCertificatePins(raw).size).toBe(0);

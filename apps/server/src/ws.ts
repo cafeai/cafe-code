@@ -2206,6 +2206,12 @@ const makeWsRpcLayer = (
                   detail: "Only an owner connection can change Cafe MCP access.",
                 });
               }
+              if (patch.httpsCertificateNames !== undefined && currentSession.role !== "owner") {
+                return yield* new ServerSettingsError({
+                  settingsPath: "settings.json",
+                  detail: "Only an owner connection can change HTTPS certificate addresses.",
+                });
+              }
               const updated = yield* serverSettings.updateSettings(patch);
               return redactServerSettingsForClient(updated);
             }),

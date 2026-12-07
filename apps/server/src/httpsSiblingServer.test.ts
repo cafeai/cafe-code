@@ -15,6 +15,8 @@ import { HttpServer } from "effect/unstable/http";
 
 import { deriveServerPaths, ServerConfig, type ServerConfigShape } from "./config.ts";
 import { resolveHttpsProxyTarget, startHttpsSiblingServer } from "./httpsSiblingServer.ts";
+import { readHttpsTrustCertificate } from "./httpsCertificate.ts";
+import { ServerSettingsService } from "./serverSettings.ts";
 
 // Typed internal failure preserves existing Error name, fixed text and optional cause.
 class HttpsSiblingFixtureError extends Data.TaggedError("HttpsSiblingFixtureError")<{
@@ -330,14 +332,14 @@ it.layer(NodeServices.layer)("HTTPS sibling WebSocket proxy", (it) => {
             Layer.mergeAll(
               Layer.succeed(ServerConfig, config),
               Layer.succeed(HttpServer.HttpServer, makeHttpServerService(backend.port)),
+              ServerSettingsService.layerTest({ httpsCertificateNames: ["*.cafe.example"] }),
             ),
           ),
         );
         assert.isNotNull(sibling);
         if (sibling === null) return;
 
-        const fs = yield* FileSystem.FileSystem;
-        const certificate = yield* fs.readFileString(config.httpsCertPath);
+        const certificate = yield* readHttpsTrustCertificate(config);
         const payload = `wss-payload-${"0123456789abcdef".repeat(512)}`;
         const socket = yield* openWebSocket(
           `wss://127.0.0.1:${listenPort(sibling)}/ws?transport=test`,
@@ -368,14 +370,14 @@ it.layer(NodeServices.layer)("HTTPS sibling WebSocket proxy", (it) => {
             Layer.mergeAll(
               Layer.succeed(ServerConfig, config),
               Layer.succeed(HttpServer.HttpServer, makeHttpServerService(closedPort)),
+              ServerSettingsService.layerTest(),
             ),
           ),
         );
         assert.isNotNull(sibling);
         if (sibling === null) return;
 
-        const fs = yield* FileSystem.FileSystem;
-        const certificate = yield* fs.readFileString(config.httpsCertPath);
+        const certificate = yield* readHttpsTrustCertificate(config);
         const failure = yield* Effect.flip(
           Effect.scoped(openWebSocket(`wss://127.0.0.1:${listenPort(sibling)}/ws`, certificate)),
         );

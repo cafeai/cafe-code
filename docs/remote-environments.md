@@ -130,24 +130,30 @@ direct TLS through the v1 host before and after an exit-75 restart, with the sam
 native parent and certificate fingerprint. This does not establish every macOS
 version's behavior or replace an end-to-end saved-environment pairing check.
 
-For a self-signed HTTPS server, the desktop app asks for certificate approval
-before sending a sign-in credential. Compare the displayed SHA-256 fingerprint
-with the server's public certificate. Approval applies only to that HTTPS/WSS
-origin (including its port) and certificate, is stored privately in the local
-Cafe app data, and does not change operating-system trust. A changed certificate
-needs new approval. Expired certificates, wrong addresses and other TLS failures
-cannot be overridden. Pure browser clients use their browser/OS certificate trust.
+Each Cafe-managed HTTPS listener has a private certificate authority (CA) for
+its server profile. Cafe keeps the CA key in the profile's secrets directory and
+uses it to issue short-lived server certificates. Desktop trust is saved for
+one HTTPS/WSS origin, including its port. An approved CA can issue new
+certificates for that origin and the desktop still checks the address and
+validity of each certificate. External HTTPS certificates keep their existing
+trust policy. Browser clients use their browser and operating system trust.
+
+When a server upgrades, it uses its current, valid legacy TLS key to sign the
+new CA certificate. A desktop with the matching saved certificate can verify
+the chain and store the new CA automatically before it sends sign-in credentials.
+The handoff ends when the old certificate expires. A desktop with a different or
+expired saved certificate needs to review the current CA on reconnect.
 Approval is offered when explicitly adding a saved environment, reconnecting from the
 workspace selector or connection status control, or selecting **Review certificate**
 in Connections. When a background connection presents a changed or untrusted certificate,
 Cafe stops retrying and displays a security warning. Background inspection opens no
 dialog and sends no HTTP credentials.
-The explicit review warns about interception and disclosure of the saved sign-in, shows
-the previous and new SHA-256 fingerprints, and defaults to **Cancel**. Accepting pins
-only the displayed certificate and origin; Cafe verifies the public server identity
-before reconnecting with the existing bearer. Cancellation, invalid certificates and
-failed persistence keep the connection blocked. An edited or removed connection cannot
-be revived by a late review. Background reconnects never replay a password.
+The explicit review warns about interception and disclosure of the saved sign-in,
+shows the previous and new SHA-256 fingerprints, and defaults to **Cancel**. Cafe
+checks the public server identity before reconnecting with the existing bearer.
+Cancellation, invalid certificates and failed persistence keep the connection blocked.
+An edited or removed connection cannot be revived by a late review. Background
+reconnects never replay a password.
 
 Source launches through `yarn start:desktop` filter only Chromium's exact
 `ssl_client_socket_impl.cc` authority-handshake line (`net_error -202`) from
@@ -166,13 +172,23 @@ exact HTTPS/WSS origin, port and fingerprint. Electron's earlier session verifie
 receives a hostname without a destination port and caches results, so Cafe does
 not move its origin-bound approval there or change global TLS trust.
 
-Cafe refreshes its generated self-signed certificate on backend startup when
-the current LAN addresses are missing from it. After a DHCP address change,
-restart/update Cafe on the server before connecting to the new address. That
-refresh changes its fingerprint, so saved desktop clients need to reconnect and
-explicitly approve the new identity. Pairing again is unnecessary
-while the saved session remains valid. Externally provisioned certificates keep
-their existing identity policy.
+Under **Settings → Connections → HTTPS certificate addresses**, a server owner
+can enter additional names and IP addresses, one per line. Cafe includes them
+along with localhost and local interface addresses when it starts. Use exact IP
+addresses for IPv4 and IPv6. A wildcard such as `*.example.com` matches
+`desk.example.com` and other single-label subdomains. Connections saved at a
+different hostname or port have their own trust approval.
+
+**Download certificate** provides the public CA for a Cafe-managed listener.
+Compare the CA public-key fingerprint in the desktop review with the SHA-256
+hash of the DER public key in `tls/server-cert.pem.ca.pem` on the server. This
+example uses OpenSSL to print that fingerprint from the profile directory.
+
+```bash
+openssl x509 -in tls/server-cert.pem.ca.pem -pubkey -noout |
+  openssl pkey -pubin -outform DER |
+  openssl dgst -sha256 -c
+```
 
 The **Workspace server** selector beneath the sidebar logo appears only after a
 remote environment is saved. Remote MCP installation, server-specific help and
@@ -270,12 +286,12 @@ and selection, Desk navigation,
 settings, provider controls, usage, MCP, dictation, secret clearing and constrained
 layout. The default test suite does not start real providers or use user credentials.
 
-The certificate policy, approval/cancel/persistence behavior and DHCP refresh
-have default regressions. Qualify the real Electron HTTPS/WSS event boundary with
+The certificate policy, authenticated CA migration, approval/cancel/persistence,
+manual addresses and DHCP renewal have default regressions. Qualify the real
+Electron HTTPS/WSS event boundary with
 `CAFE_CODE_REMOTE_TLS_E2E=1 yarn workspace @cafecode/desktop test src/settings/RemoteCertificateElectron.e2e.test.ts`.
 This opt-in test uses an isolated desktop profile, synthetic localhost TLS/WS
-peers and the checked-in test-only certificate; it never connects to a user's
-server or uses credentials. It requires a native graphical Electron runtime.
+peers with test-only certificates. It requires a native graphical Electron runtime.
 
 The implementation was checked on macOS. A separate Linux PC, real remote provider
 authentication and production certificates still require native end-to-end

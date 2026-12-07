@@ -60,10 +60,10 @@ vi.mock("~/environments/runtime", () => {
 });
 vi.mock("~/rpc/serverState", () => ({ useServerConfig: () => null }));
 vi.mock("./SavedEnvironmentsSettings", () => ({ SavedEnvironmentsSettings: () => null }));
-// Relay and factor enrollment have separate browser coverage. Keep this
-// password/endpoint fixture inside its synthetic auth boundary.
+// Keep this password/endpoint fixture inside its synthetic auth boundary.
 vi.mock("./RelayConnectionsSettings", () => ({ RelayConnectionsSettings: () => null }));
 vi.mock("./TwoFactorManagementRow", () => ({ TwoFactorManagementRow: () => null }));
+vi.mock("./HttpsCertificateNamesRow", () => ({ HttpsCertificateNamesRow: () => null }));
 vi.mock("../ui/toast", () => ({
   toastManager: { add: vi.fn() },
   stackedThreadToast: (value: unknown) => value,

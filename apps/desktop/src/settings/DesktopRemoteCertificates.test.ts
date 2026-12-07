@@ -30,6 +30,12 @@ const cert = readFileSync(
 );
 const certificate = new X509Certificate(cert);
 const origin = "https://127.0.0.1:3775";
+const [upgradedLeaf, authority, legacy] =
+  readFileSync(new URL("./__fixtures__/remote-tls/test-only-ca-chain.pem", import.meta.url), "utf8")
+    .match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g)
+    ?.map((pem) => new X509Certificate(pem)) ?? [];
+if (!upgradedLeaf || !authority || !legacy) throw new Error("Missing CA test chain");
+const migrationProbe = { status: "authority", certificate: upgradedLeaf, authority, legacy };
 type CertificateListener = (
   event: Electron.Event,
   contents: Electron.WebContents,
@@ -63,7 +69,7 @@ function fixture<E>(
   },
   test: (input: {
     service: DesktopRemoteCertificates.DesktopRemoteCertificatesShape;
-    check: (url?: string, error?: string) => boolean;
+    check: (url?: string, error?: string, certificatePem?: string) => boolean;
     warnings: Array<{ message: string; annotations: Readonly<Record<string, unknown>> }>;
     fileSystem: FileSystem.FileSystem;
     registryPath: string;
@@ -135,7 +141,11 @@ function fixture<E>(
             showMessageBox,
             warnings,
             reload,
-            check: (url = origin, error = "net::ERR_CERT_AUTHORITY_INVALID") => {
+            check: (
+              url = origin,
+              error = "net::ERR_CERT_AUTHORITY_INVALID",
+              certificatePem = cert,
+            ) => {
               const preventDefault = vi.fn();
               const callback = vi.fn();
               listener?.(
@@ -143,7 +153,7 @@ function fixture<E>(
                 {} as Electron.WebContents,
                 url,
                 error,
-                { data: cert } as Electron.Certificate,
+                { data: certificatePem } as Electron.Certificate,
                 callback,
               );
               return preventDefault.mock.calls.length === 1 && callback.mock.calls[0]?.[0] === true;
@@ -156,6 +166,47 @@ function fixture<E>(
 }
 
 describe("desktop remote certificate approval", () => {
+  it("automatically persists a CA vouched for by the saved TLS key for that origin", () =>
+    fixture(
+      { response: 0, previousFingerprint: legacy.fingerprint256 },
+      ({ service, check, showMessageBox, reload }) =>
+        Effect.gen(function* () {
+          probe.mockResolvedValue(migrationProbe);
+          const upgraded = upgradedLeaf.toString();
+          expect(check(origin, undefined, upgraded)).toBe(false);
+          expect(yield* service.inspect(origin)).toBe("unchanged");
+          expect(check(origin, undefined, upgraded)).toBe(true);
+          expect(check("wss://127.0.0.1:3775/ws", undefined, upgraded)).toBe(true);
+          expect(check("https://127.0.0.1:3776", undefined, upgraded)).toBe(false);
+          expect(check(origin, "net::ERR_CERT_DATE_INVALID", upgraded)).toBe(false);
+          expect(check(origin, undefined, legacy.toString())).toBe(false);
+          yield* reload(
+            Effect.gen(function* () {
+              const reopened = yield* DesktopRemoteCertificates.DesktopRemoteCertificates;
+              expect(yield* reopened.inspect(origin)).toBe("unchanged");
+              expect(check(origin, undefined, upgraded)).toBe(true);
+            }),
+          );
+          expect(showMessageBox).not.toHaveBeenCalled();
+        }),
+    ));
+
+  it("keeps a stale saved TLS pin until the owner reviews the CA", () =>
+    fixture(
+      { response: 0, previousFingerprint: certificate.fingerprint256 },
+      ({ service, check, showMessageBox, fileSystem, registryPath }) =>
+        Effect.gen(function* () {
+          probe.mockResolvedValue(migrationProbe);
+          const original = yield* fileSystem.readFileString(registryPath);
+          expect(yield* service.inspect(origin)).toBe("changed");
+          expect(showMessageBox).not.toHaveBeenCalled();
+          expect(yield* service.prepare(origin)).toBe("declined");
+          expect(showMessageBox.mock.calls[0]?.[0]).toMatchObject({ defaultId: 0, cancelId: 0 });
+          expect(check(origin, undefined, upgradedLeaf.toString())).toBe(false);
+          expect(yield* fileSystem.readFileString(registryPath)).toBe(original);
+        }),
+    ));
+
   it("inspects an unknown certificate without prompting, writing a pin or granting trust", () =>
     fixture({ response: 1 }, ({ service, check, registryPath, fileSystem, showMessageBox }) =>
       Effect.gen(function* () {

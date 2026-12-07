@@ -1289,6 +1289,40 @@ describe("settings panels", () => {
       .not.toBeInTheDocument();
   });
 
+  it("validates and saves HTTPS certificate addresses from Connections", async () => {
+    window.desktopBridge = createDesktopBridgeStub();
+    setServerConfigSnapshot({
+      ...createBaseServerConfig(),
+      settings: { ...DEFAULT_SERVER_SETTINGS, httpsCertificateNames: ["cafe.example"] },
+    });
+    const httpsCertificateNames = ["192.0.2.10", "2001:db8::10", "*.cafe.example"];
+    const updateSettings = vi.fn().mockResolvedValue({
+      ...DEFAULT_SERVER_SETTINGS,
+      httpsCertificateNames,
+    });
+    window.nativeApi = { server: { updateSettings } } as unknown as LocalApi;
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <ConnectionsSettings />
+      </AppAtomRegistryProvider>,
+    );
+
+    await page.getByRole("button", { name: "Edit addresses" }).click();
+    const addresses = page.getByRole("textbox", { name: "Additional certificate addresses" });
+    await expect.element(addresses).toHaveValue("cafe.example");
+    await addresses.fill("https://cafe.example:3775");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect
+      .element(page.getByRole("alert").filter({ hasText: "Enter a valid IP address" }))
+      .toBeVisible();
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    await addresses.fill("192.0.2.10\n[2001:db8::10]\n*.CAFE.example\n*.cafe.example");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.element(addresses).not.toBeInTheDocument();
+    expect(updateSettings).toHaveBeenCalledExactlyOnceWith({ httpsCertificateNames });
+  });
+
   it("shows advertised endpoints by default and lets users hide them", async () => {
     window.desktopBridge = createDesktopBridgeStub({
       serverExposureState: {

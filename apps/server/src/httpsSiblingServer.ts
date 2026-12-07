@@ -5,6 +5,8 @@ import * as Net from "node:net";
 import type { IncomingHttpHeaders } from "node:http";
 import type { Duplex } from "node:stream";
 
+import { ServerSettingsError } from "@cafecode/contracts";
+import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
@@ -13,7 +15,10 @@ import { HttpServer } from "effect/unstable/http";
 import { httpsProxyAuthority } from "./httpTransport.ts";
 import { ServerConfig, type ServerConfigShape } from "./config.ts";
 import { ensureHttpsCertificateMaterial, type HttpsCertificateError } from "./httpsCertificate.ts";
+import { ServerSettingsService } from "./serverSettings.ts";
 import { formatHostForUrl, isWildcardHost, resolveListeningPort } from "./startupAccess.ts";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export class HttpsSiblingServerError extends Data.TaggedError("HttpsSiblingServerError")<{
   readonly operation: string;
@@ -176,8 +181,8 @@ const closeHttpsServer = (server: Https.Server) =>
 
 const acquireHttpsSiblingServer: Effect.Effect<
   Https.Server | null,
-  HttpsSiblingServerError | HttpsCertificateError,
-  ServerConfig | HttpServer.HttpServer
+  HttpsSiblingServerError | HttpsCertificateError | ServerSettingsError,
+  Scope.Scope | ServerConfig | HttpServer.HttpServer | ServerSettingsService
 > = Effect.gen(function* () {
   const config = yield* ServerConfig;
   if (!config.httpsEnabled || config.httpsPort === undefined) {
@@ -190,7 +195,9 @@ const acquireHttpsSiblingServer: Effect.Effect<
   // different address later; neither credentials nor proxy authority may follow it.
   const targetHost = resolveHttpsProxyTarget(httpServer.address, config.host);
   httpsProxyAuthority.admitPeer(targetHost);
-  const certificate = yield* ensureHttpsCertificateMaterial(config);
+  const settings = yield* ServerSettingsService;
+  const { httpsCertificateNames } = yield* settings.getSettings;
+  const certificate = yield* ensureHttpsCertificateMaterial(config, httpsCertificateNames);
 
   const server = Https.createServer(
     {
@@ -216,6 +223,25 @@ const acquireHttpsSiblingServer: Effect.Effect<
   );
 
   yield* listenHttpsServer(server, config, config.httpsPort);
+  const bridge = certificate.legacyBridge;
+  if (bridge) {
+    yield* Effect.gen(function* () {
+      // A bridge can survive several months. Bound each sleep to the native
+      // timer range, then swap the chain for new handshakes at legacy expiry.
+      while (true) {
+        const remaining = bridge.expiresAt - (yield* Clock.currentTimeMillis);
+        if (remaining <= 0) break;
+        yield* Effect.sleep(Math.min(remaining, DAY_MS));
+      }
+      yield* Effect.try({
+        try: () => server.setSecureContext({ cert: bridge.replacementChain, key: certificate.key }),
+        catch: () =>
+          new HttpsSiblingServerError({ operation: "retire the legacy chain", cause: null }),
+      }).pipe(
+        Effect.catch(() => Effect.logError("Could not retire the legacy HTTPS certificate chain.")),
+      );
+    }).pipe(Effect.forkScoped({ uninterruptible: false }));
+  }
 
   const address = server.address();
   const boundPort =
@@ -232,8 +258,8 @@ const acquireHttpsSiblingServer: Effect.Effect<
 
 export const startHttpsSiblingServer: Effect.Effect<
   Https.Server | null,
-  HttpsSiblingServerError | HttpsCertificateError,
-  Scope.Scope | ServerConfig | HttpServer.HttpServer
+  HttpsSiblingServerError | HttpsCertificateError | ServerSettingsError,
+  Scope.Scope | ServerConfig | HttpServer.HttpServer | ServerSettingsService
 > = Effect.acquireRelease(acquireHttpsSiblingServer, (server) =>
   server === null ? Effect.void : closeHttpsServer(server).pipe(Effect.ignore),
 );

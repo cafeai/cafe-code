@@ -93,6 +93,7 @@ import { useUiStateStore } from "~/uiStateStore";
 import { resolveServerConfigVersionMismatch } from "~/versionSkew";
 import { useServerConfig } from "~/rpc/serverState";
 import { SavedEnvironmentsSettings } from "./SavedEnvironmentsSettings";
+import { HttpsCertificateNamesRow } from "./HttpsCertificateNamesRow";
 
 type ConnectionFeedbackCode =
   | "password-empty"
@@ -2157,11 +2158,6 @@ export function ConnectionsSettings() {
         desktopServerExposureState ? (
           desktopServerExposureState.httpsEnabled ? (
             <span className="inline-flex items-center gap-1.5">
-              {/*
-               * Phones reject the self-signed certificate until it is installed and
-               * trusted. This downloads the public certificate (served by the backend,
-               * reachable over HTTP too) so it can be imported on another device.
-               */}
               <a
                 href={CAFE_CODE_HTTPS_CERTIFICATE_PATH}
                 download="cafe-code.crt"
@@ -2264,6 +2260,10 @@ export function ConnectionsSettings() {
             ) : (
               renderDisabledNetworkAccessRow()
             )}
+            <HttpsCertificateNamesRow
+              key={environmentId ?? "primary"}
+              environmentId={environmentId}
+            />
             <AdminPasswordManagementRow
               configured={adminPasswordConfigured}
               isLoading={isLoadingAdminPassword}

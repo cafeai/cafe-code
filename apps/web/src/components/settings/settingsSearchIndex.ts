@@ -672,6 +672,20 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     available: (availability) => availability.desktop,
   },
   {
+    id: "connections.httpsCertificateAddresses",
+    path: "/settings/connections",
+    kind: "setting",
+    title: (locale) => uiText("HTTPS certificate addresses", undefined, undefined, locale),
+    section: section.localServer,
+    keywords: (locale) =>
+      uiText(
+        "TLS, SSL, IP, hostname, DNS, wildcard, SAN",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+  {
     id: "connections.adminPassword",
     path: "/settings/connections",
     kind: "setting",
