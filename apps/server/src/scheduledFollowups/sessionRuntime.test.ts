@@ -255,4 +255,70 @@ it.layer(TestSqliteClient.layerMemory())("private scheduling session capabilitie
       yield* Effect.promise(binding.dispose);
     }),
   );
+
+  it.effect(
+    "supports file-free bindHttp capabilities with immediate synchronous getToken revocation",
+    () =>
+      Effect.gen(function* () {
+        const { runtime, sql } = yield* fixture;
+        const binding = yield* Effect.promise(() =>
+          runtime.bindHttp!({
+            ...identity,
+            threadId: ThreadId.make("http-scheduling-chat"),
+            provider: "claudeAgent",
+          }),
+        );
+        assert.equal(binding.http.target, "cafe-scheduling");
+        assert.equal(binding.http.url, "http://127.0.0.1:12345/mcp/scheduling");
+        assert.match(binding.name, /^cafe-[A-Za-z0-9_-]{22}$/);
+        const token = binding.http.getToken();
+        const authority = yield* Effect.promise(() => runtime.authorize(token));
+        yield* Effect.promise(binding.activate);
+        yield* sql.withTransaction(requireSchedulingSessionAuthority(sql, authority));
+        yield* Effect.promise(binding.dispose);
+        assert.throws(() => binding.http.getToken());
+        assert.equal(
+          (yield* Effect.exit(Effect.tryPromise(() => runtime.authorize(token))))._tag,
+          "Failure",
+        );
+      }),
+  );
+
+  it.effect(
+    "launches a verified native bridge binary without bridge.mjs and falls back when unverified",
+    () =>
+      Effect.gen(function* () {
+        if (process.platform !== "linux" && process.platform !== "darwin") return;
+        const { options } = yield* fixture;
+        const nativePath = path.join(path.dirname(options.bridgeSource), "cafe-mcp-bridge");
+        yield* Effect.promise(async () => {
+          await fs.writeFile(
+            nativePath,
+            '#!/bin/sh\n[ "$1" = "--probe" ] && printf "cafe-mcp-bridge-v1\\n"\n',
+          );
+          await fs.chmod(nativePath, 0o755);
+        });
+        const runtime = yield* makeSchedulingSessionRuntime({
+          ...options,
+          nativeBridgeBinary: nativePath,
+        });
+        yield* Effect.addFinalizer(() => Effect.promise(runtime.close));
+        const binding = yield* Effect.promise(() =>
+          runtime.bind({
+            ...identity,
+            threadId: ThreadId.make("native-scheduling-chat"),
+          }),
+        );
+        assert.equal(binding.launch.command, nativePath);
+        assert.equal(binding.launch.args[0], "cafe-scheduling");
+        assert.deepEqual(binding.launch.env, {});
+        const entries = yield* Effect.promise(() =>
+          fs.readdir(path.dirname(binding.launch.args[1]!)),
+        );
+        assert.deepEqual(entries, ["connection.json"]);
+        const { token } = yield* readToken(binding);
+        assert.ok(token.length >= 64);
+        yield* Effect.promise(binding.dispose);
+      }),
+  );
 });

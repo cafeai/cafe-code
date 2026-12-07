@@ -1,6 +1,8 @@
+import { makeSdkMcpRelay, type SdkMcpRelayHandle } from "../../mcp/sdkRelay.ts";
 import {
-  makeManagementMcpSession,
+  makeInProcessManagementMcpSession,
   type ManagementMcpBinding,
+  type ManagementMcpInProcessBinding,
 } from "../../mcp/sessionConnection.ts";
 /**
  * ClaudeAdapterLive - Scoped live implementation for the Claude Agent provider adapter.
@@ -33,6 +35,7 @@ import {
 } from "../../visualizations/nativePrivacy.ts";
 import {
   readVisualizationSessionBroker,
+  type VisualizationHttpSessionBinding,
   type VisualizationSessionBinding,
 } from "../../visualizations/sessionRuntime.ts";
 import { GENERATED_VISUALIZATION_INSTRUCTIONS } from "../../visualizations/mcp.ts";
@@ -181,6 +184,7 @@ import { readSystemPromptFileForInjection } from "../../systemPromptFile.ts";
 import { buildCafeInstructions } from "../CafeInstructions.ts";
 import {
   readSchedulingSessionBroker,
+  type SchedulingHttpSessionBinding,
   type SchedulingSessionBinding,
 } from "../../scheduledFollowups/sessionRuntime.ts";
 import { makeClaudeEnvironment, makeClaudeNonChatEnvironment } from "../Drivers/ClaudeHome.ts";
@@ -957,11 +961,15 @@ interface ClaudeSessionContext {
     | { readonly sessionId: string; readonly catalog: ProviderCommandCatalog }
     | undefined;
   /** Exact query-owned scheduling authority; never shared with a resumed query. */
-  readonly schedulingBinding: SchedulingSessionBinding | undefined;
-  readonly managementBinding: ManagementMcpBinding | undefined;
+  readonly schedulingBinding: SchedulingSessionBinding | SchedulingHttpSessionBinding | undefined;
+  readonly managementBinding: ManagementMcpBinding | ManagementMcpInProcessBinding | undefined;
+  readonly mcpSdkRelays: ReadonlyArray<SdkMcpRelayHandle>;
   readonly secretRunner?: SecretRunnerSession;
   readonly secretHooks?: ReturnType<typeof makeClaudeSecretHooks>;
-  readonly visualizationBinding: VisualizationSessionBinding | undefined;
+  readonly visualizationBinding:
+    | VisualizationSessionBinding
+    | VisualizationHttpSessionBinding
+    | undefined;
   readonly archivedToolPrivacy?: ArchivedToolPayloadRedactor | undefined;
   readonly visualizationCompletion?: ClaudeVisualizationCompletionObserver | undefined;
   readonly runFork: RuntimeFork;
@@ -10586,6 +10594,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
     // Revoke before any asynchronous provider teardown. Even an uncertain
     // native close must not leave a stopped query able to schedule new work.
+    for (const relay of context.mcpSdkRelays) relay.close();
     yield* context.managementBinding?.dispose ?? Effect.void;
     yield* Effect.promise(() => context.secretRunner?.dispose() ?? Promise.resolve()).pipe(
       Effect.catchCause(() =>
@@ -10759,9 +10768,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   };
 
   const startSession: ClaudeAdapterShape["startSession"] = Effect.fn("startSession")((input) => {
-    let schedulingBinding: SchedulingSessionBinding | undefined;
-    let managementBinding: ManagementMcpBinding | undefined;
-    let visualizationBinding: VisualizationSessionBinding | undefined;
+    let schedulingBinding: SchedulingSessionBinding | SchedulingHttpSessionBinding | undefined;
+    let managementBinding: ManagementMcpBinding | ManagementMcpInProcessBinding | undefined;
+    let visualizationBinding:
+      | VisualizationSessionBinding
+      | VisualizationHttpSessionBinding
+      | undefined;
+    const mcpSdkRelays: SdkMcpRelayHandle[] = [];
     let startedQuery: ClaudeQueryRuntime | undefined;
     let startedContext: ClaudeSessionContext | undefined;
     let sessionTransferred = false;
@@ -11506,7 +11519,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
       yield* Effect.uninterruptible(
         Effect.gen(function* () {
-          managementBinding = yield* makeManagementMcpSession({
+          managementBinding = yield* makeInProcessManagementMcpSession({
             threadId,
             providerInstanceId: boundInstanceId,
           }).pipe(
@@ -11530,11 +11543,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         yield* Effect.uninterruptible(
           Effect.tryPromise({
             try: async () => {
-              schedulingBinding = await schedulingBroker.bind({
+              const schedulingInput = {
                 threadId,
                 providerInstanceId: boundInstanceId,
-                provider: "claudeAgent",
-              });
+                provider: "claudeAgent" as const,
+              };
+              schedulingBinding = schedulingBroker.bindHttp
+                ? await schedulingBroker.bindHttp(schedulingInput)
+                : await schedulingBroker.bind(schedulingInput);
               await schedulingBinding.activate();
             },
             catch: () =>
@@ -11553,12 +11569,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         yield* Effect.uninterruptible(
           Effect.tryPromise({
             try: async () => {
-              visualizationBinding = await visualizationBroker.bind({
+              const visualizationInput = {
                 threadId,
                 providerInstanceId: boundInstanceId,
-                provider: "claudeAgent",
+                provider: "claudeAgent" as const,
                 runtimeMode: input.runtimeMode,
-              });
+              };
+              visualizationBinding = visualizationBroker.bindHttp
+                ? await visualizationBroker.bindHttp(visualizationInput)
+                : await visualizationBroker.bind(visualizationInput);
               await visualizationBinding?.activate();
             },
             catch: () =>
@@ -11619,11 +11638,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             (visualizationBinding ? `\n\n${GENERATED_VISUALIZATION_INSTRUCTIONS}` : ""),
         },
         settingSources: [...CLAUDE_SETTING_SOURCES],
-        // SDK 0.3.288 supports per-query stdio MCP configuration. Leave
-        // strictMcpConfig and permission allowlists unset: user/project MCP
-        // sources and the existing permission callback remain authoritative.
-        // alwaysLoad makes this small built-in catalog discoverable on the
-        // first turn without granting permission to invoke any of its tools.
+        // Prefer in-process SDK MCP relays over stdio child processes: Claude's
+        // Agent SDK tunnels `type: "sdk"` JSON-RPC over its existing control
+        // pipe without spawning bridge processes or writing tokens to disk, and
+        // stamps `_meta["anthropic/alwaysLoad"]` on tools/list so built-in
+        // catalogs remain discoverable on the first turn without altering
+        // permission callbacks. Stdio bindings remain supported as fallback.
         // https://code.claude.com/docs/en/agent-sdk/mcp
         ...(providerMcpBindings.length
           ? {
@@ -11633,16 +11653,27 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               // when the SDK changes its own default in a later release.
               mcpServersDelivery: resolveClaudeMcpServersDelivery(nativeVersion),
               mcpServers: Object.fromEntries(
-                providerMcpBindings.map((binding) => [
-                  binding.name,
-                  {
-                    type: "stdio" as const,
-                    command: binding.launch.command,
-                    args: [...binding.launch.args],
-                    env: { ...binding.launch.env },
-                    alwaysLoad: true,
-                  },
-                ]),
+                providerMcpBindings.map((binding) => {
+                  if ("http" in binding) {
+                    const relay = makeSdkMcpRelay({
+                      name: binding.name,
+                      http: binding.http,
+                      alwaysLoad: true,
+                    });
+                    mcpSdkRelays.push(relay);
+                    return [binding.name, relay.config] as const;
+                  }
+                  return [
+                    binding.name,
+                    {
+                      type: "stdio" as const,
+                      command: binding.launch.command,
+                      args: [...binding.launch.args],
+                      env: { ...binding.launch.env },
+                      alwaysLoad: true,
+                    },
+                  ] as const;
+                }),
               ),
             }
           : {}),
@@ -11847,6 +11878,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         pendingCommandCatalog: undefined,
         schedulingBinding,
         managementBinding,
+        mcpSdkRelays,
         secretRunner,
         secretHooks,
         visualizationBinding,
@@ -12021,6 +12053,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               Effect.logWarning("Private Cafe Secrets runner cleanup remains incomplete."),
             ),
           );
+          for (const relay of mcpSdkRelays) relay.close();
           yield* managementBinding?.dispose ?? Effect.void;
           yield* Effect.promise(() => schedulingBinding?.dispose() ?? Promise.resolve()).pipe(
             Effect.catchCause(() =>

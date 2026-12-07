@@ -21,7 +21,13 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerConfig } from "../config.ts";
-import { makeSessionMcpFiles } from "../mcp/sessionFiles.ts";
+import { prepareNativeMcpBridgeLaunch, resolveNativeMcpBridgeBinary } from "../mcp/nativeBridge.ts";
+import type { McpInProcessHttpTarget } from "../mcp/sdkRelay.ts";
+import {
+  makeSessionMcpFiles,
+  type SessionMcpConnectionFile,
+  type SessionMcpFiles,
+} from "../mcp/sessionFiles.ts";
 import { claimVisualizationCompletion } from "./store.ts";
 
 export const VISUALIZATION_SESSION_DAEMON_PATH = "/visualizations/session/authorize";
@@ -63,14 +69,32 @@ export interface VisualizationSessionBinding {
     proof: string,
   ) => Promise<VisualizationTimelineEntry | undefined>;
 }
+export interface VisualizationHttpSessionBinding {
+  readonly name: string;
+  readonly authority: VisualizationSessionAuthority;
+  readonly http: McpInProcessHttpTarget;
+  readonly activate: () => Promise<void>;
+  readonly dispose: () => Promise<void>;
+  /** Internal native observer only. This method is never an HTTP/RPC/tool route. */
+  readonly claimNativeCompletion: (
+    witness: GeneratedVisualizationNativeWitness,
+    proof: string,
+  ) => Promise<VisualizationTimelineEntry | undefined>;
+}
+export interface VisualizationSessionBindInput {
+  readonly threadId: ThreadId;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly provider: "codex" | "claudeAgent" | "grok";
+  /** Actual trusted provider-launch policy, never a renderer preference. */
+  readonly runtimeMode: RuntimeMode;
+}
 export interface VisualizationSessionBroker {
-  readonly bind: (input: {
-    readonly threadId: ThreadId;
-    readonly providerInstanceId: ProviderInstanceId;
-    readonly provider: "codex" | "claudeAgent" | "grok";
-    /** Actual trusted provider-launch policy, never a renderer preference. */
-    readonly runtimeMode: RuntimeMode;
-  }) => Promise<VisualizationSessionBinding | undefined>;
+  readonly bind: (
+    input: VisualizationSessionBindInput,
+  ) => Promise<VisualizationSessionBinding | undefined>;
+  readonly bindHttp?: (
+    input: VisualizationSessionBindInput,
+  ) => Promise<VisualizationHttpSessionBinding | undefined>;
 }
 export interface VisualizationSessionRuntime extends VisualizationSessionBroker {
   readonly authorize: (token: string) => Promise<VisualizationSessionAuthority>;
@@ -125,6 +149,7 @@ export const makeVisualizationSessionRuntime = (options: {
   readonly bridgeSource: string;
   readonly mcpPort: number;
   readonly executable?: string;
+  readonly nativeBridgeBinary?: string | undefined;
   readonly available?: () => Promise<boolean>;
 }) =>
   Effect.gen(function* () {
@@ -136,7 +161,7 @@ export const makeVisualizationSessionRuntime = (options: {
     type Candidate = {
       authority: VisualizationSessionAuthority;
       predecessor: string | null;
-      files: Awaited<ReturnType<typeof makeSessionMcpFiles>>;
+      files: SessionMcpConnectionFile | undefined;
       revoked: boolean;
       disposed: boolean;
       active: boolean;
@@ -171,138 +196,202 @@ export const makeVisualizationSessionRuntime = (options: {
           yield* sql`UPDATE visualization_session_capabilities SET active = 0
         WHERE thread_id = ${candidate.authority.threadId} AND session_generation = ${candidate.authority.sessionGeneration}
           AND runtime_generation = ${runtimeGeneration} AND token_digest = ${candidate.authority.tokenDigest}`;
-          yield* Effect.tryPromise({
-            try: candidate.files.remove,
-            catch: () => visualizationDenied(),
-          });
+          if (candidate.files) {
+            yield* Effect.tryPromise({
+              try: candidate.files.remove,
+              catch: () => visualizationDenied(),
+            });
+          }
           candidate.disposed = true;
           candidates.delete(candidate.authority.tokenDigest);
         }),
       );
     };
-    const runtime: VisualizationSessionRuntime = {
-      bind: (input) =>
-        serialized(
-          Effect.gen(function* () {
-            if (input.provider === "grok" || input.runtimeMode !== "full-access") return undefined;
-            if (
-              options.available &&
-              !(yield* Effect.tryPromise({
-                try: options.available,
-                catch: () => visualizationDenied(),
-              }))
-            )
-              return undefined;
-            if (candidates.size >= 128 || !["codex", "claudeAgent"].includes(input.provider))
-              return yield* visualizationDenied();
-            const predecessor = yield* sql.withTransaction(
-              Effect.gen(function* () {
-                yield* currentOwner;
-                yield* requireVisualizationFullAccess(sql, input.threadId);
-                const retired =
-                  yield* sql`SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${input.threadId}`;
-                if (retired.length) return yield* visualizationDenied();
-                const previous = yield* sql<{
-                  session_generation: string;
-                }>`SELECT session_generation FROM visualization_session_capabilities WHERE thread_id = ${input.threadId}`;
-                return previous[0]?.session_generation ?? null;
-              }),
-            );
-            const token = randomBytes(32).toString("hex");
-            const sessionGeneration = VisualizationGenerationId.make(randomUUID());
-            const serverName = `cafe-visualizations-${Buffer.from(sessionGeneration.replaceAll("-", ""), "hex").toString("base64url")}`;
-            const authority: VisualizationSessionAuthority = {
-              threadId: input.threadId,
-              providerInstanceId: input.providerInstanceId,
-              sessionGeneration,
-              runtimeGeneration,
-              tokenDigest: digest(token),
-              serverName,
-            };
-            const files = yield* Effect.tryPromise({
+    const bindCore = (input: VisualizationSessionBindInput, mode: "stdio" | "http") =>
+      serialized(
+        Effect.gen(function* () {
+          if (input.provider === "grok" || input.runtimeMode !== "full-access") return undefined;
+          if (!Number.isInteger(options.mcpPort) || options.mcpPort < 1 || options.mcpPort > 65535)
+            return yield* visualizationDenied();
+          if (
+            options.available &&
+            !(yield* Effect.tryPromise({
+              try: options.available,
+              catch: () => visualizationDenied(),
+            }))
+          )
+            return undefined;
+          if (candidates.size >= 128 || !["codex", "claudeAgent"].includes(input.provider))
+            return yield* visualizationDenied();
+          const predecessor = yield* sql.withTransaction(
+            Effect.gen(function* () {
+              yield* currentOwner;
+              yield* requireVisualizationFullAccess(sql, input.threadId);
+              const retired =
+                yield* sql`SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${input.threadId}`;
+              if (retired.length) return yield* visualizationDenied();
+              const previous = yield* sql<{
+                session_generation: string;
+              }>`SELECT session_generation FROM visualization_session_capabilities WHERE thread_id = ${input.threadId}`;
+              return previous[0]?.session_generation ?? null;
+            }),
+          );
+          const token = randomBytes(32).toString("hex");
+          const sessionGeneration = VisualizationGenerationId.make(randomUUID());
+          const serverName = `cafe-visualizations-${Buffer.from(sessionGeneration.replaceAll("-", ""), "hex").toString("base64url")}`;
+          const authority: VisualizationSessionAuthority = {
+            threadId: input.threadId,
+            providerInstanceId: input.providerInstanceId,
+            sessionGeneration,
+            runtimeGeneration,
+            tokenDigest: digest(token),
+            serverName,
+          };
+          let files: SessionMcpConnectionFile | undefined;
+          let launch: VisualizationSessionBinding["launch"] | undefined;
+          if (mode === "stdio") {
+            const nativePrepared = yield* Effect.tryPromise({
               try: () =>
-                makeSessionMcpFiles({
-                  bridgeSource: options.bridgeSource,
+                prepareNativeMcpBridgeLaunch({
+                  nativeBridgeBinary: options.nativeBridgeBinary,
+                  audience: "cafe-visualizations",
                   port: options.mcpPort,
                   token,
-                  audience: "cafe-visualizations",
                 }),
               catch: () => visualizationDenied(),
             });
+            if (nativePrepared) {
+              files = nativePrepared.files;
+              launch = nativePrepared.launch;
+            } else {
+              const jsFiles: SessionMcpFiles = yield* Effect.tryPromise({
+                try: () =>
+                  makeSessionMcpFiles({
+                    bridgeSource: options.bridgeSource,
+                    port: options.mcpPort,
+                    token,
+                    audience: "cafe-visualizations",
+                  }),
+                catch: () => visualizationDenied(),
+              });
+              files = jsFiles;
+              launch = {
+                command: options.executable ?? process.execPath,
+                args: [jsFiles.bridgePath, jsFiles.connectionPath],
+                env: { ELECTRON_RUN_AS_NODE: "1" },
+              };
+            }
+          }
+          if (files) {
             yield* sql
               .withTransaction(currentOwner)
               .pipe(Effect.onError(() => Effect.promise(files.remove).pipe(Effect.ignore)));
-            const candidate: Candidate = {
-              authority,
-              predecessor,
-              files,
-              revoked: false,
-              disposed: false,
-              active: false,
-            };
-            candidates.set(authority.tokenDigest, candidate);
-            return {
-              name: serverName,
-              authority,
-              launch: {
-                command: options.executable ?? process.execPath,
-                args: [files.bridgePath, files.connectionPath],
-                env: { ELECTRON_RUN_AS_NODE: "1" },
-              },
-              activate: () =>
-                serialized(
+          }
+          const candidate: Candidate = {
+            authority,
+            predecessor,
+            files,
+            revoked: false,
+            disposed: false,
+            active: false,
+          };
+          candidates.set(authority.tokenDigest, candidate);
+          const activate = () =>
+            serialized(
+              Effect.gen(function* () {
+                if (candidate.revoked || candidate.disposed) return yield* visualizationDenied();
+                yield* sql.withTransaction(
                   Effect.gen(function* () {
-                    if (candidate.revoked || candidate.disposed)
+                    yield* currentOwner;
+                    yield* requireVisualizationFullAccess(sql, input.threadId);
+                    if (candidate.active)
+                      return yield* requireVisualizationSessionAuthority(sql, authority);
+                    const previous = yield* sql<{
+                      session_generation: string;
+                    }>`SELECT session_generation FROM visualization_session_capabilities WHERE thread_id = ${input.threadId}`;
+                    if ((previous[0]?.session_generation ?? null) !== predecessor)
                       return yield* visualizationDenied();
-                    yield* sql.withTransaction(
-                      Effect.gen(function* () {
-                        yield* currentOwner;
-                        yield* requireVisualizationFullAccess(sql, input.threadId);
-                        if (candidate.active)
-                          return yield* requireVisualizationSessionAuthority(sql, authority);
-                        const previous = yield* sql<{
-                          session_generation: string;
-                        }>`SELECT session_generation FROM visualization_session_capabilities WHERE thread_id = ${input.threadId}`;
-                        if ((previous[0]?.session_generation ?? null) !== predecessor)
-                          return yield* visualizationDenied();
-                        const retired =
-                          yield* sql`SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${input.threadId}`;
-                        if (retired.length || candidate.revoked)
-                          return yield* visualizationDenied();
-                        yield* sql`INSERT INTO visualization_session_capabilities(thread_id,provider_instance_id,session_generation,runtime_generation,token_digest,server_name,active)
+                    const retired =
+                      yield* sql`SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${input.threadId}`;
+                    if (retired.length || candidate.revoked) return yield* visualizationDenied();
+                    yield* sql`INSERT INTO visualization_session_capabilities(thread_id,provider_instance_id,session_generation,runtime_generation,token_digest,server_name,active)
               VALUES(${authority.threadId},${authority.providerInstanceId},${sessionGeneration},${runtimeGeneration},${authority.tokenDigest},${serverName},1)
               ON CONFLICT(thread_id) DO UPDATE SET provider_instance_id=excluded.provider_instance_id,
                 session_generation=excluded.session_generation,runtime_generation=excluded.runtime_generation,
                 token_digest=excluded.token_digest,server_name=excluded.server_name,active=1`;
-                      }),
-                    );
-                    candidate.active = true;
-                    for (const other of candidates.values())
-                      if (other !== candidate && other.authority.threadId === input.threadId)
-                        other.revoked = true;
                   }),
-                ),
-              dispose: () => dispose(candidate),
-              claimNativeCompletion: async (witness, proof) => {
-                const admitted = decodeWitness(witness);
-                if (
-                  candidate.revoked ||
-                  !candidate.active ||
-                  candidate.disposed ||
-                  Result.isFailure(admitted) ||
-                  !validToken(proof) ||
-                  admitted.success.provider !== input.provider
-                )
-                  return undefined;
-                return run(
-                  claimVisualizationCompletion(sql, authority, admitted.success, proof).pipe(
-                    Effect.catch(() => Effect.succeed(undefined)),
-                  ),
                 );
-              },
-            } satisfies VisualizationSessionBinding;
-          }),
-        ),
+                candidate.active = true;
+                for (const other of candidates.values())
+                  if (other !== candidate && other.authority.threadId === input.threadId)
+                    other.revoked = true;
+              }),
+            );
+          const claimNativeCompletion = async (
+            witness: GeneratedVisualizationNativeWitness,
+            proof: string,
+          ) => {
+            const admitted = decodeWitness(witness);
+            if (
+              candidate.revoked ||
+              !candidate.active ||
+              candidate.disposed ||
+              Result.isFailure(admitted) ||
+              !validToken(proof) ||
+              admitted.success.provider !== input.provider
+            )
+              return undefined;
+            return run(
+              claimVisualizationCompletion(sql, authority, admitted.success, proof).pipe(
+                Effect.catch(() => Effect.succeed(undefined)),
+              ),
+            );
+          };
+          return {
+            name: serverName,
+            authority,
+            launch,
+            token,
+            candidate,
+            activate,
+            dispose: () => dispose(candidate),
+            claimNativeCompletion,
+          };
+        }),
+      );
+    const runtime: VisualizationSessionRuntime = {
+      bind: async (input) => {
+        const created = await bindCore(input, "stdio");
+        if (!created) return undefined;
+        return {
+          name: created.name,
+          authority: created.authority,
+          launch: created.launch!,
+          activate: created.activate,
+          dispose: created.dispose,
+          claimNativeCompletion: created.claimNativeCompletion,
+        } satisfies VisualizationSessionBinding;
+      },
+      bindHttp: async (input) => {
+        const created = await bindCore(input, "http");
+        if (!created) return undefined;
+        return {
+          name: created.name,
+          authority: created.authority,
+          http: {
+            target: "cafe-visualizations",
+            url: `http://127.0.0.1:${options.mcpPort}/mcp/visualizations`,
+            getToken: () => {
+              if (closed || created.candidate.revoked || created.candidate.disposed)
+                throw visualizationDenied();
+              return created.token;
+            },
+          },
+          activate: created.activate,
+          dispose: created.dispose,
+          claimNativeCompletion: created.claimNativeCompletion,
+        } satisfies VisualizationHttpSessionBinding;
+      },
       authorize: (token) =>
         serialized(
           Effect.gen(function* () {
@@ -332,7 +421,9 @@ export const makeVisualizationSessionRuntime = (options: {
             );
             const results = yield* Effect.promise(() =>
               Promise.allSettled(
-                [...candidates.values()].map((candidate) => candidate.files.remove()),
+                [...candidates.values()].map((candidate) =>
+                  candidate.files ? candidate.files.remove() : Promise.resolve(),
+                ),
               ),
             );
             if (results.some((result) => result.status === "rejected"))
@@ -403,6 +494,7 @@ export const VisualizationSessionRuntimeLive = Layer.effectDiscard(
         process.platform === "linux" && process.env.APPIMAGE
           ? process.env.APPIMAGE
           : process.execPath,
+      nativeBridgeBinary: resolveNativeMcpBridgeBinary({ moduleUrl: import.meta.url }),
       bridgeSource: fileURLToPath(
         new URL(
           import.meta.url.endsWith(".ts")

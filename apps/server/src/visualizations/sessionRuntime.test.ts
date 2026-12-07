@@ -179,4 +179,57 @@ it.layer(TestSqliteClient.layerMemory())("private visualization generations", (i
       assert.equal((yield* Effect.exit(Effect.tryPromise(fresh.activate)))._tag, "Failure");
     }),
   );
+  it.effect(
+    "supports file-free bindHttp visualization capabilities with synchronous getToken revocation",
+    () =>
+      Effect.gen(function* () {
+        const { runtime, sql } = yield* fixture;
+        const binding = yield* Effect.promise(() =>
+          runtime.bindHttp!({ ...identity, provider: "claudeAgent" }),
+        );
+        if (!binding) throw new Error("Expected in-process visualization binding.");
+        assert.equal(binding.http.target, "cafe-visualizations");
+        assert.equal(binding.http.url, "http://127.0.0.1:12345/mcp/visualizations");
+        assert.match(binding.name, /^cafe-visualizations-[A-Za-z0-9_-]{22}$/);
+        const token = binding.http.getToken();
+        const authority = yield* Effect.promise(() => runtime.authorize(token));
+        yield* Effect.promise(binding.activate);
+        yield* sql.withTransaction(requireVisualizationSessionAuthority(sql, authority));
+        yield* Effect.promise(binding.dispose);
+        assert.throws(() => binding.http.getToken());
+        assert.equal(
+          (yield* Effect.exit(Effect.tryPromise(() => runtime.authorize(token))))._tag,
+          "Failure",
+        );
+      }),
+  );
+  it.effect("launches a verified native bridge binary without bridge.mjs for visualizations", () =>
+    Effect.gen(function* () {
+      if (process.platform !== "linux" && process.platform !== "darwin") return;
+      const { options } = yield* fixture;
+      const nativePath = path.join(path.dirname(options.bridgeSource), "cafe-mcp-bridge");
+      yield* Effect.promise(async () => {
+        await fs.writeFile(
+          nativePath,
+          '#!/bin/sh\n[ "$1" = "--probe" ] && printf "cafe-mcp-bridge-v1\\n"\n',
+        );
+        await fs.chmod(nativePath, 0o755);
+      });
+      const runtime = yield* makeVisualizationSessionRuntime({
+        ...options,
+        nativeBridgeBinary: nativePath,
+      });
+      yield* Effect.addFinalizer(() => Effect.promise(runtime.close));
+      const binding = yield* Effect.promise(() => runtime.bind(identity));
+      if (!binding) throw new Error("Expected native visualization binding.");
+      assert.equal(binding.launch.command, nativePath);
+      assert.equal(binding.launch.args[0], "cafe-visualizations");
+      assert.deepEqual(binding.launch.env, {});
+      const entries = yield* Effect.promise(() =>
+        fs.readdir(path.dirname(binding.launch.args[1]!)),
+      );
+      assert.deepEqual(entries, ["connection.json"]);
+      yield* Effect.promise(binding.dispose);
+    }),
+  );
 });

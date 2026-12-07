@@ -1593,10 +1593,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 ],
               },
               // ACP 0.11.3 supplies stdio servers on both session/new and
-              // session/load. Append the independent scheduling catalog while
-              // preserving the existing management MCP and native permissions.
-              // A staged replacement can discover tools but cannot invoke
-              // them until activation transfers the exact generation below.
+              // session/load. Keep scheduling on Cafe's bounded stdio bridge
+              // (backed by the native C11 binary when verified) so redirect
+              // refusal, framing/concurrency bounds, cancellation, and private
+              // connection-file isolation stay owned by Cafe rather than Grok's
+              // HTTP client. A staged replacement can discover tools but cannot
+              // invoke them until activation transfers the exact generation below.
               ...(schedulingBinding
                 ? [
                     {

@@ -104,7 +104,12 @@ function outputRoot(directory: string): string {
   return path.resolve(directory);
 }
 
-function outputFile(root: string, relative: unknown, versionBearing = true): string {
+function outputFile(
+  root: string,
+  relative: unknown,
+  versionBearing = true,
+  component?: ApplicationBuildComponent,
+): string {
   if (
     typeof relative !== "string" ||
     relative.length === 0 ||
@@ -113,7 +118,9 @@ function outputFile(root: string, relative: unknown, versionBearing = true): str
     relative
       .split("/")
       .some((segment) => !OUTPUT_SEGMENT.test(segment) || segment === "." || segment === "..") ||
-    (versionBearing && !/\.(?:[cm]?js|html)$/u.test(relative))
+    (versionBearing &&
+      !/\.(?:[cm]?js|html)$/u.test(relative) &&
+      !(component === "server" && relative === "cafe-mcp-bridge"))
   )
     refuse();
   return path.join(root, ...relative.split("/"));
@@ -353,7 +360,7 @@ export function publishApplicationBuildVersionManifest(
       if (typeof code !== "string" && !(code instanceof Uint8Array)) refuse();
       const bytes = typeof code === "string" ? Buffer.byteLength(code) : code.byteLength;
       total = addBytes(total, bytes);
-      const filename = outputFile(root, file);
+      const filename = outputFile(root, file, true, component);
       observeDirectories(root, filename);
       const metadata = inspectFile(filename, MAX_FILE_BYTES);
       const identity = `${metadata.dev}:${metadata.ino}`;
@@ -468,7 +475,7 @@ export function verifyApplicationBuildVersionManifest(
       total = addBytes(total, received.bytes);
       seen.add(received.file);
       return {
-        filename: outputFile(root, received.file),
+        filename: outputFile(root, received.file, true, component),
         bytes: received.bytes,
         sha256: received.sha256,
       };
@@ -533,6 +540,87 @@ export function verifyApplicationBuildVersionManifest(
         refuse();
     }
   } catch {
+    throw new ApplicationBuildVersionError();
+  }
+}
+
+/** Rebind only the target-architecture native MCP bridge binary (or omit it
+ * when removed for Windows/cross-arch packaging) in a staged server build
+ * manifest. Every non-bridge entry in the existing manifest must still match
+ * its exact recorded bytes and sha256 before republishing. */
+export function rebindServerNativeMcpBridgeInApplicationBuildVersion(
+  outputDirectory: string,
+  expectedVersion: string,
+  mode: "rebind" | "omit",
+): void {
+  try {
+    const expected = admittedVersion(expectedVersion);
+    const root = outputRoot(outputDirectory);
+    const manifest = readManifest(root);
+    if (
+      !exactKeys(manifest, ["version", "component", "applicationVersion", "files"]) ||
+      manifest.version !== 1 ||
+      manifest.component !== "server" ||
+      manifest.applicationVersion !== expected ||
+      !Array.isArray(manifest.files) ||
+      manifest.files.length === 0 ||
+      manifest.files.length > MAX_FILES
+    )
+      refuse();
+    const seen = new Set<string>();
+    const retainedEntries: {
+      readonly file: string;
+      readonly filename: string;
+      readonly bytes: number;
+      readonly sha256: string;
+    }[] = [];
+    let total = 0;
+    for (const received of manifest.files as unknown[]) {
+      if (
+        !exactKeys(received, ["file", "bytes", "sha256"]) ||
+        typeof received.file !== "string" ||
+        seen.has(received.file) ||
+        typeof received.bytes !== "number" ||
+        typeof received.sha256 !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(received.sha256)
+      )
+        refuse();
+      seen.add(received.file);
+      const filename = outputFile(root, received.file, true, "server");
+      if (received.file === "cafe-mcp-bridge") continue;
+      total = addBytes(total, received.bytes);
+      retainedEntries.push({
+        file: received.file,
+        filename,
+        bytes: received.bytes,
+        sha256: received.sha256,
+      });
+    }
+    requireEntries("server", new Set(retainedEntries.map((entry) => entry.file)));
+    const nextFiles: Record<string, Uint8Array> = {};
+    for (const entry of retainedEntries) {
+      const payload = readSidecar(root, entry.filename, entry.bytes);
+      if (createHash("sha256").update(payload).digest("hex") !== entry.sha256) refuse();
+      nextFiles[entry.file] = payload;
+    }
+    const bridgeFilename = outputFile(root, "cafe-mcp-bridge", true, "server");
+    if (mode === "rebind") {
+      observeDirectories(root, bridgeFilename);
+      const metadata = inspectFile(bridgeFilename, MAX_FILE_BYTES);
+      const bridgeBytes = Number(metadata.size);
+      total = addBytes(total, bridgeBytes);
+      nextFiles["cafe-mcp-bridge"] = readSidecar(root, bridgeFilename, bridgeBytes);
+    } else {
+      try {
+        lstatSync(bridgeFilename, { bigint: true });
+        refuse();
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      }
+    }
+    publishApplicationBuildVersionManifest(root, "server", expected, nextFiles);
+  } catch (error) {
+    if (error instanceof ApplicationBuildVersionError) throw error;
     throw new ApplicationBuildVersionError();
   }
 }

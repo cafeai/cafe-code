@@ -14,7 +14,10 @@ import { SessionCredentialService } from "../auth/Services/SessionCredentialServ
 import { SessionCredentialServiceLive } from "../auth/Layers/SessionCredentialService.ts";
 import { ServerSecretStoreLive } from "../auth/Layers/ServerSecretStore.ts";
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
-import { makeManagementMcpSession } from "./sessionConnection.ts";
+import {
+  makeInProcessManagementMcpSession,
+  makeManagementMcpSession,
+} from "./sessionConnection.ts";
 import { readBridgeConnection } from "./localBridge.ts";
 import * as Schema from "effect/Schema";
 
@@ -196,5 +199,88 @@ it.layer(NodeServices.layer)("launch-time management connection", (it) => {
         ),
       ),
     ),
+  );
+  it.effect(
+    "issues and rotates in-process management credentials without touching disk and fences getToken on dispose",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const binding = (yield* makeInProcessManagementMcpSession({
+          threadId: f.input.threadId,
+          providerInstanceId: f.input.providerInstanceId,
+          port: f.input.port,
+          credentials: f.credentials,
+        }))!;
+        yield* Effect.addFinalizer(() => binding.dispose);
+        expect(binding.name).toMatch(/^cafe-code-[a-f0-9]{16}$/);
+        expect(binding.http.target).toBe("cafe-code");
+        expect(binding.http.url).toBe("http://127.0.0.1:12345/mcp");
+        const firstToken = binding.http.getToken();
+        const firstVerified = yield* f.credentials.verify(firstToken);
+        expect(firstVerified.role).toBe("owner");
+        expect(firstVerified.managementLaunchContext?.threadId).toBe(f.input.threadId);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(Duration.days(24));
+        const nextToken = yield* Effect.promise(() =>
+          vi.waitFor(() => {
+            const current = binding.http.getToken();
+            expect(current).not.toBe(firstToken);
+            return current;
+          }),
+        );
+        const nextVerified = yield* f.credentials.verify(nextToken);
+        expect(nextVerified.sessionId).not.toBe(firstVerified.sessionId);
+        expect(nextVerified.managementLaunchContext).toEqual(firstVerified.managementLaunchContext);
+        yield* binding.dispose;
+        expect(() => binding.http.getToken()).toThrow();
+        expect((yield* Effect.exit(f.credentials.verify(firstToken)))._tag).toBe("Failure");
+        expect((yield* Effect.exit(f.credentials.verify(nextToken)))._tag).toBe("Failure");
+      }).pipe(Effect.scoped, Effect.provide(sessionsLayer.pipe(Layer.provideMerge(configLayer)))),
+  );
+  it.effect(
+    "launches the probe-verified native bridge without copying bridge.mjs and falls back to JS when unlaunchable",
+    () =>
+      Effect.gen(function* () {
+        if (process.platform !== "linux" && process.platform !== "darwin") return;
+        const f = yield* fixture;
+        const fakeNative = f.path.join(f.root, "cafe-mcp-bridge");
+        yield* f.fs.writeFileString(
+          fakeNative,
+          '#!/bin/sh\n[ "$1" = "--probe" ] && printf "cafe-mcp-bridge-v1\\n"\n',
+        );
+        yield* f.fs.chmod(fakeNative, 0o755);
+        const nativeBinding = (yield* makeManagementMcpSession({
+          threadId: f.input.threadId,
+          providerInstanceId: f.input.providerInstanceId,
+          port: f.input.port,
+          credentials: f.credentials,
+          nativeBridgeBinary: fakeNative,
+        }))!;
+        yield* Effect.addFinalizer(() => nativeBinding.dispose);
+        expect(nativeBinding.launch.command).toBe(fakeNative);
+        expect(nativeBinding.launch.args[0]).toBe("cafe-code");
+        expect(nativeBinding.launch.env).toEqual({});
+        const dirEntries = yield* f.fs.readDirectory(f.path.dirname(nativeBinding.launch.args[1]!));
+        expect(dirEntries).toEqual(["connection.json"]);
+        const conn = yield* Effect.promise(() =>
+          readBridgeConnection(nativeBinding.launch.args[1]!, "cafe-code"),
+        );
+        expect((yield* f.credentials.verify(conn.token)).role).toBe("owner");
+        yield* nativeBinding.dispose;
+        expect(yield* f.fs.exists(nativeBinding.launch.args[1]!)).toBe(false);
+
+        // An unlaunchable 0755 executable must fail the probe and fall back cleanly to JS.
+        const brokenNative = f.path.join(f.root, "broken-bridge");
+        yield* f.fs.writeFileString(brokenNative, "not-an-elf-binary");
+        yield* f.fs.chmod(brokenNative, 0o755);
+        const fallbackBinding = (yield* makeManagementMcpSession({
+          ...f.input,
+          nativeBridgeBinary: brokenNative,
+        }))!;
+        yield* Effect.addFinalizer(() => fallbackBinding.dispose);
+        expect(fallbackBinding.launch.command).not.toBe(brokenNative);
+        expect(fallbackBinding.launch.env).toEqual({ ELECTRON_RUN_AS_NODE: "1" });
+        yield* fallbackBinding.dispose;
+      }).pipe(Effect.scoped, Effect.provide(sessionsLayer.pipe(Layer.provideMerge(configLayer)))),
   );
 });

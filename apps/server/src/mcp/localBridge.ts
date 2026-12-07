@@ -4,8 +4,8 @@ import { readMcpFile } from "./privateFiles.ts";
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const MAX_IN_FLIGHT = 4;
 
-type BridgeTarget = "cafe-code" | "cafe-scheduling" | "cafe-visualizations";
-const BRIDGE_PATHS: Record<BridgeTarget, string> = {
+export type BridgeTarget = "cafe-code" | "cafe-scheduling" | "cafe-visualizations";
+export const BRIDGE_PATHS: Record<BridgeTarget, string> = {
   "cafe-code": "/mcp",
   "cafe-scheduling": "/mcp/scheduling",
   "cafe-visualizations": "/mcp/visualizations",

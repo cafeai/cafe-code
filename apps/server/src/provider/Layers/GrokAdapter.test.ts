@@ -510,6 +510,68 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
     );
   }
 
+  it.effect(
+    "keeps Grok scheduling on the stdio bridge even when bindHttp is available so Cafe retains transport guarantees",
+    () =>
+      Effect.gen(function* () {
+        const fixture = makeSchedulingRuntimeFixture();
+        yield* Effect.addFinalizer(() => Effect.sync(fixture.release));
+        const stdioLifecycle: string[] = [];
+        const releaseBroker = installSchedulingSessionBroker({
+          bindHttp: async () => {
+            throw new Error("Grok scheduling must stay on Cafe's stdio bridge, not ACP HTTP.");
+          },
+          bind: async (identity) => {
+            stdioLifecycle.push(`bind:${identity.provider}`);
+            fixture.bindings.push({ active: false, disposed: false });
+            return {
+              name: "cafe-scheduling-native",
+              launch: {
+                command: "/synthetic/cafe-mcp-bridge",
+                args: ["cafe-scheduling", "/synthetic/connection.json"],
+                env: {},
+              },
+              activate: async () => {
+                stdioLifecycle.push("activate");
+                fixture.bindings[0]!.active = true;
+              },
+              dispose: async () => {
+                if (!fixture.bindings[0]!.disposed) stdioLifecycle.push("dispose");
+                fixture.bindings[0]!.active = false;
+                fixture.bindings[0]!.disposed = true;
+              },
+            };
+          },
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(releaseBroker));
+        const adapter = yield* makeGrokAdapter(decodeGrokSettings({}), {
+          makeRuntime: fixture.makeRuntime,
+          sessionCredentials: testSessionCredentials,
+        });
+        const threadId = ThreadId.make("grok-scheduling-stdio-chat");
+        yield* adapter.startSession({
+          threadId,
+          cwd: process.cwd(),
+          runtimeMode: "approval-required",
+        });
+        const mcpServers = fixture.launches[0]?.mcpServers ?? [];
+        assert.equal(mcpServers.length, 2);
+        assert.equal(
+          mcpServers[0] && "type" in mcpServers[0] ? mcpServers[0].type : undefined,
+          "http",
+        );
+        assert.deepEqual(mcpServers[1], {
+          name: "cafe-scheduling-native",
+          command: "/synthetic/cafe-mcp-bridge",
+          args: ["cafe-scheduling", "/synthetic/connection.json"],
+          env: [],
+        });
+        assert.deepEqual(stdioLifecycle, ["bind:grok", "activate"]);
+        yield* adapter.stopSession(threadId);
+        assert.deepEqual(stdioLifecycle, ["bind:grok", "activate", "dispose"]);
+      }),
+  );
+
   it.effect("replaces Grok scheduling only after candidate startup and prior retirement", () =>
     Effect.gen(function* () {
       const fixture = makeSchedulingRuntimeFixture();

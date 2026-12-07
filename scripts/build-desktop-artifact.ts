@@ -50,6 +50,7 @@ import * as Stream from "effect/Stream";
 import { Command, Flag } from "effect/unstable/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import {
+  rebindServerNativeMcpBridgeInApplicationBuildVersion,
   resolveApplicationBuildVersion,
   verifyApplicationBuildVersionManifest,
 } from "@cafecode/shared/applicationBuildVersion";
@@ -1090,8 +1091,9 @@ const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     productName: resolveDesktopProductName(version),
     artifactName: "Cafe-Code-${version}-${arch}.${ext}",
     files: DESKTOP_RUNTIME_FILES,
-    // Relayed web assets use native no-follow and per-file identity checks.
-    asarUnpack: ["apps/server/dist/client/**/*"],
+    // Relayed web assets use native no-follow and per-file identity checks;
+    // the native POSIX MCP bridge binary must execute directly outside app.asar.
+    asarUnpack: ["apps/server/dist/client/**/*", "apps/server/dist/cafe-mcp-bridge"],
     electronLanguages: DESKTOP_ELECTRON_LANGUAGES,
     directories: {
       buildResources: "apps/desktop/resources",
@@ -1339,6 +1341,51 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
         { cwd: repoRoot, ...commandOutputOptions(options.verbose), shell: false },
       ),
     );
+    const stageServerDist = path.join(stageAppDir, "apps/server/dist");
+    yield* runCommand(
+      ChildProcess.make(
+        process.execPath,
+        [
+          path.join(repoRoot, "apps/server/scripts/build-native-mcp-bridge.mjs"),
+          "--arch",
+          options.arch,
+          "--output",
+          path.join(stageServerDist, "cafe-mcp-bridge"),
+          "--force",
+          "--required",
+        ],
+        { cwd: repoRoot, ...commandOutputOptions(options.verbose), shell: false },
+      ),
+    );
+    yield* Effect.try({
+      try: () => {
+        rebindServerNativeMcpBridgeInApplicationBuildVersion(stageServerDist, appVersion, "rebind");
+        verifyDesktopApplicationBuildVersions(stageServerDist, appVersion);
+      },
+      catch: () =>
+        new BuildScriptError({
+          message: "Staged macOS native MCP bridge version evidence is invalid.",
+        }),
+    });
+  } else if (options.platform === "win" || options.arch !== process.arch) {
+    // Never ship a host-architecture POSIX binary inside a Windows or
+    // cross-architecture Linux artifact; those builds fall back cleanly to JS.
+    const stageServerDist = path.join(stageAppDir, "apps/server/dist");
+    const stagedNativeBridge = path.join(stageServerDist, "cafe-mcp-bridge");
+    if (yield* fs.exists(stagedNativeBridge)) {
+      yield* fs.remove(stagedNativeBridge);
+      yield* Effect.try({
+        try: () => {
+          rebindServerNativeMcpBridgeInApplicationBuildVersion(stageServerDist, appVersion, "omit");
+          verifyDesktopApplicationBuildVersions(stageServerDist, appVersion);
+        },
+        catch: () =>
+          new BuildScriptError({
+            message:
+              "Staged desktop server version evidence is invalid after omitting native bridge.",
+          }),
+      });
+    }
   }
 
   // Extraction resources only live until the verified runtime is copied into

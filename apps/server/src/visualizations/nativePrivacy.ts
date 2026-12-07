@@ -1,7 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import { ownRecord, readBoundedMcpAppJson } from "@cafecode/shared/mcpAppProtocol";
 import type { GeneratedVisualizationNativeWitness } from "@cafecode/contracts/visualizationApi";
-import type { VisualizationSessionBinding } from "./sessionRuntime.ts";
+import type {
+  VisualizationHttpSessionBinding,
+  VisualizationSessionBinding,
+} from "./sessionRuntime.ts";
+
+type VisualizationCompletionBinding = VisualizationSessionBinding | VisualizationHttpSessionBinding;
 import { computeGeneratedVisualizationInputSha256 } from "./store.ts";
 import { MessageId } from "@cafecode/contracts";
 import { randomUUID } from "node:crypto";
@@ -122,7 +127,7 @@ export function readVisualizationReceipt(
 }
 
 export async function claimVisualizationNativeItem(
-  binding: VisualizationSessionBinding,
+  binding: VisualizationCompletionBinding,
   item: unknown,
   witness: Omit<
     GeneratedVisualizationNativeWitness,
@@ -178,7 +183,7 @@ export class ClaudeVisualizationCompletionObserver {
   private overflow = false;
   private readonly retired = new Set<string>();
   async observe(
-    binding: VisualizationSessionBinding,
+    binding: VisualizationCompletionBinding,
     value: unknown,
     witness: Omit<
       GeneratedVisualizationNativeWitness,

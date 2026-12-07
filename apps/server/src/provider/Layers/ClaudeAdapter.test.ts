@@ -2534,23 +2534,28 @@ describe("ClaudeAdapterLive", () => {
         return Effect.gen(function* () {
           const lifecycle: string[] = [];
           let managementDisposed = false;
+          const managementToken = "m".repeat(64);
+          const schedulingToken = "s".repeat(64);
           const management = {
             name: "cafe-code-fixture",
-            launch: {
-              command: process.execPath,
-              args: [path.join(process.cwd(), "inert-management.mjs")],
-              env: { ELECTRON_RUN_AS_NODE: "1" },
+            http: {
+              target: "cafe-code" as const,
+              url: "http://127.0.0.1:12345/mcp",
+              getToken: () => managementToken,
             },
             dispose: Effect.sync(() => {
               managementDisposed = true;
             }),
           };
           const managerSpy = vi
-            .spyOn(ManagementMcp, "makeManagementMcpSession")
+            .spyOn(ManagementMcp, "makeInProcessManagementMcpSession")
             .mockReturnValue(Effect.succeed(management));
           yield* Effect.addFinalizer(() => Effect.sync(() => managerSpy.mockRestore()));
           const releaseBroker = installSchedulingSessionBroker({
-            bind: async (binding) => {
+            bind: async () => {
+              throw new Error("Claude should prefer bindHttp over stdio bind.");
+            },
+            bindHttp: async (binding) => {
               assert.deepEqual(binding, {
                 threadId: THREAD_ID,
                 providerInstanceId: configuredInstance ?? ProviderInstanceId.make("claudeAgent"),
@@ -2560,10 +2565,10 @@ describe("ClaudeAdapterLive", () => {
               let disposed = false;
               return {
                 name: "cafe-scheduling",
-                launch: {
-                  command: process.execPath,
-                  args: [path.join(process.cwd(), "synthetic-scheduling-bridge.mjs")],
-                  env: { CAFE_CODE_SCHEDULING_CONNECTION_FILE: "synthetic-private-connection" },
+                http: {
+                  target: "cafe-scheduling",
+                  url: "http://127.0.0.1:12345/mcp/scheduling",
+                  getToken: () => schedulingToken,
                 },
                 activate: async () => {
                   lifecycle.push("active");
@@ -2584,16 +2589,24 @@ describe("ClaudeAdapterLive", () => {
             threadId: THREAD_ID,
             providerInstanceId: configuredInstance ?? ProviderInstanceId.make("claudeAgent"),
           });
-          assert.deepEqual(queryOptions.mcpServers, {
-            [management.name]: { type: "stdio", ...management.launch, alwaysLoad: true },
-            "cafe-scheduling": {
-              type: "stdio",
-              command: process.execPath,
-              args: [path.join(process.cwd(), "synthetic-scheduling-bridge.mjs")],
-              env: { CAFE_CODE_SCHEDULING_CONNECTION_FILE: "synthetic-private-connection" },
-              alwaysLoad: true,
-            },
-          });
+          assert.deepEqual(Object.keys(queryOptions.mcpServers ?? {}), [
+            management.name,
+            "cafe-scheduling",
+          ]);
+          const mgmtServer = queryOptions.mcpServers?.[management.name];
+          const schedServer = queryOptions.mcpServers?.["cafe-scheduling"];
+          assert.equal(mgmtServer?.type, "sdk");
+          assert.equal(
+            mgmtServer && "name" in mgmtServer ? mgmtServer.name : undefined,
+            management.name,
+          );
+          assert.equal(schedServer?.type, "sdk");
+          assert.equal(
+            schedServer && "name" in schedServer ? schedServer.name : undefined,
+            "cafe-scheduling",
+          );
+          assert.equal(encodeProviderJsonString(queryOptions).includes(managementToken), false);
+          assert.equal(encodeProviderJsonString(queryOptions).includes(schedulingToken), false);
           assert.deepEqual(queryOptions.settingSources, ["user", "project", "local"]);
           assert.equal(queryOptions.mcpServersDelivery, configuredInstance ? "initialize" : "argv");
           assert.equal(queryOptions.strictMcpConfig, undefined);
