@@ -101,6 +101,12 @@ export interface ProviderSessionDirectoryShape {
     ProviderSessionDirectoryPersistenceError
   >;
 
+  /** List non-stopped runtime bindings (`status != 'stopped'`). */
+  readonly listActiveBindings?: () => Effect.Effect<
+    ReadonlyArray<ProviderRuntimeBindingWithMetadata>,
+    ProviderSessionDirectoryPersistenceError
+  >;
+
   /** Persist immutable, server-private routing for one nested-agent history. */
   readonly upsertSubagentHistoryBinding: (
     binding: ProviderSubagentHistoryBinding,

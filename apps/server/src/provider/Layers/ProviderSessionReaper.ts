@@ -214,7 +214,9 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
     const sweep = Effect.gen(function* () {
       yield* reconcileStoppedRuntimeProjection;
 
-      const bindings = yield* directory.listBindings();
+      const bindings = yield* directory.listActiveBindings
+        ? directory.listActiveBindings()
+        : directory.listBindings();
       const now = yield* Clock.currentTimeMillis;
       let reapedCount = 0;
 

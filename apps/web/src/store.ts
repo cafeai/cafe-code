@@ -2198,6 +2198,90 @@ export function syncServerThreadDetail(
   );
 }
 
+/**
+ * Releases detail-only slices for an idle thread once its detail subscription
+ * is disposed, while keeping the shell, sidebar summary, session, and turn
+ * state intact so navigation, badges, and unread indicators continue working.
+ * Removing `messageIdsByThreadId[threadId]` resets `selectThreadDetailHydratedByRef`
+ * to `false` so reopening the thread hydrates cleanly from a fresh snapshot.
+ */
+export function evictServerThreadDetail(
+  state: AppState,
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+): AppState {
+  const environmentState = state.environmentStateById[environmentId];
+  if (!environmentState) {
+    return state;
+  }
+
+  const hasDetail =
+    Object.hasOwn(environmentState.messageIdsByThreadId, threadId) ||
+    Object.hasOwn(environmentState.messageByThreadId, threadId) ||
+    Object.hasOwn(environmentState.activityIdsByThreadId, threadId) ||
+    Object.hasOwn(environmentState.activityByThreadId, threadId) ||
+    (environmentState.pendingRequestRetentionTruncatedByThreadId !== undefined &&
+      Object.hasOwn(environmentState.pendingRequestRetentionTruncatedByThreadId, threadId)) ||
+    (environmentState.threadOrganizationById !== undefined &&
+      Object.hasOwn(environmentState.threadOrganizationById, threadId)) ||
+    Object.hasOwn(environmentState.proposedPlanIdsByThreadId, threadId) ||
+    Object.hasOwn(environmentState.proposedPlanByThreadId, threadId) ||
+    Object.hasOwn(environmentState.turnDiffIdsByThreadId, threadId) ||
+    Object.hasOwn(environmentState.turnDiffSummaryByThreadId, threadId);
+
+  if (!hasDetail) {
+    return state;
+  }
+
+  const { [threadId]: _removedMessageIds, ...messageIdsByThreadId } =
+    environmentState.messageIdsByThreadId;
+  const { [threadId]: _removedMessages, ...messageByThreadId } = environmentState.messageByThreadId;
+  const { [threadId]: _removedActivityIds, ...activityIdsByThreadId } =
+    environmentState.activityIdsByThreadId;
+  const { [threadId]: _removedActivities, ...activityByThreadId } =
+    environmentState.activityByThreadId;
+  const { [threadId]: _removedPlanIds, ...proposedPlanIdsByThreadId } =
+    environmentState.proposedPlanIdsByThreadId;
+  const { [threadId]: _removedPlans, ...proposedPlanByThreadId } =
+    environmentState.proposedPlanByThreadId;
+  const { [threadId]: _removedTurnDiffIds, ...turnDiffIdsByThreadId } =
+    environmentState.turnDiffIdsByThreadId;
+  const { [threadId]: _removedTurnDiffs, ...turnDiffSummaryByThreadId } =
+    environmentState.turnDiffSummaryByThreadId;
+
+  let pendingRequestRetentionTruncatedByThreadId =
+    environmentState.pendingRequestRetentionTruncatedByThreadId;
+  if (
+    pendingRequestRetentionTruncatedByThreadId !== undefined &&
+    Object.hasOwn(pendingRequestRetentionTruncatedByThreadId, threadId)
+  ) {
+    const { [threadId]: _removedRetention, ...rest } = pendingRequestRetentionTruncatedByThreadId;
+    pendingRequestRetentionTruncatedByThreadId = rest;
+  }
+
+  let threadOrganizationById = environmentState.threadOrganizationById;
+  if (threadOrganizationById !== undefined && Object.hasOwn(threadOrganizationById, threadId)) {
+    const { [threadId]: _removedOrg, ...rest } = threadOrganizationById;
+    threadOrganizationById = rest;
+  }
+
+  return commitEnvironmentState(state, environmentId, {
+    ...environmentState,
+    messageIdsByThreadId,
+    messageByThreadId,
+    activityIdsByThreadId,
+    activityByThreadId,
+    ...(pendingRequestRetentionTruncatedByThreadId !== undefined
+      ? { pendingRequestRetentionTruncatedByThreadId }
+      : {}),
+    ...(threadOrganizationById !== undefined ? { threadOrganizationById } : {}),
+    proposedPlanIdsByThreadId,
+    proposedPlanByThreadId,
+    turnDiffIdsByThreadId,
+    turnDiffSummaryByThreadId,
+  });
+}
+
 function applyEnvironmentOrchestrationEvent(
   state: EnvironmentState,
   event: OrchestrationEvent,
@@ -3355,6 +3439,7 @@ interface AppStore extends AppState {
     environmentId: EnvironmentId,
     snapshotSequence?: number,
   ) => void;
+  evictServerThreadDetail: (threadId: ThreadId, environmentId: EnvironmentId) => void;
   applyOrchestrationEvent: (event: OrchestrationEvent, environmentId: EnvironmentId) => void;
   applyOrchestrationEvents: (
     events: ReadonlyArray<OrchestrationEvent>,
@@ -3379,6 +3464,8 @@ export const useStore = create<AppStore>((set) => ({
     set((state) => syncServerShellSnapshot(state, snapshot, environmentId)),
   syncServerThreadDetail: (thread, environmentId, snapshotSequence) =>
     set((state) => syncServerThreadDetail(state, thread, environmentId, snapshotSequence)),
+  evictServerThreadDetail: (threadId, environmentId) =>
+    set((state) => evictServerThreadDetail(state, threadId, environmentId)),
   applyOrchestrationEvent: (event, environmentId) =>
     set((state) => applyOrchestrationEvent(state, event, environmentId)),
   applyOrchestrationEvents: (events, environmentId) =>

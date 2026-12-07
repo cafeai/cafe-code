@@ -128,6 +128,15 @@ export interface ProviderSessionRuntimeRepositoryShape {
   >;
 
   /**
+   * List non-stopped provider runtime rows (`status != 'stopped'`).
+   * Optional so narrow test doubles need not implement it.
+   */
+  readonly listActive?: () => Effect.Effect<
+    ReadonlyArray<ProviderSessionRuntime>,
+    ProviderSessionRuntimeRepositoryError
+  >;
+
+  /**
    * Delete provider runtime state by canonical thread id.
    */
   readonly deleteByThreadId: (

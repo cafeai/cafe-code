@@ -185,8 +185,8 @@ let lastBrowserResumeReconnectAt = Number.NEGATIVE_INFINITY;
 // - Threads with active work or pending user action are sticky and are never
 //   evicted while they remain non-idle.
 // - Capacity eviction only targets idle cached subscriptions.
-const THREAD_DETAIL_SUBSCRIPTION_IDLE_EVICTION_MS = 15 * 60 * 1000;
-const MAX_CACHED_THREAD_DETAIL_SUBSCRIPTIONS = 32;
+const THREAD_DETAIL_SUBSCRIPTION_IDLE_EVICTION_MS = 3 * 60 * 1000;
+const MAX_CACHED_THREAD_DETAIL_SUBSCRIPTIONS = 12;
 const THREAD_DETAIL_UI_EVENT_BATCH_MS = 16;
 const THREAD_DETAIL_SNAPSHOT_RECOVERY_DELAY_MS = 1_000;
 const BROWSER_RESUME_RECONNECT_COOLDOWN_MS = 2_000;
@@ -816,6 +816,26 @@ function watchThreadDetailSubscriptionConnection(entry: ThreadDetailSubscription
   attachThreadDetailSubscription(entry);
 }
 
+function clearPendingThreadDetailEventsForThread(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): void {
+  const key = getThreadDetailSubscriptionKey(environmentId, threadId);
+  pendingThreadDetailSequenceByKey.delete(key);
+  const pendingEvents = pendingThreadDetailEventsByEnvironment.get(environmentId);
+  if (!pendingEvents) {
+    return;
+  }
+  const remaining = pendingEvents.filter(
+    (event) => !(event.aggregateKind === "thread" && event.aggregateId === threadId),
+  );
+  if (remaining.length === 0) {
+    pendingThreadDetailEventsByEnvironment.delete(environmentId);
+  } else if (remaining.length !== pendingEvents.length) {
+    pendingThreadDetailEventsByEnvironment.set(environmentId, remaining);
+  }
+}
+
 function disposeThreadDetailSubscriptionByKey(key: string): boolean {
   const entry = threadDetailSubscriptions.get(key);
   if (!entry) {
@@ -830,6 +850,12 @@ function disposeThreadDetailSubscriptionByKey(key: string): boolean {
   threadDetailSubscriptions.delete(key);
   entry.unsubscribe();
   entry.unsubscribe = NOOP;
+  // Clear cached sequence high-water mark and release detail-only Zustand
+  // slices so reopening the thread later hydrates cleanly from a fresh
+  // snapshot without retaining unbounded closed-thread transcripts in RAM.
+  lastAppliedThreadDetailSequenceByKey.delete(key);
+  clearPendingThreadDetailEventsForThread(entry.environmentId, entry.threadId);
+  useStore.getState().evictServerThreadDetail?.(entry.threadId, entry.environmentId);
   return true;
 }
 

@@ -10,6 +10,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
 import {
@@ -20,6 +22,7 @@ import {
 } from "./ProcessDiagnostics.ts";
 
 const SAMPLE_INTERVAL_MS = 5_000;
+const ACTIVE_MONITORING_LEASE_MS = 5 * 60_000;
 const RETENTION_MS = 60 * 60_000;
 const MAX_RETAINED_SAMPLES = 20_000;
 
@@ -38,7 +41,14 @@ export interface ProcessResourceSample {
 
 interface MonitorState {
   readonly samples: ReadonlyArray<ProcessResourceSample>;
+  readonly lastSampledAtMs: number | null;
   readonly lastError: string | null;
+}
+
+export interface ProcessResourceMonitorOptions {
+  readonly sampleIntervalMs?: number;
+  readonly activeLeaseMs?: number;
+  readonly readRows?: () => Effect.Effect<ReadonlyArray<ProcessRow>, Error>;
 }
 
 export interface ProcessResourceMonitorShape {
@@ -245,41 +255,126 @@ export function aggregateProcessResourceHistory(input: {
   };
 }
 
-export const make = Effect.fn("makeProcessResourceMonitor")(function* () {
+export const make = Effect.fn("makeProcessResourceMonitor")(function* (
+  options?: ProcessResourceMonitorOptions,
+) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const state = yield* Ref.make<MonitorState>({ samples: [], lastError: null });
+  const scope = yield* Scope.Scope;
+  const sampleIntervalMs = Math.max(1, options?.sampleIntervalMs ?? SAMPLE_INTERVAL_MS);
+  const activeLeaseMs = Math.max(
+    sampleIntervalMs,
+    options?.activeLeaseMs ?? ACTIVE_MONITORING_LEASE_MS,
+  );
+  const state = yield* Ref.make<MonitorState>({
+    samples: [],
+    lastSampledAtMs: null,
+    lastError: null,
+  });
+  const sampleSemaphore = yield* Semaphore.make(1);
+  // On-demand polling lease: avoid spawning ps/PowerShell every 5s when nobody
+  // is viewing Process Diagnostics. Opening diagnostics triggers an immediate
+  // sample and keeps sampling for `activeLeaseMs`, then automatically parks.
+  const leaseState = yield* Ref.make<{
+    activeUntilMs: number;
+    loopRunning: boolean;
+    loopGeneration: number;
+  }>({
+    activeUntilMs: 0,
+    loopRunning: false,
+    loopGeneration: 0,
+  });
 
-  const sampleOnce = Effect.gen(function* () {
-    const sampledAt = yield* DateTime.now;
-    const sampledAtMs = DateTime.toEpochMillis(sampledAt);
-    const rows = yield* readProcessRows().pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    );
-    const samples = collectMonitoredSamples({
-      rows,
-      serverPid: process.pid,
-      sampledAt,
-      sampledAtMs,
-    });
-    yield* Ref.update(state, (current) => ({
-      samples: trimSamples([...current.samples, ...samples], sampledAtMs),
-      lastError: null,
-    }));
-  }).pipe(
-    Effect.catch((error: unknown) =>
-      Ref.update(state, (current) => ({
-        ...current,
-        lastError: error instanceof Error ? error.message : "Failed to sample process resources.",
-      })),
+  const sampleOnce = sampleSemaphore.withPermits(1)(
+    Effect.gen(function* () {
+      const sampledAt = yield* DateTime.now;
+      const sampledAtMs = DateTime.toEpochMillis(sampledAt);
+      const rows = yield* options?.readRows
+        ? options.readRows()
+        : readProcessRows().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          );
+      const samples = collectMonitoredSamples({
+        rows,
+        serverPid: process.pid,
+        sampledAt,
+        sampledAtMs,
+      });
+      yield* Ref.update(state, (current) => ({
+        samples: trimSamples([...current.samples, ...samples], sampledAtMs),
+        lastSampledAtMs: sampledAtMs,
+        lastError: null,
+      }));
+    }).pipe(
+      Effect.catch((error: unknown) =>
+        Effect.gen(function* () {
+          const failedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+          yield* Ref.update(state, (current) => ({
+            ...current,
+            lastSampledAtMs: failedAtMs,
+            lastError:
+              error instanceof Error ? error.message : "Failed to sample process resources.",
+          }));
+        }),
+      ),
     ),
   );
 
-  yield* Effect.forever(sampleOnce.pipe(Effect.andThen(Effect.sleep(SAMPLE_INTERVAL_MS)))).pipe(
-    Effect.forkScoped,
-  );
+  const pollingLoop = (generation: number): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      while (true) {
+        yield* Effect.sleep(sampleIntervalMs);
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const shouldContinue = yield* Ref.modify(leaseState, (current) => {
+          if (current.loopGeneration !== generation) {
+            return [false, current] as const;
+          }
+          if (nowMs < current.activeUntilMs) {
+            return [true, current] as const;
+          }
+          return [false, { ...current, loopRunning: false }] as const;
+        });
+        if (!shouldContinue) {
+          return;
+        }
+        yield* sampleOnce;
+      }
+    }).pipe(
+      Effect.ensuring(
+        Ref.update(leaseState, (current) =>
+          current.loopGeneration === generation ? { ...current, loopRunning: false } : current,
+        ),
+      ),
+    );
+
+  const activateLease = (nowMs: number): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const generationToStart = yield* Ref.modify(leaseState, (current) => {
+        const nextActiveUntilMs = Math.max(current.activeUntilMs, nowMs + activeLeaseMs);
+        if (current.loopRunning) {
+          return [null, { ...current, activeUntilMs: nextActiveUntilMs }] as const;
+        }
+        const nextGeneration = current.loopGeneration + 1;
+        return [
+          nextGeneration,
+          { activeUntilMs: nextActiveUntilMs, loopRunning: true, loopGeneration: nextGeneration },
+        ] as const;
+      });
+      if (generationToStart !== null) {
+        yield* Effect.forkIn(pollingLoop(generationToStart), scope);
+      }
+    });
 
   const readHistory: ProcessResourceMonitorShape["readHistory"] = (input) =>
     Effect.gen(function* () {
+      const requestedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+      yield* activateLease(requestedAtMs);
+      const before = yield* Ref.get(state);
+      if (
+        before.lastSampledAtMs === null ||
+        requestedAtMs - before.lastSampledAtMs >= sampleIntervalMs
+      ) {
+        yield* sampleOnce;
+      }
       const readAt = yield* DateTime.now;
       const readAtMs = DateTime.toEpochMillis(readAt);
       const current = yield* Ref.get(state);

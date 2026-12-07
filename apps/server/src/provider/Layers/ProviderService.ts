@@ -1320,7 +1320,9 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
    */
   const reconcileOwnedSessionBindings = (instanceIds?: ReadonlySet<ProviderInstanceId>) =>
     Effect.gen(function* () {
-      const bindings = yield* directory.listBindings();
+      const bindings = yield* directory.listActiveBindings
+        ? directory.listActiveBindings()
+        : directory.listBindings();
       const candidatesByInstance = new Map<ProviderInstanceId, ProviderRuntimeBinding[]>();
       for (const binding of bindings) {
         const instanceId = binding.providerInstanceId;

@@ -277,6 +277,21 @@ const makeProviderSessionDirectory = Effect.gen(function* () {
       ),
     );
 
+  const listActiveBindings: NonNullable<ProviderSessionDirectoryShape["listActiveBindings"]> = () =>
+    (repository.listActive
+      ? repository.listActive()
+      : repository.list().pipe(Effect.map((rows) => rows.filter((row) => row.status !== "stopped")))
+    ).pipe(
+      Effect.mapError(toPersistenceError("ProviderSessionDirectory.listActiveBindings:listActive")),
+      Effect.flatMap((rows) =>
+        Effect.forEach(
+          rows,
+          (row) => toRuntimeBinding(row, "ProviderSessionDirectory.listActiveBindings"),
+          { concurrency: "unbounded" },
+        ),
+      ),
+    );
+
   const upsertSubagentHistoryBinding: ProviderSessionDirectoryShape["upsertSubagentHistoryBinding"] =
     (binding) =>
       repository
@@ -313,6 +328,7 @@ const makeProviderSessionDirectory = Effect.gen(function* () {
     getBindings,
     listThreadIds,
     listBindings,
+    listActiveBindings,
     upsertSubagentHistoryBinding,
     getSubagentHistoryBinding,
   } satisfies ProviderSessionDirectoryShape;

@@ -220,6 +220,27 @@ const makeProviderSessionRuntimeRepository = Effect.gen(function* () {
       `,
   });
 
+  const listActiveRuntimeRows = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: ProviderSessionRuntimeDbRowSchema,
+    execute: () =>
+      sql`
+        SELECT
+          thread_id AS "threadId",
+          provider_name AS "providerName",
+          provider_instance_id AS "providerInstanceId",
+          adapter_key AS "adapterKey",
+          runtime_mode AS "runtimeMode",
+          status,
+          last_seen_at AS "lastSeenAt",
+          resume_cursor_json AS "resumeCursor",
+          runtime_payload_json AS "runtimePayload"
+        FROM provider_session_runtime
+        WHERE status != 'stopped'
+        ORDER BY last_seen_at ASC, thread_id ASC
+      `,
+  });
+
   const deleteRuntimeByThreadId = SqlSchema.void({
     Request: DeleteRuntimeRequestSchema,
     execute: ({ threadId }) =>
@@ -546,6 +567,30 @@ const makeProviderSessionRuntimeRepository = Effect.gen(function* () {
       ),
     );
 
+  const listActive: NonNullable<ProviderSessionRuntimeRepositoryShape["listActive"]> = () =>
+    listActiveRuntimeRows(undefined).pipe(
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "ProviderSessionRuntimeRepository.listActive:query",
+          "ProviderSessionRuntimeRepository.listActive:decodeRows",
+        ),
+      ),
+      Effect.flatMap((rows) =>
+        Effect.forEach(
+          rows,
+          (row) =>
+            decodeRuntime(row).pipe(
+              Effect.mapError(
+                toPersistenceDecodeError(
+                  "ProviderSessionRuntimeRepository.listActive:rowToRuntime",
+                ),
+              ),
+            ),
+          { concurrency: "unbounded" },
+        ),
+      ),
+    );
+
   const deleteByThreadId: ProviderSessionRuntimeRepositoryShape["deleteByThreadId"] = (input) =>
     sql
       .withTransaction(
@@ -707,6 +752,7 @@ const makeProviderSessionRuntimeRepository = Effect.gen(function* () {
     getByThreadId,
     getByThreadIds,
     list,
+    listActive,
     deleteByThreadId,
     upsertSubagentHistoryBinding,
     getSubagentHistoryBinding,

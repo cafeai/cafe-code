@@ -207,4 +207,56 @@ describe("EventNdjsonLogger", () => {
       }
     }),
   );
+
+  it.effect("flushes evicted LRU writers cleanly without losing buffered lines", () =>
+    Effect.gen(function* () {
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-provider-log-"));
+      const basePath = path.join(tempDir, "provider-native.ndjson");
+
+      try {
+        const logger = yield* makeEventNdjsonLogger(basePath, {
+          stream: "native",
+          maxActiveWriters: 2,
+          batchWindowMs: 5_000,
+        });
+        assert.notEqual(logger, undefined);
+        if (!logger) {
+          return;
+        }
+
+        // Writing 3 distinct threads with maxActiveWriters=2 must flush thread-a on eviction.
+        yield* logger.write({ id: "a-1" }, ThreadId.make("thread-a"));
+        yield* logger.write({ id: "b-1" }, ThreadId.make("thread-b"));
+        yield* logger.write({ id: "c-1" }, ThreadId.make("thread-c"));
+
+        const threadAPath = path.join(tempDir, "thread-a.log");
+        assert.equal(fs.existsSync(threadAPath), true);
+        assert.equal(
+          parseLogLine(fs.readFileSync(threadAPath, "utf8").trim()).payload,
+          '{"id":"a-1"}',
+        );
+
+        // Re-opening an evicted segment appends cleanly alongside prior records.
+        yield* logger.write({ id: "a-2" }, ThreadId.make("thread-a"));
+        yield* logger.close();
+
+        const aLines = fs
+          .readFileSync(threadAPath, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => parseLogLine(line).payload);
+        assert.deepEqual(aLines, ['{"id":"a-1"}', '{"id":"a-2"}']);
+        assert.equal(
+          parseLogLine(fs.readFileSync(path.join(tempDir, "thread-b.log"), "utf8").trim()).payload,
+          '{"id":"b-1"}',
+        );
+        assert.equal(
+          parseLogLine(fs.readFileSync(path.join(tempDir, "thread-c.log"), "utf8").trim()).payload,
+          '{"id":"c-1"}',
+        );
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    }),
+  );
 });

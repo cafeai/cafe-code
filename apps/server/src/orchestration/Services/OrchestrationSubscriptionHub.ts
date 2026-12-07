@@ -8,6 +8,7 @@ import {
   PROVIDER_PIPELINE_POLICY,
 } from "@cafecode/shared/providerPipelinePolicy";
 import { setProviderSubscriptionDiagnostics } from "@cafecode/shared/providerPipelineDiagnostics";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -288,13 +289,38 @@ export const makeOrchestrationSubscriptionHub = (options: {
       ),
       Stream.flatMap((event) => (Option.isSome(event) ? Stream.make(event.value) : Stream.empty)),
     );
+    const pollInterval = options.pollInterval ?? Duration.seconds(15);
+    let subscriberWakeup: Deferred.Deferred<void> | null = null;
+    const notifySubscribersActive = (): void => {
+      if (subscriberWakeup === null) return;
+      const wakeup = subscriberWakeup;
+      subscriberWakeup = null;
+      Deferred.doneUnsafe(wakeup, Effect.void);
+    };
+    const awaitActiveSubscriber = Effect.suspend(() => {
+      if (subscribers.size > 0) return Effect.void;
+      if (subscriberWakeup === null) {
+        subscriberWakeup = Deferred.makeUnsafe<void>();
+      }
+      return Deferred.await(subscriberWakeup);
+    });
+
     yield* liveStream.pipe(Stream.runForEach(publish), Effect.forkScoped);
-    yield* readAndAdvanceCursor.pipe(
-      Effect.flatMap((events) => Effect.forEach(events, publish, { discard: true })),
-      Effect.andThen(Effect.sleep(options.pollInterval ?? Duration.seconds(1))),
-      Effect.forever,
-      Effect.forkScoped,
-    );
+    // Run one startup catch-up read, then park with zero SQLite wakeups while
+    // no client is subscribed. When subscribers are active, liveStream delivers
+    // in-process events immediately and this loop acts as a low-frequency safety
+    // tail check.
+    yield* Effect.gen(function* () {
+      const initialEvents = yield* readAndAdvanceCursor;
+      yield* Effect.forEach(initialEvents, publish, { discard: true });
+      while (true) {
+        yield* awaitActiveSubscriber;
+        yield* Effect.sleep(pollInterval);
+        if (subscribers.size === 0) continue;
+        const events = yield* readAndAdvanceCursor;
+        yield* Effect.forEach(events, publish, { discard: true });
+      }
+    }).pipe(Effect.forkScoped);
 
     const eventsFrom: OrchestrationSubscriptionHubShape["eventsFrom"] = (input) =>
       Stream.unwrap(
@@ -324,6 +350,7 @@ export const makeOrchestrationSubscriptionHub = (options: {
                   eventMatchesRoute(entry.event, input.route),
               );
               subscribers.set(subscriber.id, subscriber);
+              notifySubscribersActive();
               updateSubscriptionDiagnostics();
               return { capturedCursor, oldestRingSequence, ringEvents };
             }),
