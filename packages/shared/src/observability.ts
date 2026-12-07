@@ -63,6 +63,9 @@ export interface OtlpTraceRecord extends BaseTraceRecord {
     readonly version?: string;
     readonly attributes: Readonly<Record<string, unknown>>;
   }>;
+  readonly droppedAttributesCount?: number;
+  readonly droppedEventsCount?: number;
+  readonly droppedLinksCount?: number;
   readonly status?:
     | {
         readonly code?: string;
@@ -87,9 +90,19 @@ export interface TraceSink {
   close: () => Effect.Effect<void>;
 }
 
+export interface LocalFileSpanFilterInput {
+  readonly name: string;
+  readonly durationMs: number;
+  readonly exit: Exit.Exit<unknown, unknown>;
+  readonly events: ReadonlyArray<
+    readonly [name: string, startTime: bigint, attributes: Record<string, unknown>]
+  >;
+}
+
 export interface LocalFileTracerOptions extends TraceSinkOptions {
   readonly delegate?: Tracer.Tracer;
   readonly sink?: TraceSink;
+  readonly shouldRecordSpan?: (span: LocalFileSpanFilterInput) => boolean;
 }
 
 type OtlpSpan = OtlpTracer.ScopeSpan["spans"][number];
@@ -301,14 +314,17 @@ class LocalFileSpan implements Tracer.Span {
   events: Array<[name: string, startTime: bigint, attributes: Record<string, unknown>]>;
   private readonly delegate: Tracer.Span;
   private readonly push: (record: EffectTraceRecord) => void;
+  private readonly shouldRecordSpan: ((span: LocalFileSpanFilterInput) => boolean) | undefined;
 
   constructor(
     options: Parameters<Tracer.Tracer["span"]>[0],
     delegate: Tracer.Span,
     push: (record: EffectTraceRecord) => void,
+    shouldRecordSpan?: (span: LocalFileSpanFilterInput) => boolean,
   ) {
     this.delegate = delegate;
     this.push = push;
+    this.shouldRecordSpan = shouldRecordSpan;
     this.name = delegate.name;
     this.spanId = delegate.spanId;
     this.traceId = delegate.traceId;
@@ -335,6 +351,17 @@ class LocalFileSpan implements Tracer.Span {
     this.delegate.end(endTime, exit);
 
     if (this.sampled) {
+      if (
+        this.shouldRecordSpan !== undefined &&
+        !this.shouldRecordSpan({
+          name: this.name,
+          durationMs: Number(endTime - this.status.startTime) / 1_000_000,
+          exit,
+          events: this.events,
+        })
+      ) {
+        return;
+      }
       this.push(spanToTraceRecord(this));
     }
   }
@@ -376,7 +403,12 @@ export const makeLocalFileTracer = Effect.fn("makeLocalFileTracer")(function* (
 
   return Tracer.make({
     span(spanOptions) {
-      return new LocalFileSpan(spanOptions, delegate.span(spanOptions), sink.push);
+      return new LocalFileSpan(
+        spanOptions,
+        delegate.span(spanOptions),
+        sink.push,
+        options.shouldRecordSpan,
+      );
     },
     ...(delegate.context ? { context: delegate.context } : {}),
   });
@@ -452,6 +484,21 @@ function otlpSpanToTraceRecord(input: {
     },
     events: decodeEvents(input.span.events),
     links: decodeLinks(input.span.links),
+    ...(typeof input.span.droppedAttributesCount === "number" &&
+    Number.isFinite(input.span.droppedAttributesCount) &&
+    input.span.droppedAttributesCount > 0
+      ? { droppedAttributesCount: input.span.droppedAttributesCount }
+      : {}),
+    ...(typeof input.span.droppedEventsCount === "number" &&
+    Number.isFinite(input.span.droppedEventsCount) &&
+    input.span.droppedEventsCount > 0
+      ? { droppedEventsCount: input.span.droppedEventsCount }
+      : {}),
+    ...(typeof input.span.droppedLinksCount === "number" &&
+    Number.isFinite(input.span.droppedLinksCount) &&
+    input.span.droppedLinksCount > 0
+      ? { droppedLinksCount: input.span.droppedLinksCount }
+      : {}),
     status: decodeStatus(input.span.status),
   };
 }

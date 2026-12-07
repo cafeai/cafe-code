@@ -13,6 +13,22 @@ import {
 // Node integration and desktop main independently rejects subframe IPC; retain
 // this fail-closed gate in the preload as well so a future preference change
 // cannot accidentally publish the bridge into an embedded document.
+let cachedLocalEnvironmentBootstrap: ReturnType<DesktopBridge["getLocalEnvironmentBootstrap"]> =
+  null;
+let subscribedLocalEnvironmentBootstrapInvalidation = false;
+
+function ensureLocalEnvironmentBootstrapInvalidationListener(): void {
+  if (subscribedLocalEnvironmentBootstrapInvalidation) {
+    return;
+  }
+  subscribedLocalEnvironmentBootstrapInvalidation = true;
+  const invalidate = () => {
+    cachedLocalEnvironmentBootstrap = null;
+  };
+  ipcRenderer.on(IpcChannels.LOCAL_ENVIRONMENT_BOOTSTRAP_CHANGED_CHANNEL, invalidate);
+  ipcRenderer.on(DESKTOP_UI_LOCALE_CHANGED_CHANNEL, invalidate);
+}
+
 if (process.isMainFrame === true) {
   contextBridge.exposeInMainWorld("desktopBridge", {
     ...readDesktopUiLocaleArguments(process.argv),
@@ -41,11 +57,18 @@ if (process.isMainFrame === true) {
       return result as ReturnType<DesktopBridge["getAppBranding"]>;
     },
     getLocalEnvironmentBootstrap: () => {
+      ensureLocalEnvironmentBootstrapInvalidationListener();
+      if (cachedLocalEnvironmentBootstrap !== null) {
+        return cachedLocalEnvironmentBootstrap;
+      }
       const result = ipcRenderer.sendSync(IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAP_CHANNEL);
       if (typeof result !== "object" || result === null) {
         return null;
       }
-      return result as ReturnType<DesktopBridge["getLocalEnvironmentBootstrap"]>;
+      cachedLocalEnvironmentBootstrap = result as ReturnType<
+        DesktopBridge["getLocalEnvironmentBootstrap"]
+      >;
+      return cachedLocalEnvironmentBootstrap;
     },
     getDebugEndpointState: () => ipcRenderer.invoke(IpcChannels.GET_DEBUG_ENDPOINT_STATE_CHANNEL),
     publishDebugSnapshot: (snapshot) =>

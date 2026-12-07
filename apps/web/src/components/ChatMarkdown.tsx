@@ -282,7 +282,7 @@ interface SuspenseShikiCodeBlockProps {
   isStreaming: boolean;
 }
 
-function SuspenseShikiCodeBlock({
+const SuspenseShikiCodeBlock = memo(function SuspenseShikiCodeBlock({
   className,
   code,
   themeName,
@@ -290,13 +290,17 @@ function SuspenseShikiCodeBlock({
 }: SuspenseShikiCodeBlockProps) {
   const language = extractFenceLanguage(className);
   const cacheKey = createHighlightCacheKey(code, language, themeName);
-  const cachedHighlightedHtml = !isStreaming ? highlightedCodeCache.get(cacheKey) : null;
+  // Read cached HTML even while streaming so already-completed earlier code
+  // blocks in a streaming response hit the cache without re-highlighting.
+  // `highlightedCodeCache` is module-private and only ever stores HTML already
+  // sanitized by `sanitizeHighlightedCodeHtml`.
+  const cachedHighlightedHtml = highlightedCodeCache.get(cacheKey);
 
   if (cachedHighlightedHtml != null) {
     return (
       <div
         className="chat-markdown-shiki"
-        dangerouslySetInnerHTML={{ __html: sanitizeHighlightedCodeHtml(cachedHighlightedHtml) }}
+        dangerouslySetInnerHTML={{ __html: cachedHighlightedHtml }}
       />
     );
   }
@@ -310,7 +314,7 @@ function SuspenseShikiCodeBlock({
       isStreaming={isStreaming}
     />
   );
-}
+});
 
 interface UncachedShikiCodeBlockProps {
   code: string;

@@ -3178,6 +3178,76 @@ it.effect("preserves an existing restricted Codex owner until it can close idle"
   }).pipe(Effect.provide(makeConcurrencyTestLayer(factory)));
 });
 
+it.effect("reaps an idle Codex session only when its exact runtime admits closeIfIdle", () => {
+  const factory = makeRuntimeFactory();
+  return Effect.gen(function* () {
+    const adapter = yield* CodexAdapter;
+    assert.ok(adapter.reapIdleSession);
+    assert.ok(adapter.getSession);
+    const threadId = asThreadId("codex-idle-reap");
+    const started = yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+    const runtime = factory.lastRuntime!;
+    const runtimeId = started.subagentRuntimeId!;
+    const otherRuntimeId = SubagentRuntimeId.make("71b4bd8e-305d-46d2-b1ce-6f1960147856");
+
+    assert.equal(Option.isSome(yield* adapter.getSession(threadId)), true);
+    assert.equal(yield* adapter.reapIdleSession(threadId, otherRuntimeId), false);
+    assert.equal(runtime.closeIfIdleImpl.mock.calls.length, 0);
+
+    runtime.closeIfIdleImpl.mockResolvedValue(false);
+    assert.equal(yield* adapter.reapIdleSession(threadId, runtimeId), false);
+    assert.equal(runtime.closeIfIdleImpl.mock.calls.length, 1);
+    assert.equal(runtime.closeImpl.mock.calls.length, 0);
+    assert.equal(yield* adapter.hasSession(threadId), true);
+
+    runtime.closeIfIdleImpl.mockResolvedValue(true);
+    assert.equal(yield* adapter.reapIdleSession(threadId, runtimeId), true);
+    assert.equal(runtime.closeIfIdleImpl.mock.calls.length, 2);
+    assert.equal(yield* adapter.hasSession(threadId), false);
+    assert.equal(Option.isNone(yield* adapter.getSession(threadId)), true);
+  }).pipe(Effect.provide(makeConcurrencyTestLayer(factory)));
+});
+
+it.effect(
+  "completes Codex idle reap adapter cleanup even if the caller fiber is interrupted mid-close",
+  () => {
+    const factory = makeRuntimeFactory();
+    return Effect.gen(function* () {
+      const adapter = yield* CodexAdapter;
+      assert.ok(adapter.reapIdleSession);
+      assert.ok(adapter.getSession);
+      const threadId = asThreadId("codex-idle-reap-uninterruptible");
+      const started = yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+      const runtime = factory.lastRuntime!;
+      const runtimeId = started.subagentRuntimeId!;
+
+      const entered = yield* Deferred.make<void>();
+      let resolveClose!: (idle: boolean) => void;
+      runtime.closeIfIdleImpl.mockImplementation(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveClose = resolve;
+            void Effect.runPromise(Deferred.succeed(entered, undefined));
+          }),
+      );
+
+      const reapFiber = yield* adapter.reapIdleSession(threadId, runtimeId).pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+
+      // Interrupt the caller while closeIfIdle is in flight; uninterruptible
+      // teardown must still finish stopSessionInternal cleanly.
+      const interruptFiber = yield* Fiber.interrupt(reapFiber).pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      assert.equal(yield* adapter.hasSession(threadId), true);
+
+      resolveClose(true);
+      yield* Fiber.join(interruptFiber);
+      assert.equal(yield* adapter.hasSession(threadId), false);
+      assert.equal(Option.isNone(yield* adapter.getSession(threadId)), true);
+    }).pipe(Effect.provide(makeConcurrencyTestLayer(factory)));
+  },
+);
+
 it.effect(
   "applies combined chat context and subagent overrides through one final idle admission and omits native Reset",
   () => {

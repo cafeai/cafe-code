@@ -26,6 +26,7 @@ export interface ElectronWindowShape {
   readonly clearMain: (window: Option.Option<Electron.BrowserWindow>) => Effect.Effect<void>;
   readonly reveal: (window: Electron.BrowserWindow) => Effect.Effect<void>;
   readonly sendAll: (channel: string, ...args: readonly unknown[]) => Effect.Effect<void>;
+  readonly sendAllWindows?: (channel: string, ...args: readonly unknown[]) => Effect.Effect<void>;
   readonly destroyAll: Effect.Effect<void>;
   readonly syncAllAppearance: <E, R>(
     sync: (window: Electron.BrowserWindow) => Effect.Effect<void, E, R>,
@@ -124,6 +125,15 @@ const make = Effect.gen(function* () {
       Effect.sync(() => {
         for (const window of Electron.BrowserWindow.getAllWindows()) {
           if (!isLiveMainCandidate(window)) {
+            continue;
+          }
+          window.webContents.send(channel, ...args);
+        }
+      }),
+    sendAllWindows: (channel, ...args) =>
+      Effect.sync(() => {
+        for (const window of Electron.BrowserWindow.getAllWindows()) {
+          if (window.isDestroyed()) {
             continue;
           }
           window.webContents.send(channel, ...args);

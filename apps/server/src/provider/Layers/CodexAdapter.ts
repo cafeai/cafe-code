@@ -8045,12 +8045,52 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       yield* stopSessionInternal(session);
     });
 
+  const reapIdleSession: NonNullable<CodexAdapterShape["reapIdleSession"]> = (
+    threadId,
+    expectedRuntimeId,
+  ) =>
+    Effect.uninterruptible(
+      Effect.gen(function* () {
+        if (recoveryPreparations.has(threadId) || manualCompactions.has(threadId)) {
+          return false;
+        }
+        const session = sessions.get(threadId);
+        if (
+          !session ||
+          session.stopped ||
+          session.retirementStarted ||
+          session.subagentRuntimeId !== expectedRuntimeId ||
+          session.activeAuthRecoveryTasksById.size > 0 ||
+          !session.runtime.closeIfIdle
+        ) {
+          return false;
+        }
+        const closed = yield* session.runtime.closeIfIdle;
+        if (!closed) {
+          return false;
+        }
+        // Native runtime ownership was atomically reserved and closed under its
+        // lifecycle lock. Finish adapter-owned binding and scope cleanup now.
+        yield* stopSessionInternal(session);
+        return true;
+      }),
+    );
+
   const listSessions: CodexAdapterShape["listSessions"] = () =>
     Effect.forEach(
       Array.from(sessions.values()).filter((session) => !session.stopped),
       (session) => session.runtime.getSession,
       { concurrency: 1 },
     );
+
+  const getSession: NonNullable<CodexAdapterShape["getSession"]> = (threadId) =>
+    Effect.suspend(() => {
+      const session = sessions.get(threadId);
+      if (!session || session.stopped) {
+        return Effect.succeed(Option.none<ProviderSession>());
+      }
+      return session.runtime.getSession.pipe(Effect.map(Option.some));
+    });
 
   const hasSession: CodexAdapterShape["hasSession"] = (threadId) =>
     Effect.succeed(Boolean(sessions.get(threadId) && !sessions.get(threadId)?.stopped));
@@ -8115,7 +8155,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     resolveInteractionUrl,
     snoozeUserInput,
     stopSession,
+    reapIdleSession,
     listSessions,
+    getSession,
     hasSession,
     stopAll,
     get streamEvents() {

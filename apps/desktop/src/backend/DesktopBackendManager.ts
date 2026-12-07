@@ -706,6 +706,7 @@ const makeDesktopBackendManager = Effect.fn("makeDesktopBackendManager")(functio
           ready: false,
           config: Option.some(config),
         }));
+        yield* desktopWindow.invalidateLocalEnvironmentBootstrap ?? Effect.void;
 
         if (!entryExists) {
           yield* scheduleRestart(`missing server entry at ${config.entryPath}`);
@@ -869,6 +870,7 @@ const makeDesktopBackendManager = Effect.fn("makeDesktopBackendManager")(functio
             }
 
             yield* Ref.set(desktopState.backendReady, true);
+            yield* desktopWindow.invalidateLocalEnvironmentBootstrap ?? Effect.void;
             yield* desktopWindow.handleBackendReady.pipe(
               Effect.catch((error) =>
                 logBackendManagerError("failed to open main window after backend readiness", {

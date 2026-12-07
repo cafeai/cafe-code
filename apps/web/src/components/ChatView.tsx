@@ -78,8 +78,8 @@ import {
   inheritedCodexContextWindowOverride,
   requestedCodexAutoCompactTokenLimit,
 } from "../codexContextWindow";
+import { useShallow } from "zustand/react/shallow";
 import { useDesktopDebugEnabled } from "~/lib/desktopDebugState";
-import { useWorkspaceProjects, useWorkspaceThreads } from "../environments/workspaceData";
 import { usePrimaryEnvironmentId } from "../environments/primary";
 import { getWsConnectionStatus, useWsConnectionStatus } from "../rpc/wsConnectionState";
 import { providerSkillsScopeRevision } from "./chat/useProviderSkills";
@@ -134,7 +134,9 @@ import {
 } from "../pendingUserInput";
 import {
   selectProjectByRef,
+  selectProjectsForEnvironment,
   selectThreadByRef,
+  selectThreadsForEnvironment,
   selectThreadDetailHydratedByRef,
   selectSidebarThreadSummaryByRef,
   useStore,
@@ -398,6 +400,40 @@ const EMPTY_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const EMPTY_ADDITIONAL_WORKSPACE_ROOTS: ReadonlyArray<string> = [];
 const EMPTY_PENDING_USER_INPUT_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
 const EMPTY_FOLLOW_UP_QUEUE: FollowUpQueueItem[] = [];
+const EMPTY_WORKSPACE_THREAD_IDS: ReadonlyArray<ThreadId> = [];
+const EMPTY_WATCHED_THREADS: ReadonlyArray<Thread | undefined> = [];
+
+function isVisualizationRefreshCandidateActivity(
+  activity: Pick<OrchestrationThreadActivity, "kind" | "payload">,
+): boolean {
+  if (activity.kind === "task.completed") {
+    return true;
+  }
+  const payload =
+    activity.payload && typeof activity.payload === "object"
+      ? (activity.payload as Record<string, unknown>)
+      : null;
+  if (activity.kind === "tool.completed") {
+    const itemType = payload?.itemType;
+    return (
+      itemType === "mcp_tool_call" || itemType === "dynamic_tool_call" || itemType === undefined
+    );
+  }
+  if (activity.kind === "task.progress") {
+    const itemType = payload?.itemType;
+    if (
+      itemType === "mcpToolCall" ||
+      itemType === "dynamicToolCall" ||
+      itemType === "mcp_tool_call" ||
+      itemType === "dynamic_tool_call"
+    ) {
+      return true;
+    }
+    const text = `${typeof payload?.description === "string" ? payload.description : ""} ${typeof payload?.detail === "string" ? payload.detail : ""}`;
+    return /visualization/i.test(text);
+  }
+  return false;
+}
 const FOLLOW_UP_QUEUE_WATCHDOG_INTERVAL_MS = 1000;
 type EnvironmentUnavailableState = {
   readonly environmentId: EnvironmentId;
@@ -1606,10 +1642,55 @@ export default function ChatView(props: ChatViewProps) {
   const runtimeMode = DEFAULT_RUNTIME_MODE;
   const interactionMode = DEFAULT_PROVIDER_INTERACTION_MODE;
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
-  // Catalog and diagnostics belong to this pane's server, including when
-  // another server has imported the same project or thread IDs.
-  const allProjects = useWorkspaceProjects(environmentId);
-  const allThreads = useWorkspaceThreads(environmentId);
+  // Avoid subscribing ChatView to the full workspace project/thread catalogs so
+  // unrelated background chats streaming or updating activities do not re-render
+  // the active ChatView. Subscribe only to thread ID membership and to the
+  // specific threads currently holding queued follow-ups or pending steers.
+  const workspaceThreadIds = useStore((state) =>
+    environmentId
+      ? (state.environmentStateById[environmentId]?.threadIds ?? EMPTY_WORKSPACE_THREAD_IDS)
+      : EMPTY_WORKSPACE_THREAD_IDS,
+  );
+  const watchedQueueAndSteerThreadRefs = useMemo(() => {
+    const seen = new Set<string>();
+    const refs: Array<ScopedThreadRef> = [];
+    const addRef = (targetEnvironmentId: EnvironmentId | null | undefined, tid: string) => {
+      if (!targetEnvironmentId || !tid) return;
+      const threadRef = scopeThreadRef(targetEnvironmentId, tid as ThreadId);
+      const key = scopedThreadKey(threadRef);
+      if (seen.has(key)) return;
+      seen.add(key);
+      refs.push(threadRef);
+    };
+    for (const recovery of Object.values(pendingSteerInterruptRecoveryByThreadId)) {
+      addRef(recovery.environmentId, recovery.threadId);
+    }
+    for (const pending of Object.values(pendingSteerDispatchByMessageId)) {
+      addRef(pending.environmentId, pending.threadId);
+    }
+    for (const pending of Object.values(queuedFollowUpPendingDispatchByThreadId)) {
+      addRef(pending.environmentId, pending.threadId);
+    }
+    for (const [queuedThreadId, items] of Object.entries(followUpQueueByThreadId)) {
+      for (const item of items) {
+        addRef(item.environmentId ?? environmentId, queuedThreadId);
+      }
+    }
+    return refs;
+  }, [
+    environmentId,
+    followUpQueueByThreadId,
+    pendingSteerDispatchByMessageId,
+    pendingSteerInterruptRecoveryByThreadId,
+    queuedFollowUpPendingDispatchByThreadId,
+  ]);
+  const watchedQueueAndSteerThreads = useStore(
+    useShallow((state) =>
+      watchedQueueAndSteerThreadRefs.length === 0
+        ? EMPTY_WATCHED_THREADS
+        : watchedQueueAndSteerThreadRefs.map((ref) => selectThreadByRef(state, ref)),
+    ),
+  );
   const activeThreadId = activeThread?.id ?? null;
   const recordFollowUpQueueDebugAttempt = useCallback(
     (
@@ -1637,10 +1718,7 @@ export default function ChatView(props: ChatViewProps) {
     },
     [activeThreadId, desktopDebugEnabled],
   );
-  const knownThreadIds = useMemo(
-    () => new Set<string>(allThreads.map((thread) => thread.id)),
-    [allThreads],
-  );
+  const knownThreadIds = useMemo(() => new Set<string>(workspaceThreadIds), [workspaceThreadIds]);
   const previousActiveThreadIdRef = useRef<ThreadId | null>(null);
   useEffect(() => {
     // The old single-route migration guessed that one orphan queue belonged to
@@ -1904,11 +1982,14 @@ export default function ChatView(props: ChatViewProps) {
       return;
     }
 
-    const threadsById = new Map(allThreads.map((thread) => [thread.id, thread]));
+    const storeState = useStore.getState();
 
     for (const recovery of recoveries) {
       if (!ownsQueuedThread(recovery.environmentId, recovery.threadId)) continue;
-      const thread = threadsById.get(recovery.threadId);
+      const thread = selectThreadByRef(
+        storeState,
+        scopeThreadRef(recovery.environmentId, recovery.threadId),
+      );
       if (thread === undefined) {
         continue;
       }
@@ -2017,7 +2098,7 @@ export default function ChatView(props: ChatViewProps) {
       });
     }
   }, [
-    allThreads,
+    watchedQueueAndSteerThreads,
     pendingSteerInterruptRecoveryByThreadId,
     recordFollowUpQueueDebugAttempt,
     setFollowUpQueueByThreadId,
@@ -2032,11 +2113,14 @@ export default function ChatView(props: ChatViewProps) {
       return;
     }
 
-    const threadsById = new Map(allThreads.map((thread) => [thread.id, thread]));
+    const storeState = useStore.getState();
     updatePendingSteerDispatches((current) => {
       let next: Record<string, PendingSteerDispatch> | null = null;
       for (const [messageId, pending] of Object.entries(current)) {
-        const thread = threadsById.get(pending.threadId);
+        const thread = selectThreadByRef(
+          storeState,
+          scopeThreadRef(pending.environmentId, pending.threadId),
+        );
         const interruptRecovery =
           pendingSteerInterruptRecoveryByThreadIdRef.current[pending.threadId];
         if (
@@ -2076,7 +2160,7 @@ export default function ChatView(props: ChatViewProps) {
       return next ?? current;
     });
   }, [
-    allThreads,
+    watchedQueueAndSteerThreads,
     pendingSteerDispatchByMessageId,
     pendingSteerInterruptRecoveryByThreadId,
     updatePendingSteerDispatches,
@@ -2750,11 +2834,22 @@ export default function ChatView(props: ChatViewProps) {
       uiPresentation,
     ],
   );
+  const visualizationRevision = useMemo(() => {
+    let latestCandidateActivityId = "";
+    for (let index = threadActivities.length - 1; index >= 0; index -= 1) {
+      const activity = threadActivities[index];
+      if (activity && isVisualizationRefreshCandidateActivity(activity)) {
+        latestCandidateActivityId = activity.id;
+        break;
+      }
+    }
+    return `${activeLatestTurn?.turnId ?? ""}:${activeLatestTurn?.state ?? ""}:${latestCandidateActivityId}`;
+  }, [activeLatestTurn?.state, activeLatestTurn?.turnId, threadActivities]);
   const visualizations = useThreadVisualizations(
     environmentId,
     routeKind === "server" ? threadId : null,
     pane.visible,
-    `${activeLatestTurn?.turnId ?? ""}:${threadActivities.at(-1)?.id ?? ""}`,
+    visualizationRevision,
   );
   const visualizationPane = useVisualizationScope(
     environmentId,
@@ -3053,7 +3148,7 @@ export default function ChatView(props: ChatViewProps) {
     queuedFollowUpPendingDispatchByThreadIdRef.current = nextPending;
     setQueuedFollowUpPendingDispatchByThreadId(nextPending);
   }, [
-    allThreads,
+    watchedQueueAndSteerThreads,
     queuedFollowUpPendingDispatchByThreadId,
     queuedFollowUpPendingDispatchByThreadIdRef,
     setQueuedFollowUpPendingDispatchByThreadId,
@@ -3363,6 +3458,9 @@ export default function ChatView(props: ChatViewProps) {
         .filter(([, items]) => items.length > 0)
         .map(([queuedThreadId]) => queuedThreadId),
     );
+    const debugStoreState = useStore.getState();
+    const allProjects = selectProjectsForEnvironment(debugStoreState, environmentId);
+    const allThreads = selectThreadsForEnvironment(debugStoreState, environmentId);
     const lifecycleByThreadId = new Map(
       allThreads.map(
         (thread) => [thread.id, summarizeDebugThreadLifecycle(thread, capturedAtMs)] as const,
@@ -3891,8 +3989,6 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadId,
     activeQueuedFollowUpPendingDispatch,
     activeSteeringFollowUpInFlight,
-    allProjects,
-    allThreads,
     canActivateRunningFollowUpQueueAction,
     canSteerFollowUpQueue,
     composerRef,
@@ -7393,7 +7489,7 @@ export default function ChatView(props: ChatViewProps) {
   useEffect(() => {
     tryDispatchNextQueuedFollowUp();
   }, [
-    allThreads,
+    watchedQueueAndSteerThreads,
     dispatchGateRevision,
     followUpQueueByThreadId,
     queuedFollowUpPendingDispatchByThreadId,

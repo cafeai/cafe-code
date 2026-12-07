@@ -45,6 +45,7 @@ import {
   ProviderTaskControlInput,
   ProviderStopSessionInput,
   ProviderReapIdleSessionInput,
+  ProviderFenceIdleSessionReapInput,
   TurnId,
   type ProviderSessionRuntimeStatus,
   type ProviderInstanceId,
@@ -770,6 +771,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
   // ordinary starts retain their existing runtime-restart semantics. A count
   // keeps overlapping explicit restarts from releasing each other's fence.
   const runtimeRestartsInProgress = new Map<ProviderInstanceId, number>();
+  // Bounded FIFO fence of Codex idle-reap attempt ids that timed out or were
+  // superseded by a chat reopen. Checked and updated under `withThreadLifecycleLock`
+  // so a delayed RPC can never close a reopened session and an in-flight reap
+  // is joined before reopen completes.
+  const MAX_FENCED_IDLE_REAP_ATTEMPTS = 1_024;
+  const fencedIdleReapAttemptIds = new Set<string>();
   // Fixed stripes bound memory even if a compromised provider emits events
   // carrying many adversarial thread ids. Hash collisions only serialize two
   // short control-plane operations; they cannot weaken the delete fence.
@@ -3335,7 +3342,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
 
   const reapIdleSession = Effect.fn("reapIdleSession")(function* (
     rawInput: ProviderReapIdleSessionInput,
-    provider: "gemini" | "claudeAgent",
+    provider: "gemini" | "claudeAgent" | "codex",
     operation: string,
   ) {
     const input = yield* decodeInputOrValidationError({
@@ -3343,6 +3350,9 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       schema: ProviderReapIdleSessionInput,
       payload: rawInput,
     });
+    if (input.attemptId !== undefined && fencedIdleReapAttemptIds.has(input.attemptId)) {
+      return false;
+    }
     const routed = yield* resolveRoutableSession({
       threadId: input.threadId,
       operation,
@@ -3356,17 +3366,43 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     )
       return false;
 
+    const adapterReapIdleSession = routed.adapter.reapIdleSession;
     // Only the exact native owner can admit retirement. The service's thread
     // lifecycle lock excludes a replacement through the directory update.
-    if (!(yield* routed.adapter.reapIdleSession(routed.threadId, input.runtimeId))) return false;
-    yield* directory.upsert({
-      threadId: input.threadId,
-      provider: routed.adapter.provider,
-      providerInstanceId: routed.instanceId,
-      status: "stopped",
-      runtimePayload: { activeTurnId: null },
-    });
-    return true;
+    if (provider === "codex") {
+      // Codex native idle retirement reserves closed ownership atomically and
+      // cannot be rolled back once admitted. Keep adapter cleanup through the
+      // stopped directory transition uninterruptible so client/RPC disconnects
+      // cannot leave a closed native session registered as running.
+      return yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          if (!(yield* adapterReapIdleSession(routed.threadId, input.runtimeId))) return false;
+          yield* directory.upsert({
+            threadId: input.threadId,
+            provider: routed.adapter.provider,
+            providerInstanceId: routed.instanceId,
+            status: "stopped",
+            runtimePayload: { activeTurnId: null },
+          });
+          return true;
+        }),
+      );
+    }
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        if (!(yield* restore(adapterReapIdleSession(routed.threadId, input.runtimeId)))) {
+          return false;
+        }
+        yield* directory.upsert({
+          threadId: input.threadId,
+          provider: routed.adapter.provider,
+          providerInstanceId: routed.instanceId,
+          status: "stopped",
+          runtimePayload: { activeTurnId: null },
+        });
+        return true;
+      }),
+    );
   });
 
   const restartProviderRuntime: ProviderServiceShape["restartProviderRuntime"] = Effect.fn(
@@ -3613,15 +3649,58 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       )
       .pipe(Effect.asVoid);
 
-  const listSessions: ProviderServiceShape["listSessions"] = Effect.fn("listSessions")(
-    function* () {
-      const { sessions: activeSessions, adapters } = yield* readAdapterSessions;
-      // Persisted history cannot add an active native session to this inventory. Read
-      // only the bindings used below, once per active thread, so repeated health
-      // requests do not enumerate or load every saved thread. An empty active
-      // inventory therefore requires no binding reads at all.
+  const enrichSessionWithBinding = (
+    operation: string,
+    session: ProviderSession,
+    binding: ProviderRuntimeBinding | undefined,
+  ): Effect.Effect<ProviderSession> =>
+    Effect.gen(function* () {
+      if (!binding) {
+        return session;
+      }
+
+      const overrides: {
+        resumeCursor?: ProviderSession["resumeCursor"];
+        runtimeMode?: ProviderSession["runtimeMode"];
+        providerInstanceId?: ProviderSession["providerInstanceId"];
+      } = {};
+      overrides.providerInstanceId = dieOnMissingBindingInstanceId(operation, binding);
+      if (binding.provider !== session.provider) {
+        return yield* Effect.die(
+          new Error(
+            `${operation}: thread '${session.threadId}' is active on provider '${session.provider}' but persisted binding names provider '${binding.provider}'.`,
+          ),
+        );
+      }
+      if (overrides.providerInstanceId !== session.providerInstanceId) {
+        return yield* Effect.die(
+          new Error(
+            `${operation}: thread '${session.threadId}' is active on provider instance '${session.providerInstanceId}' but persisted binding names '${overrides.providerInstanceId}'.`,
+          ),
+        );
+      }
+      if (session.resumeCursor === undefined && binding.resumeCursor !== undefined) {
+        overrides.resumeCursor = binding.resumeCursor;
+      }
+      if (binding.runtimeMode !== undefined) {
+        overrides.runtimeMode = binding.runtimeMode;
+      }
+      return Object.assign({}, session, overrides);
+    });
+
+  const readBindingsForThreadIds = (threadIds: ReadonlyArray<ThreadId>) =>
+    Effect.gen(function* () {
+      if (threadIds.length === 0) {
+        return new Map<ThreadId, ProviderRuntimeBinding>();
+      }
+      if (directory.getBindings) {
+        const batched = yield* directory.getBindings(threadIds).pipe(Effect.option);
+        if (Option.isSome(batched)) {
+          return batched.value;
+        }
+      }
       const persistedBindings = yield* Effect.forEach(
-        new Set(activeSessions.map((session) => session.threadId)),
+        threadIds,
         (threadId) =>
           directory
             .getBinding(threadId)
@@ -3635,48 +3714,61 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           bindingsByThreadId.set(binding.threadId, binding);
         }
       }
+      return bindingsByThreadId;
+    });
+
+  const listSessions: ProviderServiceShape["listSessions"] = Effect.fn("listSessions")(
+    function* () {
+      const { sessions: activeSessions, adapters } = yield* readAdapterSessions;
+      // Persisted history cannot add an active native session to this inventory. Read
+      // only the bindings used below, batched across active threads, so repeated health
+      // requests do not enumerate or load every saved thread or issue N+1 SQLite queries.
+      // An empty active inventory therefore requires no binding reads at all.
+      const uniqueThreadIds = [...new Set(activeSessions.map((session) => session.threadId))];
+      const bindingsByThreadId = yield* readBindingsForThreadIds(uniqueThreadIds);
 
       const sessions: ProviderSession[] = [];
       for (const session of activeSessions) {
-        const binding = bindingsByThreadId.get(session.threadId);
-        if (!binding) {
-          sessions.push(session);
-          continue;
-        }
-
-        const overrides: {
-          resumeCursor?: ProviderSession["resumeCursor"];
-          runtimeMode?: ProviderSession["runtimeMode"];
-          providerInstanceId?: ProviderSession["providerInstanceId"];
-        } = {};
-        overrides.providerInstanceId = dieOnMissingBindingInstanceId(
-          "ProviderService.listSessions",
-          binding,
+        sessions.push(
+          yield* enrichSessionWithBinding(
+            "ProviderService.listSessions",
+            session,
+            bindingsByThreadId.get(session.threadId),
+          ),
         );
-        if (binding.provider !== session.provider) {
-          return yield* Effect.die(
-            new Error(
-              `ProviderService.listSessions: thread '${session.threadId}' is active on provider '${session.provider}' but persisted binding names provider '${binding.provider}'.`,
-            ),
-          );
-        }
-        if (overrides.providerInstanceId !== session.providerInstanceId) {
-          return yield* Effect.die(
-            new Error(
-              `ProviderService.listSessions: thread '${session.threadId}' is active on provider instance '${session.providerInstanceId}' but persisted binding names '${overrides.providerInstanceId}'.`,
-            ),
-          );
-        }
-        if (session.resumeCursor === undefined && binding.resumeCursor !== undefined) {
-          overrides.resumeCursor = binding.resumeCursor;
-        }
-        if (binding.runtimeMode !== undefined) {
-          overrides.runtimeMode = binding.runtimeMode;
-        }
-        sessions.push(Object.assign({}, session, overrides));
       }
       yield* refreshRuntimeOwnerHeartbeats(sessions, adapters);
       return sessions;
+    },
+  );
+
+  const getSession: NonNullable<ProviderServiceShape["getSession"]> = Effect.fn("getSession")(
+    function* (threadId: ThreadId) {
+      const currentAdapters = yield* getAdapterEntries;
+      let activeSession: ProviderSession | undefined;
+      for (const [instanceId, adapter] of currentAdapters) {
+        const candidate = adapter.getSession
+          ? Option.getOrUndefined(yield* adapter.getSession(threadId))
+          : (yield* adapter.listSessions()).find((session) => session.threadId === threadId);
+        if (candidate) {
+          activeSession = {
+            ...candidate,
+            providerInstanceId: instanceId,
+          };
+          break;
+        }
+      }
+      if (!activeSession) {
+        return Option.none<ProviderSession>();
+      }
+      const binding = Option.getOrUndefined(
+        yield* directory
+          .getBinding(threadId)
+          .pipe(Effect.orElseSucceed(() => Option.none<ProviderRuntimeBinding>())),
+      );
+      return Option.some(
+        yield* enrichSessionWithBinding("ProviderService.getSession", activeSession, binding),
+      );
     },
   );
 
@@ -4521,9 +4613,36 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         threadId: input.threadId,
         effect: reapIdleSession(input, "claudeAgent", "ProviderService.reapIdleClaudeSession"),
       }),
+    reapIdleCodexSession: (input) =>
+      whileThreadAcceptsProviderWork({
+        operation: "ProviderService.reapIdleCodexSession",
+        threadId: input.threadId,
+        effect: reapIdleSession(input, "codex", "ProviderService.reapIdleCodexSession"),
+      }),
+    fenceIdleCodexReap: (rawInput) =>
+      Effect.gen(function* () {
+        const input = yield* decodeInputOrValidationError({
+          operation: "ProviderService.fenceIdleCodexReap",
+          schema: ProviderFenceIdleSessionReapInput,
+          payload: rawInput,
+        });
+        yield* withThreadLifecycleLock(
+          input.threadId,
+          Effect.sync(() => {
+            if (fencedIdleReapAttemptIds.size >= MAX_FENCED_IDLE_REAP_ATTEMPTS) {
+              const oldest = fencedIdleReapAttemptIds.values().next().value;
+              if (oldest !== undefined) {
+                fencedIdleReapAttemptIds.delete(oldest);
+              }
+            }
+            fencedIdleReapAttemptIds.add(input.attemptId);
+          }),
+        );
+      }),
     quiesceThreadForHardDelete,
     restartProviderRuntime,
     listSessions,
+    getSession,
     getCapabilities,
     getInstanceInfo,
     getGoal: (input) =>

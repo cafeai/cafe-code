@@ -86,6 +86,7 @@ const VOID_RPC_METHODS = new Set<ProviderDaemonRpcRequest["method"]>([
   "respondToUserInput",
   "snoozeUserInput",
   "stopSession",
+  "fenceIdleCodexReap",
   "quiesceThreadForHardDelete",
   "rollbackConversation",
   "prepareConversationRollback",
@@ -109,6 +110,8 @@ const MUTATING_RPC_METHODS = new Set<ProviderDaemonRpcRequest["method"]>([
   "stopSession",
   "reapIdleGeminiSession",
   "reapIdleClaudeSession",
+  "reapIdleCodexSession",
+  "fenceIdleCodexReap",
   "quiesceThreadForHardDelete",
   "restartProviderRuntime",
   "setGoal",
@@ -731,9 +734,30 @@ async function readRemoteHealth(
  * without retaining their cause, before downstream diagnostics can render it.
  * Authentication already has a sanitized typed error and retains its identity.
  */
-export const recoverRemoteSessionInventory = <A, E extends { readonly message: string }, R>(
-  read: Effect.Effect<ReadonlyArray<A>, E, R>,
-): Effect.Effect<ReadonlyArray<A>, never, R> =>
+const UNSUPPORTED_RPC_DECODE_MESSAGE = "Provider request is unavailable or invalid.";
+const UNSUPPORTED_RPC_DECODE_PREFIXED_MESSAGE = `ProviderValidationError: ${UNSUPPORTED_RPC_DECODE_MESSAGE}`;
+
+export function isUnsupportedRemoteMethodError(error: unknown): boolean {
+  const cause =
+    // @effect-diagnostics-next-line instanceOfSchema:off
+    error instanceof ProviderAdapterRequestError ? error.cause : error;
+  // Older daemons reject an unknown RPC method during request schema decoding
+  // with HTTP 400 or this exact fixed decode refusal (which `rpc` prefixes
+  // with `ProviderValidationError: `). Never treat retirement or other
+  // ProviderValidationError responses from a live daemon as missing method
+  // support.
+  return (
+    (cause instanceof ProviderDaemonHttpStatusError && cause.statusCode === 400) ||
+    (cause instanceof ProviderDaemonRpcResponseError &&
+      cause.remoteErrorTag === "ProviderValidationError" &&
+      (cause.message === UNSUPPORTED_RPC_DECODE_PREFIXED_MESSAGE ||
+        cause.message === UNSUPPORTED_RPC_DECODE_MESSAGE))
+  );
+}
+
+const recoverRemoteSessionInventoryValue = <A, E extends { readonly message: string }, R>(
+  read: Effect.Effect<A, E, R>,
+): Effect.Effect<A, never, R> =>
   read.pipe(
     Effect.catch((error) =>
       remoteAuthenticationStatus(error) !== undefined
@@ -741,6 +765,10 @@ export const recoverRemoteSessionInventory = <A, E extends { readonly message: s
         : Effect.die(new ProviderDaemonSessionInventoryUnavailableError()),
     ),
   );
+
+export const recoverRemoteSessionInventory = <A, E extends { readonly message: string }, R>(
+  read: Effect.Effect<ReadonlyArray<A>, E, R>,
+): Effect.Effect<ReadonlyArray<A>, never, R> => recoverRemoteSessionInventoryValue(read);
 
 /** Retry only the event subscription; never reload credentials or replay RPCs. */
 export const retryRemoteProviderEventStream = <R>(input: {
@@ -1019,6 +1047,17 @@ const makeRemoteProviderService = Effect.gen(function* () {
     }),
   }).pipe(Effect.forkScoped);
 
+  let remoteSupportsGetSession = true;
+  let remoteConfirmedGetSession = false;
+
+  const listSessions: ProviderServiceShape["listSessions"] = () =>
+    guardedRpc({ method: "listSessions", payload: {} }).pipe(
+      Effect.map((sessions) =>
+        sessions.filter((session) => !hardDeleteRetiredThreadIds.has(String(session.threadId))),
+      ),
+      recoverRemoteSessionInventory,
+    );
+
   const service: ProviderServiceShape = {
     startSession: (threadId, input) =>
       guardRemoteProviderThreadOperation({
@@ -1078,6 +1117,8 @@ const makeRemoteProviderService = Effect.gen(function* () {
       guardedRpc({ method: "reapIdleGeminiSession", payload: input }),
     reapIdleClaudeSession: (input) =>
       guardedRpc({ method: "reapIdleClaudeSession", payload: input }),
+    reapIdleCodexSession: (input) => guardedRpc({ method: "reapIdleCodexSession", payload: input }),
+    fenceIdleCodexReap: (input) => guardedRpc({ method: "fenceIdleCodexReap", payload: input }),
     quiesceThreadForHardDelete: (input) =>
       Effect.sync(() => {
         hardDeleteRetiredThreadIds.add(String(input.threadId));
@@ -1086,13 +1127,41 @@ const makeRemoteProviderService = Effect.gen(function* () {
       ),
     restartProviderRuntime: (input) =>
       guardedRpc({ method: "restartProviderRuntime", payload: input }),
-    listSessions: () =>
-      guardedRpc({ method: "listSessions", payload: {} }).pipe(
-        Effect.map((sessions) =>
-          sessions.filter((session) => !hardDeleteRetiredThreadIds.has(String(session.threadId))),
+    listSessions,
+    getSession: (threadId) => {
+      if (hardDeleteRetiredThreadIds.has(String(threadId))) {
+        return Effect.succeed(Option.none());
+      }
+      const fallbackToList = () =>
+        listSessions().pipe(
+          Effect.map((sessions) =>
+            Option.fromNullishOr(sessions.find((session) => session.threadId === threadId)),
+          ),
+        );
+      if (!remoteSupportsGetSession) {
+        return fallbackToList();
+      }
+      return guardedRpc({ method: "getSession", payload: { threadId } }).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            remoteConfirmedGetSession = true;
+          }),
         ),
-        recoverRemoteSessionInventory,
-      ),
+        Effect.map((session) =>
+          session === null || hardDeleteRetiredThreadIds.has(String(session.threadId))
+            ? Option.none()
+            : Option.some(session),
+        ),
+        Effect.catch((error) => {
+          if (!remoteConfirmedGetSession && isUnsupportedRemoteMethodError(error)) {
+            remoteSupportsGetSession = false;
+            return fallbackToList();
+          }
+          return Effect.fail(error);
+        }),
+        recoverRemoteSessionInventoryValue,
+      );
+    },
     getCapabilities: (instanceId) =>
       guardRemoteProviderThreadOperation({
         retiredThreadIds: hardDeleteRetiredThreadIds,

@@ -16,6 +16,7 @@ import type { ProviderSecurityInput } from "@cafecode/contracts";
 import * as Crypto from "node:crypto";
 
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -85,6 +86,7 @@ import {
 } from "./observability/RpcInstrumentation.ts";
 import { ProviderRegistry } from "./provider/Services/ProviderRegistry.ts";
 import { ProviderService } from "./provider/Services/ProviderService.ts";
+import { isDefinitePreExecutionReapRefusal } from "./provider/Layers/ProviderSessionReaper.ts";
 import {
   readBoundProviderCommands,
   subscribeProviderCommands,
@@ -1484,6 +1486,100 @@ const makeWsRpcLayer = (
           observeRpcStreamEffect(
             ORCHESTRATION_WS_METHODS.subscribeThread,
             Effect.gen(function* () {
+              // Acquire a tentative per-thread subscription lease before
+              // loading the detail snapshot so an in-flight idle Codex reap
+              // either aborts upon seeing this subscriber or completes before
+              // the snapshot is read. If validation/lookup fails, releasing an
+              // uncommitted lease removes any entry created for a missing chat.
+              const subscriptionLease = threadDetailSubscriptionRegistry.acquire
+                ? yield* Effect.acquireRelease(
+                    threadDetailSubscriptionRegistry.acquire(input.threadId),
+                    (lease) => lease.release,
+                  )
+                : yield* Effect.acquireRelease(
+                    threadDetailSubscriptionRegistry.retain(input.threadId),
+                    () => threadDetailSubscriptionRegistry.release(input.threadId),
+                  ).pipe(
+                    Effect.as({
+                      commit: Effect.void,
+                      release: Effect.void,
+                      uncertainReapAttemptIds: [] as ReadonlyArray<string>,
+                    }),
+                  );
+
+              // If a prior Codex idle-reap RPC timed out or lost its reply,
+              // join/fence that attempt on the provider daemon before reading
+              // the snapshot so a delayed reap cannot close the reopened chat.
+              // Cap the total fence wait so a slow or unreachable daemon cannot
+              // stall opening local SQLite history for 30s per attempt.
+              if (
+                subscriptionLease.uncertainReapAttemptIds.length > 0 &&
+                providerService.fenceIdleCodexReap
+              ) {
+                const fenceDeadlineMs = (yield* Clock.currentTimeMillis) + 1_500;
+                for (const attemptId of subscriptionLease.uncertainReapAttemptIds) {
+                  const remainingMs = fenceDeadlineMs - (yield* Clock.currentTimeMillis);
+                  if (remainingMs <= 0) {
+                    yield* Effect.logWarning(
+                      "orchestration.subscribeThread.fence-idle-reap-timeout",
+                      {
+                        threadId: input.threadId,
+                        attemptId,
+                      },
+                    );
+                    break;
+                  }
+                  const fenceOutcome = yield* providerService
+                    .fenceIdleCodexReap({
+                      threadId: input.threadId,
+                      attemptId,
+                    })
+                    .pipe(
+                      Effect.as("fenced" as const),
+                      Effect.timeoutOption(Duration.millis(remainingMs)),
+                      Effect.map(Option.getOrElse(() => "timeout" as const)),
+                      Effect.catchCause((cause) => {
+                        if (Cause.hasInterruptsOnly(cause)) {
+                          return Effect.interrupt;
+                        }
+                        return Effect.logWarning(
+                          "orchestration.subscribeThread.fence-idle-reap-failed",
+                          {
+                            threadId: input.threadId,
+                            attemptId,
+                            cause,
+                          },
+                        ).pipe(
+                          Effect.as(
+                            isDefinitePreExecutionReapRefusal(cause)
+                              ? ("clear-refused" as const)
+                              : ("failed" as const),
+                          ),
+                        );
+                      }),
+                    );
+                  if (fenceOutcome === "timeout") {
+                    yield* Effect.logWarning(
+                      "orchestration.subscribeThread.fence-idle-reap-timeout",
+                      {
+                        threadId: input.threadId,
+                        attemptId,
+                      },
+                    );
+                    break;
+                  }
+                  if (
+                    (fenceOutcome === "fenced" || fenceOutcome === "clear-refused") &&
+                    threadDetailSubscriptionRegistry.clearUncertainReapAttempt
+                  ) {
+                    yield* threadDetailSubscriptionRegistry.clearUncertainReapAttempt(
+                      input.threadId,
+                      attemptId,
+                    );
+                  }
+                }
+              }
+
               const threadDetailSnapshot = yield* projectionSnapshotQuery
                 .getThreadDetailSnapshotById(input.threadId)
                 .pipe(
@@ -1511,10 +1607,7 @@ const makeWsRpcLayer = (
                 });
               }
 
-              yield* threadDetailSubscriptionRegistry.retain(input.threadId);
-              yield* Effect.addFinalizer(() =>
-                threadDetailSubscriptionRegistry.release(input.threadId),
-              );
+              yield* subscriptionLease.commit;
 
               const snapshotItems = yield* Effect.try({
                 try: () => encodeThreadDetailSnapshotStreamItems(threadDetailSnapshot.value),

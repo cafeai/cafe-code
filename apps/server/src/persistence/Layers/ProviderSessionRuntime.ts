@@ -79,6 +79,12 @@ const GetRuntimeRequestSchema = Schema.Struct({
   threadId: ThreadId,
 });
 
+const GetRuntimesByThreadIdsRequestSchema = Schema.Struct({
+  threadIds: Schema.Array(ThreadId),
+});
+
+const PROVIDER_SESSION_RUNTIME_BATCH_SIZE = 500;
+
 const DeleteRuntimeRequestSchema = GetRuntimeRequestSchema;
 
 const GetSubagentHistoryBindingRequestSchema = Schema.Struct({
@@ -171,6 +177,26 @@ const makeProviderSessionRuntimeRepository = Effect.gen(function* () {
           runtime_payload_json AS "runtimePayload"
         FROM provider_session_runtime
         WHERE thread_id = ${threadId}
+      `,
+  });
+
+  const listRuntimeRowsByThreadIds = SqlSchema.findAll({
+    Request: GetRuntimesByThreadIdsRequestSchema,
+    Result: ProviderSessionRuntimeDbRowSchema,
+    execute: ({ threadIds }) =>
+      sql`
+        SELECT
+          thread_id AS "threadId",
+          provider_name AS "providerName",
+          provider_instance_id AS "providerInstanceId",
+          adapter_key AS "adapterKey",
+          runtime_mode AS "runtimeMode",
+          status,
+          last_seen_at AS "lastSeenAt",
+          resume_cursor_json AS "resumeCursor",
+          runtime_payload_json AS "runtimePayload"
+        FROM provider_session_runtime
+        WHERE thread_id IN ${sql.in(threadIds)}
       `,
   });
 
@@ -456,6 +482,48 @@ const makeProviderSessionRuntimeRepository = Effect.gen(function* () {
       ),
     );
 
+  const getByThreadIds: NonNullable<ProviderSessionRuntimeRepositoryShape["getByThreadIds"]> = (
+    input,
+  ) =>
+    Effect.gen(function* () {
+      const uniqueThreadIds = [...new Set(input.threadIds)];
+      if (uniqueThreadIds.length === 0) {
+        return [];
+      }
+      if (uniqueThreadIds.length === 1) {
+        const single = yield* getByThreadId({ threadId: uniqueThreadIds[0]! });
+        return Option.isSome(single) ? [single.value] : [];
+      }
+      const runtimes: Array<ProviderSessionRuntime> = [];
+      for (
+        let offset = 0;
+        offset < uniqueThreadIds.length;
+        offset += PROVIDER_SESSION_RUNTIME_BATCH_SIZE
+      ) {
+        const chunk = uniqueThreadIds.slice(offset, offset + PROVIDER_SESSION_RUNTIME_BATCH_SIZE);
+        const rows = yield* listRuntimeRowsByThreadIds({ threadIds: chunk }).pipe(
+          Effect.mapError(
+            toPersistenceSqlOrDecodeError(
+              "ProviderSessionRuntimeRepository.getByThreadIds:query",
+              "ProviderSessionRuntimeRepository.getByThreadIds:decodeRows",
+            ),
+          ),
+        );
+        for (const row of rows) {
+          runtimes.push(
+            yield* decodeRuntime(row).pipe(
+              Effect.mapError(
+                toPersistenceDecodeError(
+                  "ProviderSessionRuntimeRepository.getByThreadIds:rowToRuntime",
+                ),
+              ),
+            ),
+          );
+        }
+      }
+      return runtimes;
+    });
+
   const list: ProviderSessionRuntimeRepositoryShape["list"] = () =>
     listRuntimeRows(undefined).pipe(
       Effect.mapError(
@@ -637,6 +705,7 @@ const makeProviderSessionRuntimeRepository = Effect.gen(function* () {
     taskControls,
     upsert,
     getByThreadId,
+    getByThreadIds,
     list,
     deleteByThreadId,
     upsertSubagentHistoryBinding,

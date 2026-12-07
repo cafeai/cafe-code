@@ -32,6 +32,7 @@ import {
   guardRemoteCodexFailedRootRestart,
   guardRemoteCodexPhasedRecovery,
   isRetryableProviderDaemonControlError,
+  isUnsupportedRemoteMethodError,
   isVoidProviderDaemonRpcMethod,
   ProviderDaemonRpcResponseError,
   ProviderDaemonAuthenticationError,
@@ -1395,5 +1396,46 @@ describe("RemoteProviderService", () => {
 
     assert.equal(error.remoteErrorTag, "ProviderUnsupportedError");
     assert.include(error.detail, "provider instance is not configured");
+  });
+
+  it("only classifies decode-refusal validation errors or HTTP 400 as unsupported remote methods", () => {
+    const retiringError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "ProviderValidationError: Provider daemon is retiring.",
+      ),
+    );
+    const retiredThreadError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "ProviderValidationError: Thread 'thread-1' is permanently retired and cannot accept provider work.",
+      ),
+    );
+    const prefixedDecodeRefusalError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "ProviderValidationError: Provider request is unavailable or invalid.",
+      ),
+    );
+    const bareDecodeRefusalError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "Provider request is unavailable or invalid.",
+      ),
+    );
+    const badRequestError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonHttpStatusError(400),
+    );
+
+    assert.isFalse(isUnsupportedRemoteMethodError(retiringError));
+    assert.isFalse(isUnsupportedRemoteMethodError(retiredThreadError));
+    assert.isTrue(isUnsupportedRemoteMethodError(prefixedDecodeRefusalError));
+    assert.isTrue(isUnsupportedRemoteMethodError(bareDecodeRefusalError));
+    assert.isTrue(isUnsupportedRemoteMethodError(badRequestError));
   });
 });

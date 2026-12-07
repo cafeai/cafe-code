@@ -127,6 +127,60 @@ describe("desktop preload capability boundary", () => {
     expect(electron.invoke).not.toHaveBeenCalled();
     expect(electron.sendSync).not.toHaveBeenCalled();
   });
+
+  it("caches non-null local environment bootstrap and invalidates on push notification", async () => {
+    setMainFrameIdentity(true);
+    await import("./preload.ts");
+    const [, bridge] = electron.exposeInMainWorld.mock.calls[0] as [string, DesktopBridge];
+
+    // Null responses are never cached.
+    electron.sendSync.mockReturnValueOnce(null);
+    expect(bridge.getLocalEnvironmentBootstrap()).toBeNull();
+
+    const first = {
+      label: "Local environment",
+      httpBaseUrl: "http://127.0.0.1:3773/",
+      wsBaseUrl: "ws://127.0.0.1:3773/",
+      bootstrapToken: "token-1",
+    };
+    const second = {
+      label: "Local environment",
+      httpBaseUrl: "https://127.0.0.1:3775/",
+      wsBaseUrl: "wss://127.0.0.1:3775/",
+      bootstrapToken: "token-2",
+    };
+
+    electron.sendSync.mockReturnValueOnce(first);
+    expect(bridge.getLocalEnvironmentBootstrap()).toEqual(first);
+    expect(bridge.getLocalEnvironmentBootstrap()).toEqual(first);
+    expect(electron.sendSync).toHaveBeenCalledTimes(2);
+
+    const invalidationCall = electron.on.mock.calls.find(
+      ([channel]) => channel === IpcChannels.LOCAL_ENVIRONMENT_BOOTSTRAP_CHANGED_CHANNEL,
+    );
+    expect(invalidationCall).toBeDefined();
+    const invalidationListener = invalidationCall![1] as () => void;
+    invalidationListener();
+
+    electron.sendSync.mockReturnValueOnce(second);
+    expect(bridge.getLocalEnvironmentBootstrap()).toEqual(second);
+    expect(bridge.getLocalEnvironmentBootstrap()).toEqual(second);
+    expect(electron.sendSync).toHaveBeenCalledTimes(3);
+
+    const localeInvalidationCall = electron.on.mock.calls.find(
+      ([channel]) => channel === DESKTOP_UI_LOCALE_CHANGED_CHANNEL,
+    );
+    expect(localeInvalidationCall).toBeDefined();
+    (localeInvalidationCall![1] as () => void)();
+
+    const third = {
+      ...second,
+      label: "ローカル環境",
+    };
+    electron.sendSync.mockReturnValueOnce(third);
+    expect(bridge.getLocalEnvironmentBootstrap()).toEqual(third);
+    expect(electron.sendSync).toHaveBeenCalledTimes(4);
+  });
   it("publishes the working native bridge only into the main frame", async () => {
     setMainFrameIdentity(true);
     await import("./preload.ts");

@@ -129,6 +129,14 @@ function makeThreadShellSnapshot(params: {
   readonly hasPendingApprovals?: boolean;
   readonly hasPendingUserInput?: boolean;
   readonly hasActionableProposedPlan?: boolean;
+  readonly subagentRuntimeId?: string;
+  readonly liveWork?: {
+    readonly runtimeId: string;
+    readonly taskCount: number;
+    readonly agentCount: number;
+    readonly unconfirmedAgentIds?: readonly string[];
+    readonly unconfirmedAgentIdsTruncated?: boolean;
+  };
 }): OrchestrationShellSnapshot {
   const projectId = ProjectId.make("project-1");
   const turnId = TurnId.make("turn-1");
@@ -171,6 +179,9 @@ function makeThreadShellSnapshot(params: {
               status: params.sessionStatus,
               providerName: "codex",
               runtimeMode: "full-access",
+              ...(params.subagentRuntimeId !== undefined
+                ? { subagentRuntimeId: params.subagentRuntimeId }
+                : {}),
               activeTurnId: params.sessionStatus === "running" ? turnId : null,
               lastError: null,
               updatedAt: "2026-04-13T00:00:00.000Z",
@@ -180,6 +191,7 @@ function makeThreadShellSnapshot(params: {
         hasPendingApprovals: params.hasPendingApprovals ?? false,
         hasPendingUserInput: params.hasPendingUserInput ?? false,
         hasActionableProposedPlan: params.hasActionableProposedPlan ?? false,
+        ...(params.liveWork !== undefined ? { liveWork: params.liveWork } : {}),
       },
     ],
   };
@@ -620,6 +632,131 @@ describe("retainThreadDetailSubscription", () => {
 
     await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
     expect(mockThreadUnsubscribe).toHaveBeenCalledTimes(1);
+
+    stop();
+    await resetEnvironmentServiceForTests();
+  });
+
+  it("evicts quiet ready thread subscriptions once idle while keeping live background work sticky", async () => {
+    const {
+      retainThreadDetailSubscription,
+      startEnvironmentConnectionService,
+      resetEnvironmentServiceForTests,
+    } = await import("./service");
+
+    const stop = startEnvironmentConnectionService(new QueryClient());
+    const environmentId = EnvironmentId.make("env-1");
+    const threadId = ThreadId.make("thread-ready-background");
+
+    const connectionInput = mockCreateEnvironmentConnection.mock.calls[0]?.[0];
+    expect(connectionInput).toBeDefined();
+
+    // A "ready" session with active liveWork must remain subscribed after blur.
+    connectionInput.syncShellSnapshot(
+      makeThreadShellSnapshot({
+        threadId,
+        sessionStatus: "ready",
+        subagentRuntimeId: "runtime-1",
+        liveWork: { runtimeId: "runtime-1", taskCount: 0, agentCount: 1 },
+      }),
+      environmentId,
+    );
+
+    const release = retainThreadDetailSubscription(environmentId, threadId);
+    expect(mockSubscribeThread).toHaveBeenCalledTimes(1);
+
+    release();
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    expect(mockThreadUnsubscribe).not.toHaveBeenCalled();
+
+    // Once background liveWork finishes on the quiet "ready" session, the
+    // subscription must evict after the 15-minute idle window so backend
+    // Codex reaping can reclaim the idle process.
+    connectionInput.applyShellEvent(
+      {
+        kind: "thread-upserted",
+        sequence: 2,
+        thread: makeThreadShellSnapshot({
+          threadId,
+          sessionStatus: "ready",
+          subagentRuntimeId: "runtime-1",
+          liveWork: { runtimeId: "runtime-1", taskCount: 0, agentCount: 0 },
+        }).threads[0]!,
+      },
+      environmentId,
+    );
+
+    await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+    expect(mockThreadUnsubscribe).toHaveBeenCalledTimes(1);
+
+    stop();
+    await resetEnvironmentServiceForTests();
+  });
+
+  it("keeps quiet ready thread subscriptions sticky when native agent liveness is unconfirmed or truncated", async () => {
+    const {
+      retainThreadDetailSubscription,
+      startEnvironmentConnectionService,
+      resetEnvironmentServiceForTests,
+    } = await import("./service");
+
+    const stop = startEnvironmentConnectionService(new QueryClient());
+    const environmentId = EnvironmentId.make("env-1");
+    const unconfirmedThreadId = ThreadId.make("thread-ready-unconfirmed-agent");
+    const truncatedThreadId = ThreadId.make("thread-ready-truncated-agents");
+
+    const connectionInput = mockCreateEnvironmentConnection.mock.calls[0]?.[0];
+    expect(connectionInput).toBeDefined();
+
+    connectionInput.syncShellSnapshot(
+      {
+        ...makeThreadShellSnapshot({
+          threadId: unconfirmedThreadId,
+          sessionStatus: "ready",
+          subagentRuntimeId: "runtime-1",
+          liveWork: {
+            runtimeId: "runtime-1",
+            taskCount: 0,
+            agentCount: 0,
+            unconfirmedAgentIds: ["agent-unknown-1"],
+          },
+        }),
+        threads: [
+          makeThreadShellSnapshot({
+            threadId: unconfirmedThreadId,
+            sessionStatus: "ready",
+            subagentRuntimeId: "runtime-1",
+            liveWork: {
+              runtimeId: "runtime-1",
+              taskCount: 0,
+              agentCount: 0,
+              unconfirmedAgentIds: ["agent-unknown-1"],
+            },
+          }).threads[0]!,
+          makeThreadShellSnapshot({
+            threadId: truncatedThreadId,
+            sessionStatus: "ready",
+            subagentRuntimeId: "runtime-2",
+            liveWork: {
+              runtimeId: "runtime-2",
+              taskCount: 0,
+              agentCount: 0,
+              unconfirmedAgentIdsTruncated: true,
+            },
+          }).threads[0]!,
+        ],
+      },
+      environmentId,
+    );
+
+    const releaseUnconfirmed = retainThreadDetailSubscription(environmentId, unconfirmedThreadId);
+    const releaseTruncated = retainThreadDetailSubscription(environmentId, truncatedThreadId);
+    expect(mockSubscribeThread).toHaveBeenCalledTimes(2);
+
+    releaseUnconfirmed();
+    releaseTruncated();
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    expect(mockThreadUnsubscribe).not.toHaveBeenCalled();
 
     stop();
     await resetEnvironmentServiceForTests();

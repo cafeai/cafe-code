@@ -7281,3 +7281,165 @@ it.effect(
       }).pipe(Effect.provide(providerLayer));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "fenceIdleCodexReap blocks delayed idle reaps and joins an in-flight reap on the thread lifecycle lock",
+  () =>
+    Effect.gen(function* () {
+      const codex = makeFakeCodexAdapter(CODEX_DRIVER);
+      const events: string[] = [];
+      const inFlightEntered = yield* Deferred.make<void>();
+      const releaseInFlight = yield* Deferred.make<void>();
+      const reapCalls: Array<{
+        readonly threadId: ThreadId;
+        readonly runtimeId: SubagentRuntimeId;
+      }> = [];
+      const codexAdapterWithReap = {
+        ...codex.adapter,
+        reapIdleSession: (threadId: ThreadId, runtimeId: SubagentRuntimeId) =>
+          Effect.gen(function* () {
+            reapCalls.push({ threadId, runtimeId });
+            events.push("reap-started");
+            yield* Deferred.succeed(inFlightEntered, undefined);
+            yield* Deferred.await(releaseInFlight);
+            events.push("reap-finished");
+            return true;
+          }),
+      };
+      const registry = makeAdapterRegistryMock({
+        [CODEX_DRIVER]: codexAdapterWithReap,
+      });
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provide(runtimeRepositoryLayer),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provide(directoryLayer),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const threadId = asThreadId("thread-codex-fence-reap");
+        const runtimeId = SubagentRuntimeId.make("be87bfb6-1802-48d4-898a-f0d4fe976a99");
+        yield* provider.startSession(threadId, {
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+
+        // 1. Fencing an attemptId blocks a delayed reapIdleCodexSession carrying that id.
+        yield* provider.fenceIdleCodexReap!({ threadId, attemptId: "attempt-delayed" });
+        const delayedResult = yield* provider.reapIdleCodexSession!({
+          threadId,
+          providerInstanceId: codexInstanceId,
+          runtimeId,
+          attemptId: "attempt-delayed",
+        });
+        assert.isFalse(delayedResult);
+        assert.equal(reapCalls.length, 0);
+
+        // 2. A concurrent fenceIdleCodexReap waits until an in-flight reap settles.
+        const reapFiber = yield* provider.reapIdleCodexSession!({
+          threadId,
+          providerInstanceId: codexInstanceId,
+          runtimeId,
+          attemptId: "attempt-in-flight",
+        }).pipe(Effect.forkChild);
+        yield* Deferred.await(inFlightEntered);
+
+        const fenceFiber = yield* provider.fenceIdleCodexReap!({
+          threadId,
+          attemptId: "attempt-in-flight",
+        }).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              events.push("fence-finished");
+            }),
+          ),
+          Effect.forkChild,
+        );
+
+        yield* Effect.yieldNow;
+        assert.deepEqual(events, ["reap-started"]);
+
+        yield* Deferred.succeed(releaseInFlight, undefined);
+        assert.isTrue(yield* Fiber.join(reapFiber));
+        yield* Fiber.join(fenceFiber);
+        assert.deepEqual(events, ["reap-started", "reap-finished", "fence-finished"]);
+      }).pipe(Effect.provide(providerLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "reapIdleCodexSession finishes directory stopped transition even if interrupted mid-reap",
+  () =>
+    Effect.gen(function* () {
+      const codex = makeFakeCodexAdapter(CODEX_DRIVER);
+      const reapEntered = yield* Deferred.make<void>();
+      const releaseReap = yield* Deferred.make<void>();
+      const codexAdapterWithReap = {
+        ...codex.adapter,
+        reapIdleSession: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(reapEntered, undefined);
+            yield* Deferred.await(releaseReap);
+            return true;
+          }),
+      };
+      const registry = makeAdapterRegistryMock({
+        [CODEX_DRIVER]: codexAdapterWithReap,
+      });
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provide(runtimeRepositoryLayer),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provide(directoryLayer),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-codex-uninterruptible-reap");
+        const runtimeId = SubagentRuntimeId.make("be87bfb6-1802-48d4-898a-f0d4fe976a98");
+        yield* provider.startSession(threadId, {
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+
+        const reapFiber = yield* provider.reapIdleCodexSession!({
+          threadId,
+          providerInstanceId: codexInstanceId,
+          runtimeId,
+          attemptId: "attempt-uninterruptible",
+        }).pipe(Effect.forkChild);
+        yield* Deferred.await(reapEntered);
+
+        const interruptFiber = yield* Fiber.interrupt(reapFiber).pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(releaseReap, undefined);
+        yield* Fiber.join(interruptFiber);
+
+        const binding = yield* directory.getBinding(threadId);
+        assert.isTrue(Option.isSome(binding));
+        if (Option.isSome(binding)) {
+          assert.equal(binding.value.status, "stopped");
+        }
+      }).pipe(Effect.provide(Layer.merge(providerLayer, directoryLayer)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

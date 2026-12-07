@@ -9744,7 +9744,7 @@ export const makeCodexSessionRuntime = (
       if (!reserved) return false;
       yield* closeReserved;
       return true;
-    });
+    }).pipe(Effect.uninterruptible);
     const closeIfFailedRoot: NonNullable<CodexSessionRuntimeShape["closeIfFailedRoot"]> = (
       expectedFailedRoot,
     ) =>

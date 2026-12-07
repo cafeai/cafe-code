@@ -524,8 +524,17 @@ export const ProviderReapIdleSessionInput = Schema.Struct({
   threadId: ThreadId,
   providerInstanceId: ProviderInstanceId,
   runtimeId: SubagentRuntimeId,
+  /** Optional unique reap attempt id so a lost-reply timeout can be fenced on reopen. */
+  attemptId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
 });
 export type ProviderReapIdleSessionInput = typeof ProviderReapIdleSessionInput.Type;
+
+/** Private fence that joins or cancels an uncertain idle Codex reap attempt on the daemon. */
+export const ProviderFenceIdleSessionReapInput = Schema.Struct({
+  threadId: ThreadId,
+  attemptId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+});
+export type ProviderFenceIdleSessionReapInput = typeof ProviderFenceIdleSessionReapInput.Type;
 
 export const ProviderRespondToRequestInput = Schema.Struct({
   threadId: ThreadId,

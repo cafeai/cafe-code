@@ -2996,8 +2996,47 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
         );
 
     const projectEvent: OrchestrationProjectionPipelineShape["projectEvent"] = (event) =>
-      Effect.forEach(projectors, (projector) => runProjectorForEvent(projector, event), {
-        concurrency: 1,
+      Effect.gen(function* () {
+        const attachmentSideEffects: AttachmentSideEffects = {
+          deletedThreadIds: new Set<string>(),
+          prunedThreadRelativePaths: new Map<string, Set<string>>(),
+        };
+
+        yield* sql.withTransaction(
+          Effect.forEach(projectors, (projector) => projector.apply(event, attachmentSideEffects), {
+            concurrency: 1,
+            discard: true,
+          }).pipe(
+            Effect.flatMap(() => {
+              const stateRows = projectors.map((projector) => ({
+                projector: projector.name,
+                lastAppliedSequence: event.sequence,
+                updatedAt: event.occurredAt,
+              }));
+              return projectionStateRepository.upsertMany
+                ? projectionStateRepository.upsertMany(stateRows)
+                : Effect.forEach(stateRows, projectionStateRepository.upsert, {
+                    concurrency: 1,
+                    discard: true,
+                  });
+            }),
+          ),
+        );
+
+        if (
+          attachmentSideEffects.deletedThreadIds.size > 0 ||
+          attachmentSideEffects.prunedThreadRelativePaths.size > 0
+        ) {
+          yield* runAttachmentSideEffects(attachmentSideEffects).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("failed to apply projected attachment side-effects", {
+                sequence: event.sequence,
+                eventType: event.type,
+                cause,
+              }),
+            ),
+          );
+        }
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),

@@ -1151,6 +1151,7 @@ describe("DesktopBackendManager", () => {
         ),
       );
 
+      let bootstrapInvalidations = 0;
       const managerLayer = makeManagerLayer({
         spawnerLayer,
         desktopState: {
@@ -1159,6 +1160,9 @@ describe("DesktopBackendManager", () => {
         },
         desktopWindow: {
           handleBackendReady: Deferred.succeed(ready, void 0).pipe(Effect.asVoid),
+          invalidateLocalEnvironmentBootstrap: Effect.sync(() => {
+            bootstrapInvalidations += 1;
+          }),
         },
       });
 
@@ -1171,6 +1175,7 @@ describe("DesktopBackendManager", () => {
         yield* Deferred.await(ready);
         assert.isTrue(yield* Ref.get(backendReady));
         assert.deepEqual(yield* manager.currentConfig, Option.some(baseConfig));
+        assert.isTrue(bootstrapInvalidations >= 2);
 
         const runningSnapshot = yield* manager.snapshot;
         assert.equal(runningSnapshot.ready, true);

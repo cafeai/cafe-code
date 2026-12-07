@@ -363,6 +363,19 @@ export interface ProjectionSnapshotQueryShape {
   ) => Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError>;
 
   /**
+   * Read the narrow runtime thread state (thread id, latest turn, and session)
+   * needed by provider runtime ingestion without loading liveWork, sidebar
+   * organization, or owned-group display metadata.
+   * Optional so narrow test doubles fall back to `getThreadShellById`.
+   */
+  readonly getThreadRuntimeShellById?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    Option.Option<Pick<OrchestrationThreadShell, "id" | "latestTurn" | "session">>,
+    ProjectionRepositoryError
+  >;
+
+  /**
    * Thread organization read for management discovery: every retained group
    * record (live and soft-deleted) plus per-thread metadata, either for the
    * given threads or all threads. Organisation only, never authority.

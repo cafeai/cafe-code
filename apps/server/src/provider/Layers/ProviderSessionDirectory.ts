@@ -126,12 +126,14 @@ function toRuntimeBinding(
 const makeProviderSessionDirectory = Effect.gen(function* () {
   const repository = yield* ProviderSessionRuntimeRepository;
 
-  const getBinding = (threadId: ThreadId) =>
+  const getBindingWithMetadata: NonNullable<
+    ProviderSessionDirectoryShape["getBindingWithMetadata"]
+  > = (threadId) =>
     repository.getByThreadId({ threadId }).pipe(
       Effect.mapError(toPersistenceError("ProviderSessionDirectory.getBinding:getByThreadId")),
       Effect.flatMap((runtime) =>
         Option.match(runtime, {
-          onNone: () => Effect.succeed(Option.none<ProviderRuntimeBinding>()),
+          onNone: () => Effect.succeed(Option.none<ProviderRuntimeBindingWithMetadata>()),
           onSome: (value) =>
             toRuntimeBinding(value, "ProviderSessionDirectory.getBinding").pipe(
               Effect.map((binding) => Option.some(binding)),
@@ -139,6 +141,42 @@ const makeProviderSessionDirectory = Effect.gen(function* () {
         }),
       ),
     );
+
+  const getBinding: ProviderSessionDirectoryShape["getBinding"] = (threadId) =>
+    getBindingWithMetadata(threadId);
+
+  const getBindings: NonNullable<ProviderSessionDirectoryShape["getBindings"]> = (threadIds) =>
+    Effect.gen(function* () {
+      const uniqueThreadIds = [...new Set(threadIds)];
+      if (uniqueThreadIds.length === 0) {
+        return new Map<ThreadId, ProviderRuntimeBinding>();
+      }
+      if (repository.getByThreadIds) {
+        const rows = yield* repository
+          .getByThreadIds({ threadIds: uniqueThreadIds })
+          .pipe(
+            Effect.mapError(
+              toPersistenceError("ProviderSessionDirectory.getBindings:getByThreadIds"),
+            ),
+          );
+        const bindings = new Map<ThreadId, ProviderRuntimeBinding>();
+        for (const row of rows) {
+          const binding = yield* toRuntimeBinding(row, "ProviderSessionDirectory.getBindings");
+          bindings.set(binding.threadId, binding);
+        }
+        return bindings;
+      }
+      const entries = yield* Effect.forEach(uniqueThreadIds, (threadId) => getBinding(threadId), {
+        concurrency: "unbounded",
+      });
+      const bindings = new Map<ThreadId, ProviderRuntimeBinding>();
+      for (const entry of entries) {
+        if (Option.isSome(entry)) {
+          bindings.set(entry.value.threadId, entry.value);
+        }
+      }
+      return bindings;
+    });
 
   const upsert: ProviderSessionDirectoryShape["upsert"] = Effect.fn(function* (binding) {
     const existing = yield* repository
@@ -271,6 +309,8 @@ const makeProviderSessionDirectory = Effect.gen(function* () {
     remove,
     getProvider,
     getBinding,
+    getBindingWithMetadata,
+    getBindings,
     listThreadIds,
     listBindings,
     upsertSubagentHistoryBinding,

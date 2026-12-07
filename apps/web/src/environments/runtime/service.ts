@@ -74,8 +74,9 @@ import {
   selectProjectsAcrossEnvironments,
   selectSidebarThreadSummaryByRef,
   selectThreadByRef,
-  selectThreadsAcrossEnvironments,
+  selectThreadShellsAcrossEnvironments,
 } from "~/store";
+import type { SidebarThreadSummary, ThreadSession } from "~/types";
 import { useUiStateStore } from "~/uiStateStore";
 import type { WsProtocolCloseContext } from "../../rpc/protocol";
 import { getServerConfig } from "../../rpc/serverState";
@@ -677,13 +678,48 @@ function clearThreadDetailSubscriptionEviction(
   return entry;
 }
 
+function isActiveSessionState(session: ThreadSession | null | undefined): boolean {
+  if (!session) {
+    return false;
+  }
+  if (session.orchestrationStatus === "starting" || session.orchestrationStatus === "running") {
+    return true;
+  }
+  return session.activeTurnId != null;
+}
+
+function hasActiveLiveWork(
+  liveWork: SidebarThreadSummary["liveWork"],
+  session: ThreadSession | null | undefined,
+): boolean {
+  if (!liveWork) {
+    return false;
+  }
+  const hasWorkOrUnknownAgentLiveness =
+    liveWork.taskCount > 0 ||
+    liveWork.agentCount > 0 ||
+    (liveWork.unconfirmedAgentIds?.length ?? 0) > 0 ||
+    liveWork.unconfirmedAgentIdsTruncated === true;
+  if (!hasWorkOrUnknownAgentLiveness) {
+    return false;
+  }
+  if (session?.orchestrationStatus === "stopped" || session?.orchestrationStatus === "idle") {
+    return false;
+  }
+  return session?.subagentRuntimeId == null || liveWork.runtimeId === session.subagentRuntimeId;
+}
+
 function isNonIdleThreadDetailSubscription(entry: ThreadDetailSubscriptionEntry): boolean {
   const threadRef = scopeThreadRef(entry.environmentId, entry.threadId);
   const state = useStore.getState();
   const sidebarThread = selectSidebarThreadSummaryByRef(state, threadRef);
 
   // Prefer shell/sidebar state first because it carries the coarse thread
-  // readiness flags used throughout the UI (pending approvals/input/plan).
+  // readiness flags used throughout the UI (pending approvals/input/plan and
+  // current-runtime live background work). Quiet "ready", "interrupted", or
+  // "error" sessions with no active turn, pending attention, or live work are
+  // idle so background Codex subscriptions can evict and let the backend reaper
+  // reclaim inactive processes.
   if (sidebarThread) {
     if (
       sidebarThread.hasPendingApprovals ||
@@ -693,16 +729,15 @@ function isNonIdleThreadDetailSubscription(entry: ThreadDetailSubscriptionEntry)
       return true;
     }
 
-    const orchestrationStatus = sidebarThread.session?.orchestrationStatus;
-    if (
-      orchestrationStatus &&
-      orchestrationStatus !== "idle" &&
-      orchestrationStatus !== "stopped"
-    ) {
+    if (isActiveSessionState(sidebarThread.session)) {
       return true;
     }
 
     if (sidebarThread.latestTurn?.state === "running") {
+      return true;
+    }
+
+    if (hasActiveLiveWork(sidebarThread.liveWork, sidebarThread.session)) {
       return true;
     }
   }
@@ -712,11 +747,8 @@ function isNonIdleThreadDetailSubscription(entry: ThreadDetailSubscriptionEntry)
     return false;
   }
 
-  const orchestrationStatus = thread.session?.orchestrationStatus;
   return (
-    Boolean(
-      orchestrationStatus && orchestrationStatus !== "idle" && orchestrationStatus !== "stopped",
-    ) ||
+    isActiveSessionState(thread.session) ||
     thread.latestTurn?.state === "running" ||
     thread.pendingSourceProposedPlan !== undefined
   );
@@ -1166,14 +1198,19 @@ function syncProjectUiFromStore() {
   );
 }
 
-function syncThreadUiFromStore() {
-  const threads = selectThreadsAcrossEnvironments(useStore.getState());
+function syncThreadUiStateFromStore() {
+  const threads = selectThreadShellsAcrossEnvironments(useStore.getState());
   useUiStateStore.getState().syncThreads(
     threads.map((thread) => ({
       key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
       seedVisitedAt: thread.updatedAt ?? thread.createdAt,
     })),
   );
+  return threads;
+}
+
+function syncThreadUiFromStore() {
+  const threads = syncThreadUiStateFromStore();
   markPromotedDraftThreadsByRef(
     threads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
   );
@@ -1226,13 +1263,7 @@ function applyRecoveredEventBatch(
       event.type === "thread.restored",
   );
   if (needsThreadUiSync) {
-    const threads = selectThreadsAcrossEnvironments(useStore.getState());
-    useUiStateStore.getState().syncThreads(
-      threads.map((thread) => ({
-        key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-        seedVisitedAt: thread.updatedAt ?? thread.createdAt,
-      })),
-    );
+    syncThreadUiStateFromStore();
   }
 
   const draftStore = useComposerDraftStore.getState();
@@ -1291,14 +1322,21 @@ function applyShellEvent(event: OrchestrationShellStreamEvent, environmentId: En
     case "project-removed":
       syncProjectUiFromStore();
       return;
-    case "thread-upserted":
-      syncThreadUiFromStore();
+    case "thread-upserted": {
+      const threadKey = threadRef ? scopedThreadKey(threadRef) : null;
+      const missingVisitedAt =
+        threadKey !== null &&
+        useUiStateStore.getState().threadLastVisitedAtById[threadKey] === undefined;
+      if (!previousThread || missingVisitedAt) {
+        syncThreadUiStateFromStore();
+      }
       if (!previousThread && threadRef) {
         markPromotedDraftThreadByRef(threadRef);
       }
       reconcileThreadDetailSubscriptionEvictionForThread(environmentId, event.thread.id);
       evictIdleThreadDetailSubscriptionsToCapacity();
       return;
+    }
     case "thread-removed":
       // The store rejects removal older than a focused policy/row witness.
       // Do not invalidate that retained row's detail generation or local draft.
@@ -1309,7 +1347,7 @@ function applyShellEvent(event: OrchestrationShellStreamEvent, environmentId: En
         useComposerDraftStore.getState().clearDraftThread(threadRef);
         useUiStateStore.getState().clearThreadUi(scopedThreadKey(threadRef));
       }
-      syncThreadUiFromStore();
+      syncThreadUiStateFromStore();
       return;
   }
 }

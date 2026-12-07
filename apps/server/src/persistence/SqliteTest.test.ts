@@ -1,10 +1,13 @@
 import { DatabaseSync } from "node:sqlite";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as ManagedRuntime from "effect/ManagedRuntime";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { expect, it, vi } from "vitest";
 
-import { SqlitePersistenceMemory } from "./Layers/Sqlite.ts";
+import { makeSqlitePersistenceLive, SqlitePersistenceMemory } from "./Layers/Sqlite.ts";
 import {
   SQLITE_FIXTURE_SNAPSHOT_MAX_BYTES,
   SqlitePersistenceTest,
@@ -307,4 +310,54 @@ it("matches the current real migration schema and seed data with fresh scoped ow
     await second.dispose();
     await real.dispose();
   }
+});
+
+it("preserves SQLite FULL synchronous durability while applying WAL and cache profiles", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-sqlite-pragmas-" });
+
+      const inspectPragmas = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const [syncRow] = yield* sql<{ readonly synchronous: number }>`PRAGMA synchronous`;
+        const [journalRow] = yield* sql<{ readonly journal_mode: string }>`PRAGMA journal_mode`;
+        const [cacheRow] = yield* sql<{ readonly cache_size: number }>`PRAGMA cache_size`;
+        const [tempRow] = yield* sql<{ readonly temp_store: number }>`PRAGMA temp_store`;
+        return {
+          synchronous: syncRow?.synchronous,
+          journalMode: journalRow?.journal_mode,
+          cacheSize: cacheRow?.cache_size,
+          tempStore: tempRow?.temp_store,
+        };
+      });
+
+      const serverPragmas = yield* inspectPragmas.pipe(
+        Effect.provide(makeSqlitePersistenceLive(path.join(directory, "server.sqlite"))),
+        Effect.scoped,
+      );
+      expect(serverPragmas).toEqual({
+        synchronous: 2,
+        journalMode: "wal",
+        cacheSize: -64000,
+        tempStore: 2,
+      });
+
+      const daemonPragmas = yield* inspectPragmas.pipe(
+        Effect.provide(
+          makeSqlitePersistenceLive(path.join(directory, "daemon.sqlite"), {
+            cacheProfile: "daemon",
+          }),
+        ),
+        Effect.scoped,
+      );
+      expect(daemonPragmas).toEqual({
+        synchronous: 2,
+        journalMode: "wal",
+        cacheSize: -16000,
+        tempStore: 2,
+      });
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
 });

@@ -1,15 +1,33 @@
+import { randomUUID } from "node:crypto";
+import type {
+  OrchestrationLiveWork,
+  OrchestrationThreadShell,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  SubagentRuntimeId,
+  ThreadId,
+} from "@cafecode/contracts";
+import { ProviderDaemonHttpStatusError } from "@cafecode/shared/providerDaemonHttp";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
-import { ThreadDetailSubscriptionRegistry } from "../../orchestration/Services/ThreadDetailSubscriptionRegistry.ts";
+import {
+  ThreadDetailSubscriptionRegistry,
+  type ThreadDetailSubscriptionSnapshot,
+} from "../../orchestration/Services/ThreadDetailSubscriptionRegistry.ts";
 import { reconcileStoppedRuntimeSessions } from "../../persistence/RuntimeSessionReconciliation.ts";
-import { ProviderSessionDirectory } from "../Services/ProviderSessionDirectory.ts";
+import {
+  ProviderSessionDirectory,
+  type ProviderRuntimeBinding,
+} from "../Services/ProviderSessionDirectory.ts";
 import {
   ProviderSessionReaper,
   type ProviderSessionReaperShape,
@@ -18,6 +36,109 @@ import { ProviderService } from "../Services/ProviderService.ts";
 
 const DEFAULT_INACTIVITY_THRESHOLD_MS = 30 * 60 * 1000;
 const DEFAULT_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+
+// Only these typed refusals establish that the reap/fence request was rejected
+// before crossing its native retirement boundary (matching RemoteProviderService's
+// pre-execution refusal set plus daemon HTTP auth/decode rejections). Transport
+// resets, timeouts, 5xx responses, persistence failures, interrupts, and defects
+// remain inconclusive so the attempt is fenced before reopening or re-sweeping.
+const DEFINITE_PRE_EXECUTION_REAP_REFUSAL_TAGS = new Set([
+  "ProviderValidationError",
+  "ProviderAdapterValidationError",
+  "ProviderUnsupportedError",
+  "ProviderInstanceNotFoundError",
+  "ProviderSessionNotFoundError",
+  "ProviderAdapterSessionNotFoundError",
+  "ProviderAdapterSessionClosedError",
+  "ProviderDaemonThreadRetired",
+  "ProviderDaemonMissingCommandId",
+  "ProviderDaemonAuthenticationError",
+]);
+
+export function isDefinitePreExecutionReapRefusal(cause: Cause.Cause<unknown>): boolean {
+  if (cause.reasons.length !== 1) {
+    return false;
+  }
+  const [reason] = cause.reasons;
+  if (reason === undefined || !Cause.isFailReason(reason)) {
+    return false;
+  }
+  const error = reason.error;
+  if (error === null || typeof error !== "object") {
+    return false;
+  }
+  const tag = "_tag" in error && typeof error._tag === "string" ? error._tag : undefined;
+  if (tag !== undefined && DEFINITE_PRE_EXECUTION_REAP_REFUSAL_TAGS.has(tag)) {
+    return true;
+  }
+  if (tag === "ProviderAdapterRequestError") {
+    const remoteErrorTag =
+      "remoteErrorTag" in error && typeof error.remoteErrorTag === "string"
+        ? error.remoteErrorTag
+        : undefined;
+    if (
+      remoteErrorTag !== undefined &&
+      DEFINITE_PRE_EXECUTION_REAP_REFUSAL_TAGS.has(remoteErrorTag)
+    ) {
+      return true;
+    }
+    const innerCause = "cause" in error ? error.cause : undefined;
+    if (
+      innerCause instanceof ProviderDaemonHttpStatusError &&
+      (innerCause.statusCode === 400 ||
+        innerCause.statusCode === 401 ||
+        innerCause.statusCode === 403)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasProjectedActiveOrUnknownLiveWork(
+  liveWork: OrchestrationLiveWork | undefined,
+  runtimeId: SubagentRuntimeId,
+): boolean {
+  if (!liveWork || liveWork.runtimeId !== runtimeId) {
+    return false;
+  }
+  return (
+    liveWork.taskCount > 0 ||
+    liveWork.agentCount > 0 ||
+    (liveWork.unconfirmedAgentIds?.length ?? 0) > 0 ||
+    liveWork.unconfirmedAgentIdsTruncated === true
+  );
+}
+
+function isProjectedSessionIdleForNativeReap(input: {
+  readonly binding: ProviderRuntimeBinding;
+  readonly thread: OrchestrationThreadShell | undefined;
+  readonly expectedProvider: ProviderDriverKind;
+  readonly expectedInstanceId: ProviderInstanceId;
+  readonly expectedRuntimeId: SubagentRuntimeId;
+}): boolean {
+  const { binding, thread, expectedProvider, expectedInstanceId, expectedRuntimeId } = input;
+  const session = thread?.session;
+  const payload = binding.runtimePayload;
+  return !(
+    binding.status === "stopped" ||
+    binding.provider !== expectedProvider ||
+    binding.providerInstanceId !== expectedInstanceId ||
+    !thread ||
+    !session ||
+    session.activeTurnId != null ||
+    session.status !== "ready" ||
+    session.providerName !== expectedProvider ||
+    session.providerInstanceId !== expectedInstanceId ||
+    session.subagentRuntimeId !== expectedRuntimeId ||
+    !payload ||
+    typeof payload !== "object" ||
+    Object.getOwnPropertyDescriptor(payload, "subagentRuntimeId")?.value !== expectedRuntimeId ||
+    thread.hasPendingApprovals ||
+    thread.hasPendingUserInput ||
+    hasProjectedActiveOrUnknownLiveWork(thread.liveWork, expectedRuntimeId)
+  );
+}
 
 export interface ProviderSessionReaperLiveOptions {
   readonly inactivityThresholdMs?: number;
@@ -92,45 +213,6 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
         let reapIdleSession = Effect.suspend(() =>
           providerService.stopSession({ threadId: binding.threadId }).pipe(Effect.as(true)),
         );
-        if (binding.provider === "gemini" || binding.provider === "claudeAgent") {
-          const reapNativeIdleSession =
-            binding.provider === "gemini"
-              ? providerService.reapIdleGeminiSession
-              : providerService.reapIdleClaudeSession;
-          const session = thread?.session;
-          const runtimeId = session?.subagentRuntimeId;
-          const instanceId = binding.providerInstanceId;
-          const payload = binding.runtimePayload;
-          // A ready root turn may still own native background work. Check the
-          // exact projected generation and current attention before asking the
-          // native owner to decide under its own lifecycle lock.
-          if (
-            !reapNativeIdleSession ||
-            !thread ||
-            !session ||
-            !runtimeId ||
-            !instanceId ||
-            session.status !== "ready" ||
-            session.providerName !== binding.provider ||
-            session.providerInstanceId !== instanceId ||
-            !payload ||
-            typeof payload !== "object" ||
-            Object.getOwnPropertyDescriptor(payload, "subagentRuntimeId")?.value !== runtimeId ||
-            thread.hasPendingApprovals ||
-            thread.hasPendingUserInput ||
-            (thread.liveWork?.runtimeId === runtimeId &&
-              (thread.liveWork.taskCount > 0 || thread.liveWork.agentCount > 0))
-          ) {
-            continue;
-          }
-          reapReason =
-            binding.provider === "gemini" ? "gemini_confirmed_idle" : "claude_confirmed_idle";
-          reapIdleSession = reapNativeIdleSession({
-            threadId: binding.threadId,
-            providerInstanceId: instanceId,
-            runtimeId,
-          });
-        }
         if (String(binding.provider) === "codex") {
           const subscription = yield* threadDetailSubscriptionRegistry.snapshot(binding.threadId);
           if (subscription.subscriberCount > 0) {
@@ -153,7 +235,8 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
           // max(no_subscribers_since, inactive_since) + THREAD_UNLOADING_DELAY.
           // Cafe's persisted `lastSeenAt` is the closest backend-side
           // equivalent of app-server thread activity, so Codex sessions use
-          // that same two-clock gate instead of the generic provider reaper.
+          // that same two-clock gate before asking the native owner to confirm
+          // whole-tree idleness under its lifecycle lock.
           if (now < unloadEligibleAtMs) {
             yield* Effect.logDebug("provider.session.reaper.skipped-codex-unload-window", {
               threadId: binding.threadId,
@@ -163,8 +246,163 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
             });
             continue;
           }
-
-          reapReason = "codex_no_subscribers_inactive_threshold";
+        }
+        if (
+          binding.provider === "gemini" ||
+          binding.provider === "claudeAgent" ||
+          String(binding.provider) === "codex"
+        ) {
+          const reapNativeIdleSession =
+            binding.provider === "gemini"
+              ? providerService.reapIdleGeminiSession
+              : binding.provider === "claudeAgent"
+                ? providerService.reapIdleClaudeSession
+                : providerService.reapIdleCodexSession;
+          const session = thread?.session;
+          const runtimeId = session?.subagentRuntimeId;
+          const instanceId = binding.providerInstanceId;
+          // A ready root turn may still own native background work or unknown
+          // native agent liveness. Check the exact projected generation and
+          // current attention before asking the native owner to decide under
+          // its own lifecycle lock.
+          if (
+            !reapNativeIdleSession ||
+            !runtimeId ||
+            !instanceId ||
+            !isProjectedSessionIdleForNativeReap({
+              binding,
+              thread,
+              expectedProvider: binding.provider,
+              expectedInstanceId: instanceId,
+              expectedRuntimeId: runtimeId,
+            })
+          ) {
+            continue;
+          }
+          reapReason =
+            binding.provider === "gemini"
+              ? "gemini_confirmed_idle"
+              : binding.provider === "claudeAgent"
+                ? "claude_confirmed_idle"
+                : "codex_confirmed_idle";
+          if (String(binding.provider) === "codex") {
+            const runWhileUnsubscribed = <E>(
+              threadId: ThreadId,
+              fn: (subscription: ThreadDetailSubscriptionSnapshot) => Effect.Effect<boolean, E>,
+            ): Effect.Effect<Option.Option<boolean>, E> =>
+              threadDetailSubscriptionRegistry.runWhileUnsubscribed
+                ? threadDetailSubscriptionRegistry.runWhileUnsubscribed(threadId, fn)
+                : threadDetailSubscriptionRegistry
+                    .snapshot(threadId)
+                    .pipe(
+                      Effect.flatMap((subscription) =>
+                        subscription.subscriberCount > 0
+                          ? Effect.succeed(Option.none<boolean>())
+                          : fn(subscription).pipe(Effect.map(Option.some)),
+                      ),
+                    );
+            // Hold the per-thread subscription lock while re-validating both
+            // clocks, binding/projection state, and executing the native Codex
+            // idle reap so reopening the chat cannot race with teardown.
+            reapIdleSession = runWhileUnsubscribed(binding.threadId, (lockedSubscription) =>
+              Effect.gen(function* () {
+                const lockedNow = yield* Clock.currentTimeMillis;
+                const freshBinding = directory.getBindingWithMetadata
+                  ? Option.getOrUndefined(yield* directory.getBindingWithMetadata(binding.threadId))
+                  : (yield* directory.listBindings()).find(
+                      (candidate) => candidate.threadId === binding.threadId,
+                    );
+                if (!freshBinding || freshBinding.status === "stopped") {
+                  return false;
+                }
+                const freshLastSeenMs = Date.parse(freshBinding.lastSeenAt);
+                if (Number.isNaN(freshLastSeenMs)) {
+                  return false;
+                }
+                const lockedNoSubscribersSinceMs =
+                  lockedSubscription.noSubscribersSinceMs ?? lockedNow;
+                noSubscriberDurationMs = lockedNow - lockedNoSubscribersSinceMs;
+                const lockedUnloadEligibleAtMs =
+                  Math.max(freshLastSeenMs, lockedNoSubscribersSinceMs) + inactivityThresholdMs;
+                if (lockedNow < lockedUnloadEligibleAtMs) {
+                  return false;
+                }
+                const freshThread = yield* projectionSnapshotQuery
+                  .getThreadShellById(binding.threadId)
+                  .pipe(Effect.map(Option.getOrUndefined));
+                if (
+                  !isProjectedSessionIdleForNativeReap({
+                    binding: freshBinding,
+                    thread: freshThread,
+                    expectedProvider: binding.provider,
+                    expectedInstanceId: instanceId,
+                    expectedRuntimeId: runtimeId,
+                  })
+                ) {
+                  return false;
+                }
+                if (
+                  threadDetailSubscriptionRegistry.getUncertainReapAttempts &&
+                  providerService.fenceIdleCodexReap
+                ) {
+                  const previousUncertain =
+                    yield* threadDetailSubscriptionRegistry.getUncertainReapAttempts(
+                      binding.threadId,
+                    );
+                  for (const previousAttemptId of previousUncertain) {
+                    const fenceOutcome = yield* providerService
+                      .fenceIdleCodexReap({
+                        threadId: binding.threadId,
+                        attemptId: previousAttemptId,
+                      })
+                      .pipe(Effect.exit);
+                    if (Exit.isFailure(fenceOutcome)) {
+                      if (
+                        isDefinitePreExecutionReapRefusal(fenceOutcome.cause) &&
+                        threadDetailSubscriptionRegistry.clearUncertainReapAttempt
+                      ) {
+                        yield* threadDetailSubscriptionRegistry.clearUncertainReapAttempt(
+                          binding.threadId,
+                          previousAttemptId,
+                        );
+                      }
+                      return yield* Effect.failCause(fenceOutcome.cause);
+                    }
+                    if (threadDetailSubscriptionRegistry.clearUncertainReapAttempt) {
+                      yield* threadDetailSubscriptionRegistry.clearUncertainReapAttempt(
+                        binding.threadId,
+                        previousAttemptId,
+                      );
+                    }
+                  }
+                }
+                const attemptId = randomUUID();
+                return yield* reapNativeIdleSession({
+                  threadId: binding.threadId,
+                  providerInstanceId: instanceId,
+                  runtimeId,
+                  attemptId,
+                }).pipe(
+                  Effect.onExit((exit) =>
+                    Exit.isFailure(exit) &&
+                    !isDefinitePreExecutionReapRefusal(exit.cause) &&
+                    threadDetailSubscriptionRegistry.recordUncertainReapAttempt
+                      ? threadDetailSubscriptionRegistry.recordUncertainReapAttempt(
+                          binding.threadId,
+                          attemptId,
+                        )
+                      : Effect.void,
+                  ),
+                );
+              }),
+            ).pipe(Effect.map(Option.getOrElse(() => false)));
+          } else {
+            reapIdleSession = reapNativeIdleSession({
+              threadId: binding.threadId,
+              providerInstanceId: instanceId,
+              runtimeId,
+            });
+          }
         }
 
         const reaped = yield* reapIdleSession.pipe(

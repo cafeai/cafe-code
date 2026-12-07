@@ -19,7 +19,7 @@ import { ServerConfig } from "../config.ts";
 import { ServerSettingsLive } from "../serverSettings.ts";
 import { ServerSecretStoreLive } from "../auth/Layers/ServerSecretStore.ts";
 import { SessionCredentialServiceLive } from "../auth/Layers/SessionCredentialService.ts";
-import { layerConfig as SqlitePersistenceLayerLive } from "../persistence/Layers/Sqlite.ts";
+import { layerConfigForProviderDaemon as SqlitePersistenceLayerLive } from "../persistence/Layers/Sqlite.ts";
 import { RemoteProviderServiceLive } from "./RemoteProviderService.ts";
 import {
   ProviderRuntimeInventoryLocalLive,

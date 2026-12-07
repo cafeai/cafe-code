@@ -1170,6 +1170,10 @@ const executeRpcRequest = (
       return providerService.reapIdleGeminiSession?.(request.payload) ?? Effect.succeed(false);
     case "reapIdleClaudeSession":
       return providerService.reapIdleClaudeSession?.(request.payload) ?? Effect.succeed(false);
+    case "reapIdleCodexSession":
+      return providerService.reapIdleCodexSession?.(request.payload) ?? Effect.succeed(false);
+    case "fenceIdleCodexReap":
+      return providerService.fenceIdleCodexReap?.(request.payload) ?? Effect.void;
     case "quiesceThreadForHardDelete":
       // Provider quiescence installs the in-memory runtime fence first. Only
       // then may daemon-owned journals be fenced and purged, ensuring a late
@@ -1181,6 +1185,17 @@ const executeRpcRequest = (
       return providerService.restartProviderRuntime(request.payload);
     case "listSessions":
       return providerService.listSessions();
+    case "getSession":
+      return providerService.getSession
+        ? providerService.getSession(request.payload.threadId).pipe(Effect.map(Option.getOrNull))
+        : providerService
+            .listSessions()
+            .pipe(
+              Effect.map(
+                (sessions) =>
+                  sessions.find((session) => session.threadId === request.payload.threadId) ?? null,
+              ),
+            );
     case "getCapabilities":
       return providerService.getCapabilities(request.payload.instanceId);
     case "getInstanceInfo":
