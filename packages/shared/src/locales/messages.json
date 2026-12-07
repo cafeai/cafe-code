@@ -49,7 +49,7 @@
   },
   " is connected to ": {
     "message": " is connected to ",
-    "locations": ["apps/web/src/components/ChatView.tsx:2309"]
+    "locations": ["apps/web/src/components/ChatView.tsx:2277"]
   },
   " new · Jump to latest": {
     "message": " new · Jump to latest",
@@ -144,7 +144,7 @@
   },
   ". Sync them if RPC calls or reconnects fail.": {
     "message": ". Sync them if RPC calls or reconnects fail.",
-    "locations": ["apps/web/src/components/ChatView.tsx:2311"]
+    "locations": ["apps/web/src/components/ChatView.tsx:2279"]
   },
   "/compact": {
     "message": "/compact",
@@ -290,7 +290,7 @@
     "message": "A Cafe Secret in this message could not be prepared or is no longer available in this chat, so the message was not sent. If this is literal text, escape it with a backslash.",
     "locations": [
       "apps/web/src/cafeSecrets/feedback.ts:20",
-      "apps/web/src/components/ChatView.tsx:6142"
+      "apps/web/src/components/ChatView.tsx:6099"
     ]
   },
   "A calm home for long coding sessions with your AI agents.": {
@@ -1185,7 +1185,7 @@
   },
   "Attachments could not be restored. Try again when they are available.": {
     "message": "Attachments could not be restored. Try again when they are available.",
-    "locations": ["apps/web/src/components/ChatView.tsx:6839"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6796"]
   },
   "Attempt repair from provider history": {
     "message": "Attempt repair from provider history",
@@ -1666,9 +1666,9 @@
   "Cafe Code is not connected.": {
     "message": "Cafe Code is not connected.",
     "locations": [
-      "apps/web/src/components/ChatView.tsx:5287",
-      "apps/web/src/components/ChatView.tsx:5295",
-      "apps/web/src/components/ChatView.tsx:7007"
+      "apps/web/src/components/ChatView.tsx:5244",
+      "apps/web/src/components/ChatView.tsx:5252",
+      "apps/web/src/components/ChatView.tsx:6964"
     ]
   },
   "Cafe Code on GitHub": {
@@ -1729,7 +1729,7 @@
     "message": "Cafe Secrets are not supported by the current provider. If this is literal text, escape it with a backslash: \\[sec:VALUE].",
     "locations": [
       "apps/web/src/cafeSecrets/feedback.ts:7",
-      "apps/web/src/components/ChatView.tsx:6136"
+      "apps/web/src/components/ChatView.tsx:6093"
     ]
   },
   "Cafe can''t confirm whether this subagent is still running. Its saved summary is shown as last reported.": {
@@ -2449,7 +2449,7 @@
   },
   "Client ": {
     "message": "Client ",
-    "locations": ["apps/web/src/components/ChatView.tsx:2307"]
+    "locations": ["apps/web/src/components/ChatView.tsx:2275"]
   },
   "Client <slot1></slot1>, server <slot3></slot3>": {
     "message": "Client <slot1></slot1>, server <slot3></slot3>",
@@ -2457,7 +2457,7 @@
   },
   "Client and server versions differ": {
     "message": "Client and server versions differ",
-    "locations": ["apps/web/src/components/ChatView.tsx:2304"]
+    "locations": ["apps/web/src/components/ChatView.tsx:2272"]
   },
   "Clipboard access was denied by this browser.": {
     "message": "Clipboard access was denied by this browser.",
@@ -2823,7 +2823,7 @@
   },
   "Compaction could not be requested.": {
     "message": "Compaction could not be requested.",
-    "locations": ["apps/web/src/components/ChatView.tsx:6283"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6240"]
   },
   "Compaction could not start": {
     "message": "Compaction could not start",
@@ -3647,8 +3647,8 @@
   "Could not interrupt turn": {
     "message": "Could not interrupt turn",
     "locations": [
-      "apps/web/src/components/ChatView.tsx:7006",
-      "apps/web/src/components/ChatView.tsx:7056"
+      "apps/web/src/components/ChatView.tsx:6963",
+      "apps/web/src/components/ChatView.tsx:7013"
     ]
   },
   "Could not load Cafe tools status. Refresh to try again.": {
@@ -4915,7 +4915,7 @@
   },
   "Dismiss version mismatch warning": {
     "message": "Dismiss version mismatch warning",
-    "locations": ["apps/web/src/components/ChatView.tsx:2314"]
+    "locations": ["apps/web/src/components/ChatView.tsx:2282"]
   },
   "Dismiss warning": {
     "message": "Dismiss warning",
@@ -5804,8 +5804,8 @@
   "Failed to interrupt active turn.": {
     "message": "Failed to interrupt active turn.",
     "locations": [
-      "apps/web/src/components/ChatView.tsx:7047",
-      "apps/web/src/components/ChatView.tsx:7647"
+      "apps/web/src/components/ChatView.tsx:7004",
+      "apps/web/src/components/ChatView.tsx:7604"
     ]
   },
   "Failed to load admin password status ({status}).": {
@@ -5846,7 +5846,7 @@
   },
   "Failed to prepare the message.": {
     "message": "Failed to prepare the message.",
-    "locations": ["apps/web/src/components/ChatView.tsx:5668"]
+    "locations": ["apps/web/src/components/ChatView.tsx:5625"]
   },
   "Failed to read image.": {
     "message": "Failed to read image.",
@@ -5861,7 +5861,7 @@
   },
   "Failed to resend message.": {
     "message": "Failed to resend message.",
-    "locations": ["apps/web/src/components/ChatView.tsx:6868"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6825"]
   },
   "Failed to resolve {request}.": {
     "message": "Failed to resolve {request}.",
@@ -5869,7 +5869,7 @@
   },
   "Failed to revert thread state.": {
     "message": "Failed to revert thread state.",
-    "locations": ["apps/web/src/components/ChatView.tsx:4797"]
+    "locations": ["apps/web/src/components/ChatView.tsx:4754"]
   },
   "Failed to revoke client access.": {
     "message": "Failed to revoke client access.",
@@ -5901,11 +5901,11 @@
   },
   "Failed to send message.": {
     "message": "Failed to send message.",
-    "locations": ["apps/web/src/components/ChatView.tsx:6716"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6673"]
   },
   "Failed to send queued follow-up.": {
     "message": "Failed to send queued follow-up.",
-    "locations": ["apps/web/src/components/ChatView.tsx:5525"]
+    "locations": ["apps/web/src/components/ChatView.tsx:5482"]
   },
   "Failed to send {value0}.": {
     "message": "Failed to send {value0}.",
@@ -5916,15 +5916,15 @@
   },
   "Failed to steer turn.": {
     "message": "Failed to steer turn.",
-    "locations": ["apps/web/src/components/ChatView.tsx:5966"]
+    "locations": ["apps/web/src/components/ChatView.tsx:5923"]
   },
   "Failed to submit approval decision.": {
     "message": "Failed to submit approval decision.",
-    "locations": ["apps/web/src/components/ChatView.tsx:7681"]
+    "locations": ["apps/web/src/components/ChatView.tsx:7638"]
   },
   "Failed to submit user input.": {
     "message": "Failed to submit user input.",
-    "locations": ["apps/web/src/components/ChatView.tsx:7798"]
+    "locations": ["apps/web/src/components/ChatView.tsx:7755"]
   },
   "Failed to switch ref.": {
     "message": "Failed to switch ref.",
@@ -6046,7 +6046,7 @@
   },
   "File: {name}": {
     "message": "File: {name}",
-    "locations": ["apps/web/src/components/ChatView.tsx:6504"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6461"]
   },
   "Files": {
     "message": "Files",
@@ -6078,7 +6078,7 @@
   },
   "Finish or remove every file upload before sending. Files must belong to this thread and environment.": {
     "message": "Finish or remove every file upload before sending. Files must belong to this thread and environment.",
-    "locations": ["apps/web/src/components/ChatView.tsx:4840"]
+    "locations": ["apps/web/src/components/ChatView.tsx:4797"]
   },
   "Finish the Cafe Secret with a closing ] or escape literal text with a backslash: \\[sec:VALUE].": {
     "message": "Finish the Cafe Secret with a closing ] or escape literal text with a backslash: \\[sec:VALUE].",
@@ -6701,7 +6701,7 @@
   },
   "Image: {name}": {
     "message": "Image: {name}",
-    "locations": ["apps/web/src/components/ChatView.tsx:6497"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6454"]
   },
   "Images are resized and compressed as needed.": {
     "message": "Images are resized and compressed as needed.",
@@ -6882,7 +6882,7 @@
   },
   "Interrupt the current turn before reverting checkpoints.": {
     "message": "Interrupt the current turn before reverting checkpoints.",
-    "locations": ["apps/web/src/components/ChatView.tsx:4761"]
+    "locations": ["apps/web/src/components/ChatView.tsx:4718"]
   },
   "Interrupted": {
     "message": "Interrupted",
@@ -7016,7 +7016,7 @@
   },
   "Keep this page open and free browser storage before reloading.": {
     "message": "Keep this page open and free browser storage before reloading.",
-    "locations": ["apps/web/src/components/ChatView.tsx:7305"]
+    "locations": ["apps/web/src/components/ChatView.tsx:7262"]
   },
   "Keeps this account's Claude sign-in and settings separate.": {
     "message": "Keeps this account's Claude sign-in and settings separate.",
@@ -7583,8 +7583,8 @@
   "Message accepted, but queue cleanup failed": {
     "message": "Message accepted, but queue cleanup failed",
     "locations": [
-      "apps/web/src/components/ChatView.tsx:5496",
-      "apps/web/src/components/ChatView.tsx:5860"
+      "apps/web/src/components/ChatView.tsx:5453",
+      "apps/web/src/components/ChatView.tsx:5817"
     ]
   },
   "Message delivery": {
@@ -7597,7 +7597,7 @@
   },
   "Message was not sent": {
     "message": "Message was not sent",
-    "locations": ["apps/web/src/components/ChatView.tsx:6740"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6697"]
   },
   "Messages": {
     "message": "Messages",
@@ -7964,7 +7964,7 @@
     "message": "New chat",
     "locations": [
       "apps/web/src/components/ChatView.logic.ts:62",
-      "apps/web/src/components/ChatView.tsx:6506",
+      "apps/web/src/components/ChatView.tsx:6463",
       "apps/web/src/components/CommandPalette.tsx:920",
       "apps/web/src/components/NoActiveThreadState.tsx:75",
       "apps/web/src/components/Sidebar.tsx:3197",
@@ -9351,7 +9351,7 @@
   "Plan": {
     "message": "Plan",
     "locations": [
-      "apps/web/src/components/ChatView.tsx:2568",
+      "apps/web/src/components/ChatView.tsx:2536",
       "apps/web/src/components/PlanSidebar.tsx:39",
       "apps/web/src/components/chat/ProposedPlanCard.tsx:163",
       "apps/web/src/turnConfiguration.ts:27",
@@ -9647,7 +9647,7 @@
   },
   "Project metadata is not loaded yet.": {
     "message": "Project metadata is not loaded yet.",
-    "locations": ["apps/web/src/components/ChatView.tsx:5317"]
+    "locations": ["apps/web/src/components/ChatView.tsx:5274"]
   },
   "Project scripts": {
     "message": "Project scripts",
@@ -9966,8 +9966,8 @@
   "Queue could not be restored": {
     "message": "Queue could not be restored",
     "locations": [
-      "apps/web/src/components/ChatView.tsx:1520",
-      "apps/web/src/components/ChatView.tsx:1584"
+      "apps/web/src/components/ChatView.tsx:1488",
+      "apps/web/src/components/ChatView.tsx:1552"
     ]
   },
   "Queue message": {
@@ -9980,7 +9980,7 @@
   },
   "Queued message was not sent, but its paused state could not be saved": {
     "message": "Queued message was not sent, but its paused state could not be saved",
-    "locations": ["apps/web/src/components/ChatView.tsx:5362"]
+    "locations": ["apps/web/src/components/ChatView.tsx:5319"]
   },
   "Queued steer waiting for Codex context compaction": {
     "message": "Queued steer waiting for Codex context compaction",
@@ -10172,7 +10172,7 @@
   },
   "Reconnect {environment} before reverting checkpoints.": {
     "message": "Reconnect {environment} before reverting checkpoints.",
-    "locations": ["apps/web/src/components/ChatView.tsx:4747"]
+    "locations": ["apps/web/src/components/ChatView.tsx:4704"]
   },
   "Reconnect {value0}": {
     "message": "Reconnect {value0}",
@@ -10260,7 +10260,7 @@
   "Refresh": {
     "message": "Refresh",
     "locations": [
-      "apps/web/src/components/ChatView.tsx:8736",
+      "apps/web/src/components/ChatView.tsx:8693",
       "apps/web/src/components/OnboardingScreen.tsx:410",
       "apps/web/src/components/chat/AxiomMcpControl.tsx:170"
     ]
@@ -10409,7 +10409,7 @@
   },
   "Remove attachments before running /compact.": {
     "message": "Remove attachments before running /compact.",
-    "locations": ["apps/web/src/components/ChatView.tsx:6227"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6184"]
   },
   "Remove condition": {
     "message": "Remove condition",
@@ -10861,7 +10861,7 @@
   },
   "Resume this conversation before running /compact.": {
     "message": "Resume this conversation before running /compact.",
-    "locations": ["apps/web/src/components/ChatView.tsx:6236"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6193"]
   },
   "Retry": {
     "message": "Retry",
@@ -10930,7 +10930,7 @@
   },
   "Revert this thread to checkpoint {checkpoint}?\nThis will discard newer messages and turn diffs in this thread.\nThis action cannot be undone.": {
     "message": "Revert this thread to checkpoint {checkpoint}?\nThis will discard newer messages and turn diffs in this thread.\nThis action cannot be undone.",
-    "locations": ["apps/web/src/components/ChatView.tsx:4771"]
+    "locations": ["apps/web/src/components/ChatView.tsx:4728"]
   },
   "Revert to this message": {
     "message": "Revert to this message",
@@ -11036,8 +11036,8 @@
   "Run /compact directly after the current turn finishes; compaction commands cannot be queued.": {
     "message": "Run /compact directly after the current turn finishes; compaction commands cannot be queued.",
     "locations": [
-      "apps/web/src/components/ChatView.tsx:4970",
-      "apps/web/src/components/ChatView.tsx:7340"
+      "apps/web/src/components/ChatView.tsx:4927",
+      "apps/web/src/components/ChatView.tsx:7297"
     ]
   },
   "Run Script: {script}": {
@@ -11599,7 +11599,7 @@
   },
   "Select a base branch before sending in New worktree mode.": {
     "message": "Select a base branch before sending in New worktree mode.",
-    "locations": ["apps/web/src/components/ChatView.tsx:6428"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6385"]
   },
   "Select a chat in this group.": {
     "message": "Select a chat in this group.",
@@ -12276,7 +12276,7 @@
   },
   "Some agent status information is unavailable.": {
     "message": "Some agent status information is unavailable.",
-    "locations": ["apps/web/src/components/ChatView.tsx:2281"]
+    "locations": ["apps/web/src/components/ChatView.tsx:2249"]
   },
   "Some chats may remain. Reconnect before trying again.": {
     "message": "Some chats may remain. Reconnect before trying again.",
@@ -12288,7 +12288,7 @@
   },
   "Some pending requests are not shown.": {
     "message": "Some pending requests are not shown.",
-    "locations": ["apps/web/src/components/ChatView.tsx:2296"]
+    "locations": ["apps/web/src/components/ChatView.tsx:2264"]
   },
   "Some trace files couldn''t be read: {value0}": {
     "message": "Some trace files couldn''t be read: {value0}",
@@ -12440,7 +12440,7 @@
   },
   "Start a conversation with the selected provider before compacting.": {
     "message": "Start a conversation with the selected provider before compacting.",
-    "locations": ["apps/web/src/components/ChatView.tsx:6244"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6201"]
   },
   "Start an Axiom conversation to manage its MCP tools.": {
     "message": "Start an Axiom conversation to manage its MCP tools.",
@@ -12636,7 +12636,7 @@
   "Stopped before sending. Select this queued message to send it.": {
     "message": "Stopped before sending. Select this queued message to send it.",
     "locations": [
-      "apps/web/src/components/ChatView.tsx:5386",
+      "apps/web/src/components/ChatView.tsx:5343",
       "apps/web/src/components/chat/queuedFollowUpFeedback.ts:41"
     ]
   },
@@ -13072,7 +13072,7 @@
   },
   "The chat changed before the message could be resent.": {
     "message": "The chat changed before the message could be resent.",
-    "locations": ["apps/web/src/components/ChatView.tsx:6575"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6532"]
   },
   "The chat or destination changed. Close this dialog and try again.": {
     "message": "The chat or destination changed. Close this dialog and try again.",
@@ -13103,11 +13103,11 @@
   },
   "The current draft could not be saved. Keep it open and retry editing the queue after freeing browser storage.": {
     "message": "The current draft could not be saved. Keep it open and retry editing the queue after freeing browser storage.",
-    "locations": ["apps/web/src/components/ChatView.tsx:7251"]
+    "locations": ["apps/web/src/components/ChatView.tsx:7208"]
   },
   "The current draft could not be saved. Queue editing was cancelled; your draft is still here.": {
     "message": "The current draft could not be saved. Queue editing was cancelled; your draft is still here.",
-    "locations": ["apps/web/src/components/ChatView.tsx:7281"]
+    "locations": ["apps/web/src/components/ChatView.tsx:7238"]
   },
   "The daemon's exit could not be confirmed. Its recovery files were preserved. Retry connection to check again.": {
     "message": "The daemon's exit could not be confirmed. Its recovery files were preserved. Retry connection to check again.",
@@ -13143,7 +13143,7 @@
   },
   "The goal command could not be queued.": {
     "message": "The goal command could not be queued.",
-    "locations": ["apps/web/src/components/ChatView.tsx:6353"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6310"]
   },
   "The goal operation could not be queued.": {
     "message": "The goal operation could not be queued.",
@@ -13763,11 +13763,11 @@
   },
   "This queued message is no longer pending. Cancel editing to restore your previous draft.": {
     "message": "This queued message is no longer pending. Cancel editing to restore your previous draft.",
-    "locations": ["apps/web/src/components/ChatView.tsx:7361"]
+    "locations": ["apps/web/src/components/ChatView.tsx:7318"]
   },
   "This queued message is no longer safely editable. Reload to check its delivery status.": {
     "message": "This queued message is no longer safely editable. Reload to check its delivery status.",
-    "locations": ["apps/web/src/components/ChatView.tsx:7219"]
+    "locations": ["apps/web/src/components/ChatView.tsx:7176"]
   },
   "This removes <slot1></slot1> and its saved credential from this client.": {
     "message": "This removes <slot1></slot1> and its saved credential from this client.",
@@ -13887,7 +13887,7 @@
   },
   "Thread is not loaded yet.": {
     "message": "Thread is not loaded yet.",
-    "locations": ["apps/web/src/components/ChatView.tsx:5278"]
+    "locations": ["apps/web/src/components/ChatView.tsx:5235"]
   },
   "Thu": {
     "message": "Thu",
@@ -14570,8 +14570,8 @@
   "Update the server to send messages in standalone chats.": {
     "message": "Update the server to send messages in standalone chats.",
     "locations": [
-      "apps/web/src/components/ChatView.tsx:5304",
-      "apps/web/src/components/ChatView.tsx:6393"
+      "apps/web/src/components/ChatView.tsx:5261",
+      "apps/web/src/components/ChatView.tsx:6350"
     ]
   },
   "Update the title for {value0}.": {
@@ -14748,7 +14748,7 @@
   },
   "Use /compact on its own, without additional instructions.": {
     "message": "Use /compact on its own, without additional instructions.",
-    "locations": ["apps/web/src/components/ChatView.tsx:6220"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6177"]
   },
   "Use 0 if Git credentials or security keys should only prompt during Git actions you start.": {
     "message": "Use 0 if Git credentials or security keys should only prompt during Git actions you start.",
@@ -15057,7 +15057,7 @@
   },
   "Visualization history could not refresh.": {
     "message": "Visualization history could not refresh.",
-    "locations": ["apps/web/src/components/ChatView.tsx:8728"]
+    "locations": ["apps/web/src/components/ChatView.tsx:8685"]
   },
   "Visualization unavailable.": {
     "message": "Visualization unavailable.",
@@ -15093,7 +15093,7 @@
   },
   "Wait for the current turn to finish before compacting.": {
     "message": "Wait for the current turn to finish before compacting.",
-    "locations": ["apps/web/src/components/ChatView.tsx:6229"]
+    "locations": ["apps/web/src/components/ChatView.tsx:6186"]
   },
   "Wait for the current work to finish and the Codex session to be ready.": {
     "message": "Wait for the current work to finish and the Codex session to be ready.",
@@ -15542,7 +15542,7 @@
   },
   "Your restored draft could not be saved": {
     "message": "Your restored draft could not be saved",
-    "locations": ["apps/web/src/components/ChatView.tsx:7304"]
+    "locations": ["apps/web/src/components/ChatView.tsx:7261"]
   },
   "Your transcript is ready to edit…": {
     "message": "Your transcript is ready to edit…",
@@ -16023,7 +16023,7 @@
   },
   "remote server": {
     "message": "remote server",
-    "locations": ["apps/web/src/components/ChatView.tsx:2204"]
+    "locations": ["apps/web/src/components/ChatView.tsx:2172"]
   },
   "runtime unavailable": {
     "message": "runtime unavailable",
@@ -16040,7 +16040,7 @@
   },
   "server": {
     "message": "server",
-    "locations": ["apps/web/src/components/ChatView.tsx:2269"]
+    "locations": ["apps/web/src/components/ChatView.tsx:2237"]
   },
   "server.example:3000": {
     "message": "server.example:3000",
@@ -17287,7 +17287,7 @@
   },
   "{title} (fork)": {
     "message": "{title} (fork)",
-    "locations": ["apps/web/src/components/ChatView.tsx:8292"]
+    "locations": ["apps/web/src/components/ChatView.tsx:8249"]
   },
   "{title} started": {
     "message": "{title} started",

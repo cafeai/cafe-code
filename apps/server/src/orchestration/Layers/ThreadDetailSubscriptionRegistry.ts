@@ -1,11 +1,14 @@
-import type { ThreadId } from "@cafecode/contracts";
+import { ThreadId } from "@cafecode/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { PersistenceSqlError, toPersistenceSqlError } from "../../persistence/Errors.ts";
 import {
   ThreadDetailSubscriptionRegistry,
   type ThreadDetailSubscriptionLease,
@@ -28,10 +31,36 @@ interface ThreadLockEntry {
 const MAX_UNCERTAIN_REAP_ATTEMPTS_PER_THREAD = 16;
 
 const makeThreadDetailSubscriptionRegistry = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const startedAtMs = yield* Clock.currentTimeMillis;
   const state = yield* Ref.make(new Map<ThreadId, SubscriptionEntry>());
   const threadLocks = new Map<ThreadId, ThreadLockEntry>();
   const uncertainReapAttemptsByThread = new Map<ThreadId, Set<string>>();
+
+  // Hydrate any Codex idle-reap attempts written ahead before a prior backend
+  // process crashed or restarted so reopen/turn/reaper paths fence them even
+  // across backend replacement while normal threads keep zero-SQL lookups.
+  const persistedPendingReaps = yield* sql<{
+    readonly threadId: string;
+    readonly reapId: string;
+  }>`
+    SELECT thread_id AS "threadId", reap_id AS "reapId"
+    FROM pending_idle_codex_reaps
+    ORDER BY created_at ASC, reap_id ASC
+  `.pipe(
+    Effect.mapError(
+      toPersistenceSqlError("ThreadDetailSubscriptionRegistry.hydratePendingIdleCodexReaps"),
+    ),
+  );
+  for (const row of persistedPendingReaps) {
+    const threadId = ThreadId.make(row.threadId);
+    let attempts = uncertainReapAttemptsByThread.get(threadId);
+    if (attempts === undefined) {
+      attempts = new Set<string>();
+      uncertainReapAttemptsByThread.set(threadId, attempts);
+    }
+    attempts.add(row.reapId);
+  }
 
   const withThreadLock = <A, E, R>(
     threadId: ThreadId,
@@ -84,35 +113,65 @@ const makeThreadDetailSubscriptionRegistry = Effect.gen(function* () {
   };
 
   // Safe to invoke while already holding `withThreadLock(threadId)` (for
-  // example inside `runWhileUnsubscribed`'s `onExit` hook) without re-entering
-  // the per-thread semaphore.
+  // example inside `runWhileUnsubscribed`) without re-entering the per-thread
+  // semaphore. Persists write-ahead to SQLite before mutating memory and never
+  // silently evicts an unfenced reapId when at capacity.
   const recordUncertainReapAttempt: NonNullable<
     ThreadDetailSubscriptionRegistryShape["recordUncertainReapAttempt"]
-  > = (threadId, attemptId) =>
-    Effect.sync(() => {
+  > = (threadId, reapId) =>
+    Effect.gen(function* () {
+      const existing = uncertainReapAttemptsByThread.get(threadId);
+      if (existing?.has(reapId)) {
+        return true;
+      }
+      if (existing !== undefined && existing.size >= MAX_UNCERTAIN_REAP_ATTEMPTS_PER_THREAD) {
+        return yield* new PersistenceSqlError({
+          operation: "ThreadDetailSubscriptionRegistry.recordUncertainReapAttempt",
+          detail: `Pending idle Codex reap capacity exceeded for thread ${threadId}`,
+        });
+      }
+      const createdAt = DateTime.formatIso(yield* DateTime.now);
+      const inserted = yield* sql`
+        INSERT INTO pending_idle_codex_reaps (thread_id, reap_id, created_at)
+        SELECT ${threadId}, ${reapId}, ${createdAt}
+        WHERE NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId})
+        ON CONFLICT (thread_id, reap_id) DO NOTHING
+        RETURNING reap_id
+      `.pipe(
+        Effect.mapError(
+          toPersistenceSqlError("ThreadDetailSubscriptionRegistry.recordUncertainReapAttempt"),
+        ),
+      );
+      if (inserted.length === 0) {
+        return false;
+      }
       let attempts = uncertainReapAttemptsByThread.get(threadId);
       if (attempts === undefined) {
         attempts = new Set<string>();
         uncertainReapAttemptsByThread.set(threadId, attempts);
       }
-      if (attempts.size >= MAX_UNCERTAIN_REAP_ATTEMPTS_PER_THREAD) {
-        const oldest = attempts.values().next().value;
-        if (oldest !== undefined) {
-          attempts.delete(oldest);
-        }
-      }
-      attempts.add(attemptId);
+      attempts.add(reapId);
+      return true;
     });
 
   const clearUncertainReapAttempt: NonNullable<
     ThreadDetailSubscriptionRegistryShape["clearUncertainReapAttempt"]
-  > = (threadId, attemptId) =>
-    Effect.sync(() => {
+  > = (threadId, reapId) =>
+    Effect.gen(function* () {
+      yield* sql`
+        DELETE FROM pending_idle_codex_reaps
+        WHERE thread_id = ${threadId}
+          AND reap_id = ${reapId}
+      `.pipe(
+        Effect.mapError(
+          toPersistenceSqlError("ThreadDetailSubscriptionRegistry.clearUncertainReapAttempt"),
+        ),
+      );
       const attempts = uncertainReapAttemptsByThread.get(threadId);
       if (attempts === undefined) {
         return;
       }
-      attempts.delete(attemptId);
+      attempts.delete(reapId);
       if (attempts.size === 0) {
         uncertainReapAttemptsByThread.delete(threadId);
       }
@@ -120,7 +179,29 @@ const makeThreadDetailSubscriptionRegistry = Effect.gen(function* () {
 
   const getUncertainReapAttempts: NonNullable<
     ThreadDetailSubscriptionRegistryShape["getUncertainReapAttempts"]
-  > = (threadId) => Effect.sync(() => readUncertainAttemptsSync(threadId));
+  > = (threadId) =>
+    withThreadLock(
+      threadId,
+      Effect.sync(() => readUncertainAttemptsSync(threadId)),
+    );
+
+  const clearThread: NonNullable<ThreadDetailSubscriptionRegistryShape["clearThread"]> = (
+    threadId,
+  ) =>
+    withThreadLock(
+      threadId,
+      Effect.gen(function* () {
+        uncertainReapAttemptsByThread.delete(threadId);
+        yield* Ref.update(state, (current) => {
+          if (!current.has(threadId)) {
+            return current;
+          }
+          const next = new Map(current);
+          next.delete(threadId);
+          return next;
+        });
+      }),
+    );
 
   const retain: ThreadDetailSubscriptionRegistryShape["retain"] = (threadId) =>
     withThreadLock(
@@ -272,7 +353,7 @@ const makeThreadDetailSubscriptionRegistry = Effect.gen(function* () {
         if (current.subscriberCount > 0) {
           return Option.none();
         }
-        return Option.some(yield* fn(current));
+        return Option.some(yield* fn(current, readUncertainAttemptsSync(threadId)));
       }),
     );
 
@@ -284,6 +365,7 @@ const makeThreadDetailSubscriptionRegistry = Effect.gen(function* () {
     recordUncertainReapAttempt,
     clearUncertainReapAttempt,
     getUncertainReapAttempts,
+    clearThread,
     runWhileUnsubscribed,
   } satisfies ThreadDetailSubscriptionRegistryShape;
 });

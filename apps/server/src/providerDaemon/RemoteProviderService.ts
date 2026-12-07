@@ -124,6 +124,7 @@ const MUTATING_RPC_METHODS = new Set<ProviderDaemonRpcRequest["method"]>([
 ]);
 const PROVIDER_DAEMON_REPLAY_OVERLAP_EVENTS = 1_000;
 const PROVIDER_DAEMON_REPLAY_HEALTH_TIMEOUT_MS = 5_000;
+export const PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS = 5_000;
 // A bridge's capability is immutable for its lifetime. A rejected capability
 // cannot heal through rapid reconnects; retain a slow, bounded retry so a
 // temporarily rejecting endpoint can recover without a log/connection storm.
@@ -412,6 +413,7 @@ export async function requestProviderDaemonRpcJsonWithStableRetry<
   daemonConfig: ProviderDaemonClientConfig,
   request: Extract<ProviderDaemonRpcRequest, { readonly method: M }>,
   requestJson: ProviderDaemonControlRequester = requestProviderDaemonJson,
+  options?: { readonly timeoutMs?: number },
 ) {
   const requestWithCommandId = attachCommandIdToMutatingProviderDaemonRequest(request);
   const body = encodeRpcRequestJson(requestWithCommandId);
@@ -419,6 +421,7 @@ export async function requestProviderDaemonRpcJsonWithStableRetry<
     const response = await requestJson(daemonConfig, PROVIDER_DAEMON_RPC_PATH, {
       method: "POST",
       body,
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     });
     requireAuthorizedDaemonResponse(response.statusCode);
     return response;
@@ -429,10 +432,13 @@ export async function requestProviderDaemonRpcJsonWithStableRetry<
   } catch (cause) {
     // These actions have no durable replay receipt. A lost acknowledgement is
     // inconclusive; it must never repeat native sign-in or security consent.
+    // An uncertain idle reap is settled by its separate fence; a new
+    // pre-execution refusal cannot settle the original request.
     if (
       request.method === "loginProvider" ||
       request.method === "refreshSecurity" ||
       request.method === "manageMcp" ||
+      request.method === "reapIdleCodexSession" ||
       isPrivateFailedRootRecoveryRequest(request) ||
       !isRetryableProviderDaemonControlError(cause)
     ) {
@@ -539,6 +545,7 @@ export const guardRemoteProviderThreadOperation = <A, E, R>(input: {
 const rpc = <M extends ProviderDaemonRpcRequest["method"]>(
   daemonConfig: ProviderDaemonClientConfig,
   request: Extract<ProviderDaemonRpcRequest, { readonly method: M }>,
+  options?: { readonly timeoutMs?: number },
 ) =>
   Effect.tryPromise({
     try: async () => {
@@ -546,7 +553,12 @@ const rpc = <M extends ProviderDaemonRpcRequest["method"]>(
         await requestProviderDaemonConversationRollback(daemonConfig, request);
         return undefined as Schema.Schema.Type<(typeof ProviderDaemonRpcResultByMethod)[M]>;
       }
-      const response = await requestProviderDaemonRpcJsonWithStableRetry(daemonConfig, request);
+      const response = await requestProviderDaemonRpcJsonWithStableRetry(
+        daemonConfig,
+        request,
+        requestProviderDaemonJson,
+        options,
+      );
       const envelope = decodeRpcEnvelopeJson(response.body);
       if (!envelope.ok) {
         const rootCause = envelope.error.diagnostics?.causeChain.find(
@@ -924,12 +936,13 @@ const makeRemoteProviderService = Effect.gen(function* () {
   const hardDeleteRetiredThreadIds = new Set<string>();
   const guardedRpc = <M extends ProviderDaemonRpcRequest["method"]>(
     request: Extract<ProviderDaemonRpcRequest, { readonly method: M }>,
+    options?: { readonly timeoutMs?: number },
   ) =>
     guardRemoteProviderThreadOperation({
       retiredThreadIds: hardDeleteRetiredThreadIds,
       operation: `ProviderDaemonRemoteProviderService.${request.method}`,
       threadIds: providerDaemonRequestThreadIds(request),
-      effect: rpc(daemonConfig, request),
+      effect: rpc(daemonConfig, request, options),
     });
   const publishContext = yield* Effect.context<never>();
   const publishRuntimeEvent = Effect.runPromiseWith(publishContext);
@@ -1117,8 +1130,16 @@ const makeRemoteProviderService = Effect.gen(function* () {
       guardedRpc({ method: "reapIdleGeminiSession", payload: input }),
     reapIdleClaudeSession: (input) =>
       guardedRpc({ method: "reapIdleClaudeSession", payload: input }),
-    reapIdleCodexSession: (input) => guardedRpc({ method: "reapIdleCodexSession", payload: input }),
-    fenceIdleCodexReap: (input) => guardedRpc({ method: "fenceIdleCodexReap", payload: input }),
+    reapIdleCodexSession: (input) =>
+      guardedRpc(
+        { method: "reapIdleCodexSession", payload: input },
+        { timeoutMs: PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS },
+      ),
+    fenceIdleCodexReap: (input) =>
+      guardedRpc(
+        { method: "fenceIdleCodexReap", payload: input },
+        { timeoutMs: PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS },
+      ),
     quiesceThreadForHardDelete: (input) =>
       Effect.sync(() => {
         hardDeleteRetiredThreadIds.add(String(input.threadId));

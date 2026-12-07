@@ -1173,7 +1173,15 @@ const executeRpcRequest = (
     case "reapIdleCodexSession":
       return providerService.reapIdleCodexSession?.(request.payload) ?? Effect.succeed(false);
     case "fenceIdleCodexReap":
-      return providerService.fenceIdleCodexReap?.(request.payload) ?? Effect.void;
+      return (
+        providerService.fenceIdleCodexReap?.(request.payload) ??
+        Effect.fail(
+          new ProviderValidationError({
+            operation: "fenceIdleCodexReap",
+            issue: "Codex idle reap fencing is unavailable.",
+          }),
+        )
+      );
     case "quiesceThreadForHardDelete":
       // Provider quiescence installs the in-memory runtime fence first. Only
       // then may daemon-owned journals be fenced and purged, ensuring a late

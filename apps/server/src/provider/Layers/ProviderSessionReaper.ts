@@ -21,6 +21,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import {
   ThreadDetailSubscriptionRegistry,
+  type ThreadDetailSubscriptionRegistryShape,
   type ThreadDetailSubscriptionSnapshot,
 } from "../../orchestration/Services/ThreadDetailSubscriptionRegistry.ts";
 import { reconcileStoppedRuntimeSessions } from "../../persistence/RuntimeSessionReconciliation.ts";
@@ -32,7 +33,9 @@ import {
   ProviderSessionReaper,
   type ProviderSessionReaperShape,
 } from "../Services/ProviderSessionReaper.ts";
-import { ProviderService } from "../Services/ProviderService.ts";
+import { ProviderService, type ProviderServiceShape } from "../Services/ProviderService.ts";
+import type { ProviderServiceError } from "../Errors.ts";
+import type { PersistenceSqlError } from "../../persistence/Errors.ts";
 
 const DEFAULT_INACTIVITY_THRESHOLD_MS = 30 * 60 * 1000;
 const DEFAULT_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
@@ -93,6 +96,46 @@ export function isDefinitePreExecutionReapRefusal(cause: Cause.Cause<unknown>): 
     }
   }
   return false;
+}
+
+/**
+ * Join or block each unsettled Codex idle reap before dispatching live turns.
+ * A decode refusal can come from a daemon that admits reaps with an older
+ * request shape. Clear pending ids only after the daemon acknowledges fencing.
+ */
+export function fenceUncertainCodexReapAttemptsForReopen(input: {
+  readonly threadId: ThreadId;
+  readonly reapIds: ReadonlyArray<string>;
+  readonly fenceIdleCodexReap: NonNullable<ProviderServiceShape["fenceIdleCodexReap"]>;
+  readonly clearUncertainReapAttempt?: ThreadDetailSubscriptionRegistryShape["clearUncertainReapAttempt"];
+}): Effect.Effect<void, ProviderServiceError | PersistenceSqlError> {
+  if (input.reapIds.length === 0) {
+    return Effect.void;
+  }
+  return Effect.forEach(
+    input.reapIds,
+    (reapId) =>
+      input
+        .fenceIdleCodexReap({
+          threadId: input.threadId,
+          reapId,
+        })
+        .pipe(
+          Effect.andThen(
+            input.clearUncertainReapAttempt
+              ? input.clearUncertainReapAttempt(input.threadId, reapId)
+              : Effect.void,
+          ),
+          Effect.tapError((cause) =>
+            Effect.logWarning("provider.session.fence-idle-reap-failed", {
+              threadId: input.threadId,
+              reapId,
+              cause,
+            }),
+          ),
+        ),
+    { concurrency: "unbounded", discard: true },
+  );
 }
 
 function hasProjectedActiveOrUnknownLiveWork(
@@ -195,9 +238,14 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
           continue;
         }
 
-        const thread = yield* projectionSnapshotQuery
-          .getThreadShellById(binding.threadId)
-          .pipe(Effect.map(Option.getOrUndefined));
+        const isCodex = String(binding.provider) === "codex";
+        const lookupThreadShellById = isCodex
+          ? (projectionSnapshotQuery.getThreadShellForIdleReap ??
+            projectionSnapshotQuery.getThreadShellById)
+          : projectionSnapshotQuery.getThreadShellById;
+        const thread = yield* lookupThreadShellById(binding.threadId).pipe(
+          Effect.map(Option.getOrUndefined),
+        );
         if (thread?.session?.activeTurnId != null) {
           yield* Effect.logDebug("provider.session.reaper.skipped-active-turn", {
             threadId: binding.threadId,
@@ -213,7 +261,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
         let reapIdleSession = Effect.suspend(() =>
           providerService.stopSession({ threadId: binding.threadId }).pipe(Effect.as(true)),
         );
-        if (String(binding.provider) === "codex") {
+        if (isCodex) {
           const subscription = yield* threadDetailSubscriptionRegistry.snapshot(binding.threadId);
           if (subscription.subscriberCount > 0) {
             yield* Effect.logDebug("provider.session.reaper.skipped-codex-subscribed", {
@@ -247,11 +295,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
             continue;
           }
         }
-        if (
-          binding.provider === "gemini" ||
-          binding.provider === "claudeAgent" ||
-          String(binding.provider) === "codex"
-        ) {
+        if (binding.provider === "gemini" || binding.provider === "claudeAgent" || isCodex) {
           const reapNativeIdleSession =
             binding.provider === "gemini"
               ? providerService.reapIdleGeminiSession
@@ -285,11 +329,14 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
               : binding.provider === "claudeAgent"
                 ? "claude_confirmed_idle"
                 : "codex_confirmed_idle";
-          if (String(binding.provider) === "codex") {
-            const runWhileUnsubscribed = <E>(
+          if (isCodex) {
+            const runWhileUnsubscribed = <A, E>(
               threadId: ThreadId,
-              fn: (subscription: ThreadDetailSubscriptionSnapshot) => Effect.Effect<boolean, E>,
-            ): Effect.Effect<Option.Option<boolean>, E> =>
+              fn: (
+                subscription: ThreadDetailSubscriptionSnapshot,
+                pendingReapIds: ReadonlyArray<string>,
+              ) => Effect.Effect<A, E>,
+            ): Effect.Effect<Option.Option<A>, E> =>
               threadDetailSubscriptionRegistry.runWhileUnsubscribed
                 ? threadDetailSubscriptionRegistry.runWhileUnsubscribed(threadId, fn)
                 : threadDetailSubscriptionRegistry
@@ -297,105 +344,127 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
                     .pipe(
                       Effect.flatMap((subscription) =>
                         subscription.subscriberCount > 0
-                          ? Effect.succeed(Option.none<boolean>())
-                          : fn(subscription).pipe(Effect.map(Option.some)),
+                          ? Effect.succeed(Option.none<A>())
+                          : fn(subscription, []).pipe(Effect.map(Option.some)),
                       ),
                     );
-            // Hold the per-thread subscription lock while re-validating both
-            // clocks, binding/projection state, and executing the native Codex
-            // idle reap so reopening the chat cannot race with teardown.
-            reapIdleSession = runWhileUnsubscribed(binding.threadId, (lockedSubscription) =>
-              Effect.gen(function* () {
-                const lockedNow = yield* Clock.currentTimeMillis;
-                const freshBinding = directory.getBindingWithMetadata
-                  ? Option.getOrUndefined(yield* directory.getBindingWithMetadata(binding.threadId))
-                  : (yield* directory.listBindings()).find(
-                      (candidate) => candidate.threadId === binding.threadId,
-                    );
-                if (!freshBinding || freshBinding.status === "stopped") {
-                  return false;
-                }
-                const freshLastSeenMs = Date.parse(freshBinding.lastSeenAt);
-                if (Number.isNaN(freshLastSeenMs)) {
-                  return false;
-                }
-                const lockedNoSubscribersSinceMs =
-                  lockedSubscription.noSubscribersSinceMs ?? lockedNow;
-                noSubscriberDurationMs = lockedNow - lockedNoSubscribersSinceMs;
-                const lockedUnloadEligibleAtMs =
-                  Math.max(freshLastSeenMs, lockedNoSubscribersSinceMs) + inactivityThresholdMs;
-                if (lockedNow < lockedUnloadEligibleAtMs) {
-                  return false;
-                }
-                const freshThread = yield* projectionSnapshotQuery
-                  .getThreadShellById(binding.threadId)
-                  .pipe(Effect.map(Option.getOrUndefined));
-                if (
-                  !isProjectedSessionIdleForNativeReap({
-                    binding: freshBinding,
-                    thread: freshThread,
-                    expectedProvider: binding.provider,
-                    expectedInstanceId: instanceId,
-                    expectedRuntimeId: runtimeId,
-                  })
-                ) {
-                  return false;
-                }
-                if (
-                  threadDetailSubscriptionRegistry.getUncertainReapAttempts &&
-                  providerService.fenceIdleCodexReap
-                ) {
-                  const previousUncertain =
-                    yield* threadDetailSubscriptionRegistry.getUncertainReapAttempts(
-                      binding.threadId,
-                    );
-                  for (const previousAttemptId of previousUncertain) {
-                    const fenceOutcome = yield* providerService
-                      .fenceIdleCodexReap({
-                        threadId: binding.threadId,
-                        attemptId: previousAttemptId,
-                      })
-                      .pipe(Effect.exit);
-                    if (Exit.isFailure(fenceOutcome)) {
-                      if (
-                        isDefinitePreExecutionReapRefusal(fenceOutcome.cause) &&
-                        threadDetailSubscriptionRegistry.clearUncertainReapAttempt
-                      ) {
-                        yield* threadDetailSubscriptionRegistry.clearUncertainReapAttempt(
-                          binding.threadId,
-                          previousAttemptId,
-                        );
-                      }
-                      return yield* Effect.failCause(fenceOutcome.cause);
-                    }
-                    if (threadDetailSubscriptionRegistry.clearUncertainReapAttempt) {
-                      yield* threadDetailSubscriptionRegistry.clearUncertainReapAttempt(
-                        binding.threadId,
-                        previousAttemptId,
-                      );
-                    }
-                  }
-                }
-                const attemptId = randomUUID();
-                return yield* reapNativeIdleSession({
+            // Re-validate clocks, binding/projection state, and write ahead the
+            // new reapId under the per-thread subscription lock (local SQLite
+            // only — never hold the lock across a daemon RPC), then execute the
+            // bounded reap RPC outside the lock. A concurrent reopen therefore
+            // never waits behind a stalled reap RPC; it immediately sees reapId
+            // and serializes/fences on the daemon's lifecycle lock instead.
+            reapIdleSession = Effect.gen(function* () {
+              if (
+                threadDetailSubscriptionRegistry.getUncertainReapAttempts &&
+                providerService.fenceIdleCodexReap
+              ) {
+                const previousUncertain =
+                  yield* threadDetailSubscriptionRegistry.getUncertainReapAttempts(
+                    binding.threadId,
+                  );
+                yield* fenceUncertainCodexReapAttemptsForReopen({
                   threadId: binding.threadId,
-                  providerInstanceId: instanceId,
-                  runtimeId,
-                  attemptId,
-                }).pipe(
-                  Effect.onExit((exit) =>
-                    Exit.isFailure(exit) &&
-                    !isDefinitePreExecutionReapRefusal(exit.cause) &&
-                    threadDetailSubscriptionRegistry.recordUncertainReapAttempt
-                      ? threadDetailSubscriptionRegistry.recordUncertainReapAttempt(
-                          binding.threadId,
-                          attemptId,
+                  reapIds: previousUncertain,
+                  fenceIdleCodexReap: providerService.fenceIdleCodexReap,
+                  clearUncertainReapAttempt:
+                    threadDetailSubscriptionRegistry.clearUncertainReapAttempt,
+                });
+              }
+
+              const reservedReapId = yield* runWhileUnsubscribed(
+                binding.threadId,
+                (lockedSubscription, pendingReapIds) =>
+                  Effect.gen(function* () {
+                    if (pendingReapIds.length > 0) {
+                      return undefined;
+                    }
+                    const lockedNow = yield* Clock.currentTimeMillis;
+                    const freshBinding = directory.getBindingWithMetadata
+                      ? Option.getOrUndefined(
+                          yield* directory.getBindingWithMetadata(binding.threadId),
                         )
-                      : Effect.void,
-                  ),
+                      : (yield* directory.listBindings()).find(
+                          (candidate) => candidate.threadId === binding.threadId,
+                        );
+                    if (!freshBinding || freshBinding.status === "stopped") {
+                      return undefined;
+                    }
+                    const freshLastSeenMs = Date.parse(freshBinding.lastSeenAt);
+                    if (Number.isNaN(freshLastSeenMs)) {
+                      return undefined;
+                    }
+                    const lockedNoSubscribersSinceMs =
+                      lockedSubscription.noSubscribersSinceMs ?? lockedNow;
+                    noSubscriberDurationMs = lockedNow - lockedNoSubscribersSinceMs;
+                    const lockedUnloadEligibleAtMs =
+                      Math.max(freshLastSeenMs, lockedNoSubscribersSinceMs) + inactivityThresholdMs;
+                    if (lockedNow < lockedUnloadEligibleAtMs) {
+                      return undefined;
+                    }
+                    const freshThread = yield* lookupThreadShellById(binding.threadId).pipe(
+                      Effect.map(Option.getOrUndefined),
+                    );
+                    if (
+                      !isProjectedSessionIdleForNativeReap({
+                        binding: freshBinding,
+                        thread: freshThread,
+                        expectedProvider: binding.provider,
+                        expectedInstanceId: instanceId,
+                        expectedRuntimeId: runtimeId,
+                      })
+                    ) {
+                      return undefined;
+                    }
+                    const reapId = randomUUID();
+                    // Persist write-ahead BEFORE releasing the subscription lock
+                    // and sending the daemon RPC so both concurrent reopens and
+                    // replacement backends after a server crash fence this reap.
+                    if (
+                      threadDetailSubscriptionRegistry.recordUncertainReapAttempt &&
+                      !(yield* threadDetailSubscriptionRegistry.recordUncertainReapAttempt(
+                        binding.threadId,
+                        reapId,
+                      ))
+                    ) {
+                      return undefined;
+                    }
+                    return reapId;
+                  }),
+              ).pipe(Effect.map(Option.getOrUndefined));
+
+              if (reservedReapId === undefined) {
+                return false;
+              }
+
+              const reapExit = yield* reapNativeIdleSession({
+                threadId: binding.threadId,
+                providerInstanceId: instanceId,
+                runtimeId,
+                reapId: reservedReapId,
+              }).pipe(Effect.exit);
+              const definiteOutcome =
+                Exit.isSuccess(reapExit) || isDefinitePreExecutionReapRefusal(reapExit.cause);
+              if (definiteOutcome && threadDetailSubscriptionRegistry.clearUncertainReapAttempt) {
+                yield* Effect.uninterruptible(
+                  threadDetailSubscriptionRegistry
+                    .clearUncertainReapAttempt(binding.threadId, reservedReapId)
+                    .pipe(
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning("provider.session.reaper.clear-pending-reap-failed", {
+                          threadId: binding.threadId,
+                          reapId: reservedReapId,
+                          cause,
+                        }),
+                      ),
+                    ),
                 );
-              }),
-            ).pipe(Effect.map(Option.getOrElse(() => false)));
+              }
+              if (Exit.isFailure(reapExit)) {
+                return yield* Effect.failCause(reapExit.cause);
+              }
+              return reapExit.value;
+            });
           } else {
             reapIdleSession = reapNativeIdleSession({
               threadId: binding.threadId,

@@ -363,6 +363,14 @@ export interface ProjectionSnapshotQueryShape {
   ) => Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError>;
 
   /**
+   * Read exact session and work evidence for Codex idle cleanup, including
+   * archived or soft-deleted threads that can still own a runtime.
+   */
+  readonly getThreadShellForIdleReap?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError>;
+
+  /**
    * Read the narrow runtime thread state (thread id, latest turn, and session)
    * needed by provider runtime ingestion without loading liveWork, sidebar
    * organization, or owned-group display metadata.

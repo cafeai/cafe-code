@@ -7283,7 +7283,7 @@ it.effect(
 );
 
 it.effect(
-  "fenceIdleCodexReap blocks delayed idle reaps and joins an in-flight reap on the thread lifecycle lock",
+  "fenceIdleCodexReap joins an in-flight reap and keeps delayed reaps blocked at capacity",
   () =>
     Effect.gen(function* () {
       const codex = makeFakeCodexAdapter(CODEX_DRIVER);
@@ -7334,13 +7334,13 @@ it.effect(
           runtimeMode: "full-access",
         });
 
-        // 1. Fencing an attemptId blocks a delayed reapIdleCodexSession carrying that id.
-        yield* provider.fenceIdleCodexReap!({ threadId, attemptId: "attempt-delayed" });
+        // 1. Fencing a reapId blocks a delayed reapIdleCodexSession carrying that id.
+        yield* provider.fenceIdleCodexReap!({ threadId, reapId: "reap-delayed" });
         const delayedResult = yield* provider.reapIdleCodexSession!({
           threadId,
           providerInstanceId: codexInstanceId,
           runtimeId,
-          attemptId: "attempt-delayed",
+          reapId: "reap-delayed",
         });
         assert.isFalse(delayedResult);
         assert.equal(reapCalls.length, 0);
@@ -7350,13 +7350,13 @@ it.effect(
           threadId,
           providerInstanceId: codexInstanceId,
           runtimeId,
-          attemptId: "attempt-in-flight",
+          reapId: "reap-in-flight",
         }).pipe(Effect.forkChild);
         yield* Deferred.await(inFlightEntered);
 
         const fenceFiber = yield* provider.fenceIdleCodexReap!({
           threadId,
-          attemptId: "attempt-in-flight",
+          reapId: "reap-in-flight",
         }).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
@@ -7373,6 +7373,31 @@ it.effect(
         assert.isTrue(yield* Fiber.join(reapFiber));
         yield* Fiber.join(fenceFiber);
         assert.deepEqual(events, ["reap-started", "reap-finished", "fence-finished"]);
+
+        const secondThreadId = asThreadId("thread-codex-fence-capacity");
+        yield* provider.startSession(secondThreadId, {
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          threadId: secondThreadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+        yield* provider.fenceIdleCodexReap!({ threadId: secondThreadId, reapId: "late-reap" });
+        for (let index = 0; index < 1_024; index += 1) {
+          yield* provider.fenceIdleCodexReap!({
+            threadId: secondThreadId,
+            reapId: `additional-reap-${index}`,
+          });
+        }
+        assert.isFalse(
+          yield* provider.reapIdleCodexSession!({
+            threadId: secondThreadId,
+            providerInstanceId: codexInstanceId,
+            runtimeId,
+            reapId: "late-reap",
+          }),
+        );
+        assert.equal(reapCalls.length, 1);
       }).pipe(Effect.provide(providerLayer));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -7426,7 +7451,7 @@ it.effect(
           threadId,
           providerInstanceId: codexInstanceId,
           runtimeId,
-          attemptId: "attempt-uninterruptible",
+          reapId: "reap-uninterruptible",
         }).pipe(Effect.forkChild);
         yield* Deferred.await(reapEntered);
 

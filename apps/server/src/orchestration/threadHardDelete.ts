@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { CheckpointRef, ThreadId } from "@cafecode/contracts";
@@ -15,6 +16,7 @@ import { getThreadSecretsStore } from "../secrets/store.ts";
 import { OrchestrationThreadHardDeleteError } from "./Errors.ts";
 import { purgeProviderDaemonThreadPersistence } from "../providerDaemon/ProviderDaemonThreadPurge.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
+import { ThreadDetailSubscriptionRegistry } from "./Services/ThreadDetailSubscriptionRegistry.ts";
 import { purgeOwnedThreadGroups } from "../persistence/threadOrganization.ts";
 import { makeStandaloneWorkspaceStore } from "./standaloneWorkspace.ts";
 import {
@@ -166,6 +168,10 @@ export const purgeHardDeletedThreadPersistence = Effect.fn("purgeHardDeletedThre
       `;
         yield* sql`
         DELETE FROM provider_session_runtime
+        WHERE thread_id = ${input.threadId}
+      `;
+        yield* sql`
+        DELETE FROM pending_idle_codex_reaps
         WHERE thread_id = ${input.threadId}
       `;
         yield* sql`
@@ -329,5 +335,10 @@ export const hardDeleteThreadLocalData = Effect.fn("hardDeleteThreadLocalData")(
   yield* deleteThreadAttachments(input.threadId);
   const standaloneWorkspaces = yield* makeStandaloneWorkspaceStore;
   yield* standaloneWorkspaces.remove(input.threadId);
-  return yield* orchestrationEngine.purgeHardDeletedThread(input);
+  const result = yield* orchestrationEngine.purgeHardDeletedThread(input);
+  const subscriptionRegistry = yield* Effect.serviceOption(ThreadDetailSubscriptionRegistry);
+  if (Option.isSome(subscriptionRegistry) && subscriptionRegistry.value.clearThread) {
+    yield* subscriptionRegistry.value.clearThread(input.threadId);
+  }
+  return result;
 });

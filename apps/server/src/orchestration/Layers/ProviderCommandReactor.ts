@@ -79,7 +79,9 @@ import {
 } from "../../provider/codexContextWindowPolicy.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { fenceUncertainCodexReapAttemptsForReopen } from "../../provider/Layers/ProviderSessionReaper.ts";
 import { ProviderAdapterRegistry } from "../../provider/Services/ProviderAdapterRegistry.ts";
+import { ThreadDetailSubscriptionRegistry } from "../Services/ThreadDetailSubscriptionRegistry.ts";
 import {
   ProviderSessionDirectory,
   type ProviderRuntimeBinding,
@@ -610,6 +612,41 @@ const make = Effect.gen(function* () {
   const orchestrationEngine = yield* OrchestrationEngineService;
   const projectionSnapshotQuery = yield* ProjectionSnapshotQuery;
   const providerService = yield* ProviderService;
+  const threadDetailSubscriptionRegistry = yield* Effect.serviceOption(
+    ThreadDetailSubscriptionRegistry,
+  );
+  const fencePendingIdleCodexReaps = (threadId: ThreadId, method: string) =>
+    Effect.gen(function* () {
+      if (
+        Option.isNone(threadDetailSubscriptionRegistry) ||
+        !threadDetailSubscriptionRegistry.value.getUncertainReapAttempts ||
+        !providerService.fenceIdleCodexReap
+      ) {
+        return;
+      }
+      const reapIds =
+        yield* threadDetailSubscriptionRegistry.value.getUncertainReapAttempts(threadId);
+      if (reapIds.length === 0) {
+        return;
+      }
+      yield* fenceUncertainCodexReapAttemptsForReopen({
+        threadId,
+        reapIds,
+        fenceIdleCodexReap: providerService.fenceIdleCodexReap,
+        clearUncertainReapAttempt: threadDetailSubscriptionRegistry.value.clearUncertainReapAttempt,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderAdapterRequestError({
+              provider: "codex",
+              method,
+              detail:
+                "Unable to verify pending idle session cleanup on the provider daemon before continuing.",
+              cause,
+            }),
+        ),
+      );
+    });
   // A successful response call only claims the native callback; Claude can
   // still cancel before publishing its canonical settlement. Keep these two
   // independent witnesses joined to the exact immutable MCP intent. The live
@@ -1818,6 +1855,8 @@ const make = Effect.gen(function* () {
       return yield* Effect.die(new Error(`Thread '${threadId}' was not found in read model.`));
     }
 
+    yield* fencePendingIdleCodexReaps(threadId, "thread.session.ensure");
+
     const desiredRuntimeMode = thread.runtimeMode;
     const requestedModelSelection = options?.modelSelection;
     const resolveActiveSession = (threadId: ThreadId) =>
@@ -2682,7 +2721,9 @@ const make = Effect.gen(function* () {
         "The unchanged-policy Codex continuation could not be confirmed. The saved message was retained.",
     });
   const sendPreparedProviderTurn = (prepared: PreparedProviderTurn) => {
-    const effect = providerService.sendTurn(prepared.request);
+    const effect = fencePendingIdleCodexReaps(prepared.request.threadId, "turn/start").pipe(
+      Effect.andThen(providerService.sendTurn(prepared.request)),
+    );
     return prepared.request.expectedSubagentPolicySession === undefined
       ? effect
       : effect.pipe(Effect.mapError(fencedContinuationFailure));
@@ -2698,6 +2739,7 @@ const make = Effect.gen(function* () {
     input: ProviderSteerTurnInput,
     retainedFallbackLimit?: number,
   ) {
+    yield* fencePendingIdleCodexReaps(input.threadId, "turn/steer");
     let request = input;
     let subagentLimitNotApplied = retainedFallbackLimit;
     if (request.expectedSubagentPolicySession === undefined) {

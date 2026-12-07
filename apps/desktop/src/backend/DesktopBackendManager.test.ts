@@ -471,11 +471,12 @@ describe("DesktopBackendManager", () => {
         const nativeExited = yield* Deferred.make<void>();
         const finished = yield* Deferred.make<void>();
         const backendReady = yield* Ref.make(false);
+        const mainWindowCreated = yield* Ref.make(false);
         const quitting = yield* Ref.make(false);
         let dialogs = 0;
         const managerLayer = makeManagerLayer({
           config: profiledConfig("debug"),
-          desktopState: { backendReady, quitting },
+          desktopState: { backendReady, mainWindowCreated, quitting },
           spawnerLayer: Layer.succeed(
             ChildProcessSpawner.ChildProcessSpawner,
             ChildProcessSpawner.make(() =>
@@ -1128,6 +1129,7 @@ describe("DesktopBackendManager", () => {
       const startedPids = yield* Queue.unbounded<number>();
       const ready = yield* Deferred.make<void>();
       const backendReady = yield* Ref.make(false);
+      const mainWindowCreated = yield* Ref.make(false);
       const quitting = yield* Ref.make(false);
 
       const spawnerLayer = Layer.succeed(
@@ -1156,6 +1158,7 @@ describe("DesktopBackendManager", () => {
         spawnerLayer,
         desktopState: {
           backendReady,
+          mainWindowCreated,
           quitting,
         },
         desktopWindow: {

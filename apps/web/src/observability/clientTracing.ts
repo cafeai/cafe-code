@@ -11,7 +11,9 @@ import { isElectron } from "../env";
 import { APP_VERSION } from "~/branding";
 import { fetchAppResource } from "../environments/relay/active";
 
-const DEFAULT_EXPORT_INTERVAL_MS = 15_000;
+// Keep the one-second interval to limit trace loss on reload or close,
+// since the renderer can exit without a final OTLP flush.
+const DEFAULT_EXPORT_INTERVAL_MS = 1_000;
 const DEFAULT_MAX_BATCH_SIZE = 500;
 // Keep each browser OTLP POST comfortably under the server's 1 MiB JSON cap
 // (`readHttpJson(request, 1024 * 1024)` in apps/server/src/http.ts) so a longer
@@ -235,10 +237,11 @@ export function makeByteBoundedOtlpFetch(
   // transient 5xx/network failures. Track already-settled chunk indexes per
   // body so retries resume from the failing chunk without resending accepted
   // chunks.
-  const settledByObjectBody = new WeakMap<object, Set<number>>();
-  const settledByStringBody = new Map<string, Set<number>>();
+  type SettledChunks = Map<number, "accepted" | "oversized">;
+  const settledByObjectBody = new WeakMap<object, SettledChunks>();
+  const settledByStringBody = new Map<string, SettledChunks>();
 
-  const getSettledSet = (body: BodyInit | null | undefined): Set<number> => {
+  const getSettledChunks = (body: BodyInit | null | undefined): SettledChunks => {
     if (typeof body === "string") {
       const existing = settledByStringBody.get(body);
       if (existing !== undefined) {
@@ -250,7 +253,7 @@ export function makeByteBoundedOtlpFetch(
           settledByStringBody.delete(oldestKey);
         }
       }
-      const created = new Set<number>();
+      const created: SettledChunks = new Map();
       settledByStringBody.set(body, created);
       return created;
     }
@@ -259,14 +262,14 @@ export function makeByteBoundedOtlpFetch(
       if (existing !== undefined) {
         return existing;
       }
-      const created = new Set<number>();
+      const created: SettledChunks = new Map();
       settledByObjectBody.set(body, created);
       return created;
     }
-    return new Set<number>();
+    return new Map();
   };
 
-  const clearSettledSet = (body: BodyInit | null | undefined): void => {
+  const clearSettledChunks = (body: BodyInit | null | undefined): void => {
     if (typeof body === "string") {
       settledByStringBody.delete(body);
     } else if (body !== null && body !== undefined && typeof body === "object") {
@@ -291,7 +294,7 @@ export function makeByteBoundedOtlpFetch(
       headers.delete("content-length");
     }
 
-    const settled = getSettledSet(init?.body);
+    const settled = getSettledChunks(init?.body);
     let lastOkResponse: Response | undefined;
     let lastPayloadTooLargeResponse: Response | undefined;
 
@@ -305,22 +308,30 @@ export function makeByteBoundedOtlpFetch(
         body: chunks[index]!,
       });
       if (response.ok) {
-        settled.add(index);
+        settled.set(index, "accepted");
         lastOkResponse = response;
         continue;
       }
       // If a single chunk is still rejected as 413 by a stricter server cap,
       // settle it as unsendable so later smaller chunks are still delivered.
       if (response.status === 413) {
-        settled.add(index);
+        settled.set(index, "oversized");
         lastPayloadTooLargeResponse = response;
         continue;
       }
       return response;
     }
 
-    clearSettledSet(init?.body);
-    return lastOkResponse ?? lastPayloadTooLargeResponse ?? new Response(null, { status: 204 });
+    clearSettledChunks(init?.body);
+    if (lastOkResponse) {
+      return lastOkResponse;
+    }
+    // A retry can finish with a rejected chunk after a prior call delivered
+    // its siblings. Preserve that success so the exporter keeps running.
+    if (lastPayloadTooLargeResponse && !Array.from(settled.values()).includes("accepted")) {
+      return lastPayloadTooLargeResponse;
+    }
+    return new Response(null, { status: 204 });
   };
 }
 

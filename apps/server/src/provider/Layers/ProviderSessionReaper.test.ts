@@ -15,14 +15,18 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { OrchestrationProjectionSnapshotQueryLive } from "../../orchestration/Layers/ProjectionSnapshotQuery.ts";
 import { ThreadDetailSubscriptionRegistryLive } from "../../orchestration/Layers/ThreadDetailSubscriptionRegistry.ts";
+import { RepositoryIdentityResolver } from "../../project/Services/RepositoryIdentityResolver.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import {
   ThreadDetailSubscriptionRegistry,
@@ -37,10 +41,12 @@ import {
   ProviderSessionNotFoundError,
   ProviderValidationError,
 } from "../Errors.ts";
+import { ProviderDaemonRpcResponseError } from "../../providerDaemon/RemoteProviderService.ts";
 import { ProviderSessionReaper } from "../Services/ProviderSessionReaper.ts";
 import { ProviderService, type ProviderServiceShape } from "../Services/ProviderService.ts";
 import { ProviderSessionDirectoryLive } from "./ProviderSessionDirectory.ts";
 import {
+  fenceUncertainCodexReapAttemptsForReopen,
   isDefinitePreExecutionReapRefusal,
   makeProviderSessionReaperLive,
 } from "./ProviderSessionReaper.ts";
@@ -134,6 +140,7 @@ describe("ProviderSessionReaper", () => {
     readonly readModel: ReturnType<typeof makeReadModel>;
     readonly inactivityThresholdMs?: number;
     readonly useRealSubscriptionRegistry?: boolean;
+    readonly sqlLayer?: Layer.Layer<SqlClient.SqlClient>;
     readonly onGetThreadShellById?: (threadId: ThreadId, callIndex: number) => Effect.Effect<void>;
     readonly threadDetailSubscriptionSnapshot?: (
       threadId: ThreadId,
@@ -205,13 +212,14 @@ describe("ProviderSessionReaper", () => {
         ),
     };
 
+    const sqlLayer = input.sqlLayer ?? SqlitePersistenceTest;
     const threadDetailSubscriptionRegistryLayer = input.useRealSubscriptionRegistry
-      ? ThreadDetailSubscriptionRegistryLive
+      ? ThreadDetailSubscriptionRegistryLive.pipe(Layer.provide(sqlLayer))
       : Layer.succeed(ThreadDetailSubscriptionRegistry, threadDetailSubscriptionRegistry);
     let threadShellReadCount = 0;
 
     const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-      Layer.provide(SqlitePersistenceTest),
+      Layer.provide(sqlLayer),
     );
     const providerSessionDirectoryLayer = ProviderSessionDirectoryLive.pipe(
       Layer.provide(runtimeRepositoryLayer),
@@ -701,7 +709,7 @@ describe("ProviderSessionReaper", () => {
       threadId,
       providerInstanceId,
       runtimeId,
-      attemptId: expect.any(String),
+      reapId: expect.any(String),
     });
     expect(harness.stopSession).not.toHaveBeenCalled();
   });
@@ -1044,21 +1052,20 @@ describe("ProviderSessionReaper", () => {
     expect(reapIdleCodexSession).not.toHaveBeenCalled();
   });
 
-  it("serializes a concurrent chat reopen behind an in-flight locked Codex idle reap", async () => {
+  it("does not hold the subscription lock across an in-flight Codex idle reap RPC so reopen immediately surfaces reapId for daemon fencing", async () => {
     const threadId = ThreadId.make("thread-reaper-codex-reopen-during-reap");
     const providerInstanceId = ProviderInstanceId.make("codex-reaper");
     const runtimeId = SubagentRuntimeId.make("be87bfb6-1802-48d4-898a-f0d4fe976a08");
     const now = "2026-01-01T00:00:00.000Z";
-    const events: string[] = [];
     const reapEntered = Deferred.makeUnsafe<void>();
     const releaseReap = Deferred.makeUnsafe<void>();
+    let observedReapId: string | undefined;
     const reapIdleCodexSession = vi.fn<NonNullable<ProviderServiceShape["reapIdleCodexSession"]>>(
-      () =>
+      (input) =>
         Effect.gen(function* () {
-          events.push("reap-started");
+          observedReapId = input.reapId;
           yield* Deferred.succeed(reapEntered, undefined);
           yield* Deferred.await(releaseReap);
-          events.push("reap-finished");
           return true;
         }),
     );
@@ -1108,28 +1115,20 @@ describe("ProviderSessionReaper", () => {
       Effect.gen(function* () {
         const sweepFiber = yield* Effect.forkChild(reaper.runSweepOnce);
         yield* Deferred.await(reapEntered);
+        expect(observedReapId).toBeDefined();
 
-        const retainFiber = yield* Effect.forkChild(
-          registry.retain(threadId).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                events.push("retained");
-              }),
-            ),
-          ),
-        );
-
-        // Yield while reap holds the per-thread subscription lock; retain must wait.
-        yield* Effect.sleep("20 millis");
-        expect(events).toEqual(["reap-started"]);
+        // Reopening while the reap RPC is still in flight/stalled must NOT wait
+        // on the per-thread subscription lock; it immediately observes the
+        // write-ahead reapId so it can run the bounded daemon fence right away.
+        const lease = yield* registry.acquire!(threadId);
+        expect(lease.uncertainReapAttemptIds).toEqual([observedReapId]);
+        yield* lease.commit;
 
         yield* Deferred.succeed(releaseReap, undefined);
         yield* Fiber.join(sweepFiber);
-        yield* Fiber.join(retainFiber);
       }),
     );
 
-    expect(events).toEqual(["reap-started", "reap-finished", "retained"]);
     expect(reapIdleCodexSession).toHaveBeenCalledTimes(1);
     const snapshot = await runtime!.runPromise(registry.snapshot(threadId));
     expect(snapshot.subscriberCount).toBe(1);
@@ -1165,8 +1164,8 @@ describe("ProviderSessionReaper", () => {
       ]),
       idleSessionImplementations: {
         reapIdleCodexSession: (request) => {
-          if (request.attemptId) {
-            capturedAttemptIds.push(request.attemptId);
+          if (request.reapId) {
+            capturedAttemptIds.push(request.reapId);
           }
           return Effect.fail(
             new ProviderAdapterRequestError({
@@ -1178,7 +1177,7 @@ describe("ProviderSessionReaper", () => {
         },
         fenceIdleCodexReap: (request) =>
           Effect.sync(() => {
-            fencedAttemptIds.push(request.attemptId);
+            fencedAttemptIds.push(request.reapId);
           }),
       },
     });
@@ -1295,13 +1294,18 @@ describe("ProviderSessionReaper", () => {
     const providerInstanceId = ProviderInstanceId.make("codex-reaper");
     const runtimeId = SubagentRuntimeId.make("be87bfb6-1802-48d4-898a-f0d4fe976a10");
     const now = "2026-01-01T00:00:00.000Z";
+    const legacyFenceDecodeError = new ProviderDaemonRpcResponseError(
+      "ProviderValidationError",
+      "ProviderValidationError: Provider request is unavailable or invalid.",
+    );
     const fenceIdleCodexReap = vi.fn<NonNullable<ProviderServiceShape["fenceIdleCodexReap"]>>(() =>
       Effect.fail(
         new ProviderAdapterRequestError({
           provider: "provider-daemon",
           method: "fenceIdleCodexReap",
-          detail: "ProviderValidationError: Provider request is unavailable or invalid.",
+          detail: legacyFenceDecodeError.message,
           remoteErrorTag: "ProviderValidationError",
+          cause: legacyFenceDecodeError,
         }),
       ),
     );
@@ -1311,8 +1315,9 @@ describe("ProviderSessionReaper", () => {
           new ProviderAdapterRequestError({
             provider: "provider-daemon",
             method: "reapIdleCodexSession",
-            detail: "ProviderValidationError: Provider request is unavailable or invalid.",
+            detail: legacyFenceDecodeError.message,
             remoteErrorTag: "ProviderValidationError",
+            cause: legacyFenceDecodeError,
           }),
         ),
     );
@@ -1370,12 +1375,14 @@ describe("ProviderSessionReaper", () => {
     expect(reapIdleCodexSession).toHaveBeenCalledTimes(2);
     expect(fenceIdleCodexReap).not.toHaveBeenCalled();
 
-    // If a stale uncertain attempt was recorded and fencing hits a definite
-    // pre-execution refusal, clear it so future reopens and sweeps recover.
+    // A refusal for a later fence says nothing about the earlier reap.
     await runtime!.runPromise(registry.recordUncertainReapAttempt!(threadId, "stale-attempt-1"));
     await runtime!.runPromise(reaper.runSweepOnce);
     expect(fenceIdleCodexReap).toHaveBeenCalledTimes(1);
-    expect(await runtime!.runPromise(registry.getUncertainReapAttempts!(threadId))).toEqual([]);
+    expect(reapIdleCodexSession).toHaveBeenCalledTimes(2);
+    expect(await runtime!.runPromise(registry.getUncertainReapAttempts!(threadId))).toEqual([
+      "stale-attempt-1",
+    ]);
   });
 
   it("preserves prior noSubscribersSinceMs across overlapping uncommitted acquires on an existing thread", async () => {
@@ -1420,5 +1427,519 @@ describe("ProviderSessionReaper", () => {
     const afterCommit = await runtime!.runPromise(registry.snapshot(threadId));
     expect(afterCommit.subscriberCount).toBe(0);
     expect(afterCommit.noSubscribersSinceMs).toBeGreaterThan(baseline.noSubscribersSinceMs!);
+  });
+
+  it("turn admission sees a reap recorded by a concurrent reservation", async () => {
+    const threadId = ThreadId.make("thread-concurrent-reap-reservation");
+    await createHarness({
+      inactivityThresholdMs: 1,
+      useRealSubscriptionRegistry: true,
+      readModel: makeReadModel([]),
+    });
+    const registry = await runtime!.runPromise(Effect.service(ThreadDetailSubscriptionRegistry));
+
+    await runtime!.runPromise(
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const reapId = "concurrent-reap";
+        const reservation = yield* registry.runWhileUnsubscribed!(threadId, () =>
+          Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.andThen(registry.recordUncertainReapAttempt!(threadId, reapId)),
+          ),
+        ).pipe(Effect.forkChild);
+        yield* Deferred.await(entered);
+
+        let observed = false;
+        const turnRead = yield* registry.getUncertainReapAttempts!(threadId).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              observed = true;
+            }),
+          ),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        expect(observed).toBe(false);
+        yield* Deferred.succeed(release, undefined);
+        expect(yield* Fiber.join(reservation)).toEqual(Option.some(true));
+        expect(yield* Fiber.join(turnRead)).toEqual([reapId]);
+      }),
+    );
+  });
+
+  it("joins a delayed reap before native work and retains its id on an ambiguous refusal", async () => {
+    const threadId = ThreadId.make("thread-reaper-delayed-fence-reopen-live");
+    const providerInstanceId = ProviderInstanceId.make("codex-reaper");
+    const runtimeId = SubagentRuntimeId.make("be87bfb6-1802-48d4-898a-f0d4fe976a11");
+    const now = "2026-01-01T00:00:00.000Z";
+
+    // Simulate daemon state: session starts live, delayed reap is held in flight
+    // after the caller's HTTP reply is lost, and fence is delayed before it
+    // reaches the daemon.
+    let sessionAlive = true;
+    const daemonFencedReapIds = new Set<string>();
+    const pendingDelayedReapInputs: ProviderReapIdleSessionInput[] = [];
+    const fenceEntered = Deferred.makeUnsafe<void>();
+    const releaseDelayedFence = Deferred.makeUnsafe<void>();
+
+    const executeDaemonReap = (input: ProviderReapIdleSessionInput): boolean => {
+      if (input.reapId !== undefined && daemonFencedReapIds.has(input.reapId)) {
+        return false;
+      }
+      sessionAlive = false;
+      return true;
+    };
+
+    const fenceIdleCodexReap = vi.fn<NonNullable<ProviderServiceShape["fenceIdleCodexReap"]>>(
+      (input) =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(fenceEntered, undefined);
+          // Delay longer than any short UI timeout to prove reopen awaits the
+          // fence acknowledgement rather than cancelling it prematurely.
+          yield* Deferred.await(releaseDelayedFence);
+          daemonFencedReapIds.add(input.reapId);
+        }),
+    );
+
+    await createHarness({
+      inactivityThresholdMs: 1,
+      useRealSubscriptionRegistry: true,
+      readModel: makeReadModel([
+        {
+          id: threadId,
+          session: {
+            threadId,
+            status: "ready",
+            providerName: "codex",
+            providerInstanceId,
+            subagentRuntimeId: runtimeId,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: now,
+          },
+        },
+      ]),
+      idleSessionImplementations: {
+        reapIdleCodexSession: (input) => {
+          pendingDelayedReapInputs.push(input);
+          return Effect.fail(
+            new ProviderAdapterRequestError({
+              provider: "provider-daemon",
+              method: "reapIdleCodexSession",
+              detail: "socket closed before reply",
+            }),
+          );
+        },
+        fenceIdleCodexReap,
+      },
+    });
+
+    const registry = await runtime!.runPromise(Effect.service(ThreadDetailSubscriptionRegistry));
+    const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
+    await runtime!.runPromise(
+      repository.upsert({
+        threadId,
+        providerName: "codex",
+        providerInstanceId,
+        adapterKey: "codex",
+        runtimeMode: "full-access",
+        status: "running",
+        lastSeenAt: "2026-04-14T00:00:00.000Z",
+        resumeCursor: { opaque: "resume-delayed-fence" },
+        runtimePayload: { subagentRuntimeId: runtimeId },
+      }),
+    );
+
+    await runtime!.runPromise(Effect.sleep("15 millis"));
+
+    // 1. Reaper runs and loses the reap reply; reapId is recorded as uncertain.
+    const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
+    await runtime!.runPromise(reaper.runSweepOnce);
+    expect(pendingDelayedReapInputs).toHaveLength(1);
+    const lostReapInput = pendingDelayedReapInputs[0]!;
+    expect(lostReapInput.reapId).toBeDefined();
+    expect(await runtime!.runPromise(registry.getUncertainReapAttempts!(threadId))).toEqual([
+      lostReapInput.reapId,
+    ]);
+
+    // 2. User reopens the chat; reopen acquires lease and invokes daemon fence.
+    let reopenCompleted = false;
+    await runtime!.runPromise(
+      Effect.gen(function* () {
+        const lease = yield* registry.acquire!(threadId);
+        expect(lease.uncertainReapAttemptIds).toEqual([lostReapInput.reapId]);
+
+        const reopenFenceFiber = yield* fenceUncertainCodexReapAttemptsForReopen({
+          threadId,
+          reapIds: lease.uncertainReapAttemptIds,
+          fenceIdleCodexReap,
+          clearUncertainReapAttempt: registry.clearUncertainReapAttempt,
+        }).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              reopenCompleted = true;
+            }),
+          ),
+          Effect.forkChild,
+        );
+
+        yield* Deferred.await(fenceEntered);
+        yield* Effect.sleep("25 millis");
+        // Reopen must still be awaiting the delayed fence rather than opening early.
+        expect(reopenCompleted).toBe(false);
+        expect(yield* registry.getUncertainReapAttempts!(threadId)).toEqual([lostReapInput.reapId]);
+
+        // Release delayed fence -> daemon fences reapId -> reopen finishes and clears reapId.
+        yield* Deferred.succeed(releaseDelayedFence, undefined);
+        yield* Fiber.join(reopenFenceFiber);
+        expect(reopenCompleted).toBe(true);
+        expect(yield* registry.getUncertainReapAttempts!(threadId)).toEqual([]);
+
+        // 3. The delayed reap finally arrives at the daemon; it must be rejected
+        //    so the reopened Codex session stays live.
+        expect(executeDaemonReap(lostReapInput)).toBe(false);
+        expect(sessionAlive).toBe(true);
+
+        yield* lease.commit;
+        yield* lease.release;
+      }),
+    );
+
+    // An older daemon can support reaps and reject a newer fence request.
+    const decodeRefusal = new ProviderAdapterRequestError({
+      provider: "provider-daemon",
+      method: "fenceIdleCodexReap",
+      detail: "ProviderValidationError: Provider request is unavailable or invalid.",
+      remoteErrorTag: "ProviderValidationError",
+      cause: new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "ProviderValidationError: Provider request is unavailable or invalid.",
+      ),
+    });
+
+    await runtime!.runPromise(registry.recordUncertainReapAttempt!(threadId, "unsettled-reap-99"));
+    const refusalExit = await runtime!.runPromise(
+      fenceUncertainCodexReapAttemptsForReopen({
+        threadId,
+        reapIds: ["unsettled-reap-99"],
+        fenceIdleCodexReap: () => Effect.fail(decodeRefusal),
+        clearUncertainReapAttempt: registry.clearUncertainReapAttempt,
+      }).pipe(Effect.exit),
+    );
+    expect(Exit.isFailure(refusalExit)).toBe(true);
+    expect(await runtime!.runPromise(registry.getUncertainReapAttempts!(threadId))).toEqual([
+      "unsettled-reap-99",
+    ]);
+  });
+
+  it("persists pending idle Codex reaps write-ahead in SQLite so a replacement backend fences an outstanding reap across restart", async () => {
+    const threadId = ThreadId.make("thread-codex-backend-restart");
+    const instanceId = ProviderInstanceId.make("codex_default");
+    const runtimeId = SubagentRuntimeId.make("33333333-3333-4333-8333-333333333333");
+    const now = "2026-01-01T00:00:00.000Z";
+    const readModel = makeReadModel([
+      {
+        id: threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "codex",
+          providerInstanceId: instanceId,
+          subagentRuntimeId: runtimeId,
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: now,
+        },
+      },
+    ]);
+
+    let sessionAlive = true;
+    const fencedReapIds = new Set<string>();
+    const inFlightReaps: ProviderReapIdleSessionInput[] = [];
+    const executeDaemonReap = (input: ProviderReapIdleSessionInput): boolean => {
+      if (input.reapId !== undefined && fencedReapIds.has(input.reapId)) {
+        return false;
+      }
+      if (!sessionAlive) {
+        return false;
+      }
+      sessionAlive = false;
+      return true;
+    };
+
+    // Keep one shared SQLite connection alive across backend #1 shutdown and
+    // backend #2 startup to simulate a real backend restart against state.sqlite.
+    const sharedSqlRuntime = ManagedRuntime.make(SqlitePersistenceTest);
+    try {
+      const sharedSql = await sharedSqlRuntime.runPromise(Effect.service(SqlClient.SqlClient));
+      const sharedSqlLayer = Layer.succeed(SqlClient.SqlClient, sharedSql);
+
+      // Backend #1 starts an idle reap that loses its reply / stays in flight
+      // when backend #1 terminates.
+      await createHarness({
+        readModel,
+        inactivityThresholdMs: 1,
+        useRealSubscriptionRegistry: true,
+        sqlLayer: sharedSqlLayer,
+        idleSessionImplementations: {
+          reapIdleCodexSession: (input) => {
+            inFlightReaps.push(input);
+            return Effect.fail(
+              new ProviderAdapterRequestError({
+                provider: "provider-daemon",
+                method: "reapIdleCodexSession",
+                detail: "backend restarted before reap reply arrived",
+              }),
+            );
+          },
+          fenceIdleCodexReap: (input) =>
+            Effect.sync(() => {
+              fencedReapIds.add(input.reapId);
+            }),
+        },
+      });
+      const repository = await runtime!.runPromise(
+        Effect.service(ProviderSessionRuntimeRepository),
+      );
+      await runtime!.runPromise(
+        repository.upsert({
+          threadId,
+          providerName: "codex",
+          providerInstanceId: instanceId,
+          adapterKey: "codex",
+          runtimeMode: "full-access",
+          status: "running",
+          lastSeenAt: "2026-04-14T00:00:00.000Z",
+          resumeCursor: { opaque: "resume-backend-restart" },
+          runtimePayload: { subagentRuntimeId: runtimeId },
+        }),
+      );
+      await runtime!.runPromise(Effect.sleep("15 millis"));
+      const backend1Reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
+      await runtime!.runPromise(backend1Reaper.runSweepOnce);
+      expect(inFlightReaps).toHaveLength(1);
+      const outstandingReap = inFlightReaps[0]!;
+      expect(outstandingReap.reapId).toBeDefined();
+
+      // Terminate backend #1 completely (dropping all in-memory registry state).
+      await runtime!.dispose();
+      runtime = null;
+
+      // Backend #2 boots fresh against the same SQLite database.
+      await createHarness({
+        readModel,
+        inactivityThresholdMs: 1,
+        useRealSubscriptionRegistry: true,
+        sqlLayer: sharedSqlLayer,
+        idleSessionImplementations: {
+          reapIdleCodexSession: (input) => Effect.sync(() => executeDaemonReap(input)),
+          fenceIdleCodexReap: (input) =>
+            Effect.sync(() => {
+              fencedReapIds.add(input.reapId);
+            }),
+        },
+      });
+      const backend2Registry = await runtime!.runPromise(
+        Effect.service(ThreadDetailSubscriptionRegistry),
+      );
+
+      // Reopening the thread on backend #2 sees backend #1's durable reapId.
+      await runtime!.runPromise(
+        Effect.gen(function* () {
+          const lease = yield* backend2Registry.acquire!(threadId);
+          expect(lease.uncertainReapAttemptIds).toEqual([outstandingReap.reapId]);
+
+          // A failed fence must fail closed and retain the durable row.
+          const failedFence = yield* fenceUncertainCodexReapAttemptsForReopen({
+            threadId,
+            reapIds: lease.uncertainReapAttemptIds,
+            fenceIdleCodexReap: () =>
+              Effect.fail(
+                new ProviderAdapterRequestError({
+                  provider: "provider-daemon",
+                  method: "fenceIdleCodexReap",
+                  detail: "daemon temporarily unreachable",
+                }),
+              ),
+            clearUncertainReapAttempt: backend2Registry.clearUncertainReapAttempt,
+          }).pipe(Effect.exit);
+          expect(Exit.isFailure(failedFence)).toBe(true);
+          expect(yield* backend2Registry.getUncertainReapAttempts!(threadId)).toEqual([
+            outstandingReap.reapId,
+          ]);
+
+          // Once the daemon acknowledges fencing, backend #2 clears the durable
+          // row and backend #1's delayed reap is rejected by the daemon.
+          yield* fenceUncertainCodexReapAttemptsForReopen({
+            threadId,
+            reapIds: lease.uncertainReapAttemptIds,
+            fenceIdleCodexReap: (input) =>
+              Effect.sync(() => {
+                fencedReapIds.add(input.reapId);
+              }),
+            clearUncertainReapAttempt: backend2Registry.clearUncertainReapAttempt,
+          });
+          expect(yield* backend2Registry.getUncertainReapAttempts!(threadId)).toEqual([]);
+          expect(executeDaemonReap(outstandingReap)).toBe(false);
+          expect(sessionAlive).toBe(true);
+
+          yield* lease.commit;
+          yield* lease.release;
+        }),
+      );
+    } finally {
+      await sharedSqlRuntime.dispose();
+    }
+  });
+
+  it("reaps idle Codex sessions for archived and soft-deleted chats", async () => {
+    const projectId = ProjectId.make("project-reaper-archived");
+    const activeThreadId = ThreadId.make("thread-codex-active-idle");
+    const archivedThreadId = ThreadId.make("thread-codex-archived-idle");
+    const deletedThreadId = ThreadId.make("thread-codex-soft-deleted-idle");
+    const instanceId = ProviderInstanceId.make("codex_default");
+    const activeRuntimeId = SubagentRuntimeId.make("55555555-5555-4555-8555-555555555555");
+    const archivedRuntimeId = SubagentRuntimeId.make("66666666-6666-4666-8666-666666666666");
+    const deletedRuntimeId = SubagentRuntimeId.make("77777777-7777-4777-8777-777777777777");
+    const now = "2026-04-14T00:00:00.000Z";
+    const reapedThreadIds: ThreadId[] = [];
+    const unsupported = () => Effect.die("unused");
+    const providerService: ProviderServiceShape = {
+      startSession: () => unsupported(),
+      forkSession: () => unsupported(),
+      discardSessionFork: () => unsupported(),
+      sendTurn: () => unsupported(),
+      steerTurn: () => unsupported(),
+      loginProvider: () => unsupported(),
+      controlTask: () => unsupported(),
+      interruptTurn: () => unsupported(),
+      respondToRequest: () => unsupported(),
+      respondToUserInput: () => unsupported(),
+      respondToInteraction: () => unsupported(),
+      resolveInteractionUrl: () => unsupported(),
+      snoozeUserInput: () => unsupported(),
+      stopSession: () => unsupported(),
+      reapIdleCodexSession: (input) =>
+        Effect.sync(() => {
+          reapedThreadIds.push(input.threadId);
+          return true;
+        }),
+      fenceIdleCodexReap: () => Effect.void,
+      quiesceThreadForHardDelete: () => Effect.void,
+      restartProviderRuntime: () => unsupported(),
+      listSessions: () => Effect.succeed([]),
+      getCapabilities: () => unsupported(),
+      getInstanceInfo: () => unsupported(),
+      rollbackConversation: () => unsupported(),
+      compactThread: () => unsupported(),
+      setGoal: () => unsupported(),
+      clearGoal: () => unsupported(),
+      readSubagentDetail: () => unsupported(),
+      streamEvents: Stream.empty,
+    };
+
+    const sqlRuntime = ManagedRuntime.make(
+      makeProviderSessionReaperLive({
+        inactivityThresholdMs: 1,
+        sweepIntervalMs: 60_000,
+      }).pipe(
+        Layer.provideMerge(
+          ProviderSessionDirectoryLive.pipe(Layer.provide(ProviderSessionRuntimeRepositoryLive)),
+        ),
+        Layer.provideMerge(ProviderSessionRuntimeRepositoryLive),
+        Layer.provideMerge(Layer.succeed(ProviderService, providerService)),
+        Layer.provideMerge(ThreadDetailSubscriptionRegistryLive),
+        Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
+        Layer.provideMerge(
+          Layer.succeed(RepositoryIdentityResolver, {
+            resolve: () => Effect.succeed(null),
+          }),
+        ),
+        Layer.provideMerge(SqlitePersistenceTest),
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    );
+    try {
+      await sqlRuntime.runPromise(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const repository = yield* ProviderSessionRuntimeRepository;
+          const query = yield* ProjectionSnapshotQuery;
+          const reaper = yield* ProviderSessionReaper;
+
+          yield* sql`
+            INSERT INTO projection_projects (
+              project_id, title, workspace_root, default_model_selection_json,
+              scripts_json, created_at, updated_at, deleted_at
+            ) VALUES (
+              ${projectId}, 'Archived Reaper Project', '/tmp/archived-reaper',
+              '{"instanceId":"codex_default","model":"gpt-5-codex"}',
+              '[]', ${now}, ${now}, NULL
+            )
+          `;
+          for (const entry of [
+            { id: activeThreadId, runtimeId: activeRuntimeId, archivedAt: null, deletedAt: null },
+            {
+              id: archivedThreadId,
+              runtimeId: archivedRuntimeId,
+              archivedAt: now,
+              deletedAt: null,
+            },
+            { id: deletedThreadId, runtimeId: deletedRuntimeId, archivedAt: null, deletedAt: now },
+          ]) {
+            yield* sql`
+              INSERT INTO projection_threads (
+                thread_id, project_id, title, model_selection_json,
+                runtime_mode, interaction_mode, branch, worktree_path,
+                latest_turn_id, created_at, updated_at, archived_at, deleted_at
+              ) VALUES (
+                ${entry.id}, ${projectId}, 'Codex Chat',
+                '{"instanceId":"codex_default","model":"gpt-5-codex"}',
+                'full-access', 'default', NULL, NULL,
+                NULL, ${now}, ${now}, ${entry.archivedAt}, ${entry.deletedAt}
+              )
+            `;
+            yield* sql`
+              INSERT INTO projection_thread_sessions (
+                thread_id, status, provider_name, provider_instance_id,
+                runtime_mode, subagent_runtime_id, active_turn_id, last_error, updated_at
+              ) VALUES (
+                ${entry.id}, 'ready', 'codex', ${instanceId},
+                'full-access', ${entry.runtimeId}, NULL, NULL, ${now}
+              )
+            `;
+            yield* repository.upsert({
+              threadId: entry.id,
+              providerName: "codex",
+              providerInstanceId: instanceId,
+              adapterKey: "codex",
+              runtimeMode: "full-access",
+              status: "running",
+              lastSeenAt: now,
+              resumeCursor: { opaque: `resume-${entry.id}` },
+              runtimePayload: { subagentRuntimeId: entry.runtimeId },
+            });
+          }
+
+          for (const hiddenThreadId of [archivedThreadId, deletedThreadId]) {
+            expect(Option.isNone(yield* query.getThreadShellById(hiddenThreadId))).toBe(true);
+            expect(Option.isSome(yield* query.getThreadShellForIdleReap!(hiddenThreadId))).toBe(
+              true,
+            );
+          }
+
+          yield* Effect.sleep("15 millis");
+          yield* reaper.runSweepOnce;
+        }),
+      );
+      expect(reapedThreadIds.toSorted()).toEqual(
+        [activeThreadId, archivedThreadId, deletedThreadId].toSorted(),
+      );
+    } finally {
+      await sqlRuntime.dispose();
+    }
   });
 });

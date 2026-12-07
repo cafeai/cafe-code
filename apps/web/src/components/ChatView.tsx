@@ -402,38 +402,6 @@ const EMPTY_PENDING_USER_INPUT_ANSWERS: Record<string, PendingUserInputDraftAnsw
 const EMPTY_FOLLOW_UP_QUEUE: FollowUpQueueItem[] = [];
 const EMPTY_WORKSPACE_THREAD_IDS: ReadonlyArray<ThreadId> = [];
 const EMPTY_WATCHED_THREADS: ReadonlyArray<Thread | undefined> = [];
-
-function isVisualizationRefreshCandidateActivity(
-  activity: Pick<OrchestrationThreadActivity, "kind" | "payload">,
-): boolean {
-  if (activity.kind === "task.completed") {
-    return true;
-  }
-  const payload =
-    activity.payload && typeof activity.payload === "object"
-      ? (activity.payload as Record<string, unknown>)
-      : null;
-  if (activity.kind === "tool.completed") {
-    const itemType = payload?.itemType;
-    return (
-      itemType === "mcp_tool_call" || itemType === "dynamic_tool_call" || itemType === undefined
-    );
-  }
-  if (activity.kind === "task.progress") {
-    const itemType = payload?.itemType;
-    if (
-      itemType === "mcpToolCall" ||
-      itemType === "dynamicToolCall" ||
-      itemType === "mcp_tool_call" ||
-      itemType === "dynamic_tool_call"
-    ) {
-      return true;
-    }
-    const text = `${typeof payload?.description === "string" ? payload.description : ""} ${typeof payload?.detail === "string" ? payload.detail : ""}`;
-    return /visualization/i.test(text);
-  }
-  return false;
-}
 const FOLLOW_UP_QUEUE_WATCHDOG_INTERVAL_MS = 1000;
 type EnvironmentUnavailableState = {
   readonly environmentId: EnvironmentId;
@@ -2834,22 +2802,11 @@ export default function ChatView(props: ChatViewProps) {
       uiPresentation,
     ],
   );
-  const visualizationRevision = useMemo(() => {
-    let latestCandidateActivityId = "";
-    for (let index = threadActivities.length - 1; index >= 0; index -= 1) {
-      const activity = threadActivities[index];
-      if (activity && isVisualizationRefreshCandidateActivity(activity)) {
-        latestCandidateActivityId = activity.id;
-        break;
-      }
-    }
-    return `${activeLatestTurn?.turnId ?? ""}:${activeLatestTurn?.state ?? ""}:${latestCandidateActivityId}`;
-  }, [activeLatestTurn?.state, activeLatestTurn?.turnId, threadActivities]);
   const visualizations = useThreadVisualizations(
     environmentId,
     routeKind === "server" ? threadId : null,
     pane.visible,
-    visualizationRevision,
+    `${activeLatestTurn?.turnId ?? ""}:${threadActivities.at(-1)?.id ?? ""}`,
   );
   const visualizationPane = useVisualizationScope(
     environmentId,

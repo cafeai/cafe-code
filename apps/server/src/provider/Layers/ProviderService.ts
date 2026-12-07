@@ -771,12 +771,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
   // ordinary starts retain their existing runtime-restart semantics. A count
   // keeps overlapping explicit restarts from releasing each other's fence.
   const runtimeRestartsInProgress = new Map<ProviderInstanceId, number>();
-  // Bounded FIFO fence of Codex idle-reap attempt ids that timed out or were
-  // superseded by a chat reopen. Checked and updated under `withThreadLifecycleLock`
-  // so a delayed RPC can never close a reopened session and an in-flight reap
-  // is joined before reopen completes.
+  // Keep acknowledged fences for the daemon's lifetime. When the set reaches
+  // capacity, disable optional Codex idle reaping for this daemon: a delayed
+  // RPC can still arrive for any fence that has been acknowledged.
   const MAX_FENCED_IDLE_REAP_ATTEMPTS = 1_024;
   const fencedIdleReapAttemptIds = new Set<string>();
+  let codexIdleReapFencesSaturated = false;
   // Fixed stripes bound memory even if a compromised provider emits events
   // carrying many adversarial thread ids. Hash collisions only serialize two
   // short control-plane operations; they cannot weaken the delete fence.
@@ -3350,7 +3350,11 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       schema: ProviderReapIdleSessionInput,
       payload: rawInput,
     });
-    if (input.attemptId !== undefined && fencedIdleReapAttemptIds.has(input.attemptId)) {
+    if (
+      provider === "codex" &&
+      (codexIdleReapFencesSaturated ||
+        (input.reapId !== undefined && fencedIdleReapAttemptIds.has(input.reapId)))
+    ) {
       return false;
     }
     const routed = yield* resolveRoutableSession({
@@ -4628,14 +4632,17 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         });
         yield* withThreadLifecycleLock(
           input.threadId,
-          Effect.sync(() => {
-            if (fencedIdleReapAttemptIds.size >= MAX_FENCED_IDLE_REAP_ATTEMPTS) {
-              const oldest = fencedIdleReapAttemptIds.values().next().value;
-              if (oldest !== undefined) {
-                fencedIdleReapAttemptIds.delete(oldest);
-              }
+          Effect.suspend(() => {
+            if (codexIdleReapFencesSaturated || fencedIdleReapAttemptIds.has(input.reapId)) {
+              return Effect.void;
             }
-            fencedIdleReapAttemptIds.add(input.attemptId);
+            if (fencedIdleReapAttemptIds.size >= MAX_FENCED_IDLE_REAP_ATTEMPTS) {
+              codexIdleReapFencesSaturated = true;
+              fencedIdleReapAttemptIds.clear();
+              return Effect.logWarning("provider.session.codex-idle-reap-fences-saturated");
+            }
+            fencedIdleReapAttemptIds.add(input.reapId);
+            return Effect.void;
           }),
         );
       }),

@@ -19,6 +19,12 @@ const otlpSerializationLayer = OtlpSerialization.layerJson;
 
 const HOT_LEAF_SLOW_SPAN_MS = 50;
 const VERBOSE_TRACE_LEVELS = new Set<LogLevel.LogLevel>(["All", "Debug", "Trace"]);
+const ROUTINE_SQL_TRANSACTION_EVENTS = new Set<string>([
+  "db.transaction.commit",
+  "db.transaction.savepoint",
+  "sql.transaction.commit",
+  "sql.transaction.savepoint",
+]);
 const HOT_LEAF_TRACE_SPAN_NAMES = new Set<string>([
   "sql.execute",
   "sql.transaction",
@@ -44,7 +50,7 @@ const HOT_LEAF_TRACE_SPAN_NAMES = new Set<string>([
   "commitCodexChildConversationNotification",
 ]);
 
-function shouldRecordLocalTraceSpan(
+export function shouldRecordLocalTraceSpan(
   span: LocalFileSpanFilterInput,
   minLevel: LogLevel.LogLevel,
 ): boolean {
@@ -61,7 +67,7 @@ function shouldRecordLocalTraceSpan(
     return true;
   }
   if (span.name === "sql.transaction") {
-    return span.events.some(([eventName]) => !eventName.startsWith("sql.transaction."));
+    return span.events.some(([eventName]) => !ROUTINE_SQL_TRANSACTION_EVENTS.has(eventName));
   }
   return span.events.length > 0;
 }

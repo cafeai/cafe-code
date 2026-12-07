@@ -21,11 +21,13 @@ import { ProjectionThreadActivityRepositoryLive } from "../persistence/Layers/Pr
 import { ProjectionThreadActivityRepository } from "../persistence/Services/ProjectionThreadActivities.ts";
 import { RepositoryIdentityResolver } from "../project/Services/RepositoryIdentityResolver.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "./Layers/ProjectionSnapshotQuery.ts";
+import { ThreadDetailSubscriptionRegistryLive } from "./Layers/ThreadDetailSubscriptionRegistry.ts";
 import {
   OrchestrationEngineService,
   type OrchestrationEngineShape,
 } from "./Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
+import { ThreadDetailSubscriptionRegistry } from "./Services/ThreadDetailSubscriptionRegistry.ts";
 import { hydrateLegacyUnsettledCodexSteerIntentsForThread } from "./codexSteerIntentLedger.ts";
 import { hydrateLegacyMessageIdentitiesForThread } from "./messageIdentityLedger.ts";
 import {
@@ -80,6 +82,7 @@ const hardDeleteEngineLayer = Layer.effect(
 const testLayer = OrchestrationProjectionSnapshotQueryLive.pipe(
   Layer.provideMerge(ProjectionThreadActivityRepositoryLive),
   Layer.provideMerge(hardDeleteEngineLayer),
+  Layer.provideMerge(ThreadDetailSubscriptionRegistryLive),
   Layer.provideMerge(repositoryIdentityResolverLayer),
   Layer.provideMerge(checkpointStoreLayer),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "cafe-hard-delete-" })),
@@ -102,6 +105,7 @@ it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
       const sql = yield* SqlClient.SqlClient;
       const activities = yield* ProjectionThreadActivityRepository;
       const snapshotQuery = yield* ProjectionSnapshotQuery;
+      const subscriptionRegistry = yield* ThreadDetailSubscriptionRegistry;
       const config = yield* ServerConfig;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -847,6 +851,8 @@ it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
         deletedBefore.threads.map((thread) => thread.id),
         [targetThreadId],
       );
+      yield* subscriptionRegistry.recordUncertainReapAttempt!(targetThreadId, "reap-deleted-1");
+      yield* subscriptionRegistry.recordUncertainReapAttempt!(survivorThreadId, "reap-survivor-1");
       assert.isTrue(yield* exists(attachmentPath));
       assert.isTrue(yield* exists(survivorAttachmentPath));
 
@@ -895,6 +901,26 @@ it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
       assert.deepEqual(deletedAfter.threads, []);
       assert.isFalse(yield* exists(attachmentPath));
       assert.isTrue(yield* exists(survivorAttachmentPath));
+
+      // Hard delete must purge pending Codex reap state from BOTH SQLite and
+      // the live in-memory subscription registry for the deleted thread without
+      // touching unrelated surviving threads.
+      assert.isFalse(
+        yield* subscriptionRegistry.recordUncertainReapAttempt!(targetThreadId, "late-reap"),
+      );
+      assert.deepEqual(yield* subscriptionRegistry.getUncertainReapAttempts!(targetThreadId), []);
+      const staleLease = yield* subscriptionRegistry.acquire!(targetThreadId);
+      assert.deepEqual(staleLease.uncertainReapAttemptIds, []);
+      yield* staleLease.release;
+      assert.deepEqual(yield* subscriptionRegistry.getUncertainReapAttempts!(survivorThreadId), [
+        "reap-survivor-1",
+      ]);
+      const targetPendingReapRows = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS "count"
+        FROM pending_idle_codex_reaps
+        WHERE thread_id = ${targetThreadId}
+      `;
+      assert.equal(targetPendingReapRows[0]?.count, 0);
 
       const survivorDetail = yield* snapshotQuery.getThreadDetailById(survivorThreadId);
       assert.isTrue(Option.isSome(survivorDetail));

@@ -134,6 +134,7 @@ import Migration0109 from "./Migrations/109_McpOperationStorageBudget.ts";
 import Migration0110 from "./Migrations/110_FullAccessChats.ts";
 import Migration0111 from "./Migrations/111_RetirePlanWorkflow.ts";
 import Migration0112 from "./Migrations/112_RememberedAuthSessions.ts";
+import Migration0113 from "./Migrations/113_PendingIdleCodexReaps.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -262,6 +263,7 @@ export const migrationEntries = [
   [110, "FullAccessChats", Migration0110],
   [111, "RetirePlanWorkflow", Migration0111],
   [112, "RememberedAuthSessions", Migration0112],
+  [113, "PendingIdleCodexReaps", Migration0113],
 ] as const;
 
 export const makeMigrationLoader = (

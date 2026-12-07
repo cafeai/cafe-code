@@ -38,6 +38,7 @@ import {
   ProviderDaemonAuthenticationError,
   ProviderDaemonSessionInventoryUnavailableError,
   PROVIDER_DAEMON_AUTHENTICATION_RETRY_MS,
+  PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS,
   providerDaemonReplayCursorForHealth,
   providerDaemonRequestThreadIds,
   remoteProviderCursorProjectorForConfig,
@@ -1169,6 +1170,31 @@ describe("RemoteProviderService", () => {
     }
   });
 
+  it("leaves a disconnected Codex idle reap for fencing", async () => {
+    let attempts = 0;
+    const reset = Object.assign(new Error("synthetic lost acknowledgement"), {
+      code: "ECONNRESET",
+    });
+    const outcome = await requestProviderDaemonRpcJsonWithStableRetry(
+      rewindConfig,
+      {
+        method: "reapIdleCodexSession",
+        payload: {
+          threadId: ThreadId.make("fixture-thread"),
+          providerInstanceId: ProviderInstanceId.make("codex_default"),
+          runtimeId: SubagentRuntimeId.make("77777777-7777-4777-8777-777777777777"),
+          reapId: "reap-lost-ack",
+        },
+      },
+      async () => {
+        attempts++;
+        throw reset;
+      },
+    ).catch((error: unknown) => error);
+    assert.equal(attempts, 1);
+    assert.strictEqual(outcome, reset);
+  });
+
   it("adds commandId to restartProviderRuntime daemon RPC requests", () => {
     const request = attachCommandIdToMutatingProviderDaemonRequest({
       method: "restartProviderRuntime",
@@ -1437,5 +1463,58 @@ describe("RemoteProviderService", () => {
     assert.isTrue(isUnsupportedRemoteMethodError(prefixedDecodeRefusalError));
     assert.isTrue(isUnsupportedRemoteMethodError(bareDecodeRefusalError));
     assert.isTrue(isUnsupportedRemoteMethodError(badRequestError));
+  });
+
+  it("forwards a bounded timeout for both idle Codex reap and fence RPCs", async () => {
+    const observedTimeouts: Array<{
+      readonly method: string;
+      readonly timeoutMs: number | undefined;
+    }> = [];
+    const endpoint = {
+      httpBaseUrl: "http://127.0.0.1:43111",
+      token: "test-token",
+      leaseId: "lease-test",
+      transport: "tcp" as const,
+    };
+
+    await requestProviderDaemonRpcJsonWithStableRetry(
+      endpoint,
+      {
+        method: "reapIdleCodexSession",
+        payload: {
+          threadId: ThreadId.make("thread-reap-timeout"),
+          providerInstanceId: ProviderInstanceId.make("codex_default"),
+          runtimeId: SubagentRuntimeId.make("77777777-7777-4777-8777-777777777777"),
+          reapId: "reap-timeout-1",
+        },
+      },
+      async (_endpoint, _path, options) => {
+        observedTimeouts.push({ method: "reapIdleCodexSession", timeoutMs: options?.timeoutMs });
+        return { statusCode: 200, body: JSON.stringify({ ok: true, value: true }) };
+      },
+      { timeoutMs: PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS },
+    );
+
+    await requestProviderDaemonRpcJsonWithStableRetry(
+      endpoint,
+      {
+        method: "fenceIdleCodexReap",
+        payload: {
+          threadId: ThreadId.make("thread-reap-timeout"),
+          reapId: "reap-timeout-1",
+        },
+      },
+      async (_endpoint, _path, options) => {
+        observedTimeouts.push({ method: "fenceIdleCodexReap", timeoutMs: options?.timeoutMs });
+        return { statusCode: 200, body: JSON.stringify({ ok: true, value: null }) };
+      },
+      { timeoutMs: PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS },
+    );
+
+    assert.equal(PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS, 5_000);
+    assert.deepEqual(observedTimeouts, [
+      { method: "reapIdleCodexSession", timeoutMs: 5_000 },
+      { method: "fenceIdleCodexReap", timeoutMs: 5_000 },
+    ]);
   });
 });

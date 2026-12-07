@@ -402,6 +402,7 @@ const make = Effect.gen(function* () {
     const backendConfig = yield* serverExposure.backendConfig;
     const window = yield* createWindow(backendConfig.httpBaseUrl);
     yield* electronWindow.setMain(window);
+    yield* Ref.set(state.mainWindowCreated, true);
     yield* logWindowInfo("main window created");
     return window;
   }).pipe(Effect.withSpan("desktop.window.createMain"));

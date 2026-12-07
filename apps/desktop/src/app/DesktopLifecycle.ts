@@ -387,7 +387,19 @@ export const layer = Layer.succeed(
           Effect.gen(function* () {
             const app = yield* ElectronApp.ElectronApp;
             const state = yield* DesktopState.DesktopState;
-            if (environment.platform !== "darwin" && !(yield* Ref.get(state.quitting))) {
+            // During initial startup before any main window has been created,
+            // only the auxiliary startup status window can exist. Programmatic
+            // disposal when handing off to a startup recovery or fatal-error
+            // dialog must not quit Linux/Windows before that dialog opens; user
+            // window-close and dialog Cancel paths call app.quit directly.
+            // Once a main window has been created, closing all windows must
+            // still quit even if a backend health failure temporarily cleared
+            // `backendReady`.
+            if (
+              environment.platform !== "darwin" &&
+              (yield* Ref.get(state.mainWindowCreated)) &&
+              !(yield* Ref.get(state.quitting))
+            ) {
               yield* app.quit;
             }
           }).pipe(Effect.withSpan("desktop.lifecycle.windowAllClosed")),

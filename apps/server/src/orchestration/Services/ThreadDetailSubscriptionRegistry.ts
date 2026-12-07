@@ -3,6 +3,8 @@ import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 
+import type { PersistenceSqlError } from "../../persistence/Errors.ts";
+
 export interface ThreadDetailSubscriptionSnapshot {
   readonly subscriberCount: number;
   readonly noSubscribersSinceMs: number | null;
@@ -26,20 +28,24 @@ export interface ThreadDetailSubscriptionRegistryShape {
    */
   readonly acquire?: (threadId: ThreadId) => Effect.Effect<ThreadDetailSubscriptionLease>;
   /**
-   * Record an uncertain (timed-out or interrupted) idle reap attempt while
-   * holding `runWhileUnsubscribed`'s lock so a subsequent reopen joins/fences it.
+   * Durably record a pending Codex idle-reap attempt BEFORE dispatching the
+   * daemon RPC so both lost replies and backend restarts still fence it on
+   * reopen, live turns, or subsequent reaper sweeps. Returns false for a
+   * permanently deleted thread.
    */
   readonly recordUncertainReapAttempt?: (
     threadId: ThreadId,
-    attemptId: string,
-  ) => Effect.Effect<void>;
-  /** Clear an uncertain reap attempt once the daemon has joined/fenced it. */
+    reapId: string,
+  ) => Effect.Effect<boolean, PersistenceSqlError>;
+  /** Durably clear a pending reap attempt once the daemon settled or fenced it. */
   readonly clearUncertainReapAttempt?: (
     threadId: ThreadId,
-    attemptId: string,
-  ) => Effect.Effect<void>;
-  /** Read any unresolved uncertain idle reap attempt ids for this thread. */
+    reapId: string,
+  ) => Effect.Effect<void, PersistenceSqlError>;
+  /** Read pending reaps after any concurrent reap reservation has finished. */
   readonly getUncertainReapAttempts?: (threadId: ThreadId) => Effect.Effect<ReadonlyArray<string>>;
+  /** Evict all in-memory subscription and pending-reap state for a permanently deleted thread. */
+  readonly clearThread?: (threadId: ThreadId) => Effect.Effect<void>;
   /**
    * Run `fn` while holding this thread's subscription lock only if it still
    * has zero subscribers. Concurrent `retain(threadId)` / `acquire(threadId)`
@@ -48,7 +54,10 @@ export interface ThreadDetailSubscriptionRegistryShape {
    */
   readonly runWhileUnsubscribed?: <A, E, R>(
     threadId: ThreadId,
-    fn: (snapshot: ThreadDetailSubscriptionSnapshot) => Effect.Effect<A, E, R>,
+    fn: (
+      snapshot: ThreadDetailSubscriptionSnapshot,
+      pendingReapIds: ReadonlyArray<string>,
+    ) => Effect.Effect<A, E, R>,
   ) => Effect.Effect<Option.Option<A>, E, R>;
 }
 

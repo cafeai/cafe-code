@@ -31,6 +31,23 @@ describe("clientTracing byte-bounded OTLP batching", () => {
     mockFetchAppResource.mockReset();
   });
 
+  it("exports traces from a short-lived page on the default schedule", async () => {
+    vi.useFakeTimers();
+    try {
+      mockFetchAppResource.mockResolvedValue(new Response(null, { status: 204 }));
+      await configureClientTracing();
+      await Effect.runPromise(
+        Effect.void.pipe(Effect.withSpan("short-page"), Effect.provide(ClientTracingLive)),
+      );
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(mockFetchAppResource).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("splits an oversized >1.4 MiB OTLP burst into valid requests under the 1 MiB server limit", async () => {
     const acceptedSpanNames: string[] = [];
     const requestByteSizes: number[] = [];
@@ -319,5 +336,35 @@ describe("clientTracing byte-bounded OTLP batching", () => {
     });
     expect(response.status).toBe(204);
     expect(seen).toEqual(["chunk-0", "chunk-1"]);
+  });
+
+  it("preserves an accepted chunk when a retried sibling returns HTTP 413", async () => {
+    const body = JSON.stringify({
+      resourceSpans: [
+        {
+          scopeSpans: [
+            {
+              spans: [
+                { name: "first", detail: "a".repeat(300) },
+                { name: "second", detail: "b".repeat(300) },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const mockFetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 502 }))
+      .mockResolvedValueOnce(new Response(null, { status: 413 }));
+    const boundedFetch = makeByteBoundedOtlpFetch(mockFetch, 450);
+    const endpoint = "http://127.0.0.1:4100/api/observability/v1/traces";
+    const request = { method: "POST", body };
+
+    expect((await boundedFetch(endpoint, request)).status).toBe(502);
+    expect((await boundedFetch(endpoint, request)).status).toBe(204);
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(mockFetch.mock.calls[2]?.[1]?.body).toBe(mockFetch.mock.calls[1]?.[1]?.body);
   });
 });

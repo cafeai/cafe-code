@@ -1651,6 +1651,39 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
+  const getThreadRowForIdleReap = SqlSchema.findOneOption({
+    Request: ThreadIdLookupInput,
+    Result: ProjectionThreadDbRowSchema,
+    execute: ({ threadId }) =>
+      sql`
+        SELECT
+          thread_id AS "threadId",
+          project_id AS "projectId",
+          title,
+          model_selection_json AS "modelSelection",
+          subagent_limits_json AS "subagentLimits",
+          codex_context_window_override AS "codexContextWindowOverride",
+          codex_context_window_override_known AS "codexContextWindowOverrideKnown",
+          runtime_mode AS "runtimeMode",
+          interaction_mode AS "interactionMode",
+          branch,
+          worktree_path AS "worktreePath",
+          latest_turn_id AS "latestTurnId",
+          created_at AS "createdAt",
+          updated_at AS "updatedAt",
+          archived_at AS "archivedAt",
+          latest_user_message_at AS "latestUserMessageAt",
+          pending_approval_count AS "pendingApprovalCount",
+          pending_user_input_count AS "pendingUserInputCount",
+          has_actionable_proposed_plan AS "hasActionableProposedPlan",
+          deleted_at AS "deletedAt"
+        FROM projection_threads
+        WHERE thread_id = ${threadId}
+          AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId})
+        LIMIT 1
+      `,
+  });
+
   const getActiveThreadRowById = SqlSchema.findOneOption({
     Request: ThreadIdLookupInput,
     Result: ProjectionThreadDbRowSchema,
@@ -5068,30 +5101,36 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       });
     });
 
-  const getThreadShellById: ProjectionSnapshotQueryShape["getThreadShellById"] = (threadId) =>
+  const readThreadShellById = (
+    threadId: ThreadId,
+    forIdleReap: boolean,
+  ): Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError> =>
     Effect.gen(function* () {
+      const operationName = forIdleReap
+        ? "ProjectionSnapshotQuery.getThreadShellForIdleReap"
+        : "ProjectionSnapshotQuery.getThreadShellById";
       const [threadRow, latestTurnRow, sessionRow] = yield* Effect.all([
-        getActiveThreadRowById({ threadId }).pipe(
+        (forIdleReap ? getThreadRowForIdleReap : getActiveThreadRowById)({ threadId }).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
-              "ProjectionSnapshotQuery.getThreadShellById:getThread:query",
-              "ProjectionSnapshotQuery.getThreadShellById:getThread:decodeRow",
+              `${operationName}:getThread:query`,
+              `${operationName}:getThread:decodeRow`,
             ),
           ),
         ),
         getLatestTurnRowByThread({ threadId }).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
-              "ProjectionSnapshotQuery.getThreadShellById:getLatestTurn:query",
-              "ProjectionSnapshotQuery.getThreadShellById:getLatestTurn:decodeRow",
+              `${operationName}:getLatestTurn:query`,
+              `${operationName}:getLatestTurn:decodeRow`,
             ),
           ),
         ),
         getThreadSessionRowByThread({ threadId }).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
-              "ProjectionSnapshotQuery.getThreadShellById:getSession:query",
-              "ProjectionSnapshotQuery.getThreadShellById:getSession:decodeRow",
+              `${operationName}:getSession:query`,
+              `${operationName}:getSession:decodeRow`,
             ),
           ),
         ),
@@ -5143,6 +5182,13 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         ...threadShellOrganizationFields(organization, ownedGroups),
       } satisfies OrchestrationThreadShell);
     });
+
+  const getThreadShellById: ProjectionSnapshotQueryShape["getThreadShellById"] = (threadId) =>
+    readThreadShellById(threadId, false);
+
+  const getThreadShellForIdleReap: NonNullable<
+    ProjectionSnapshotQueryShape["getThreadShellForIdleReap"]
+  > = (threadId) => readThreadShellById(threadId, true);
 
   const getPostTerminalStaleSteerCandidates: ProjectionSnapshotQueryShape["getPostTerminalStaleSteerCandidates"] =
     (providedActiveCodexThreadIds, providedLegacyCandidateThreadIds = []) =>
@@ -6131,6 +6177,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     getFirstActiveThreadIdByProjectId,
     getThreadCheckpointContext,
     getThreadShellById,
+    getThreadShellForIdleReap,
     getThreadRuntimeShellById,
     getThreadOrganization,
     getThreadContextWindowActivity: (threadId) =>
