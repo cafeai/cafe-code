@@ -2290,3 +2290,255 @@ describe("createDebouncedStorage", () => {
     expect(base.setItem).toHaveBeenCalledWith("key", "v2");
   });
 });
+
+describe("composerDraftStore migration and cross-driver fallback", () => {
+  beforeEach(() => {
+    resetComposerDraftStore();
+  });
+
+  it.each([3, 4, 5, 6, 7])(
+    "migrates v%i sticky selections, plain-object options, null entries, and missing instanceId to v8",
+    (version) => {
+      const threadKey = scopedThreadKey(
+        scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make(`thread-v${version}`)),
+      );
+      const persistOptions = useComposerDraftStore.persist.getOptions();
+      const rawPersisted = {
+        draftsByThreadKey: {
+          [threadKey]: {
+            prompt: "hello",
+            attachments: [],
+            activeProvider: "claudeAgent",
+            modelSelectionByProvider: {
+              codex: {
+                provider: "codex",
+                model: "gpt-5.3-codex",
+                options: { reasoningEffort: "high", fastMode: true },
+              },
+              claudeAgent: {
+                model: "claude-opus-4-6",
+                options: { effort: "max" },
+              },
+              gemini: null,
+              broken: "not-an-object",
+            },
+          },
+        },
+        draftThreadsByThreadKey: {},
+        logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+        stickyActiveProvider: "codex",
+        stickyModelSelectionByProvider: {
+          codex: {
+            provider: "codex",
+            model: "gpt-5.4",
+            options: { reasoningEffort: "medium" },
+          },
+          externalDriver: {
+            model: "external-model",
+            options: { thinking: true },
+          },
+          stale: null,
+        },
+      };
+
+      type PersistedComposerStateShape = {
+        readonly stickyActiveProvider?: unknown;
+        readonly stickyModelSelectionByProvider?: unknown;
+        readonly draftsByThreadKey?: Record<
+          string,
+          { readonly modelSelectionByProvider?: unknown }
+        >;
+      };
+      const migrated = persistOptions.migrate!(rawPersisted, version);
+      const merged = persistOptions.merge!(migrated, useComposerDraftStore.getState());
+      useComposerDraftStore.setState(merged);
+      const partialized = persistOptions.partialize!(
+        useComposerDraftStore.getState(),
+      ) as PersistedComposerStateShape;
+
+      expect(merged.stickyActiveProvider).toBe("codex");
+      expect(merged.stickyModelSelectionByProvider).toEqual({
+        codex: {
+          instanceId: "codex",
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "medium" }],
+        },
+        externalDriver: {
+          instanceId: "externalDriver",
+          model: "external-model",
+          options: [{ id: "thinking", value: true }],
+        },
+      });
+      expect(merged.draftsByThreadKey[threadKey]?.modelSelectionByProvider).toEqual({
+        codex: {
+          instanceId: "codex",
+          model: "gpt-5.3-codex",
+          options: [
+            { id: "reasoningEffort", value: "high" },
+            { id: "fastMode", value: true },
+          ],
+        },
+        claudeAgent: {
+          instanceId: "claudeAgent",
+          model: "claude-opus-4-6",
+          options: [{ id: "effort", value: "max" }],
+        },
+      });
+      expect(partialized.stickyActiveProvider).toBe("codex");
+      expect(partialized.stickyModelSelectionByProvider).toEqual(
+        merged.stickyModelSelectionByProvider,
+      );
+      expect(partialized.draftsByThreadKey?.[threadKey]?.modelSelectionByProvider).toEqual(
+        merged.draftsByThreadKey[threadKey]?.modelSelectionByProvider,
+      );
+    },
+  );
+
+  it("defensively hydrates v8 payloads with non-array options, null entries, and missing instanceId", () => {
+    const threadKey = scopedThreadKey(
+      scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("thread-v8-legacy-shape")),
+    );
+    const persistOptions = useComposerDraftStore.persist.getOptions();
+    const rawV8 = {
+      draftsByThreadKey: {
+        [threadKey]: {
+          prompt: "v8",
+          attachments: [],
+          activeProvider: "codex",
+          modelSelectionByProvider: {
+            codex: {
+              model: "gpt-5.4",
+              options: { fastMode: true },
+            },
+            broken: null,
+          },
+        },
+      },
+      draftThreadsByThreadKey: {},
+      logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+      stickyActiveProvider: "claudeAgent",
+      stickyModelSelectionByProvider: {
+        claudeAgent: {
+          provider: "claudeAgent",
+          model: "claude-opus-4-6",
+          options: { effort: "max" },
+        },
+        broken: null,
+      },
+    };
+
+    type PersistedComposerStateShape = {
+      readonly stickyModelSelectionByProvider?: unknown;
+    };
+    const merged = persistOptions.merge!(rawV8, useComposerDraftStore.getState());
+    useComposerDraftStore.setState(merged);
+    const partialized = persistOptions.partialize!(
+      useComposerDraftStore.getState(),
+    ) as PersistedComposerStateShape;
+
+    expect(merged.draftsByThreadKey[threadKey]?.modelSelectionByProvider).toEqual({
+      codex: {
+        instanceId: "codex",
+        model: "gpt-5.4",
+        options: [{ id: "fastMode", value: true }],
+      },
+    });
+    expect(merged.stickyModelSelectionByProvider).toEqual({
+      claudeAgent: {
+        instanceId: "claudeAgent",
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "max" }],
+      },
+    });
+    expect(partialized.stickyModelSelectionByProvider).toEqual(
+      merged.stickyModelSelectionByProvider,
+    );
+  });
+
+  it("migrates legacy v2 sticky fields when v3+ sticky keys are absent", () => {
+    const persistOptions = useComposerDraftStore.persist.getOptions();
+    const rawV2 = {
+      draftsByThreadId: {},
+      draftThreadsByThreadId: {},
+      stickyProvider: "codex",
+      stickyModel: "gpt-5.3-codex",
+      stickyModelOptions: { codex: { reasoningEffort: "high" } },
+    };
+
+    type PersistedComposerStateShape = {
+      readonly stickyActiveProvider?: unknown;
+      readonly stickyModelSelectionByProvider?: unknown;
+    };
+    const migrated = persistOptions.migrate!(rawV2, 2) as PersistedComposerStateShape;
+    expect(migrated.stickyActiveProvider).toBe("codex");
+    expect(migrated.stickyModelSelectionByProvider).toEqual({
+      codex: {
+        instanceId: "codex",
+        model: "gpt-5.3-codex",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+    });
+  });
+
+  it("does not let a disabled driver threadModelSelection shadow the fallback instance defaultModel", () => {
+    const codexWork = ProviderInstanceId.make("codex_work");
+    const claudePersonal = ProviderInstanceId.make("claude_personal");
+    const settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [codexWork]: {
+          driver: CODEX_DRIVER,
+          enabled: true,
+          defaultModel: "gpt-6.2-sol",
+        },
+        [claudePersonal]: {
+          driver: CLAUDE_AGENT_DRIVER,
+          enabled: false,
+          defaultModel: "claude-opus-4-6",
+        },
+      },
+    };
+    const codexProvider = {
+      instanceId: codexWork,
+      driver: CODEX_DRIVER,
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [
+        { slug: "gpt-6-astra", name: "GPT-6 Astra", isCustom: false, capabilities: {} },
+        { slug: "gpt-6.2-sol", name: "GPT-6.2 Sol", isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+
+    for (const threadInstance of [CLAUDE_AGENT_INSTANCE, claudePersonal]) {
+      for (const providers of [[], [codexProvider]]) {
+        const resolved = deriveEffectiveComposerModelState({
+          draft: null,
+          providers,
+          selectedProvider: CODEX_DRIVER,
+          selectedInstanceId: codexWork,
+          threadModelSelection: createModelSelection(threadInstance, "claude-opus-4-6"),
+          projectModelSelection: createModelSelection(CLAUDE_AGENT_INSTANCE, "claude-opus-4-6"),
+          settings,
+        });
+        expect(resolved.selectedModel).toBe("gpt-6.2-sol");
+      }
+    }
+
+    const sameDriverResolved = deriveEffectiveComposerModelState({
+      draft: null,
+      providers: [codexProvider],
+      selectedProvider: CODEX_DRIVER,
+      selectedInstanceId: codexWork,
+      threadModelSelection: createModelSelection(CODEX_INSTANCE, "gpt-6-astra"),
+      projectModelSelection: null,
+      settings,
+    });
+    expect(sameDriverResolved.selectedModel).toBe("gpt-6-astra");
+  });
+});

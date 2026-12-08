@@ -372,6 +372,7 @@ describe("DesktopBackendConfiguration", () => {
           httpBaseUrl: "http://127.0.0.1:3774",
           token: "provider-daemon-test-token-000000000000000000000000",
         });
+        assert.isUndefined(config.bootstrap.drainingProviderDaemons);
       }),
       {
         providerDaemonLayer: Layer.succeed(
@@ -385,6 +386,58 @@ describe("DesktopBackendConfiguration", () => {
                 token: "provider-daemon-test-token-000000000000000000000000",
               }),
             ),
+            probeLiveness: Effect.succeed(Option.none()),
+            refreshHealth: Effect.succeed(Option.none()),
+            snapshot: Effect.die("unexpected snapshot"),
+            stop: Effect.void,
+          } satisfies DesktopProviderDaemonManager.DesktopProviderDaemonManagerShape,
+        ),
+      },
+    ),
+  );
+
+  it.effect("includes draining provider daemons in desktop bootstrap when active", () =>
+    withHarness(
+      Effect.gen(function* () {
+        const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+        const config = yield* configuration.resolve;
+
+        assert.deepEqual(config.bootstrap.drainingProviderDaemons, [
+          {
+            daemonId: "1122334455667788",
+            httpBaseUrl: "http://provider-daemon.local",
+            transport: "ipc",
+            socketPath: "/tmp/provider-daemon-ipc/d-1122334455667788.sock",
+            token: "draining-daemon-lease-token-00000000000000000000000",
+            leaseId: "draining-lease-0001",
+          },
+        ]);
+      }),
+      {
+        providerDaemonLayer: Layer.succeed(
+          DesktopProviderDaemonManager.DesktopProviderDaemonManager,
+          {
+            ensureRunning: Effect.die("unexpected ensureRunning"),
+            recover: () => Effect.die("unexpected recover"),
+            currentConfig: Effect.succeed(
+              Option.some({
+                daemonId: "aabbccddeeff0011",
+                httpBaseUrl: "http://provider-daemon.local",
+                transport: "ipc",
+                socketPath: "/tmp/provider-daemon-ipc/d-aabbccddeeff0011.sock",
+                token: "primary-daemon-lease-token-000000000000000000000000",
+              }),
+            ),
+            currentDrainingConfigs: Effect.succeed([
+              {
+                daemonId: "1122334455667788",
+                httpBaseUrl: "http://provider-daemon.local",
+                transport: "ipc",
+                socketPath: "/tmp/provider-daemon-ipc/d-1122334455667788.sock",
+                token: "draining-daemon-lease-token-00000000000000000000000",
+                leaseId: "draining-lease-0001",
+              },
+            ]),
             probeLiveness: Effect.succeed(Option.none()),
             refreshHealth: Effect.succeed(Option.none()),
             snapshot: Effect.die("unexpected snapshot"),

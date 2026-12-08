@@ -68,6 +68,8 @@ it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
       expect(second.capabilities.repositoryIdentity).toBe(true);
       expect(first.capabilities.standaloneChats).toBe(true);
       expect(second.capabilities.standaloneChats).toBe(true);
+      expect(first.capabilities.serverFollowUpQueue).toBe(true);
+      expect(second.capabilities.serverFollowUpQueue).toBe(true);
     }),
   );
 

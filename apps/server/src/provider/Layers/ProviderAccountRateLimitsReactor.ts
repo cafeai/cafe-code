@@ -144,20 +144,25 @@ export const ProviderAccountRateLimitsReactorLive = Layer.effectDiscard(
         const refreshInstanceId = providerAccountUsageRefreshInstanceFromEvent(event);
         if (refreshInstanceId === null) return;
 
-        const shouldRefresh = yield* Ref.modify(terminalUsageRefreshAtRef, (previous) => {
-          const refreshKey = String(refreshInstanceId);
-          const previousRefreshAt = previous.get(refreshKey);
-          if (
-            previousRefreshAt !== undefined &&
-            nowMs - previousRefreshAt < TERMINAL_ACCOUNT_USAGE_REFRESH_THROTTLE_MS
-          ) {
-            return [false, previous] as const;
-          }
-          const next = new Map(previous);
-          next.set(refreshKey, nowMs);
-          return [true, next] as const;
-        });
-        if (!shouldRefresh) return;
+        // ProviderRegistry owns Gemini's single shared 60-second usage budget
+        // across visible views and terminal turns; a separate reactor-side
+        // stamp would block a valid turn right after that window reopens.
+        if (event.provider !== GEMINI_DRIVER) {
+          const shouldRefresh = yield* Ref.modify(terminalUsageRefreshAtRef, (previous) => {
+            const refreshKey = String(refreshInstanceId);
+            const previousRefreshAt = previous.get(refreshKey);
+            if (
+              previousRefreshAt !== undefined &&
+              nowMs - previousRefreshAt < TERMINAL_ACCOUNT_USAGE_REFRESH_THROTTLE_MS
+            ) {
+              return [false, previous] as const;
+            }
+            const next = new Map(previous);
+            next.set(refreshKey, nowMs);
+            return [true, next] as const;
+          });
+          if (!shouldRefresh) return;
+        }
 
         // This consumer is independent of provider runtime ingestion. A usage
         // endpoint outage must never delay or change the terminal turn state.

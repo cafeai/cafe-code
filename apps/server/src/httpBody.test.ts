@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import { describe, expect, it } from "vitest";
-import { readHttpBody } from "./httpBody.ts";
+import { readHttpBody, readHttpJson } from "./httpBody.ts";
 
 async function fixture(task: (port: number) => Promise<void>) {
   const nodeServer = Http.createServer();
@@ -124,5 +124,91 @@ describe("native bounded body admission", () => {
         (await fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: "ok" })).status,
       ).toBe(200);
     });
+  });
+
+  it("enforces application/json Content-Type on readHttpJson while permitting charset parameters", async () => {
+    const nodeServer = Http.createServer();
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const server = yield* HttpServer.HttpServer;
+          yield* server.serve(
+            Effect.gen(function* () {
+              const request = yield* HttpServerRequest.HttpServerRequest;
+              const body = yield* readHttpJson(request, 1024);
+              return HttpServerResponse.jsonUnsafe(body);
+            }).pipe(
+              Effect.catchTag("HttpBodyError", (error) =>
+                Effect.succeed(HttpServerResponse.text("Refused", { status: error.status })),
+              ),
+            ),
+          );
+          if (server.address._tag !== "TcpAddress") throw new Error("Expected TCP fixture");
+          yield* Effect.addFinalizer(() => Effect.sync(() => nodeServer.closeAllConnections()));
+          const port = server.address.port;
+          yield* Effect.promise(async () => {
+            expect(
+              (
+                await fetch(`http://127.0.0.1:${port}/`, {
+                  method: "POST",
+                  headers: {
+                    "content-type": "application/json",
+                    origin: `http://127.0.0.1:${port}`,
+                  },
+                  body: JSON.stringify({ ok: true }),
+                })
+              ).status,
+            ).toBe(200);
+            expect(
+              (
+                await fetch(`http://127.0.0.1:${port}/`, {
+                  method: "POST",
+                  headers: { "content-type": "Application/JSON; charset=utf-8" },
+                  body: JSON.stringify({ ok: true }),
+                })
+              ).status,
+            ).toBe(200);
+            expect(
+              (
+                await fetch(`http://127.0.0.1:${port}/`, {
+                  method: "POST",
+                  headers: { "content-type": "text/plain; charset=utf-8" },
+                  body: JSON.stringify({ ok: true }),
+                })
+              ).status,
+            ).toBe(400);
+            // Browser simple POST with Origin and no Content-Type must be refused.
+            expect(
+              (
+                await fetch(`http://127.0.0.1:${port}/`, {
+                  method: "POST",
+                  headers: { origin: `http://127.0.0.1:${port}` },
+                  body: JSON.stringify({ ok: true }),
+                })
+              ).status,
+            ).toBe(400);
+            // Non-browser caller without Origin and without Content-Type remains admitted.
+            const noHeadersStatus = await new Promise<number>((resolve, reject) => {
+              const req = Http.request(
+                { host: "127.0.0.1", port, path: "/", method: "POST" },
+                (res) => {
+                  res.resume();
+                  resolve(res.statusCode ?? 0);
+                },
+              );
+              req.on("error", reject);
+              req.end(JSON.stringify({ ok: true }));
+            });
+            expect(noHeadersStatus).toBe(200);
+          });
+        }),
+      ).pipe(
+        Effect.provide(
+          NodeHttpServer.layer(() => nodeServer, { host: "127.0.0.1", port: 0 }).pipe(
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      ),
+    );
   });
 });

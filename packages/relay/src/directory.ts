@@ -37,6 +37,7 @@ export class RelayDirectory {
 
   begin(nodeId: string): {
     readonly publish: (snapshot: DirectorySnapshot, now: number) => boolean;
+    readonly clear: () => void;
     readonly retire: () => void;
   } {
     requireRelay(
@@ -62,6 +63,7 @@ export class RelayDirectory {
         for (const record of snapshot.records) {
           requireRelay(!locators.has(record.locator));
           requireRelay(record.expiresAt <= now + RELAY_LIMITS.leaseMs + RELAY_LIMITS.clockSkewMs);
+          requireRelay(record.hostRttMs === undefined || record.hostRttMs <= 60_000);
           locators.add(record.locator);
         }
         this.observations.set(nodeId, {
@@ -73,6 +75,10 @@ export class RelayDirectory {
         });
         return true;
       },
+      clear: () => {
+        if (this.owners.get(nodeId) !== owner) return;
+        this.observations.delete(nodeId);
+      },
       retire: () => {
         if (this.owners.get(nodeId) !== owner) return;
         this.owners.delete(nodeId);
@@ -82,7 +88,12 @@ export class RelayDirectory {
   }
 
   lookup(locator: string, now: number): LookupResult {
-    const candidates: Array<{ nodeId: string; registrationId: string; priority: 0 | 1 }> = [];
+    const candidates: Array<{
+      nodeId: string;
+      registrationId: string;
+      priority: 0 | 1;
+      hostRttMs?: number;
+    }> = [];
     for (const node of this.network.nodes) {
       const observation = this.observations.get(node.id);
       if (!observation || now - observation.receivedAt >= RELAY_LIMITS.leaseMs) continue;
@@ -94,6 +105,7 @@ export class RelayDirectory {
           nodeId: node.id,
           registrationId: record.registrationId,
           priority: record.priority,
+          ...(record.hostRttMs !== undefined ? { hostRttMs: record.hostRttMs } : {}),
         });
       if (candidates.length === 3) break;
     }

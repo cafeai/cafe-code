@@ -293,6 +293,14 @@ export const purgeHardDeletedThreadPersistence = Effect.fn("purgeHardDeletedThre
         // orphaned beneath a group that can never be restored.
         yield* purgeOwnedThreadGroups(sql, input.threadId);
         yield* sql`
+        DELETE FROM projection_thread_follow_ups
+        WHERE thread_id = ${input.threadId}
+      `;
+        yield* sql`
+        DELETE FROM projection_thread_follow_up_state
+        WHERE thread_id = ${input.threadId}
+      `;
+        yield* sql`
         DELETE FROM projection_threads
         WHERE thread_id = ${input.threadId}
       `;

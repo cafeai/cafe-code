@@ -89,6 +89,7 @@ import { ProviderCommandReactorLive } from "./orchestration/Layers/ProviderComma
 import { CheckpointReactorLive } from "./orchestration/Layers/CheckpointReactor.ts";
 import { WebPushNotificationsLive } from "./notifications/WebPushNotifications.ts";
 import { ThreadDeletionReactorLive } from "./orchestration/Layers/ThreadDeletionReactor.ts";
+import { FollowUpQueueReactorLive } from "./orchestration/Layers/FollowUpQueueReactor.ts";
 import { UsageStatsRepositoryLive } from "./persistence/Layers/UsageStats.ts";
 import { UsageStatsServiceLive } from "./usageStats/Layers/UsageStatsService.ts";
 import { AuxiliaryUsageLive } from "./usageStats/Services/AuxiliaryUsage.ts";
@@ -175,6 +176,7 @@ const ReactorLayerLive = Layer.empty.pipe(
   Layer.provideMerge(ProviderRuntimeIngestionLive),
   Layer.provideMerge(ProviderCommandReactorLive),
   Layer.provideMerge(ThreadDeletionReactorLive),
+  Layer.provideMerge(FollowUpQueueReactorLive),
   Layer.provideMerge(WebPushNotificationsLive),
   Layer.provideMerge(ScheduledFollowupsLive),
   Layer.provideMerge(RuntimeReceiptBusLive),

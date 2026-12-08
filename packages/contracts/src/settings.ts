@@ -1058,6 +1058,44 @@ export const RelayNetworkSettings = Schema.Struct({
 });
 export type RelayNetworkSettings = typeof RelayNetworkSettings.Type;
 
+export const MAX_HTTPS_CERTIFICATE_NAMES = 32;
+
+/** Accept only DNS names and exact IP literals for a certificate's SAN list. */
+export function normalizeHttpsCertificateName(input: string): string | null {
+  const value = input.trim().toLowerCase();
+  if (value.includes(":")) {
+    const literal = value.startsWith("[") && value.endsWith("]") ? value.slice(1, -1) : value;
+    if (!/^[0-9a-f:.]+$/.test(literal)) return null;
+    try {
+      return new URL(`http://[${literal}]`).hostname.slice(1, -1);
+    } catch {
+      return null;
+    }
+  }
+
+  const name = value.replace(/\.$/, "");
+  if (/^[0-9.]+$/.test(name)) {
+    const octets = name.split(".");
+    return value === name &&
+      octets.length === 4 &&
+      octets.every((octet) => /^(0|[1-9][0-9]{0,2})$/.test(octet) && Number(octet) <= 255)
+      ? name
+      : null;
+  }
+
+  const wildcard = name.startsWith("*.");
+  const labels = (wildcard ? name.slice(2) : name).split(".");
+  if (name.length > 253 || (wildcard && labels.length < 2)) return null;
+  if (/^(?:[0-9]+|0x[0-9a-f]*)$/.test(labels.at(-1) ?? "")) return null;
+  return labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+    ? name
+    : null;
+}
+
+const HttpsCertificateNames = Schema.Array(
+  Schema.String.check(Schema.makeFilter((value) => normalizeHttpsCertificateName(value) === value)),
+).check(Schema.isMaxLength(MAX_HTTPS_CERTIFICATE_NAMES));
+
 export const ServerSettings = Schema.Struct({
   // Null preserves already provisioned private-pilot profiles on upgrade.
   relayEnabled: Schema.NullOr(Schema.Boolean).pipe(
@@ -1066,6 +1104,7 @@ export const ServerSettings = Schema.Struct({
   relayNetworks: Schema.Array(RelayNetworkSettings)
     .check(Schema.isMaxLength(4))
     .pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  httpsCertificateNames: HttpsCertificateNames.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   // Cafe management MCP only; preserve its existing endpoint on upgrade.
   mcpEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   enableAssistantStreaming: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -1202,6 +1241,7 @@ export const ServerSettingsPatch = Schema.Struct({
   relayNetworks: Schema.optionalKey(
     Schema.Array(RelayNetworkSettings).check(Schema.isMaxLength(4)),
   ),
+  httpsCertificateNames: Schema.optionalKey(HttpsCertificateNames),
   mcpEnabled: Schema.optionalKey(Schema.Boolean),
   // Server settings
   enableAssistantStreaming: Schema.optionalKey(Schema.Boolean),

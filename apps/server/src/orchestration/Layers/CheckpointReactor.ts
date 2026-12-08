@@ -14,8 +14,10 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -159,6 +161,18 @@ const make = Effect.gen(function* () {
   const receiptBus = yield* RuntimeReceiptBus;
   const workspaceEntries = yield* WorkspaceEntries;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const resolveCanonicalWorkspacePath = (value: string) => {
+    const resolved = path.resolve(value);
+    return fileSystem.realPath(resolved).pipe(
+      Effect.catch(() => Effect.succeed(resolved)),
+      Effect.map((canonical) => {
+        const normalized = canonical.replaceAll("\\", "/").replace(/\/+$/, "");
+        return normalized.length > 0 ? normalized : "/";
+      }),
+    );
+  };
   const resolveWorkspaceFence = (threadId: ThreadId, checkpointTurnId?: TurnId) =>
     projectionSnapshotQuery
       .getThreadCheckpointContext(threadId, checkpointTurnId)
@@ -1032,7 +1046,8 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    const workspaceFence = yield* resolveWorkspaceFence(thread.id);
+    const checkpointContext = yield* projectionSnapshotQuery.getThreadCheckpointContext(thread.id);
+    const workspaceFence = Option.getOrUndefined(checkpointContext)?.workspaceFence;
     if (
       thread.projectId === null ||
       (workspaceFence && event.payload.turnCount < workspaceFence.invalidThroughTurnCount)
@@ -1042,6 +1057,16 @@ const make = Effect.gen(function* () {
         turnCount: event.payload.turnCount,
         detail:
           "This checkpoint belongs to an earlier project association or a standalone chat and cannot be restored into the current workspace.",
+        createdAt: now,
+      }).pipe(Effect.catch(() => Effect.void));
+      return;
+    }
+
+    if (Option.isNone(checkpointContext)) {
+      yield* appendRevertFailureActivity({
+        threadId: thread.id,
+        turnCount: event.payload.turnCount,
+        detail: "Current workspace context is unavailable for this thread.",
         createdAt: now,
       }).pipe(Effect.catch(() => Effect.void));
       return;
@@ -1057,7 +1082,26 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.catch(() => Effect.void));
       return;
     }
-    if (!isGitWorkspace(sessionRuntime.value.cwd)) {
+
+    const expectedWorkspaceCwd =
+      checkpointContext.value.worktreePath ?? checkpointContext.value.workspaceRoot;
+    const [canonicalSessionCwd, canonicalExpectedCwd] = yield* Effect.all([
+      resolveCanonicalWorkspacePath(sessionRuntime.value.cwd),
+      resolveCanonicalWorkspacePath(expectedWorkspaceCwd),
+    ]);
+    if (canonicalSessionCwd !== canonicalExpectedCwd) {
+      yield* appendRevertFailureActivity({
+        threadId: thread.id,
+        turnCount: event.payload.turnCount,
+        detail:
+          "Active provider session workspace does not match the thread's current workspace. Start a new session before reverting checkpoints.",
+        createdAt: now,
+      }).pipe(Effect.catch(() => Effect.void));
+      return;
+    }
+
+    const cwd = expectedWorkspaceCwd;
+    if (!isGitWorkspace(cwd)) {
       yield* appendRevertFailureActivity({
         threadId: event.payload.threadId,
         turnCount: event.payload.turnCount,
@@ -1140,7 +1184,7 @@ const make = Effect.gen(function* () {
     // required before another rewind can safely claim this reserved ref.
     if (
       yield* checkpointStore.hasCheckpointRef({
-        cwd: sessionRuntime.value.cwd,
+        cwd,
         checkpointRef: recoveryCheckpointRef,
       })
     ) {
@@ -1153,7 +1197,6 @@ const make = Effect.gen(function* () {
       return;
     }
     const rolledBackTurns = Math.max(0, currentTurnCount - event.payload.turnCount);
-    const cwd = sessionRuntime.value.cwd;
     const prepareRollback = providerService.prepareConversationRollback;
     const commitRollback = providerService.commitConversationRollback;
     const finishRollback = providerService.finishConversationRollback;
@@ -1218,6 +1261,31 @@ const make = Effect.gen(function* () {
     let recoveryCaptured = false;
     let restoreAttempted = false;
     yield* Effect.gen(function* () {
+      const latestContext = yield* projectionSnapshotQuery.getThreadCheckpointContext(thread.id);
+      const latestExpectedCwd = Option.match(latestContext, {
+        onNone: () => undefined,
+        onSome: (ctx) => ctx.worktreePath ?? ctx.workspaceRoot,
+      });
+      const canonicalLatestCwd =
+        latestExpectedCwd === undefined
+          ? undefined
+          : yield* resolveCanonicalWorkspacePath(latestExpectedCwd);
+      if (
+        Option.isNone(latestContext) ||
+        latestContext.value.projectId !== checkpointContext.value.projectId ||
+        latestContext.value.workspaceFence?.associationSequence !==
+          workspaceFence?.associationSequence ||
+        canonicalLatestCwd !== canonicalExpectedCwd
+      ) {
+        return yield* Effect.fail(
+          new CheckpointInvariantError({
+            operation: "revert checkpoint",
+            detail:
+              "The thread workspace changed while preparing checkpoint revert. No files were changed.",
+          }),
+        );
+      }
+
       yield* checkpointStore.captureCheckpoint({ cwd, checkpointRef: recoveryCheckpointRef });
       recoveryCaptured = true;
       // A restore can mutate files before reporting an error. Record the attempt
@@ -1524,7 +1592,8 @@ const make = Effect.gen(function* () {
           event.type !== "thread.turn-start-requested" &&
           event.type !== "thread.message-sent" &&
           event.type !== "thread.checkpoint-revert-requested" &&
-          event.type !== "thread.turn-diff-completed"
+          event.type !== "thread.turn-diff-completed" &&
+          event.type !== "thread.session-set"
         ) {
           return Effect.void;
         }

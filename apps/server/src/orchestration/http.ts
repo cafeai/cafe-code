@@ -9,7 +9,8 @@ import {
 import * as Effect from "effect/Effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 
-import { ServerAuth } from "../auth/Services/ServerAuth.ts";
+import { AuthError, ServerAuth } from "../auth/Services/ServerAuth.ts";
+import { respondToAuthError } from "../auth/http.ts";
 import { normalizeDispatchCommand } from "./Normalizer.ts";
 import { dispatchProviderNativeThreadFork } from "./threadFork.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
@@ -37,8 +38,9 @@ const authenticateOwnerSession = Effect.gen(function* () {
   const serverAuth = yield* ServerAuth;
   const session = yield* serverAuth.authenticateHttpRequest(request);
   if (session.role !== "owner") {
-    return yield* new OrchestrationDispatchCommandError({
+    return yield* new AuthError({
       message: "Only owner sessions can manage projects.",
+      status: 403,
     });
   }
   return session;
@@ -63,7 +65,7 @@ export const orchestrationSnapshotRouteLayer = HttpRouter.add(
       status: 200,
     });
   }).pipe(
-    Effect.catchTag("OrchestrationDispatchCommandError", respondToOrchestrationHttpError),
+    Effect.catchTag("AuthError", respondToAuthError),
     Effect.catchTag("OrchestrationGetSnapshotError", respondToOrchestrationHttpError),
   ),
 );
@@ -109,5 +111,8 @@ export const orchestrationDispatchRouteLayer = HttpRouter.add(
       ),
     );
     return HttpServerResponse.jsonUnsafe(result, { status: 200 });
-  }).pipe(Effect.catchTag("OrchestrationDispatchCommandError", respondToOrchestrationHttpError)),
+  }).pipe(
+    Effect.catchTag("AuthError", respondToAuthError),
+    Effect.catchTag("OrchestrationDispatchCommandError", respondToOrchestrationHttpError),
+  ),
 );

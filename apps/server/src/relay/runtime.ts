@@ -54,6 +54,7 @@ import {
 } from "./privateFiles.ts";
 import { RelayServerRequest, relayEffectSocket } from "./request.ts";
 import { RelayRequestContext } from "./requestContext.ts";
+import { validateRelayNetworkSettings } from "./networks.ts";
 
 export const RelayHostConfig = Schema.Struct({
   version: Schema.Literal(1),
@@ -359,7 +360,12 @@ export const makeRelayRuntime = Effect.gen(function* () {
                   if (!active || !lifetime.active) throw new RelayError("UNAVAILABLE");
                   const result = await run(relayAuth.authenticate({ ...scope, deviceKey }, auth));
                   if (!active || !lifetime.active) throw new RelayError("UNAVAILABLE");
-                  return result.result;
+                  return {
+                    ...result.result,
+                    ...(viewerBundle && RELAY_VIEWER_BUILD_DIGEST
+                      ? { viewerBuildDigest: RELAY_VIEWER_BUILD_DIGEST }
+                      : {}),
+                  };
                 },
                 validate: async (auth, deviceKey) => {
                   await resume(auth, deviceKey);
@@ -438,7 +444,6 @@ export const makeRelayRuntime = Effect.gen(function* () {
                           url.pathname === RELAY_VIEWER_PROBE_PATH &&
                           request.headers.get("accept") === RELAY_VIEWER_PROBE_ACCEPT
                         ) {
-                          await run(validate, stream.signal);
                           return Response.json({
                             relayViewerBuildDigest: viewerBundle ? RELAY_VIEWER_BUILD_DIGEST : null,
                           });
@@ -448,11 +453,15 @@ export const makeRelayRuntime = Effect.gen(function* () {
                           !url.search &&
                           url.pathname.startsWith(RELAY_VIEWER_PATH + "/")
                         ) {
-                          await run(validate, stream.signal);
                           return viewerBundle
-                            ? viewerBundle(url.pathname, stream.signal, (release) => {
-                                releaseViewerBytes = release;
-                              })
+                            ? viewerBundle(
+                                url.pathname,
+                                stream.signal,
+                                (release) => {
+                                  releaseViewerBytes = release;
+                                },
+                                request.headers.get("accept-encoding"),
+                              )
                             : new Response(null, { status: 404 });
                         }
                         if (!isRelayAppRoute(request.method, url.pathname + url.search))
@@ -624,27 +633,9 @@ export const makeRelayRuntime = Effect.gen(function* () {
       Effect.tryPromise({
         try: () => {
           if (!active) throw new RelayError("UNAVAILABLE");
-          for (const network of networks) {
-            if (
-              new URL(network.viewerOrigin).origin !== network.viewerOrigin ||
-              new URL(network.viewerOrigin).protocol !== "https:"
-            )
-              throw new RelayError("PROTOCOL_ERROR");
-            for (const endpoint of network.bootstrapUrls) {
-              const url = new URL(endpoint);
-              if (
-                url.protocol !== "https:" ||
-                url.username ||
-                url.password ||
-                url.search ||
-                url.hash ||
-                url.pathname !== "/v1/network"
-              )
-                throw new RelayError("PROTOCOL_ERROR");
-            }
-          }
-          if (new Set(networks.map((network) => network.rootPublicKey)).size !== networks.length)
+          if (validateRelayNetworkSettings(networks) !== null) {
             throw new RelayError("PROTOCOL_ERROR");
+          }
           selectedNetworks = networks.length
             ? networks
             : [{ label: "Cafe relays", ...CAFE_RELAY_NETWORK }];

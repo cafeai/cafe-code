@@ -213,6 +213,11 @@ export interface ProviderServiceShape {
     input: ProviderFenceIdleSessionReapInput,
   ) => Effect.Effect<void, ProviderServiceError>;
 
+  /** Drain-only idle retirement across any adapter that supports `reapIdleSession`. */
+  readonly reapIdleSessionForDrain?: (
+    input: ProviderReapIdleSessionInput,
+  ) => Effect.Effect<boolean, ProviderServiceError>;
+
   /**
    * Permanently retire every provider session for one Cafe thread.
    *

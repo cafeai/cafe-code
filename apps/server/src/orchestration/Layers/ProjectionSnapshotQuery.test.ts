@@ -7432,6 +7432,185 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       assert.equal(shellSnapshot.threads.length, 0);
     }),
   );
+
+  it.effect(
+    "reads archived non-deleted thread shells only via getThreadShellByIdIncludingArchived",
+    () =>
+      Effect.gen(function* () {
+        const snapshotQuery = yield* ProjectionSnapshotQuery;
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* sql`DELETE FROM projection_projects`;
+        yield* sql`DELETE FROM projection_threads`;
+        yield* sql`DELETE FROM projection_thread_sessions`;
+        yield* sql`DELETE FROM projection_turns`;
+
+        yield* sql`
+          INSERT INTO projection_projects (
+            project_id,
+            title,
+            workspace_root,
+            default_model_selection_json,
+            scripts_json,
+            created_at,
+            updated_at,
+            deleted_at
+          )
+          VALUES (
+            'project-archive-shell',
+            'Archive Shell Project',
+            '/tmp/archive-shell-project',
+            '{"provider":"claudeAgent","model":"claude-sonnet-4-6"}',
+            '[]',
+            '2026-04-05T00:00:00.000Z',
+            '2026-04-05T00:00:01.000Z',
+            NULL
+          )
+        `;
+
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id,
+            project_id,
+            title,
+            model_selection_json,
+            runtime_mode,
+            interaction_mode,
+            branch,
+            worktree_path,
+            latest_turn_id,
+            latest_user_message_at,
+            pending_approval_count,
+            pending_user_input_count,
+            has_actionable_proposed_plan,
+            created_at,
+            updated_at,
+            archived_at,
+            deleted_at
+          )
+          VALUES
+            (
+              'thread-archived-shell',
+              'project-archive-shell',
+              'Archived Thread',
+              '{"provider":"claudeAgent","model":"claude-sonnet-4-6"}',
+              'full-access',
+              'default',
+              NULL,
+              NULL,
+              'turn-archived',
+              NULL,
+              0,
+              0,
+              0,
+              '2026-04-05T00:00:02.000Z',
+              '2026-04-05T00:00:03.000Z',
+              '2026-04-05T00:00:04.000Z',
+              NULL
+            ),
+            (
+              'thread-deleted-archived-shell',
+              'project-archive-shell',
+              'Deleted Archived Thread',
+              '{"provider":"claudeAgent","model":"claude-sonnet-4-6"}',
+              'full-access',
+              'default',
+              NULL,
+              NULL,
+              NULL,
+              NULL,
+              0,
+              0,
+              0,
+              '2026-04-05T00:00:02.000Z',
+              '2026-04-05T00:00:03.000Z',
+              '2026-04-05T00:00:04.000Z',
+              '2026-04-05T00:00:05.000Z'
+            )
+        `;
+
+        yield* sql`
+          INSERT INTO projection_turns (
+            thread_id,
+            turn_id,
+            pending_message_id,
+            source_proposed_plan_thread_id,
+            source_proposed_plan_id,
+            assistant_message_id,
+            state,
+            requested_at,
+            started_at,
+            completed_at,
+            checkpoint_turn_count,
+            checkpoint_ref,
+            checkpoint_status,
+            checkpoint_files_json
+          )
+          VALUES (
+            'thread-archived-shell',
+            'turn-archived',
+            'message-archived-user',
+            NULL,
+            NULL,
+            'message-archived-assistant',
+            'interrupted',
+            '2026-04-05T00:00:02.100Z',
+            '2026-04-05T00:00:02.200Z',
+            '2026-04-05T00:00:02.300Z',
+            NULL,
+            NULL,
+            NULL,
+            '[]'
+          )
+        `;
+
+        yield* sql`
+          INSERT INTO projection_thread_sessions (
+            thread_id,
+            status,
+            provider_name,
+            provider_instance_id,
+            runtime_mode,
+            subagent_runtime_id,
+            active_turn_id,
+            last_error,
+            updated_at
+          )
+          VALUES (
+            'thread-archived-shell',
+            'interrupted',
+            'claudeAgent',
+            'claude-reaper',
+            'full-access',
+            'be87bfb6-1802-48d4-898a-f0d4fe976a00',
+            NULL,
+            NULL,
+            '2026-04-05T00:00:02.300Z'
+          )
+        `;
+
+        const activeOnly = yield* snapshotQuery.getThreadShellById(
+          ThreadId.make("thread-archived-shell"),
+        );
+        assert.equal(Option.isNone(activeOnly), true);
+
+        const includingArchived = yield* snapshotQuery.getThreadShellByIdIncludingArchived!(
+          ThreadId.make("thread-archived-shell"),
+        );
+        assert.equal(Option.isSome(includingArchived), true);
+        if (Option.isSome(includingArchived)) {
+          assert.equal(includingArchived.value.archivedAt, "2026-04-05T00:00:04.000Z");
+          assert.equal(includingArchived.value.latestTurn?.turnId, asTurnId("turn-archived"));
+          assert.equal(includingArchived.value.latestTurn?.state, "interrupted");
+          assert.equal(includingArchived.value.session?.status, "interrupted");
+        }
+
+        const deletedExcluded = yield* snapshotQuery.getThreadShellByIdIncludingArchived!(
+          ThreadId.make("thread-deleted-archived-shell"),
+        );
+        assert.equal(Option.isNone(deletedExcluded), true);
+      }),
+  );
 });
 
 it.effect(

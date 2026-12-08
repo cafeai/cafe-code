@@ -165,6 +165,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         effectiveConfig.binaryPath,
         resolveAuthenticationEnvironment,
       );
+      yield* Effect.addFinalizer(() => accountQuota.shutdown);
       const resolveEnvironment = resolveAuthenticationEnvironment.pipe(
         Effect.tap(accountQuota.observeEnvironment),
       );
@@ -348,6 +349,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         adapter,
         textGeneration,
         readAccountQuota: accountQuota.read,
+        streamAccountQuotaUpdates: accountQuota.streamUpdates,
       } satisfies ProviderInstance;
     }),
 };

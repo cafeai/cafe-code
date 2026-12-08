@@ -1921,4 +1921,32 @@ describe("ChatMarkdown", () => {
       await screen.unmount();
     }
   });
+
+  it("requires double tildes for strikethrough so single tildes in prose stay literal", async () => {
+    const screen = await render(
+      <ChatMarkdown
+        text={[
+          "Takes ~10ms to ~20ms across ~/foo and ~/bar.",
+          "Does not pollute (`ClaudeAdapter.test.ts`~). Formatting cleared—see if anything fails~",
+          "Keep ~~real strikethrough~~ intact.",
+        ].join("\n\n")}
+        cwd="/repo/project"
+      />,
+    );
+
+    try {
+      const container = document.querySelector(".chat-markdown");
+      expect(container).not.toBeNull();
+      const deleted = Array.from(container?.querySelectorAll("del") ?? []).map(
+        (node) => node.textContent,
+      );
+      expect(deleted).toEqual(["real strikethrough"]);
+      expect(container?.textContent).toContain("Takes ~10ms to ~20ms across ~/foo and ~/bar.");
+      expect(container?.textContent).toContain(
+        "Does not pollute (ClaudeAdapter.test.ts~). Formatting cleared—see if anything fails~",
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
 });

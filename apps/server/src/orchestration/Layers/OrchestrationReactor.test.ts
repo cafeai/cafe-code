@@ -9,6 +9,7 @@ import { CheckpointReactor } from "../Services/CheckpointReactor.ts";
 import { ProviderCommandReactor } from "../Services/ProviderCommandReactor.ts";
 import { ProviderRuntimeIngestionService } from "../Services/ProviderRuntimeIngestion.ts";
 import { ThreadDeletionReactor } from "../Services/ThreadDeletionReactor.ts";
+import { FollowUpQueueReactor } from "../Services/FollowUpQueueReactor.ts";
 import { OrchestrationReactor } from "../Services/OrchestrationReactor.ts";
 import { WebPushNotifications } from "../../notifications/WebPushNotifications.ts";
 import { makeOrchestrationReactor } from "./OrchestrationReactor.ts";
@@ -67,6 +68,18 @@ describe("OrchestrationReactor", () => {
           }),
         ),
         Layer.provideMerge(
+          Layer.succeed(FollowUpQueueReactor, {
+            start: () => {
+              started.push("follow-up-queue-reactor");
+              return Effect.void;
+            },
+            drain: Effect.void,
+            setEditHold: () => Effect.void,
+            releaseConnectionEditHolds: () => Effect.void,
+            clearThreadEditHolds: () => Effect.void,
+          }),
+        ),
+        Layer.provideMerge(
           Layer.succeed(WebPushNotifications, {
             getPublicKey: () => Effect.succeed("test-vapid-public-key"),
             saveSubscription: () => Effect.void,
@@ -90,6 +103,7 @@ describe("OrchestrationReactor", () => {
       "provider-command-reactor",
       "checkpoint-reactor",
       "thread-deletion-reactor",
+      "follow-up-queue-reactor",
       "web-push-notifications",
     ]);
 

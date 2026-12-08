@@ -8,6 +8,7 @@ import {
   type ProviderSession,
   RuntimeItemId,
   RuntimeRequestId,
+  SubagentRuntimeId,
   ThreadId,
   type ToolLifecycleItemType,
   TurnId,
@@ -2241,9 +2242,11 @@ export function makeOpenCodeAdapter(
         );
 
         const createdAt = yield* nowIso;
+        const subagentRuntimeId = SubagentRuntimeId.make(yield* Random.nextUUIDv4);
         const session: ProviderSession = {
           provider: PROVIDER,
           providerInstanceId: boundInstanceId,
+          subagentRuntimeId,
           status: "ready",
           runtimeMode: input.runtimeMode,
           cwd: directory,
@@ -2770,9 +2773,7 @@ export function makeOpenCodeAdapter(
       },
     );
 
-    const reapIdleSessionIfIdle: NonNullable<OpenCodeAdapterShape["reapIdleSessionIfIdle"]> = (
-      threadId,
-    ) =>
+    const reapIdleContext = (threadId: ThreadId, expectedRuntimeId?: SubagentRuntimeId) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           if (startingSessions.has(threadId)) {
@@ -2781,6 +2782,8 @@ export function makeOpenCodeAdapter(
           const context = sessions.get(threadId);
           if (
             !context ||
+            (expectedRuntimeId !== undefined &&
+              context.session.subagentRuntimeId !== expectedRuntimeId) ||
             // An external server can accept work after any status read. Cafe
             // lacks a conditional native abort there, so leave it with its owner.
             context.server.external ||
@@ -2805,7 +2808,10 @@ export function makeOpenCodeAdapter(
                 ...(yield* buildEventBase({ threadId })),
                 type: "session.exited",
                 payload: {
-                  reason: "Idle session reaped.",
+                  reason:
+                    expectedRuntimeId === undefined
+                      ? "Idle session reaped."
+                      : "Session reaped while draining.",
                   recoverable: false,
                   exitKind: "graceful",
                 },
@@ -2906,7 +2912,8 @@ export function makeOpenCodeAdapter(
       respondToRequest,
       respondToUserInput,
       stopSession,
-      reapIdleSessionIfIdle,
+      reapIdleSessionIfIdle: reapIdleContext,
+      reapIdleSession: reapIdleContext,
       listSessions,
       hasSession,
       readThread,

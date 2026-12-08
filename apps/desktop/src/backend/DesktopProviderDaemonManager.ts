@@ -71,6 +71,16 @@ import {
   verifyProviderDaemonStartupRetirementEvidence,
   type ProviderDaemonStartupRetirementEvidence,
 } from "./DesktopProviderDaemonRetirement.ts";
+import {
+  MAX_DRAINING_PROVIDER_DAEMONS,
+  discoverDrainingProviderDaemons,
+  drainProviderDaemonForStartup,
+  isAllowedProviderDaemonIpcSocketPath,
+  providerDaemonDrainRequest,
+  retireDrainingProviderDaemons,
+  verifyDrainingDaemonUpdateReadiness,
+  type TrackedDrainingDaemon,
+} from "./DesktopProviderDaemonDraining.ts";
 
 const PROVIDER_DAEMON_READINESS_TIMEOUT_MS = 30_000;
 const PROVIDER_DAEMON_READINESS_INTERVAL_MS = 100;
@@ -172,6 +182,7 @@ export interface DesktopProviderDaemonManagerShape {
     readonly ownershipId?: string;
   }>;
   readonly currentConfig: Effect.Effect<Option.Option<ProviderDaemonClientConfig>>;
+  readonly currentDrainingConfigs?: Effect.Effect<ReadonlyArray<ProviderDaemonClientConfig>>;
   /**
    * Read-only update preflight. A successful observation grants no new process
    * authority: the existing guarded Stop must still confirm native exit before
@@ -188,6 +199,7 @@ export interface DesktopProviderDaemonManagerShape {
    */
   readonly probeLiveness: Effect.Effect<Option.Option<ProviderDaemonLivenessValue>>;
   readonly refreshHealth: Effect.Effect<Option.Option<ProviderDaemonHealthValue>>;
+  readonly refreshActiveSessionCount?: Effect.Effect<Option.Option<number>>;
   readonly snapshot: Effect.Effect<DesktopProviderDaemonSnapshot>;
   readonly stop: Effect.Effect<void>;
 }
@@ -470,20 +482,6 @@ const computeProviderDaemonRuntimeBuildId = (
       new ProviderDaemonIoError({ operation: "compute provider daemon runtime build id", cause }),
   }).pipe(Effect.mapError((cause) => new ProviderDaemonSpawnError({ cause })));
 
-function providerDaemonIpcSocketPath(
-  environment: DesktopEnvironment.DesktopEnvironmentShape,
-): string {
-  if (environment.platform === "win32") {
-    const suffix = crypto
-      .createHash("sha256")
-      .update(environment.baseDir)
-      .digest("hex")
-      .slice(0, 24);
-    return `\\\\.\\pipe\\cafecode-provider-daemon-${suffix}`;
-  }
-  return path.join(environment.providerDaemonIpcDir, "provider-daemon.sock");
-}
-
 const prepareProviderDaemonIpcPath = (
   environment: DesktopEnvironment.DesktopEnvironmentShape,
   socketPath: string,
@@ -506,6 +504,7 @@ function markerEndpoint(
   token: string,
 ): ProviderDaemonClientConfig {
   return {
+    ...(marker.daemonId !== undefined ? { daemonId: marker.daemonId } : {}),
     httpBaseUrl: marker.httpBaseUrl,
     transport: marker.transport,
     ...(marker.socketPath !== undefined ? { socketPath: marker.socketPath } : {}),
@@ -712,13 +711,18 @@ const removeCredential = (credentialPath: string): Effect.Effect<void> =>
 
 const removeProviderDaemonIpcSocket = (
   environment: DesktopEnvironment.DesktopEnvironmentShape,
+  socketPath: string | undefined,
 ): Effect.Effect<void> => {
-  if (environment.platform === "win32") {
+  if (
+    environment.platform === "win32" ||
+    socketPath === undefined ||
+    !isAllowedProviderDaemonIpcSocketPath(environment.providerDaemonIpcDir, socketPath)
+  ) {
     return Effect.void;
   }
 
   return Effect.tryPromise({
-    try: () => fs.rm(providerDaemonIpcSocketPath(environment), { force: true }),
+    try: () => fs.rm(socketPath, { force: true }),
     catch: (cause) =>
       new ProviderDaemonIoError({ operation: "remove provider daemon ipc socket", cause }),
   }).pipe(Effect.ignore);
@@ -794,6 +798,14 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
   // Keep the exact retired namespace until fresh spawn admission; an unknown
   // acknowledgement must never be converted into another destructive request.
   let retirementReservation: string | undefined;
+  let drainReservation: string | undefined;
+  let drainCompletedForSpawn = false;
+  const drainingDir =
+    environment.providerDaemonDrainingDir ??
+    path.join(path.dirname(environment.providerDaemonMarkerPath), "provider-daemon-draining");
+  const drainingDaemonsRef = yield* Ref.make<ReadonlyMap<string, TrackedDrainingDaemon>>(new Map());
+  const decryptCredentialBytes = (bytes: Uint8Array) =>
+    Effect.runPromise(safeStorage.decryptString(bytes));
   interface PendingStartupRecovery {
     readonly id: string;
     readonly marker: ProviderDaemonMarkerValue;
@@ -841,6 +853,45 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
   }) =>
     receipt.dataProfile === environment.dataProfile && receipt.dataProfileId === expectedProfileId;
 
+  const refreshTrackedDrainingDaemons = (options?: {
+    readonly excludeDaemonId?: string;
+    readonly excludePid?: number;
+    readonly skipPrimaryExclusion?: boolean;
+    readonly signal?: AbortSignal;
+  }): Effect.Effect<ReadonlyMap<string, TrackedDrainingDaemon>, ProviderDaemonIoError> =>
+    Effect.gen(function* () {
+      const existing = yield* Ref.get(drainingDaemonsRef);
+      const current = options?.skipPrimaryExclusion ? undefined : yield* Ref.get(state);
+      const excludeDaemonId =
+        options?.excludeDaemonId ??
+        (current === undefined ? undefined : Option.getOrUndefined(current.endpoint)?.daemonId);
+      const excludePid =
+        options?.excludePid ??
+        (current === undefined ? undefined : Option.getOrUndefined(current.pid));
+      const discovered = yield* Effect.tryPromise({
+        try: (signal) =>
+          discoverDrainingProviderDaemons({
+            drainingDir,
+            ipcDir: environment.providerDaemonIpcDir,
+            expectedDataProfile: environment.dataProfile,
+            expectedDataProfileId: expectedProfileId,
+            existing,
+            ...(excludeDaemonId === undefined ? {} : { excludeDaemonId }),
+            ...(excludePid === undefined ? {} : { excludePid }),
+            decryptCredential: decryptCredentialBytes,
+            signal: options?.signal ?? signal,
+          }),
+        catch: (cause) =>
+          new ProviderDaemonIoError({
+            operation: "discover draining provider daemons",
+            cause,
+          }),
+      });
+      const nextMap = new Map(discovered.map((entry) => [entry.daemonId, entry] as const));
+      yield* Ref.set(drainingDaemonsRef, nextMap);
+      return nextMap;
+    });
+
   const rememberStartupRecovery = (
     marker: ProviderDaemonMarkerValue,
     ownedChild?: ChildProcessSpawner.ChildProcessHandle,
@@ -857,6 +908,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
         if (
           previous.confirmationInFlight ||
           retirementReservation !== undefined ||
+          drainReservation !== undefined ||
           previous.retirementAttempted ||
           previous.nativeForceAttempted ||
           previous.ownedChild !== undefined
@@ -880,64 +932,73 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
     pending: PendingStartupRecovery,
     endpoint: ProviderDaemonClientConfig,
   ) =>
-    Effect.tryPromise({
-      try: (signal) =>
-        captureProviderDaemonStartupRetirementEvidence({
-          endpoint,
-          marker: pending.marker,
-          markerPath: environment.providerDaemonMarkerPath,
-          credentialPath: environment.providerDaemonCredentialPath,
-          socketPath: providerDaemonIpcSocketPath(environment),
-          signal,
-          decryptCredential: (bytes) => Effect.runPromise(safeStorage.decryptString(bytes)),
-        }),
-      catch: () => new ProviderDaemonStartupRecoveryRequiredError({ phase: "namespace" }),
-    }).pipe(
-      Effect.tap((evidence) =>
-        Effect.gen(function* () {
-          if (pendingStartupRecovery !== pending)
-            throw new ProviderDaemonStartupRecoveryRequiredError({ phase: "namespace" });
-          pending.endpoint = { ...endpoint };
-          pending.evidence = evidence;
-          if (
-            Option.isSome(nativeControl) &&
-            pending.ownedChild === undefined &&
-            pending.nativeController === undefined &&
-            !pending.nativeForceAttempted
-          ) {
-            const captured = yield* nativeControl.value
-              .capture({
-                pid: pending.marker.pid,
-                createdAt: pending.marker.createdAt,
-                expectedExecutable: process.execPath,
-              })
-              .pipe(Effect.result);
-            if (captured._tag === "Failure") {
-              pending.nativeFailurePhase = captured.failure.phase;
-              yield* logWarning("provider daemon native startup control unavailable", {
-                phase: captured.failure.phase,
-              });
-            } else if (captured.success !== undefined) {
-              // Native capture performs no stop. Recheck the private owner after
-              // its readiness await before keeping that kernel lease for UI.
-              yield* Effect.tryPromise({
-                try: (signal) => verifyProviderDaemonStartupRetirementEvidence(evidence, signal),
-                catch: () => new ProviderDaemonStartupRecoveryRequiredError({ phase: "namespace" }),
-              }).pipe(
-                Effect.catchCause((cause) =>
-                  captured.success!.close.pipe(Effect.andThen(Effect.failCause(cause))),
-                ),
-              );
-              if (pendingStartupRecovery !== pending) {
-                yield* captured.success.close;
-                throw new ProviderDaemonStartupRecoveryRequiredError({ phase: "namespace" });
-              }
-              pending.nativeController = captured.success;
-            } else pending.nativeFailurePhase = "native-control";
-          }
-        }),
-      ),
-    );
+    Effect.gen(function* () {
+      const socketPath = pending.marker.socketPath;
+      if (!isAllowedProviderDaemonIpcSocketPath(environment.providerDaemonIpcDir, socketPath)) {
+        return yield* Effect.die(
+          new ProviderDaemonStartupRecoveryRequiredError({ phase: "namespace" }),
+        );
+      }
+      return yield* Effect.tryPromise({
+        try: (signal) =>
+          captureProviderDaemonStartupRetirementEvidence({
+            endpoint,
+            marker: pending.marker,
+            markerPath: environment.providerDaemonMarkerPath,
+            credentialPath: environment.providerDaemonCredentialPath,
+            socketPath,
+            signal,
+            decryptCredential: decryptCredentialBytes,
+          }),
+        catch: () => new ProviderDaemonStartupRecoveryRequiredError({ phase: "namespace" }),
+      }).pipe(
+        Effect.tap((evidence) =>
+          Effect.gen(function* () {
+            if (pendingStartupRecovery !== pending)
+              throw new ProviderDaemonStartupRecoveryRequiredError({ phase: "namespace" });
+            pending.endpoint = { ...endpoint };
+            pending.evidence = evidence;
+            if (
+              Option.isSome(nativeControl) &&
+              pending.ownedChild === undefined &&
+              pending.nativeController === undefined &&
+              !pending.nativeForceAttempted
+            ) {
+              const captured = yield* nativeControl.value
+                .capture({
+                  pid: pending.marker.pid,
+                  createdAt: pending.marker.createdAt,
+                  expectedExecutable: process.execPath,
+                })
+                .pipe(Effect.result);
+              if (captured._tag === "Failure") {
+                pending.nativeFailurePhase = captured.failure.phase;
+                yield* logWarning("provider daemon native startup control unavailable", {
+                  phase: captured.failure.phase,
+                });
+              } else if (captured.success !== undefined) {
+                // Native capture performs no stop. Recheck the private owner after
+                // its readiness await before keeping that kernel lease for UI.
+                yield* Effect.tryPromise({
+                  try: (signal) => verifyProviderDaemonStartupRetirementEvidence(evidence, signal),
+                  catch: () =>
+                    new ProviderDaemonStartupRecoveryRequiredError({ phase: "namespace" }),
+                }).pipe(
+                  Effect.catchCause((cause) =>
+                    captured.success!.close.pipe(Effect.andThen(Effect.failCause(cause))),
+                  ),
+                );
+                if (pendingStartupRecovery !== pending) {
+                  yield* captured.success.close;
+                  throw new ProviderDaemonStartupRecoveryRequiredError({ phase: "namespace" });
+                }
+                pending.nativeController = captured.success;
+              } else pending.nativeFailurePhase = "native-control";
+            }
+          }),
+        ),
+      );
+    });
 
   const rememberOwnedStartupFailure = (
     handle: ChildProcessSpawner.ChildProcessHandle,
@@ -956,7 +1017,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
           marker.mode === "provider-daemon" &&
           marker.credentialPath === environment.providerDaemonCredentialPath &&
           marker.transport === "ipc" &&
-          marker.socketPath === providerDaemonIpcSocketPath(environment)
+          isAllowedProviderDaemonIpcSocketPath(environment.providerDaemonIpcDir, marker.socketPath)
         ) {
           const pending = yield* rememberStartupRecovery(marker, handle);
           if (pending !== undefined && pending.evidence === undefined)
@@ -1103,7 +1164,8 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
       if (
         credentialPath !== environment.providerDaemonCredentialPath ||
         !hasValidEndpoint ||
-        (transport === "ipc" && socketPath !== providerDaemonIpcSocketPath(environment))
+        (transport === "ipc" &&
+          !isAllowedProviderDaemonIpcSocketPath(environment.providerDaemonIpcDir, socketPath))
       ) {
         // Refuse before decrypting a foreign credential or contacting a foreign
         // endpoint. Neither marker presence nor an argv/path match is authority.
@@ -1160,6 +1222,66 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
         return yield* preserveInconclusiveOwner("profile");
       }
       pending.health = health.value;
+      if (health.value.draining === true) {
+        if (marker.transport === "ipc" && health.value.transport === "ipc") {
+          const drainReq = providerDaemonDrainRequest(marker, health.value);
+          const reservation =
+            drainReq === undefined
+              ? undefined
+              : `drain:${drainReq.pid}:${drainReq.startedAt}:${drainReq.daemonId}`;
+          if (
+            drainReservation !== undefined &&
+            drainReservation === reservation &&
+            !drainCompletedForSpawn
+          ) {
+            return yield* preserveInconclusiveOwner("compatibility");
+          }
+          if (
+            drainReq !== undefined &&
+            pending.evidence !== undefined &&
+            reservation !== undefined
+          ) {
+            drainReservation = reservation;
+            pending.retirementAttempted = true;
+            const drained = yield* Effect.tryPromise({
+              try: (signal) =>
+                drainProviderDaemonForStartup({
+                  endpoint: rootEndpoint,
+                  marker,
+                  request: drainReq,
+                  evidence: pending.evidence!,
+                  markerPath: environment.providerDaemonMarkerPath,
+                  credentialPath,
+                  drainingDir,
+                  signal,
+                }),
+              catch: () => undefined,
+            }).pipe(Effect.result);
+            if (drained._tag === "Success") {
+              drainCompletedForSpawn = true;
+              yield* refreshTrackedDrainingDaemons({ skipPrimaryExclusion: true }).pipe(
+                Effect.ignore,
+              );
+              if (pendingStartupRecovery === pending) {
+                yield* closePendingNative(pending);
+                pendingStartupRecovery = undefined;
+              }
+              return Option.none();
+            }
+          }
+        }
+        if (observeProviderDaemonProcess(marker.pid) === "exited") {
+          yield* removeMarker(environment.providerDaemonMarkerPath);
+          drainReservation = undefined;
+          drainCompletedForSpawn = false;
+          if (pendingStartupRecovery === pending) {
+            yield* closePendingNative(pending);
+            pendingStartupRecovery = undefined;
+          }
+          return Option.none();
+        }
+        return yield* preserveInconclusiveOwner("compatibility");
+      }
       const mismatch = compatibilityReason({
         health: health.value,
         pid: marker.pid,
@@ -1169,42 +1291,100 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
         cafeMcpPort,
       });
       if (mismatch !== undefined) {
-        const request = providerDaemonRetirementRequest(marker, health.value);
         if (
-          request !== undefined &&
           marker.transport === "ipc" &&
           health.value.transport === "ipc" &&
+          socketPath !== undefined &&
           (mismatch === "application-version" ||
             mismatch === "runtime-build" ||
             mismatch === "cafe-mcp-port")
         ) {
-          const reservation = `${request.pid}:${request.startedAt}:${request.runtimeBuildId}`;
-          if (retirementReservation === reservation)
-            return yield* preserveInconclusiveOwner("compatibility");
-          const evidence = pending.evidence;
-          if (evidence === undefined) return yield* preserveInconclusiveOwner("namespace");
-          retirementReservation = reservation;
-          pending.retirementAttempted = true;
-          yield* logInfo("retiring incompatible provider daemon", { reason: mismatch });
-          retiredNamespace = yield* Effect.tryPromise({
-            try: (signal) =>
-              retireProviderDaemonForStartup({
-                endpoint: rootEndpoint,
-                marker,
-                request,
-                evidence,
-                markerPath: environment.providerDaemonMarkerPath,
-                credentialPath,
-                socketPath: providerDaemonIpcSocketPath(environment),
-                signal,
-                decryptCredential: (bytes) => Effect.runPromise(safeStorage.decryptString(bytes)),
-              }),
-            catch: () => undefined,
-          }).pipe(Effect.catch(() => preserveInconclusiveOwner("compatibility")));
-          // Only the authenticated self-retirement receipt, conclusive native
-          // absence and unchanged private namespace permit fresh spawn. Keep
-          // old recovery files until the new directly owned child publishes.
-          return Option.none();
+          const drainReq =
+            health.value.activeSessionCount > 0
+              ? providerDaemonDrainRequest(marker, health.value)
+              : undefined;
+          if (drainReq !== undefined) {
+            const reservation = `drain:${drainReq.pid}:${drainReq.startedAt}:${drainReq.daemonId}`;
+            if (drainReservation === reservation) {
+              return yield* preserveInconclusiveOwner("compatibility");
+            }
+            const existingDraining = yield* refreshTrackedDrainingDaemons({
+              skipPrimaryExclusion: true,
+            }).pipe(Effect.catch(() => preserveInconclusiveOwner("compatibility")));
+            if (
+              existingDraining.size >= MAX_DRAINING_PROVIDER_DAEMONS &&
+              !existingDraining.has(drainReq.daemonId)
+            ) {
+              yield* logWarning("max draining provider daemons reached; preserving active owner", {
+                drainingCount: existingDraining.size,
+                maxDraining: MAX_DRAINING_PROVIDER_DAEMONS,
+              });
+              return yield* preserveInconclusiveOwner("compatibility");
+            }
+            const evidence = pending.evidence;
+            if (evidence === undefined) return yield* preserveInconclusiveOwner("namespace");
+            drainReservation = reservation;
+            pending.retirementAttempted = true;
+            yield* logInfo("draining active provider daemon for blue/green upgrade", {
+              reason: mismatch,
+              daemonId: drainReq.daemonId,
+              activeSessionCount: health.value.activeSessionCount,
+            });
+            yield* Effect.tryPromise({
+              try: (signal) =>
+                drainProviderDaemonForStartup({
+                  endpoint: rootEndpoint,
+                  marker,
+                  request: drainReq,
+                  evidence,
+                  markerPath: environment.providerDaemonMarkerPath,
+                  credentialPath,
+                  drainingDir,
+                  signal,
+                }),
+              catch: () => undefined,
+            }).pipe(Effect.catch(() => preserveInconclusiveOwner("compatibility")));
+            drainCompletedForSpawn = true;
+            yield* refreshTrackedDrainingDaemons({ skipPrimaryExclusion: true }).pipe(
+              Effect.catch(() => preserveInconclusiveOwner("compatibility")),
+            );
+            if (pendingStartupRecovery === pending) {
+              yield* closePendingNative(pending);
+              pendingStartupRecovery = undefined;
+            }
+            return Option.none();
+          }
+
+          const request = providerDaemonRetirementRequest(marker, health.value);
+          if (request !== undefined) {
+            const reservation = `${request.pid}:${request.startedAt}:${request.runtimeBuildId}`;
+            if (retirementReservation === reservation)
+              return yield* preserveInconclusiveOwner("compatibility");
+            const evidence = pending.evidence;
+            if (evidence === undefined) return yield* preserveInconclusiveOwner("namespace");
+            retirementReservation = reservation;
+            pending.retirementAttempted = true;
+            yield* logInfo("retiring incompatible provider daemon", { reason: mismatch });
+            retiredNamespace = yield* Effect.tryPromise({
+              try: (signal) =>
+                retireProviderDaemonForStartup({
+                  endpoint: rootEndpoint,
+                  marker,
+                  request,
+                  evidence,
+                  markerPath: environment.providerDaemonMarkerPath,
+                  credentialPath,
+                  socketPath,
+                  signal,
+                  decryptCredential: decryptCredentialBytes,
+                }),
+              catch: () => undefined,
+            }).pipe(Effect.catch(() => preserveInconclusiveOwner("compatibility")));
+            // Only the authenticated self-retirement receipt, conclusive native
+            // absence and unchanged private namespace permit fresh spawn. Keep
+            // old recovery files until the new directly owned child publishes.
+            return Option.none();
+          }
         }
         // A legacy owner has no cooperative stop protocol. Authentication must
         // never become a guessed POSIX kill capability for its observed PID.
@@ -1276,8 +1456,12 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
     let startupPhase: ProviderDaemonStartupFailurePhase = "ipc-preparation";
     return Effect.gen(function* () {
       const spawnStartedAtMs = performance.now();
-      const socketPath = providerDaemonIpcSocketPath(environment);
-      if (retirementReservation !== undefined && retiredNamespace === undefined) {
+      const daemonId = crypto.randomBytes(8).toString("hex");
+      const socketPath = path.join(environment.providerDaemonIpcDir, `d-${daemonId}.sock`);
+      if (
+        (retirementReservation !== undefined && retiredNamespace === undefined) ||
+        (drainReservation !== undefined && !drainCompletedForSpawn)
+      ) {
         return yield* Effect.die(
           new ProviderDaemonStartupRecoveryRequiredError({
             phase: "compatibility",
@@ -1297,9 +1481,15 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
       } else {
         yield* prepareProviderDaemonIpcPath(environment, socketPath);
       }
+      const drainingMap = yield* refreshTrackedDrainingDaemons({
+        excludeDaemonId: daemonId,
+        skipPrimaryExclusion: true,
+      }).pipe(Effect.mapError((cause) => new ProviderDaemonSpawnError({ cause })));
+      const drainingDaemonIds = Array.from(drainingMap.keys());
       const token = makeProviderDaemonToken();
       const cafeMcpPort = yield* Ref.get(cafeMcpPortRef);
       const rootEndpoint: ProviderDaemonClientConfig = {
+        daemonId,
         httpBaseUrl: "http://provider-daemon.local",
         transport: "ipc",
         socketPath,
@@ -1309,6 +1499,8 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
       const bootstrap = {
         mode: "provider-daemon",
         startupProgressFd: BACKEND_STARTUP_PROGRESS_FD,
+        daemonId,
+        ...(drainingDaemonIds.length > 0 ? { drainingDaemonIds } : {}),
         transport: "ipc",
         socketPath,
         cafeCodeHome: environment.baseDir,
@@ -1455,6 +1647,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
           const marker: ProviderDaemonMarkerValue = {
             version: 2,
             mode: "provider-daemon",
+            daemonId,
             dataProfile: environment.dataProfile,
             dataProfileId: expectedProfileId,
             protocolVersion: PROVIDER_DAEMON_PROTOCOL_VERSION,
@@ -1474,6 +1667,8 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
           yield* writeMarker({ markerPath: environment.providerDaemonMarkerPath, marker });
           yield* closeRetirementEvidence;
           retirementReservation = undefined;
+          drainReservation = undefined;
+          drainCompletedForSpawn = false;
           if (pendingStartupRecovery !== undefined)
             yield* closePendingNative(pendingStartupRecovery);
           pendingStartupRecovery = undefined;
@@ -1482,7 +1677,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
             retireOwnedChild.pipe(
               Effect.andThen(removeMarker(environment.providerDaemonMarkerPath)),
               Effect.andThen(removeCredential(environment.providerDaemonCredentialPath)),
-              Effect.andThen(removeProviderDaemonIpcSocket(environment)),
+              Effect.andThen(removeProviderDaemonIpcSocket(environment, socketPath)),
               Effect.andThen(Effect.fail(error)),
             ),
           ),
@@ -1495,6 +1690,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
         Effect.flatMap((receipt) =>
           matchesCurrentProfile(receipt) &&
           receipt.mode === "provider-daemon" &&
+          receipt.daemonId === daemonId &&
           receipt.protocolVersion === PROVIDER_DAEMON_PROTOCOL_VERSION &&
           receipt.pid === handle.pid &&
           receipt.ppid === process.pid &&
@@ -1516,7 +1712,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
           retireOwnedChild.pipe(
             Effect.andThen(removeMarker(environment.providerDaemonMarkerPath)),
             Effect.andThen(removeCredential(environment.providerDaemonCredentialPath)),
-            Effect.andThen(removeProviderDaemonIpcSocket(environment)),
+            Effect.andThen(removeProviderDaemonIpcSocket(environment, socketPath)),
             Effect.andThen(Effect.fail(error)),
           ),
         ),
@@ -1534,7 +1730,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
           retireOwnedChild.pipe(
             Effect.andThen(removeMarker(environment.providerDaemonMarkerPath)),
             Effect.andThen(removeCredential(environment.providerDaemonCredentialPath)),
-            Effect.andThen(removeProviderDaemonIpcSocket(environment)),
+            Effect.andThen(removeProviderDaemonIpcSocket(environment, socketPath)),
             Effect.andThen(Effect.fail(error)),
           ),
         ),
@@ -1598,7 +1794,10 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
       return current.endpoint.value;
     }
 
-    if (retirementReservation !== undefined && retiredNamespace === undefined) {
+    if (
+      (retirementReservation !== undefined && retiredNamespace === undefined) ||
+      (drainReservation !== undefined && !drainCompletedForSpawn)
+    ) {
       // An uncertain/lost retirement ACK remains consumed in this controller.
       // Even a later ESRCH or missing marker must not enter ordinary stale-file
       // cleanup and bypass the acknowledgement/namespace verification gates.
@@ -1665,6 +1864,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
     if (Option.isSome(marker)) {
       const adopted = yield* adoptMarker(marker.value);
       if (Option.isSome(adopted)) {
+        yield* refreshTrackedDrainingDaemons().pipe(Effect.ignore);
         yield* Ref.update(state, (latest) => ({
           ...latest,
           lastEnsureRunningDurationMs: Option.some(
@@ -1760,9 +1960,13 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
               pending.marker.mode !== "provider-daemon" ||
               pending.marker.credentialPath !== environment.providerDaemonCredentialPath ||
               pending.marker.transport !== "ipc" ||
-              pending.marker.socketPath !== providerDaemonIpcSocketPath(environment)
+              !isAllowedProviderDaemonIpcSocketPath(
+                environment.providerDaemonIpcDir,
+                pending.marker.socketPath,
+              )
             )
               return yield* refusal();
+            const recoverySocketPath = pending.marker.socketPath;
             const evidence = pending.evidence,
               endpoint = pending.endpoint;
             const verify = Effect.tryPromise({
@@ -1790,7 +1994,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
               if (pendingStartupRecovery !== pending) return yield* refusal();
               yield* removeMarker(environment.providerDaemonMarkerPath);
               yield* removeCredential(environment.providerDaemonCredentialPath);
-              yield* removeProviderDaemonIpcSocket(environment);
+              yield* removeProviderDaemonIpcSocket(environment, recoverySocketPath);
               yield* Ref.set(state, initialState);
               yield* closePendingNative(pending);
               pendingStartupRecovery = undefined;
@@ -1847,7 +2051,8 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
             if (
               pending.nativeForceAttempted ||
               pending.retirementAttempted ||
-              retirementReservation !== undefined
+              retirementReservation !== undefined ||
+              drainReservation !== undefined
             ) {
               // An unknown automatic ACK is already consumed. First reconcile
               // its exact namespace; explicit consent may use the independent
@@ -1881,10 +2086,9 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
                       evidence,
                       markerPath: environment.providerDaemonMarkerPath,
                       credentialPath: environment.providerDaemonCredentialPath,
-                      socketPath: providerDaemonIpcSocketPath(environment),
+                      socketPath: recoverySocketPath,
                       signal,
-                      decryptCredential: (bytes) =>
-                        Effect.runPromise(safeStorage.decryptString(bytes)),
+                      decryptCredential: decryptCredentialBytes,
                     }),
                   catch: () => startupRecoveryError("compatibility"),
                 }).pipe(Effect.orDie);
@@ -1924,6 +2128,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
           !pending.retirementAttempted &&
           !pending.nativeForceAttempted &&
           retirementReservation === undefined &&
+          drainReservation === undefined &&
           pending.ownedChild === undefined
         )
           pendingStartupRecovery = undefined;
@@ -1931,6 +2136,13 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
     );
 
   const currentConfig = Ref.get(state).pipe(Effect.map((current) => current.endpoint));
+  const currentDrainingConfigs = Ref.get(drainingDaemonsRef).pipe(
+    Effect.map((map) =>
+      Array.from(map.values())
+        .filter((entry) => observeProviderDaemonProcess(entry.marker.pid) !== "exited")
+        .map((entry) => entry.backendEndpoint),
+    ),
+  );
 
   const probeLivenessUnlocked: Effect.Effect<Option.Option<ProviderDaemonLivenessValue>> =
     Effect.gen(function* () {
@@ -1983,6 +2195,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
         lastHealthRefreshDurationMs: Option.some(durationMs),
         healthRefreshCount: latest.healthRefreshCount + 1,
       }));
+      yield* refreshTrackedDrainingDaemons().pipe(Effect.ignore);
       yield* publishDebugSnapshot;
       return Option.some(livenessResult.success);
     });
@@ -2040,11 +2253,37 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
         ),
         healthRefreshCount: latest.healthRefreshCount + 1,
       }));
+      yield* refreshTrackedDrainingDaemons().pipe(Effect.ignore);
       yield* publishDebugSnapshot;
       return Option.some(healthResult.success);
     },
   );
   const refreshHealth = lifecycleMutex.withPermits(1)(refreshHealthUnlocked);
+
+  const refreshActiveSessionCount = lifecycleMutex.withPermits(1)(
+    Effect.gen(function* () {
+      const primaryHealth = yield* refreshHealthUnlocked;
+      const drainingMap = yield* refreshTrackedDrainingDaemons().pipe(
+        Effect.catch(() => Ref.get(drainingDaemonsRef)),
+      );
+      let total = Option.isSome(primaryHealth) ? primaryHealth.value.activeSessionCount : 0;
+      let observedAny = Option.isSome(primaryHealth);
+      for (const entry of drainingMap.values()) {
+        if (observeProviderDaemonProcess(entry.marker.pid) !== "present") {
+          continue;
+        }
+        const drainingHealth = yield* Effect.tryPromise({
+          try: (signal) => fetchProviderDaemonHealth(entry.backendEndpoint, signal),
+          catch: () => undefined,
+        }).pipe(Effect.option);
+        if (Option.isSome(drainingHealth)) {
+          observedAny = true;
+          total += drainingHealth.value.activeSessionCount;
+        }
+      }
+      return observedAny ? Option.some(total) : Option.none<number>();
+    }),
+  );
 
   const prepareForUpdate = lifecycleMutex
     .withPermits(1)(
@@ -2084,6 +2323,18 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
         ) {
           return yield* Effect.die(new ProviderDaemonUpdatePreparationError());
         }
+        yield* Effect.tryPromise({
+          try: (signal) =>
+            verifyDrainingDaemonUpdateReadiness({
+              drainingDir,
+              ipcDir: environment.providerDaemonIpcDir,
+              expectedDataProfile: environment.dataProfile,
+              expectedDataProfileId: expectedProfileId,
+              decryptCredential: decryptCredentialBytes,
+              signal,
+            }),
+          catch: () => new ProviderDaemonUpdatePreparationError(),
+        });
         // Do not cache this observation or change files, leases, sessions or
         // process state. Stop retains the exact handle and native-exit fence.
       }),
@@ -2111,13 +2362,27 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
     if (Option.getOrUndefined(current.lastHealth)?.upstreamSupervisor !== undefined) {
       return yield* refuseUnownedControl;
     }
+    const primarySocketPath = Option.getOrUndefined(current.endpoint)?.socketPath;
     yield* Option.match(current.terminate, {
       onNone: () => Effect.void,
       onSome: (terminate) => terminate,
     });
     yield* removeMarker(environment.providerDaemonMarkerPath);
     yield* removeCredential(environment.providerDaemonCredentialPath);
-    yield* removeProviderDaemonIpcSocket(environment);
+    yield* removeProviderDaemonIpcSocket(environment, primarySocketPath);
+    yield* Effect.tryPromise({
+      try: (signal) =>
+        retireDrainingProviderDaemons({
+          drainingDir,
+          ipcDir: environment.providerDaemonIpcDir,
+          expectedDataProfile: environment.dataProfile,
+          expectedDataProfileId: expectedProfileId,
+          decryptCredential: decryptCredentialBytes,
+          signal,
+        }),
+      catch: () => new ProviderDaemonTerminationUnconfirmedError(),
+    }).pipe(Effect.orDie);
+    yield* Ref.set(drainingDaemonsRef, new Map());
     yield* Ref.set(state, initialState);
     yield* publishDebugSnapshot;
   });
@@ -2140,13 +2405,14 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
         // down every stale process and private credential before spawning so a
         // reused PID, socket file, or credential cannot be mistaken for the new
         // authenticated runtime.
+        const previousSocketPath = Option.getOrUndefined(current.endpoint)?.socketPath;
         yield* Option.match(current.terminate, {
           onNone: () => Effect.void,
           onSome: (terminate) => terminate,
         });
         yield* removeMarker(environment.providerDaemonMarkerPath);
         yield* removeCredential(environment.providerDaemonCredentialPath);
-        yield* removeProviderDaemonIpcSocket(environment);
+        yield* removeProviderDaemonIpcSocket(environment, previousSocketPath);
         yield* Ref.set(state, {
           ...initialState,
           recoveryCount: current.recoveryCount + 1,
@@ -2184,8 +2450,10 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
     prepareForUpdate,
     recover,
     currentConfig,
+    currentDrainingConfigs,
     probeLiveness,
     refreshHealth,
+    refreshActiveSessionCount,
     snapshot,
     stop,
   } satisfies DesktopProviderDaemonManagerShape;

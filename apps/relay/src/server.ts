@@ -60,6 +60,7 @@ export async function startRelayServer(options: RelayServerOptions) {
     requests = new AdmissionLimiter(epochNow(), "native");
   const anonymous = new AdmissionLimiter(epochNow());
   const pending = new Budget(RELAY_LIMITS.pendingTls);
+  const meshSockets = new Budget(RELAY_LIMITS.meshSockets);
   const peers = new PeerAttribution(options.forwardedIpKeys);
   requireRelay(
     options.allowLoopbackTest ||
@@ -76,10 +77,27 @@ export async function startRelayServer(options: RelayServerOptions) {
     ...options.hostWork,
   });
   // The HTTP server's close callback can precede a socket's close listeners.
-  // Retain each admitted native close separately so shutdown also joins the
-  // exact event that releases its connection budgets. Admission bounds this
-  // map to the same eight accepted connections, including TLS handshakes.
+  // Retain each admitted native close separately so shutdown joins the exact
+  // event that releases its budgets. `pendingTls` bounds ONLY in-progress TLS
+  // or initial HTTP handshakes, not established WebSockets or WireGuard mesh.
   const sockets = new Map<Socket, Promise<void>>();
+  const pendingBySocket = new WeakMap<Socket, () => void>();
+  const pendingByPeer = new Map<string, () => void>();
+  const releasePending = (socket: Socket) => {
+    const bySocket = pendingBySocket.get(socket);
+    if (bySocket) {
+      pendingBySocket.delete(socket);
+      bySocket();
+    }
+    if (socket.remoteAddress !== undefined && socket.remotePort !== undefined) {
+      const key = `${socket.remoteAddress}:${socket.remotePort}`;
+      const byPeer = pendingByPeer.get(key);
+      if (byPeer) {
+        pendingByPeer.delete(key);
+        byPeer();
+      }
+    }
+  };
   const requestsHeld = new Set<Promise<void>>();
   const broker = new RelayBroker({
     network: options.network,
@@ -127,58 +145,78 @@ export async function startRelayServer(options: RelayServerOptions) {
   meshServer?.on("error", () => {});
   webSockets.on("error", () => {});
   server.maxConnections = RELAY_LIMITS.owners;
-  const acceptSocket = (socket: Socket) => {
+  const acceptSocket = (isMesh: boolean) => (socket: Socket) => {
     socket.on("error", () => socket.destroy());
+    let owner: (() => void) | undefined;
+    let laneOwner: (() => void) | undefined;
     try {
-      if (!lifetime.active) {
+      if (!lifetime.active || socket.destroyed || socket.closed) {
         socket.destroy();
         return;
       }
-      const owner = resources.owners.reserve(),
-        pendingOwner = pending.reserve();
-      if (
-        !owner ||
-        !pendingOwner ||
-        !admission.admit(peerPrefix(socket.remoteAddress), epochNow())
-      ) {
+      const prefix = isMesh ? undefined : peerPrefix(socket.remoteAddress);
+      owner = resources.owners.reserve();
+      laneOwner = isMesh ? meshSockets.reserve() : pending.reserve();
+      if (!owner || !laneOwner || (prefix !== undefined && !admission.admit(prefix, epochNow()))) {
         owner?.();
-        pendingOwner?.();
+        laneOwner?.();
         socket.destroy();
         return;
+      }
+      const peerKey =
+        !isMesh && socket.remoteAddress !== undefined && socket.remotePort !== undefined
+          ? `${socket.remoteAddress}:${socket.remotePort}`
+          : undefined;
+      const releaseHandshake = () => {
+        if (peerKey && pendingByPeer.get(peerKey) === releaseHandshake)
+          pendingByPeer.delete(peerKey);
+        laneOwner?.();
+      };
+      if (!isMesh) {
+        pendingBySocket.set(socket, releaseHandshake);
+        if (peerKey) pendingByPeer.set(peerKey, releaseHandshake);
       }
       const closed = deferred<void>();
       sockets.set(socket, closed.promise);
-      // Deliberately conservative pilot limit: at most eight accepted native
-      // connections, including TLS handshakes. No hidden unbounded TLS queue.
       socket.once("close", () => {
         sockets.delete(socket);
-        owner();
-        pendingOwner();
+        owner?.();
+        releaseHandshake();
         closed.resolve();
       });
     } catch {
+      owner?.();
+      laneOwner?.();
       socket.destroy();
     }
   };
-  server.on("connection", acceptSocket);
-  meshServer?.on("connection", acceptSocket);
-  const respond = (response: http.ServerResponse, status: number, value: unknown) => {
+  server.on("connection", acceptSocket(false));
+  if (server instanceof https.Server) {
+    server.on("secureConnection", (tlsSocket) => releasePending(tlsSocket));
+  }
+  meshServer?.on("connection", acceptSocket(true));
+  const respond = (
+    response: http.ServerResponse,
+    status: number,
+    value: unknown,
+    cacheControl = "no-store",
+  ) => {
     if (response.destroyed) return;
     const bytes = canonicalBytes(value, RELAY_LIMITS.descriptorBytes);
     response.writeHead(status, {
       "content-type": "application/json",
       "content-length": bytes.byteLength,
-      "cache-control": "no-store",
+      "cache-control": cacheControl,
       "referrer-policy": "no-referrer",
       "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
       "access-control-allow-origin": "*",
       "x-content-type-options": "nosniff",
-      connection: "close",
     });
     response.end(bytes);
   };
   const handleRequest =
     (meshOnly: boolean) => (request: http.IncomingMessage, response: http.ServerResponse) => {
+      if (!meshOnly) releasePending(request.socket);
       request.on("error", () => request.destroy());
       response.on("error", () => response.destroy());
       const controller = new AbortController();
@@ -218,13 +256,13 @@ export async function startRelayServer(options: RelayServerOptions) {
               "access-control-allow-origin": "*",
               "access-control-allow-methods": "POST",
               "access-control-allow-headers": "content-type",
-              "cache-control": "no-store",
+              "access-control-max-age": "86400",
             });
             response.end();
             return;
           }
           if (request.method === "GET" && request.url === "/v1/network") {
-            respond(response, 200, broker.network);
+            respond(response, 200, broker.network, "public, max-age=60");
             return;
           }
           if (request.method === "GET" && request.url === "/v1/latency") {
@@ -267,7 +305,6 @@ export async function startRelayServer(options: RelayServerOptions) {
               "content-type": "application/json",
               "content-length": answer.byteLength,
               "cache-control": "no-store",
-              connection: "close",
             });
             response.end(answer);
             return;
@@ -324,6 +361,7 @@ export async function startRelayServer(options: RelayServerOptions) {
   server.on("request", handleRequest(false));
   meshServer?.on("request", handleRequest(true));
   server.on("upgrade", (request, socket, head) => {
+    releasePending(request.socket);
     socket.on("error", () => socket.destroy());
     try {
       requireRelay(lifetime.active && request.method === "GET" && request.url === "/v1/relay");
@@ -436,6 +474,7 @@ export async function startRelayServer(options: RelayServerOptions) {
         owners: resources.owners.current,
         pendingBytes: resources.pending.current,
         nativeSockets: sockets.size,
+        pendingTls: pending.current,
       }),
     };
   } catch (error) {

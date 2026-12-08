@@ -12107,3 +12107,48 @@ it.effect(
     }).pipe(Effect.provide(fixture.layer));
   },
 );
+
+it.effect(
+  "reapIdleSession closes idle sessions only when runtime identity and closeIfIdle match",
+  () => {
+    const factory = makeRuntimeFactory();
+    const instanceId = ProviderInstanceId.make("codex");
+    const generation = SubagentRuntimeId.make("00000000-0000-4000-8000-0000000000a1");
+    factory.factory.mockImplementation((options) => {
+      const runtime = new FakeCodexRuntime(options);
+      runtime.getSession = runtime.getSession.pipe(
+        Effect.map((session) => ({
+          ...session,
+          providerInstanceId: instanceId,
+          subagentRuntimeId: generation,
+        })),
+      );
+      factory.runtimes.push(runtime);
+      return Effect.succeed(runtime);
+    });
+    return Effect.gen(function* () {
+      const adapter = yield* CodexAdapter;
+      const threadId = asThreadId("thread-codex-reap-idle");
+      yield* adapter.startSession({
+        provider: ProviderDriverKind.make("codex"),
+        threadId,
+        runtimeMode: "full-access",
+      });
+      const runtime = factory.lastRuntime!;
+      const wrongGeneration = SubagentRuntimeId.make("00000000-0000-4000-8000-0000000000a2");
+      assert.equal(yield* adapter.reapIdleSession!(threadId, wrongGeneration), false);
+      assert.equal(runtime.closeIfIdleImpl.mock.calls.length, 0);
+      assert.equal(yield* adapter.hasSession(threadId), true);
+
+      runtime.closeIfIdleImpl.mockResolvedValueOnce(false);
+      assert.equal(yield* adapter.reapIdleSession!(threadId, generation), false);
+      assert.equal(runtime.closeIfIdleImpl.mock.calls.length, 1);
+      assert.equal(yield* adapter.hasSession(threadId), true);
+
+      runtime.closeIfIdleImpl.mockResolvedValueOnce(true);
+      assert.equal(yield* adapter.reapIdleSession!(threadId, generation), true);
+      assert.equal(runtime.closeIfIdleImpl.mock.calls.length, 2);
+      assert.equal(yield* adapter.hasSession(threadId), false);
+    }).pipe(Effect.provide(makeConcurrencyTestLayer(factory)));
+  },
+);

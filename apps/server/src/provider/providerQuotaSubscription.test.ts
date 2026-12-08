@@ -499,4 +499,77 @@ describe("passive session quota subscriptions", () => {
       assert.deepEqual(values, [available, newer]);
     }).pipe(Effect.scoped),
   );
+
+  it.effect(
+    "wakes sleeping consumers immediately on notifications without fencing an in-flight read",
+    () =>
+      Effect.gen(function* () {
+        const notifications = yield* PubSub.unbounded<void>();
+        const firstEntered = yield* Deferred.make<void>();
+        const releaseFirst = yield* Deferred.make<void>();
+        const firstDelivered = yield* Deferred.make<void>();
+        const secondDelivered = yield* Deferred.make<void>();
+        const newer = { report: { ...report, observedAt: "2026-10-09T00:00:10.000Z" } };
+        const values: ProviderSessionQuotaResult[] = [];
+        let reads = 0;
+
+        yield* subscribeProviderQuota(
+          Effect.gen(function* () {
+            reads++;
+            if (reads === 1) {
+              yield* Deferred.succeed(firstEntered, undefined);
+              yield* Deferred.await(releaseFirst);
+              return available;
+            }
+            return newer;
+          }),
+          [],
+          [Stream.fromPubSub(notifications)],
+        ).pipe(
+          Stream.runForEach((value) =>
+            Effect.gen(function* () {
+              values.push(value);
+              if (values.length === 1) yield* Deferred.succeed(firstDelivered, undefined);
+              if (values.length === 2) yield* Deferred.succeed(secondDelivered, undefined);
+            }),
+          ),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+
+        // Notification during an active read queues a recheck without emitting null.
+        yield* Deferred.await(firstEntered);
+        yield* PubSub.publish(notifications, undefined);
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(releaseFirst, undefined);
+        yield* Deferred.await(firstDelivered);
+
+        // A sleeping subscriber wakes immediately on notification, without waiting 60s.
+        yield* Deferred.await(secondDelivered);
+        assert.deepEqual(values, [available, newer]);
+
+        const thirdDelivered = yield* Deferred.make<void>();
+        const latest = { report: { ...report, observedAt: "2026-10-09T00:00:20.000Z" } };
+        const lateValues: ProviderSessionQuotaResult[] = [];
+        let lateReads = 0;
+        const sleepingNotifications = yield* PubSub.unbounded<void>();
+        yield* subscribeProviderQuota(
+          Effect.sync(() => (++lateReads === 1 ? available : latest)),
+          [],
+          [Stream.fromPubSub(sleepingNotifications)],
+        ).pipe(
+          Stream.runForEach((value) =>
+            Effect.gen(function* () {
+              lateValues.push(value);
+              if (lateValues.length === 2) yield* Deferred.succeed(thirdDelivered, undefined);
+            }),
+          ),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(10_000);
+        yield* PubSub.publish(sleepingNotifications, undefined);
+        yield* Deferred.await(thirdDelivered);
+        assert.deepEqual(lateValues, [available, latest]);
+      }).pipe(Effect.scoped),
+  );
 });

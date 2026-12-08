@@ -1,24 +1,29 @@
-/** Revision-one private-pilot ceilings. Overrides may only narrow these bounds. */
+/** High-BDP encrypted relay ceilings. Overrides may only narrow these bounds. */
 export const RELAY_LIMITS = Object.freeze({
-  owners: 64,
-  pendingTls: 8,
-  anonymousCircuits: 8,
-  recoveryCircuits: 2,
-  hostPendingHandshakes: 4,
+  owners: 256,
+  pendingTls: 32,
+  meshSockets: 16,
+  anonymousCircuits: 16,
+  recoveryCircuits: 8,
+  recoveryPerLocator: 2,
+  hostPendingHandshakes: 8,
   outerBytes: 65_536,
   outerHeaderBytes: 24,
   controlBytes: 4_096,
   innerBytes: 32_768,
   innerHeaderBytes: 16,
   metadataBytes: 8_192,
-  dataBytes: 16_384,
-  ownerPendingBytes: 262_144,
-  aggregatePendingBytes: 16_777_216,
-  controlReserveBytes: 32_768,
-  streamWindowBytes: 32_768,
-  channelWindowBytes: 65_536,
-  streams: 16,
-  bulkStreams: 2,
+  dataBytes: 32_768,
+  ownerPendingBytes: 1_572_864,
+  hostPendingBytes: 4_194_304,
+  aggregatePendingBytes: 67_108_864,
+  controlReserveBytes: 65_536,
+  streamWindowBytes: 524_288,
+  channelWindowBytes: 1_048_576,
+  /** Outer circuit window includes framing + inner-control headroom above channelWindowBytes. */
+  outerChannelWindowBytes: 1_179_648,
+  streams: 32,
+  bulkStreams: 8,
   registrations: 32,
   directoryEntries: 1_024,
   tickets: 1_024,
@@ -32,6 +37,7 @@ export const RELAY_LIMITS = Object.freeze({
   ipEntries: 4_096,
   ipIdleMs: 600_000,
   handshakeMs: 10_000,
+  lookupMs: 4_000,
   secondFactorMs: 120_000,
   challengeMs: 15_000,
   partialRecordMs: 10_000,
@@ -40,8 +46,9 @@ export const RELAY_LIMITS = Object.freeze({
   recoveryMs: 30_000,
   leaseMs: 120_000,
   renewMs: 40_000,
-  pingMs: 20_000,
-  pongMs: 60_000,
+  meshPollMs: 15_000,
+  pingMs: 15_000,
+  pongMs: 35_000,
   drainMs: 30_000,
   clockSkewMs: 30_000,
   channelLifetimeMs: 86_400_000,
@@ -53,8 +60,8 @@ export const RELAY_LIMITS = Object.freeze({
 });
 
 export const PADDING_BUCKETS: readonly number[] = Object.freeze([
-  512, 1_024, 4_096, 16_384, 32_768,
+  256, 512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768,
 ]);
 
-/** Leave the inner header inside the existing 16 KiB padding bucket. */
+/** Leave the inner header inside the maximum 32 KiB padding bucket. */
 export const RELAY_DATA_CHUNK_BYTES = RELAY_LIMITS.dataBytes - RELAY_LIMITS.innerHeaderBytes;

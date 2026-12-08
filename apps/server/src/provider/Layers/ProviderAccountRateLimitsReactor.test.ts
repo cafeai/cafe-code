@@ -246,4 +246,50 @@ describe("providerAccountUsageRefreshInstanceFromEvent", () => {
       ),
     );
   });
+
+  it("delegates Gemini terminal-turn throttling directly to the shared registry budget", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const events = yield* PubSub.unbounded<ProviderRuntimeEvent>();
+          const refreshedInstances = yield* Ref.make<ReadonlyArray<ProviderInstanceId>>([]);
+          const providerServiceLayer = Layer.mock(ProviderService)({
+            streamEvents: Stream.fromPubSub(events),
+          });
+          const registryLayer = Layer.mock(ProviderRegistry)({
+            refreshInstanceAccountUsage: (instanceId: ProviderInstanceId) =>
+              Ref.update(refreshedInstances, (current) => [...current, instanceId]).pipe(
+                Effect.as([]),
+              ),
+            updateProviderAccountRateLimits: () => Effect.void,
+          });
+
+          yield* Layer.build(
+            ProviderAccountRateLimitsReactorLive.pipe(
+              Layer.provide(providerServiceLayer),
+              Layer.provide(registryLayer),
+            ),
+          );
+          yield* settle;
+
+          for (const eventId of ["evt-gemini-1", "evt-gemini-2"]) {
+            yield* PubSub.publish(
+              events,
+              makeTurnEvent({
+                type: "turn.completed",
+                provider: "gemini",
+                instanceId: "gemini-work",
+                eventId,
+              }),
+            );
+          }
+          yield* settle;
+          expect(yield* Ref.get(refreshedInstances)).toEqual([
+            ProviderInstanceId.make("gemini-work"),
+            ProviderInstanceId.make("gemini-work"),
+          ]);
+        }),
+      ),
+    );
+  });
 });

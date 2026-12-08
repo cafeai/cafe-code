@@ -3343,9 +3343,19 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     },
   );
 
+  const isForeignOwnedActiveBinding = (binding: ProviderRuntimeBinding): boolean => {
+    const payload = binding.runtimePayload;
+    return (
+      isRecord(payload) &&
+      typeof payload.runtimeOwnerId === "string" &&
+      payload.runtimeOwnerId.length > 0 &&
+      !isOwnedActiveBinding(binding)
+    );
+  };
+
   const reapIdleSession = Effect.fn("reapIdleSession")(function* (
     rawInput: ProviderReapIdleSessionInput,
-    provider: "gemini" | "claudeAgent" | "codex",
+    provider: "gemini" | "claudeAgent" | "codex" | undefined,
     operation: string,
   ) {
     const input = yield* decodeInputOrValidationError({
@@ -3367,7 +3377,8 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     });
     if (
       !routed.isActive ||
-      routed.adapter.provider !== provider ||
+      isForeignOwnedActiveBinding(routed.binding) ||
+      (provider !== undefined && routed.adapter.provider !== provider) ||
       routed.instanceId !== input.providerInstanceId ||
       !routed.adapter.reapIdleSession
     )
@@ -3376,7 +3387,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     const adapterReapIdleSession = routed.adapter.reapIdleSession;
     // Only the exact native owner can admit retirement. The service's thread
     // lifecycle lock excludes a replacement through the directory update.
-    if (provider === "codex") {
+    if (routed.adapter.provider === "codex") {
       // Codex native idle retirement reserves closed ownership atomically and
       // cannot be rolled back once admitted. Keep adapter cleanup through the
       // stopped directory transition uninterruptible so client/RPC disconnects
@@ -3450,6 +3461,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     });
     if (
       !routed.isActive ||
+      isForeignOwnedActiveBinding(routed.binding) ||
       routed.adapter.provider !== input.provider ||
       routed.instanceId !== input.providerInstanceId ||
       !routed.adapter.reapIdleSessionIfIdle
@@ -3579,7 +3591,8 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                 if (
                   bindingInstanceId !== input.instanceId ||
                   activeThreadIds.has(binding.threadId) ||
-                  retiredThreadIds.has(binding.threadId)
+                  retiredThreadIds.has(binding.threadId) ||
+                  isForeignOwnedActiveBinding(binding)
                 ) {
                   return Effect.void;
                 }
@@ -4417,9 +4430,16 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         }),
       ),
     ).pipe(Effect.asVoid);
+    const activeThreadIds = new Set(activeSessions.map((session) => session.threadId));
     const bindings = yield* directory.listBindings().pipe(Effect.orElseSucceed(() => []));
     yield* Effect.forEach(bindings, (binding) =>
       Effect.gen(function* () {
+        if (
+          binding.status === "stopped" ||
+          (isForeignOwnedActiveBinding(binding) && !activeThreadIds.has(binding.threadId))
+        ) {
+          return yield* Effect.void;
+        }
         const providerInstanceId = dieOnMissingBindingInstanceId(
           "ProviderService.stopAll",
           binding,
@@ -4719,6 +4739,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
             return Effect.void;
           }),
         );
+      }),
+    reapIdleSessionForDrain: (input) =>
+      whileThreadAcceptsProviderWork({
+        operation: "ProviderService.reapIdleSessionForDrain",
+        threadId: input.threadId,
+        effect: reapIdleSession(input, undefined, "ProviderService.reapIdleSessionForDrain"),
       }),
     quiesceThreadForHardDelete,
     restartProviderRuntime,

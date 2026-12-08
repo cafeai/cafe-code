@@ -5,17 +5,22 @@ import type {
   CommandId,
   OrchestrationCommand,
   OrchestrationEvent,
+  OrchestrationQueuedFollowUp,
   OrchestrationReadModel,
   OrchestrationThread,
+  OrchestrationThreadGroup,
   ProviderInteractionMode,
   ProviderPrioritySessionBinding,
+  ThreadId,
   ThreadProvenance,
 } from "@cafecode/contracts";
 import {
   DEFAULT_RUNTIME_MODE,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   MAX_LIVE_THREAD_GROUPS_PER_OWNER,
+  MAX_SERVER_FOLLOW_UPS_PER_THREAD,
   MAX_THREAD_GROUP_DEPTH,
+  MessageId,
   defaultThreadOriginClassification,
 } from "@cafecode/contracts";
 import * as DateTime from "effect/DateTime";
@@ -165,6 +170,61 @@ function isLiveThread(thread: OrchestrationThread | undefined): thread is Orches
   return thread !== undefined && thread.deletedAt === null;
 }
 
+function requireGroupTitleAvailable(input: {
+  readonly existingGroups: ReadonlyArray<OrchestrationThreadGroup>;
+  readonly candidateTitle: string;
+  readonly commandType: OrchestrationCommand["type"];
+}): Effect.Effect<void, OrchestrationCommandInvariantError> {
+  const title = normalizedGroupTitle(input.candidateTitle);
+  if (input.existingGroups.some((other) => normalizedGroupTitle(other.title) === title)) {
+    return Effect.fail(
+      new OrchestrationCommandInvariantError({
+        commandType: input.commandType,
+        detail: "This chat already has a group with that title.",
+      }),
+    );
+  }
+  return Effect.void;
+}
+
+function requireOwnerGroupSlotAvailable(input: {
+  readonly existingGroups: ReadonlyArray<OrchestrationThreadGroup>;
+  readonly candidateTitle: string;
+  readonly commandType: OrchestrationCommand["type"];
+}): Effect.Effect<void, OrchestrationCommandInvariantError> {
+  if (input.existingGroups.length >= MAX_LIVE_THREAD_GROUPS_PER_OWNER) {
+    return Effect.fail(
+      new OrchestrationCommandInvariantError({
+        commandType: input.commandType,
+        detail: `A chat can own at most ${MAX_LIVE_THREAD_GROUPS_PER_OWNER} live groups.`,
+      }),
+    );
+  }
+  return requireGroupTitleAvailable(input);
+}
+
+function requireRestorableGroups(input: {
+  readonly readModel: OrchestrationReadModel;
+  readonly commandType: OrchestrationCommand["type"];
+  readonly groups: ReadonlyArray<OrchestrationThreadGroup>;
+}): Effect.Effect<void, OrchestrationCommandInvariantError> {
+  return Effect.gen(function* () {
+    const liveByOwner = new Map<ThreadId, OrchestrationThreadGroup[]>();
+    for (const group of input.groups) {
+      const existingGroups = liveByOwner.get(group.ownerThreadId) ?? [
+        ...liveGroupsOwnedBy(input.readModel, group.ownerThreadId),
+      ];
+      yield* requireOwnerGroupSlotAvailable({
+        existingGroups,
+        candidateTitle: group.title,
+        commandType: input.commandType,
+      });
+      existingGroups.push(group);
+      liveByOwner.set(group.ownerThreadId, existingGroups);
+    }
+  });
+}
+
 /** Recorded label derived from server provenance; absent provenance stays unknown. */
 function recordedOriginFields(provenance: ThreadProvenance | undefined, recordedAt: string) {
   if (provenance === undefined) return {};
@@ -270,6 +330,714 @@ const decideCommandSequence = Effect.fn("decideCommandSequence")(function* ({
   return plannedEvents;
 });
 
+type FollowUpQueueCommand = Extract<
+  OrchestrationCommand,
+  {
+    type:
+      | "thread.follow-up.enqueue"
+      | "thread.follow-up.update"
+      | "thread.follow-up.remove"
+      | "thread.follow-up.clear"
+      | "thread.follow-up.resume"
+      | "thread.follow-up.block"
+      | "thread.follow-up.dispatch"
+      | "thread.follow-up.send-now";
+  }
+>;
+
+function resolveFollowUpPrioritySessionBinding(input: {
+  readonly commandType: string;
+  readonly targetThread: OrchestrationThread;
+  readonly activeTurnId: ReturnType<typeof activeTurnIdForSteer>;
+  readonly deliveryPriority: OrchestrationQueuedFollowUp["deliveryPriority"];
+  readonly expectedPrioritySession?: ProviderPrioritySessionBinding | undefined;
+}): Effect.Effect<ProviderPrioritySessionBinding | undefined, OrchestrationCommandInvariantError> {
+  return Effect.gen(function* () {
+    if (input.deliveryPriority === undefined) {
+      return undefined;
+    }
+    const prioritySession = input.targetThread.session;
+    const activeTurnId = input.activeTurnId;
+    if (
+      !prioritySession ||
+      prioritySession.status !== "running" ||
+      prioritySession.providerInstanceId === undefined ||
+      activeTurnId === null
+    ) {
+      return yield* new OrchestrationCommandInvariantError({
+        commandType: input.commandType,
+        detail: "Explicit message priority can only target an active running provider turn.",
+      });
+    }
+    if (input.expectedPrioritySession !== undefined) {
+      if (
+        prioritySession.providerInstanceId !== input.expectedPrioritySession.providerInstanceId ||
+        activeTurnId !== input.expectedPrioritySession.activeTurnId ||
+        (prioritySession.subagentRuntimeId ?? null) !==
+          input.expectedPrioritySession.subagentRuntimeId
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: input.commandType,
+          detail: "The active provider session changed before this prioritized steer was admitted.",
+        });
+      }
+      return input.expectedPrioritySession;
+    }
+    return {
+      providerInstanceId: prioritySession.providerInstanceId,
+      activeTurnId,
+      subagentRuntimeId: prioritySession.subagentRuntimeId ?? null,
+    };
+  });
+}
+
+function buildQueuedFollowUpTurnEvents(input: {
+  readonly commandId: CommandId;
+  readonly threadId: ThreadId;
+  readonly item: OrchestrationQueuedFollowUp;
+  readonly createdAt: string;
+  readonly mode: "start" | "steer";
+  readonly expectedTurnId?: NonNullable<ReturnType<typeof activeTurnIdForSteer>> | undefined;
+  readonly expectedPrioritySession?: ProviderPrioritySessionBinding | undefined;
+}): ReadonlyArray<Omit<OrchestrationEvent, "sequence">> {
+  const messageId = MessageId.make(input.item.id);
+  const dispatchedEvent: Omit<OrchestrationEvent, "sequence"> = {
+    ...withEventBase({
+      aggregateKind: "thread",
+      aggregateId: input.threadId,
+      occurredAt: input.createdAt,
+      commandId: input.commandId,
+    }),
+    type: "thread.follow-up-dispatched",
+    payload: {
+      threadId: input.threadId,
+      itemId: input.item.id,
+      revision: input.item.revision,
+      messageId,
+      dispatchedAt: input.createdAt,
+    },
+  };
+  const userMessageEvent: Omit<OrchestrationEvent, "sequence"> = {
+    ...withEventBase({
+      aggregateKind: "thread",
+      aggregateId: input.threadId,
+      occurredAt: input.createdAt,
+      commandId: input.commandId,
+    }),
+    causationEventId: dispatchedEvent.eventId,
+    type: "thread.message-sent",
+    payload: {
+      threadId: input.threadId,
+      messageId,
+      role: "user",
+      text: input.item.promptText,
+      attachments: [...input.item.attachments],
+      turnId: null,
+      streaming: false,
+      createdAt: input.createdAt,
+      updatedAt: input.createdAt,
+    },
+  };
+  if (input.mode === "steer") {
+    const steerEvent: Omit<OrchestrationEvent, "sequence"> = {
+      ...withEventBase({
+        aggregateKind: "thread",
+        aggregateId: input.threadId,
+        occurredAt: input.createdAt,
+        commandId: input.commandId,
+      }),
+      causationEventId: userMessageEvent.eventId,
+      type: "thread.turn-steer-requested",
+      payload: {
+        threadId: input.threadId,
+        ...(input.item.axiomCommand !== undefined ? { axiomCommand: input.item.axiomCommand } : {}),
+        ...(input.item.axiomWebEnabled !== undefined
+          ? { axiomWebEnabled: input.item.axiomWebEnabled }
+          : {}),
+        ...(input.item.axiomMcpRevision !== undefined
+          ? { axiomMcpRevision: input.item.axiomMcpRevision }
+          : {}),
+        ...(input.item.deliveryPriority !== undefined
+          ? { deliveryPriority: input.item.deliveryPriority }
+          : {}),
+        ...(input.item.deliveryPriority !== undefined && input.expectedPrioritySession !== undefined
+          ? { expectedPrioritySession: input.expectedPrioritySession }
+          : {}),
+        messageId,
+        expectedTurnId: input.expectedTurnId ?? null,
+        createdAt: input.createdAt,
+      },
+    };
+    return [dispatchedEvent, userMessageEvent, steerEvent];
+  }
+
+  const startEvent: Omit<OrchestrationEvent, "sequence"> = {
+    ...withEventBase({
+      aggregateKind: "thread",
+      aggregateId: input.threadId,
+      occurredAt: input.createdAt,
+      commandId: input.commandId,
+    }),
+    causationEventId: userMessageEvent.eventId,
+    type: "thread.turn-start-requested",
+    payload: {
+      threadId: input.threadId,
+      ...(input.item.axiomCommand !== undefined ? { axiomCommand: input.item.axiomCommand } : {}),
+      ...(input.item.axiomWebEnabled !== undefined
+        ? { axiomWebEnabled: input.item.axiomWebEnabled }
+        : {}),
+      ...(input.item.axiomMcpRevision !== undefined
+        ? { axiomMcpRevision: input.item.axiomMcpRevision }
+        : {}),
+      ...(input.item.deliveryPriority !== undefined
+        ? { deliveryPriority: input.item.deliveryPriority }
+        : {}),
+      messageId,
+      modelSelection: input.item.modelSelection,
+      runtimeMode: input.item.runtimeMode,
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      queuedFollowUp: {
+        itemId: input.item.id,
+        revision: input.item.revision,
+      },
+      createdAt: input.createdAt,
+    },
+  };
+  return [dispatchedEvent, userMessageEvent, startEvent];
+}
+
+const decideFollowUpQueueCommand = Effect.fn("decideFollowUpQueueCommand")(function* ({
+  command,
+  readModel,
+  followUpQueueDispatchVerified,
+}: {
+  readonly command: FollowUpQueueCommand;
+  readonly readModel: OrchestrationReadModel;
+  readonly followUpQueueDispatchVerified: boolean;
+}): Effect.fn.Return<DecideOrchestrationCommandResult, OrchestrationCommandInvariantError> {
+  switch (command.type) {
+    case "thread.follow-up.enqueue": {
+      const targetThread = yield* requireThreadNotArchived({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      if (targetThread.deletedAt !== null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Thread '${command.threadId}' is deleted and cannot queue follow-ups.`,
+        });
+      }
+      if (requestsRetiredChatWorkflow(command.interactionMode)) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: RETIRED_CHAT_WORKFLOW,
+        });
+      }
+      if (command.promptText.trim().length === 0 && command.attachments.length === 0) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up must include text or at least one attachment.",
+        });
+      }
+      const existingItems = targetThread.queuedFollowUps ?? [];
+      if (existingItems.some((item) => item.id === command.itemId)) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Queued follow-up '${command.itemId}' already exists.`,
+        });
+      }
+      if (existingItems.length >= MAX_SERVER_FOLLOW_UPS_PER_THREAD) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Follow-up queue limit (${MAX_SERVER_FOLLOW_UPS_PER_THREAD}) reached.`,
+        });
+      }
+      const nextSortOrder =
+        existingItems.reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1;
+      const item: OrchestrationQueuedFollowUp = {
+        id: command.itemId,
+        sortOrder: nextSortOrder,
+        revision: 1,
+        promptText: command.promptText,
+        attachments: command.attachments,
+        modelSelection: command.modelSelection,
+        ...(command.deliveryPriority !== undefined
+          ? { deliveryPriority: command.deliveryPriority }
+          : {}),
+        ...(command.axiomWebEnabled !== undefined
+          ? { axiomWebEnabled: command.axiomWebEnabled }
+          : {}),
+        ...(command.axiomCommand !== undefined ? { axiomCommand: command.axiomCommand } : {}),
+        ...(command.axiomMcpRevision !== undefined
+          ? { axiomMcpRevision: command.axiomMcpRevision }
+          : {}),
+        runtimeMode: command.runtimeMode,
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        queuedAt: command.createdAt,
+        updatedAt: command.createdAt,
+        blockedCode: command.blockedCode ?? null,
+        blockedReason: command.blockedReason ?? null,
+      };
+      return {
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        }),
+        type: "thread.follow-up-enqueued",
+        payload: {
+          threadId: command.threadId,
+          item,
+          ...(command.resumeQueue !== undefined ? { resumeQueue: command.resumeQueue } : {}),
+        },
+      };
+    }
+
+    case "thread.follow-up.update": {
+      const targetThread = yield* requireThreadNotArchived({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      if (targetThread.deletedAt !== null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Thread '${command.threadId}' is deleted and cannot update follow-ups.`,
+        });
+      }
+      if (requestsRetiredChatWorkflow(command.interactionMode)) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: RETIRED_CHAT_WORKFLOW,
+        });
+      }
+      if (command.promptText.trim().length === 0 && command.attachments.length === 0) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up must include text or at least one attachment.",
+        });
+      }
+      const existing = (targetThread.queuedFollowUps ?? []).find(
+        (item) => item.id === command.itemId,
+      );
+      if (!existing) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up item was not found.",
+        });
+      }
+      if (existing.revision !== command.expectedRevision) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up item was modified concurrently.",
+        });
+      }
+      const updatedItem: OrchestrationQueuedFollowUp = {
+        id: existing.id,
+        sortOrder: existing.sortOrder,
+        revision: existing.revision + 1,
+        promptText: command.promptText,
+        attachments: command.attachments,
+        modelSelection: command.modelSelection,
+        ...(command.deliveryPriority !== undefined
+          ? { deliveryPriority: command.deliveryPriority }
+          : {}),
+        ...(command.axiomWebEnabled !== undefined
+          ? { axiomWebEnabled: command.axiomWebEnabled }
+          : {}),
+        ...(command.axiomCommand !== undefined ? { axiomCommand: command.axiomCommand } : {}),
+        ...(command.axiomMcpRevision !== undefined
+          ? { axiomMcpRevision: command.axiomMcpRevision }
+          : {}),
+        runtimeMode: command.runtimeMode,
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        queuedAt: existing.queuedAt,
+        updatedAt: command.updatedAt,
+        blockedCode: null,
+        blockedReason: null,
+      };
+      return {
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.updatedAt,
+          commandId: command.commandId,
+        }),
+        type: "thread.follow-up-updated",
+        payload: {
+          threadId: command.threadId,
+          item: updatedItem,
+        },
+      };
+    }
+
+    case "thread.follow-up.remove": {
+      const targetThread = yield* requireThread({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      if (targetThread.deletedAt !== null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Thread '${command.threadId}' is deleted and cannot modify follow-ups.`,
+        });
+      }
+      if (!(targetThread.queuedFollowUps ?? []).some((item) => item.id === command.itemId)) {
+        return [];
+      }
+      return {
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.removedAt,
+          commandId: command.commandId,
+        }),
+        type: "thread.follow-up-removed",
+        payload: {
+          threadId: command.threadId,
+          itemId: command.itemId,
+          removedAt: command.removedAt,
+        },
+      };
+    }
+
+    case "thread.follow-up.clear": {
+      const targetThread = yield* requireThread({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      if (targetThread.deletedAt !== null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Thread '${command.threadId}' is deleted and cannot clear follow-ups.`,
+        });
+      }
+      if ((targetThread.queuedFollowUps ?? []).length === 0) {
+        return [];
+      }
+      return {
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.clearedAt,
+          commandId: command.commandId,
+        }),
+        type: "thread.follow-up-cleared",
+        payload: {
+          threadId: command.threadId,
+          clearedAt: command.clearedAt,
+        },
+      };
+    }
+
+    case "thread.follow-up.resume": {
+      const targetThread = yield* requireThreadNotArchived({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      if (targetThread.deletedAt !== null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Thread '${command.threadId}' is deleted and cannot resume follow-ups.`,
+        });
+      }
+      const items = targetThread.queuedFollowUps ?? [];
+      if (command.itemId !== undefined) {
+        const targetItem = items.find((item) => item.id === command.itemId);
+        if (!targetItem) {
+          return [];
+        }
+        if (
+          targetThread.followUpQueuePaused !== true &&
+          targetItem.blockedCode === null &&
+          targetItem.blockedReason === null
+        ) {
+          return [];
+        }
+      } else if (
+        targetThread.followUpQueuePaused !== true &&
+        items.every((item) => item.blockedCode === null && item.blockedReason === null)
+      ) {
+        return [];
+      }
+      return {
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.resumedAt,
+          commandId: command.commandId,
+        }),
+        type: "thread.follow-up-resumed",
+        payload: {
+          threadId: command.threadId,
+          ...(command.itemId !== undefined ? { itemId: command.itemId } : {}),
+          resumedAt: command.resumedAt,
+        },
+      };
+    }
+
+    case "thread.follow-up.block": {
+      const targetThread = yield* requireThread({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      if (targetThread.deletedAt !== null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Thread '${command.threadId}' is deleted and cannot block follow-ups.`,
+        });
+      }
+      const existing = (targetThread.queuedFollowUps ?? []).find(
+        (item) => item.id === command.itemId,
+      );
+      if (!existing) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up item was not found.",
+        });
+      }
+      if (existing.revision !== command.expectedRevision) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up item was modified concurrently.",
+        });
+      }
+      return {
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.updatedAt,
+          commandId: command.commandId,
+        }),
+        type: "thread.follow-up-blocked",
+        payload: {
+          threadId: command.threadId,
+          itemId: existing.id,
+          revision: existing.revision + 1,
+          blockedCode: command.blockedCode,
+          blockedReason: command.blockedReason,
+          updatedAt: command.updatedAt,
+        },
+      };
+    }
+
+    case "thread.follow-up.dispatch": {
+      if (!followUpQueueDispatchVerified || !command.commandId.startsWith("server:")) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up dispatch requires writer-locked server verification.",
+        });
+      }
+      const targetThread = yield* requireThreadNotArchived({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      if (targetThread.deletedAt !== null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Thread '${command.threadId}' is deleted and cannot dispatch follow-ups.`,
+        });
+      }
+      if (targetThread.followUpQueuePaused === true) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Follow-up queue is paused.",
+        });
+      }
+      if (threadHasUnsettledTurnStart(targetThread)) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up is waiting for an idle chat.",
+        });
+      }
+      const head = targetThread.queuedFollowUps?.[0];
+      if (!head || head.id !== command.itemId || head.revision !== command.expectedRevision) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up head item no longer matches.",
+        });
+      }
+      if (head.blockedCode !== null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up head item is blocked.",
+        });
+      }
+      return buildQueuedFollowUpTurnEvents({
+        commandId: command.commandId,
+        threadId: command.threadId,
+        item: head,
+        createdAt: command.createdAt,
+        mode: "start",
+      });
+    }
+
+    case "thread.follow-up.send-now": {
+      const targetThread = yield* requireThreadNotArchived({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      if (targetThread.deletedAt !== null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Thread '${command.threadId}' is deleted and cannot send follow-ups.`,
+        });
+      }
+      const item = (targetThread.queuedFollowUps ?? []).find(
+        (entry) => entry.id === command.itemId,
+      );
+      if (!item) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up item was not found.",
+        });
+      }
+      if (command.expectedRevision !== undefined && item.revision !== command.expectedRevision) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up item was modified concurrently.",
+        });
+      }
+      const activeTurnId = activeTurnIdForSteer(targetThread);
+      const hasRunningSession =
+        targetThread.session?.status === "running" || targetThread.session?.status === "starting";
+      const unsettled = threadHasUnsettledTurnStart(targetThread);
+      const boundProviderInstanceId =
+        targetThread.session?.providerInstanceId ?? targetThread.session?.providerName;
+      const requestsProviderInstanceSwitch =
+        boundProviderInstanceId !== undefined &&
+        item.modelSelection.instanceId !== boundProviderInstanceId;
+
+      if (command.mode === "interrupt-and-send") {
+        if (hasRunningSession || activeTurnId !== null || unsettled) {
+          const prioritizedItem: OrchestrationQueuedFollowUp = {
+            ...item,
+            sortOrder: 0,
+            revision: item.revision + 1,
+            updatedAt: command.createdAt,
+            blockedCode: null,
+            blockedReason: null,
+          };
+          const updatedEvent: Omit<OrchestrationEvent, "sequence"> = {
+            ...withEventBase({
+              aggregateKind: "thread",
+              aggregateId: command.threadId,
+              occurredAt: command.createdAt,
+              commandId: command.commandId,
+            }),
+            type: "thread.follow-up-updated",
+            payload: {
+              threadId: command.threadId,
+              item: prioritizedItem,
+              prioritize: true,
+              resumeQueue: true,
+            },
+          };
+          const interruptEvent: Omit<OrchestrationEvent, "sequence"> = {
+            ...withEventBase({
+              aggregateKind: "thread",
+              aggregateId: command.threadId,
+              occurredAt: command.createdAt,
+              commandId: command.commandId,
+            }),
+            causationEventId: updatedEvent.eventId,
+            type: "thread.turn-interrupt-requested",
+            payload: {
+              threadId: command.threadId,
+              ...(activeTurnId !== null ? { turnId: activeTurnId } : {}),
+              preserveFollowUpQueue: true,
+              createdAt: command.createdAt,
+            },
+          };
+          return [updatedEvent, interruptEvent];
+        }
+        return buildQueuedFollowUpTurnEvents({
+          commandId: command.commandId,
+          threadId: command.threadId,
+          item,
+          createdAt: command.createdAt,
+          mode: "start",
+        });
+      }
+
+      if (command.mode === "steer") {
+        if (
+          activeTurnId === null ||
+          requestsProviderInstanceSwitch ||
+          item.axiomCommand !== undefined
+        ) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "No steerable active turn is currently running.",
+          });
+        }
+        const expectedPrioritySession = yield* resolveFollowUpPrioritySessionBinding({
+          commandType: command.type,
+          targetThread,
+          activeTurnId,
+          deliveryPriority: item.deliveryPriority,
+          expectedPrioritySession: command.expectedPrioritySession,
+        });
+        return buildQueuedFollowUpTurnEvents({
+          commandId: command.commandId,
+          threadId: command.threadId,
+          item,
+          createdAt: command.createdAt,
+          mode: "steer",
+          expectedTurnId: activeTurnId,
+          expectedPrioritySession,
+        });
+      }
+
+      // mode === "auto"
+      if (unsettled) {
+        if (
+          activeTurnId !== null &&
+          !requestsProviderInstanceSwitch &&
+          item.axiomCommand === undefined
+        ) {
+          const expectedPrioritySession = yield* resolveFollowUpPrioritySessionBinding({
+            commandType: command.type,
+            targetThread,
+            activeTurnId,
+            deliveryPriority: item.deliveryPriority,
+            expectedPrioritySession: command.expectedPrioritySession,
+          });
+          return buildQueuedFollowUpTurnEvents({
+            commandId: command.commandId,
+            threadId: command.threadId,
+            item,
+            createdAt: command.createdAt,
+            mode: "steer",
+            expectedTurnId: activeTurnId,
+            expectedPrioritySession,
+          });
+        }
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up cannot start while a turn is active or starting.",
+        });
+      }
+
+      return buildQueuedFollowUpTurnEvents({
+        commandId: command.commandId,
+        threadId: command.threadId,
+        item,
+        createdAt: command.createdAt,
+        mode: "start",
+      });
+    }
+  }
+});
+
 export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand")(function* ({
   command,
   readModel,
@@ -279,6 +1047,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
   codexFailedRootGenerationTransferVerified = false,
   codexRecoveryAcceptedVerified = false,
   scheduledFollowUpVerified = false,
+  followUpQueueDispatchVerified = false,
 }: {
   readonly command: OrchestrationCommand;
   readonly readModel: OrchestrationReadModel;
@@ -292,6 +1061,8 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
   readonly codexRecoveryAcceptedVerified?: boolean;
   /** Only an exact occurrence claimed in the event commit transaction may set this. */
   readonly scheduledFollowUpVerified?: boolean;
+  /** Only the engine's writer-locked queue dispatch admission may set this. */
+  readonly followUpQueueDispatchVerified?: boolean;
 }): Effect.fn.Return<DecideOrchestrationCommandResult, OrchestrationCommandInvariantError> {
   switch (command.type) {
     case "project.create": {
@@ -697,11 +1468,17 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.delete": {
-      yield* requireThread({
+      const thread = yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
       });
+      if (thread.deletedAt !== null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Thread '${command.threadId}' is already in the Recycle Bin.`,
+        });
+      }
       const occurredAt = yield* nowIso;
       const deleted: PlannedOrchestrationEvent = {
         ...withEventBase({
@@ -740,7 +1517,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         });
       }
       const occurredAt = yield* nowIso;
-      const before: PlannedOrchestrationEvent[] = [];
+      let groupShellToRestore: OrchestrationThreadGroup | undefined;
       let detachFromGroup = false;
       if (thread.groupId) {
         const group = findThreadGroup(readModel, thread.groupId);
@@ -752,16 +1529,38 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           // than beneath an invisible owner.
           detachFromGroup = true;
         } else if (group.deletedAt !== null) {
-          // Restore only the group shell; its other members stay deleted.
-          before.push(
-            ...closureRestoreEvents(
-              { groups: [group], threads: [] },
-              command.commandId,
-              occurredAt,
-            ),
-          );
+          groupShellToRestore = group;
         }
       }
+      // Restoring a thread also restores its own subtree, but only rows that
+      // still carry this thread's exact deletion incarnation.
+      const deletionId = thread.deletionId ?? null;
+      const subtree =
+        deletionId === null
+          ? { groups: [], threads: [] }
+          : collectRestoreClosure(
+              readModel,
+              threadGroups(readModel).filter((group) => group.ownerThreadId === thread.id),
+              deletionId,
+            );
+      const groupsToRestore = [
+        ...(groupShellToRestore ? [groupShellToRestore] : []),
+        ...subtree.groups,
+      ];
+      if (groupsToRestore.length > 0) {
+        yield* requireRestorableGroups({
+          readModel,
+          commandType: command.type,
+          groups: groupsToRestore,
+        });
+      }
+      const before = groupShellToRestore
+        ? closureRestoreEvents(
+            { groups: [groupShellToRestore], threads: [] },
+            command.commandId,
+            occurredAt,
+          )
+        : [];
       const restored: PlannedOrchestrationEvent = {
         ...withEventBase({
           aggregateKind: "thread",
@@ -776,17 +1575,6 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           updatedAt: occurredAt,
         },
       };
-      // Restoring a thread also restores its own subtree, but only rows that
-      // still carry this thread's exact deletion incarnation.
-      const deletionId = thread.deletionId ?? null;
-      const subtree =
-        deletionId === null
-          ? { groups: [], threads: [] }
-          : collectRestoreClosure(
-              readModel,
-              threadGroups(readModel).filter((group) => group.ownerThreadId === thread.id),
-              deletionId,
-            );
       const after = closureRestoreEvents(subtree, command.commandId, occurredAt);
       if (before.length === 0 && after.length === 0) return restored;
       return [...before, restored, ...after];
@@ -932,19 +1720,11 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         });
       }
       const ownerGroups = liveGroupsOwnedBy(readModel, owner.id);
-      if (ownerGroups.length >= MAX_LIVE_THREAD_GROUPS_PER_OWNER) {
-        return yield* new OrchestrationCommandInvariantError({
-          commandType: command.type,
-          detail: `A chat can own at most ${MAX_LIVE_THREAD_GROUPS_PER_OWNER} live groups.`,
-        });
-      }
-      const title = normalizedGroupTitle(command.title);
-      if (ownerGroups.some((group) => normalizedGroupTitle(group.title) === title)) {
-        return yield* new OrchestrationCommandInvariantError({
-          commandType: command.type,
-          detail: "This chat already has a group with that title.",
-        });
-      }
+      yield* requireOwnerGroupSlotAvailable({
+        existingGroups: ownerGroups,
+        candidateTitle: command.title,
+        commandType: command.type,
+      });
       const depth = threadGroupDepth(readModel, {
         id: command.groupId,
         ownerThreadId: owner.id,
@@ -996,17 +1776,13 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         });
       }
       if (command.title !== undefined) {
-        const title = normalizedGroupTitle(command.title);
-        if (
-          liveGroupsOwnedBy(readModel, group.ownerThreadId).some(
-            (other) => other.id !== group.id && normalizedGroupTitle(other.title) === title,
-          )
-        ) {
-          return yield* new OrchestrationCommandInvariantError({
-            commandType: command.type,
-            detail: "This chat already has a group with that title.",
-          });
-        }
+        yield* requireGroupTitleAvailable({
+          existingGroups: liveGroupsOwnedBy(readModel, group.ownerThreadId).filter(
+            (other) => other.id !== group.id,
+          ),
+          candidateTitle: command.title,
+          commandType: command.type,
+        });
       }
       const occurredAt = yield* nowIso;
       return {
@@ -1059,12 +1835,14 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           detail: "Restore the parent chat first.",
         });
       }
+      const closure = collectRestoreClosure(readModel, [group], group.deletionId);
+      yield* requireRestorableGroups({
+        readModel,
+        commandType: command.type,
+        groups: closure.groups,
+      });
       const occurredAt = yield* nowIso;
-      return closureRestoreEvents(
-        collectRestoreClosure(readModel, [group], group.deletionId),
-        command.commandId,
-        occurredAt,
-      );
+      return closureRestoreEvents(closure, command.commandId, occurredAt);
     }
 
     case "thread.meta.update": {
@@ -1263,6 +2041,12 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             detail: "Scheduled follow-up is waiting for an idle chat.",
           });
         }
+      }
+      if (command.queuedFollowUp !== undefined && threadHasUnsettledTurnStart(targetThread)) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Queued follow-up cannot start while a turn start is unsettled.",
+        });
       }
       if (command.runtimeRecovery !== undefined) {
         // Recovery applies to precisely one verified terminal root: either a
@@ -1555,6 +2339,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             : {}),
           ...(command.scheduledFollowUp !== undefined
             ? { scheduledFollowUp: command.scheduledFollowUp }
+            : {}),
+          ...(command.queuedFollowUp !== undefined
+            ? { queuedFollowUp: command.queuedFollowUp }
             : {}),
           createdAt: command.createdAt,
         },
@@ -2226,6 +3013,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           detail: "Codex completed-root replacement is no longer authorized.",
         });
       }
+      if (
+        command.pendingMessageId !== undefined &&
+        (command.session.status !== "running" || command.session.activeTurnId === null)
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Pending message attribution requires a running session with an active turn.",
+        });
+      }
       return {
         ...withEventBase({
           aggregateKind: "thread",
@@ -2241,6 +3037,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           ...(failedRoot !== undefined ? { codexFailedRoot: failedRoot } : {}),
           ...(command.terminalTurnRecovery !== undefined
             ? { terminalTurnRecovery: command.terminalTurnRecovery }
+            : {}),
+          ...(command.pendingMessageId !== undefined
+            ? { pendingMessageId: command.pendingMessageId }
             : {}),
         },
       };
@@ -2654,6 +3453,21 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           activity: command.activity,
         },
       };
+    }
+
+    case "thread.follow-up.enqueue":
+    case "thread.follow-up.update":
+    case "thread.follow-up.remove":
+    case "thread.follow-up.clear":
+    case "thread.follow-up.resume":
+    case "thread.follow-up.block":
+    case "thread.follow-up.dispatch":
+    case "thread.follow-up.send-now": {
+      return yield* decideFollowUpQueueCommand({
+        command,
+        readModel,
+        followUpQueueDispatchVerified,
+      });
     }
 
     default: {

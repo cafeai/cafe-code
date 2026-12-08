@@ -3250,4 +3250,408 @@ describe("CheckpointReactor", () => {
     );
     expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
   });
+
+  it("refuses checkpoint revert when live session cwd is stale after moving project or changing worktree", async () => {
+    const secondRepo = createGitRepository();
+    tempDirs.push(secondRepo);
+    const harness = await createHarness();
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-stale-cwd-session"),
+        threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: createdAt,
+        },
+        createdAt,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.diff.complete",
+        commandId: CommandId.make("cmd-stale-cwd-diff-1"),
+        threadId,
+        turnId: asTurnId("turn-stale-cwd-1"),
+        completedAt: createdAt,
+        checkpointRef: checkpointRefForThreadTurn(threadId, 1),
+        status: "ready",
+        files: [],
+        checkpointTurnCount: 1,
+        createdAt,
+      }),
+    );
+    await harness.drain();
+
+    // Case 1: worktreePath changed within the same project while the provider
+    // session still points at the old worktree cwd (`harness.cwd`).
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-stale-cwd-switch-worktree"),
+        threadId,
+        worktreePath: secondRepo,
+      }),
+    );
+    await harness.drain();
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.checkpoint.revert",
+        commandId: CommandId.make("cmd-stale-cwd-revert-worktree"),
+        threadId,
+        turnCount: 1,
+        createdAt,
+      }),
+    );
+    await waitForThread(harness.readModel, (entry) =>
+      entry.activities.some((activity) => activity.kind === "checkpoint.revert.failed"),
+    );
+    expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
+    expect(fs.readFileSync(path.join(harness.cwd, "README.md"), "utf8")).toBe("v3\n");
+
+    // Case 2: thread moved to another project (`project-2`) while turn 0 is
+    // requested against the stale old session cwd (`harness.cwd`).
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-stale-cwd-project-2"),
+        projectId: asProjectId("project-2"),
+        title: "Second Project",
+        workspaceRoot: secondRepo,
+        defaultModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5-codex",
+        },
+        createdAt,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-stale-cwd-move-project"),
+        threadId,
+        projectId: asProjectId("project-2"),
+      }),
+    );
+    await harness.drain();
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.checkpoint.revert",
+        commandId: CommandId.make("cmd-stale-cwd-revert-project"),
+        threadId,
+        turnCount: 1,
+        createdAt,
+      }),
+    );
+    await waitForThread(
+      harness.readModel,
+      (entry) =>
+        entry.activities.filter((activity) => activity.kind === "checkpoint.revert.failed")
+          .length >= 2,
+    );
+    expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
+    expect(fs.readFileSync(path.join(harness.cwd, "README.md"), "utf8")).toBe("v3\n");
+  });
+
+  it("allows checkpoint revert when workspace cwd is a canonical symlink alias of session cwd", async () => {
+    const symlinkParent = fs.mkdtempSync(path.join(os.tmpdir(), "cafe-code-symlink-cwd-"));
+    tempDirs.push(symlinkParent);
+    const harness = await createHarness();
+    const symlinkWorktree = path.join(symlinkParent, "repo-link");
+    fs.symlinkSync(harness.cwd, symlinkWorktree, "dir");
+
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-symlink-session"),
+        threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: createdAt,
+        },
+        createdAt,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-symlink-worktree"),
+        threadId,
+        worktreePath: `${symlinkWorktree}/`,
+      }),
+    );
+    for (const turnCount of [1, 2]) {
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.diff.complete",
+          commandId: CommandId.make(`cmd-symlink-diff-${turnCount}`),
+          threadId,
+          turnId: asTurnId(`turn-symlink-${turnCount}`),
+          completedAt: createdAt,
+          checkpointRef: checkpointRefForThreadTurn(threadId, turnCount),
+          status: "ready",
+          files: [],
+          checkpointTurnCount: turnCount,
+          createdAt,
+        }),
+      );
+    }
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.checkpoint.revert",
+        commandId: CommandId.make("cmd-symlink-revert"),
+        threadId,
+        turnCount: 1,
+        createdAt,
+      }),
+    );
+
+    await waitForEvent(harness.engine, (event) => event.type === "thread.reverted");
+    await harness.drain();
+    expect(fs.readFileSync(path.join(harness.cwd, "README.md"), "utf8")).toBe("v2\n");
+    expect(harness.provider.rollbackConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it("captures deferred placeholder checkpoint when thread.session-set settles the running turn", async () => {
+    const harness = await createHarness({ seedFilesystemCheckpoints: false });
+    const threadId = ThreadId.make("thread-1");
+    const turnId = asTurnId("turn-deferred-placeholder");
+    const startedAt = "2026-01-01T00:00:00.000Z";
+    const settledAt = "2026-01-01T00:00:02.000Z";
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-deferred-turn-start"),
+        threadId,
+        message: {
+          messageId: MessageId.make("msg-deferred-user"),
+          role: "user",
+          text: "make an edit",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: startedAt,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-deferred-running"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: turnId,
+          lastError: null,
+          updatedAt: startedAt,
+        },
+        createdAt: startedAt,
+      }),
+    );
+    await harness.drain();
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.diff.complete",
+        commandId: CommandId.make("cmd-deferred-placeholder"),
+        threadId,
+        turnId,
+        completedAt: startedAt,
+        checkpointRef: CheckpointRef.make("provider-diff:deferred"),
+        status: "missing",
+        files: [],
+        checkpointTurnCount: 1,
+        createdAt: startedAt,
+      }),
+    );
+    await harness.drain();
+
+    // While the turn is still running, placeholder capture must defer.
+    expect(gitRefExists(harness.cwd, checkpointRefForThreadTurn(threadId, 1))).toBe(false);
+
+    fs.writeFileSync(path.join(harness.cwd, "README.md"), "v2\n", "utf8");
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-deferred-ready"),
+        threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: settledAt,
+        },
+        createdAt: settledAt,
+      }),
+    );
+
+    const targetRef = checkpointRefForThreadTurn(threadId, 1);
+    await waitForGitRefExists(harness.cwd, targetRef);
+    await harness.drain();
+    expect(gitShowFileAtRef(harness.cwd, targetRef, "README.md")).toBe("v2\n");
+    const snapshot = await harness.readModel();
+    expect(snapshot.threads[0]?.checkpoints).toContainEqual(
+      expect.objectContaining({
+        turnId,
+        checkpointTurnCount: 1,
+        checkpointRef: targetRef,
+        status: "ready",
+      }),
+    );
+  });
+
+  it("captures checkpoints after project move when a steer is promoted to next turn", async () => {
+    const oldRepo = createGitRepository();
+    tempDirs.push(oldRepo);
+    const harness = await createHarness({
+      projectWorkspaceRoot: oldRepo,
+      threadWorktreePath: null,
+      seedFilesystemCheckpoints: false,
+    });
+    const threadId = ThreadId.make("thread-1");
+    const preMoveTurn = asTurnId("turn-pre-move");
+    const promotedTurn = asTurnId("turn-promoted-steer");
+    const steerMessageId = MessageId.make("msg-steer-after-move");
+    const createdAt = "2026-01-01T00:00:00.000Z";
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-steer-capture-running-1"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: preMoveTurn,
+          lastError: null,
+          updatedAt: createdAt,
+        },
+        createdAt,
+      }),
+    );
+
+    // Move thread to project-2 backed by harness.cwd (matching the mock provider session cwd).
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-steer-capture-project-2"),
+        projectId: asProjectId("project-2"),
+        title: "Destination",
+        workspaceRoot: harness.cwd,
+        defaultModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5-codex",
+        },
+        createdAt,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-steer-capture-move"),
+        threadId,
+        projectId: asProjectId("project-2"),
+      }),
+    );
+
+    // User sends a post-move steer while old turn is projected running, then promotion sets pendingMessageId.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.steer",
+        commandId: CommandId.make("cmd-steer-capture-steer"),
+        threadId,
+        message: {
+          messageId: steerMessageId,
+          role: "user",
+          text: "steer promoted to next turn",
+          attachments: [],
+        },
+        createdAt: "2026-01-01T00:00:01.000Z",
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-steer-capture-promoted"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: promotedTurn,
+          lastError: null,
+          updatedAt: "2026-01-01T00:00:02.000Z",
+        },
+        pendingMessageId: steerMessageId,
+        createdAt: "2026-01-01T00:00:02.000Z",
+      }),
+    );
+
+    const context = await Effect.runPromise(
+      harness.snapshotQuery.getThreadCheckpointContext(threadId, promotedTurn),
+    );
+    expect(context._tag).toBe("Some");
+    if (context._tag !== "Some" || !context.value.workspaceFence) {
+      throw new Error("Missing workspace fence");
+    }
+    expect(context.value.workspaceFence.eligibleTurn).toBe(true);
+    const associationSequence = context.value.workspaceFence.associationSequence;
+
+    harness.provider.emit({
+      type: "turn.started",
+      eventId: EventId.make("evt-steer-capture-started"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId: promotedTurn,
+      createdAt: "2026-01-01T00:00:02.000Z",
+    });
+    await waitForGitRefExists(
+      harness.cwd,
+      checkpointRefForThreadTurn(threadId, 0, associationSequence),
+    );
+
+    fs.writeFileSync(path.join(harness.cwd, "README.md"), "v2-steer\n", "utf8");
+    harness.provider.emit({
+      type: "turn.completed",
+      eventId: EventId.make("evt-steer-capture-completed"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId: promotedTurn,
+      createdAt: "2026-01-01T00:00:03.000Z",
+      payload: { state: "completed" },
+    });
+
+    const targetRef = checkpointRefForThreadTurn(threadId, 1, associationSequence);
+    await waitForGitRefExists(harness.cwd, targetRef);
+    await harness.drain();
+    expect(gitShowFileAtRef(harness.cwd, targetRef, "README.md")).toBe("v2-steer\n");
+  });
 });

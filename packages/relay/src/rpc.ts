@@ -15,7 +15,7 @@ const headerBytes = 9;
 // Separate application-codec workspace, not additional transport credit. It
 // includes bounded input/output copies; native codec state has no shared context.
 const workspaceBytes = RELAY_RPC_RECORD_BYTES * 5 + 1024;
-const codecBudget = new Budget(RELAY_LIMITS.aggregatePendingBytes);
+const codecBudget = new Budget(16 * 1024 * 1024);
 
 function supported(): boolean {
   return typeof CompressionStream === "function" && typeof DecompressionStream === "function";

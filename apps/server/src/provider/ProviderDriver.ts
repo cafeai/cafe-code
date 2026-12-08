@@ -31,6 +31,7 @@ import type {
 import type * as Effect from "effect/Effect";
 import type * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import type * as Stream from "effect/Stream";
 
 import type { TextGenerationShape } from "../textGeneration/TextGeneration.ts";
 import type { ProviderAdapterError, ProviderDriverError } from "./Errors.ts";
@@ -83,6 +84,8 @@ export interface ProviderInstance {
   readonly usageReset?: ProviderUsageResetCapability;
   /** Bounded control-only allowance read using this instance's selected login. */
   readonly readAccountQuota?: Effect.Effect<ProviderAccountQuotaReading>;
+  /** Emits when this instance's in-memory native account quota reading settles or retires. */
+  readonly streamAccountQuotaUpdates?: Stream.Stream<void>;
   /** Explicit metadata read scoped to a server-resolved cwd; never a snapshot. */
   readonly discoverSkills?: (cwd: string) => Effect.Effect<ProviderSkillsResult>;
   /**

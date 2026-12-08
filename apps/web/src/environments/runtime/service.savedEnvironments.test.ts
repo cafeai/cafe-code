@@ -453,6 +453,8 @@ describe("saved environment startup", () => {
   it("publishes a terminal certificate warning and preserves the saved credential", async () => {
     const { startEnvironmentConnectionService } = await import("./service");
     const { removeSavedEnvironmentBearerToken } = await import("./catalog");
+    const prepareRemoteCertificate = vi.fn();
+    vi.stubGlobal("window", { desktopBridge: { prepareRemoteCertificate } });
     const stop = startEnvironmentConnectionService(new QueryClient());
     try {
       await savedConnectionCreated;
@@ -467,7 +469,35 @@ describe("saved environment startup", () => {
         lastError: error.message,
       });
       expect(removeSavedEnvironmentBearerToken).not.toHaveBeenCalled();
+      expect(prepareRemoteCertificate).not.toHaveBeenCalled();
     } finally {
+      stop();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("transitions to requires-auth on terminal 401 socket token failure", async () => {
+    const { startEnvironmentConnectionService } = await import("./service");
+    const { isRemoteEnvironmentAuthHttpError } = await import("../remote/api");
+    const authError = { status: 401, message: "Unauthorized" };
+    vi.mocked(isRemoteEnvironmentAuthHttpError).mockImplementation((error) => error === authError);
+    const stop = startEnvironmentConnectionService(new QueryClient());
+    try {
+      await savedConnectionCreated;
+      await remoteSessionStateRequested;
+      expect(mockSavedSocketHandlers?.shouldRetryUrlError?.(authError)).toBe(false);
+      mockSavedSocketHandlers?.onTerminalError?.(
+        "Unable to connect to the Cafe Code server WebSocket.",
+      );
+      expect(mockSavedRuntimeById[savedRecord.environmentId]).toMatchObject({
+        authState: "requires-auth",
+        role: null,
+        connectionState: "error",
+        reconnectPhase: "exhausted",
+        lastError: "Saved environment credential is missing or expired. Add it again to sign in.",
+      });
+    } finally {
+      vi.mocked(isRemoteEnvironmentAuthHttpError).mockReturnValue(false);
       stop();
     }
   });

@@ -14,6 +14,7 @@ import {
 } from "@cafecode/contracts/visualizationApi";
 import { VisualizationGenerationId } from "@cafecode/contracts/visualizations";
 import { requestProviderDaemonJson } from "@cafecode/shared/providerDaemonHttp";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
@@ -96,6 +97,10 @@ export function installVisualizationSessionRuntime(runtime: VisualizationSession
   };
 }
 
+function isSocketNotFoundError(cause: unknown): boolean {
+  return cause !== null && typeof cause === "object" && "code" in cause && cause.code === "ENOENT";
+}
+
 /** Acquire the writer reservation inside the same transaction as the mutation.
  * Backend preauthentication and a surviving token never replace this check. */
 export const requireVisualizationSessionAuthority = (
@@ -107,7 +112,13 @@ export const requireVisualizationSessionAuthority = (
     WHERE thread_id = ${authority.threadId} AND provider_instance_id = ${authority.providerInstanceId}
       AND session_generation = ${authority.sessionGeneration} AND runtime_generation = ${authority.runtimeGeneration}
       AND token_digest = ${authority.tokenDigest} AND server_name = ${authority.serverName} AND active = 1
-      AND runtime_generation = (SELECT generation FROM visualization_session_runtime WHERE singleton = 1)
+      AND (
+        EXISTS(SELECT 1 FROM visualization_session_active_runtimes active WHERE active.generation = visualization_session_capabilities.runtime_generation)
+        OR (
+          NOT EXISTS(SELECT 1 FROM visualization_session_active_runtimes)
+          AND runtime_generation = (SELECT generation FROM visualization_session_runtime WHERE singleton = 1)
+        )
+      )
       AND EXISTS(SELECT 1 FROM projection_threads WHERE thread_id = ${authority.threadId} AND runtime_mode = 'full-access')
       AND NOT EXISTS(SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${authority.threadId})
     RETURNING thread_id`;
@@ -135,10 +146,16 @@ export const makeVisualizationSessionRuntime = (options: {
   readonly executable?: string;
   readonly nativeBridgeBinary?: string | undefined;
   readonly available?: () => Promise<boolean>;
+  readonly daemonId?: string;
+  readonly preserveDaemonIds?: ReadonlyArray<string>;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const runtimeGeneration = VisualizationGenerationId.make(randomUUID());
+    const daemonId = options.daemonId ?? null;
+    const preservedDaemonIds = new Set(
+      (options.preserveDaemonIds ?? []).filter((entry) => entry.length > 0),
+    );
     const lock = yield* Semaphore.make(1);
     const context = yield* Effect.context<never>();
     const run = Effect.runPromiseWith(context);
@@ -152,16 +169,34 @@ export const makeVisualizationSessionRuntime = (options: {
     };
     const candidates = new Map<string, Candidate>();
     let closed = false;
+    const createdAt = DateTime.formatIso(yield* DateTime.now);
     yield* sql.withTransaction(
       Effect.gen(function* () {
+        yield* sql`INSERT INTO visualization_session_active_runtimes(generation,daemon_id,created_at) VALUES(${runtimeGeneration},${daemonId},${createdAt})`;
+        const existingRows = (yield* sql<{
+          readonly generation: string;
+          readonly daemon_id: string | null;
+        }>`SELECT generation, daemon_id FROM visualization_session_active_runtimes WHERE generation != ${runtimeGeneration}`) as ReadonlyArray<{
+          readonly generation: string;
+          readonly daemon_id: string | null;
+        }>;
+        for (const row of existingRows) {
+          if (row.daemon_id === null || !preservedDaemonIds.has(row.daemon_id)) {
+            yield* sql`DELETE FROM visualization_session_active_runtimes WHERE generation = ${row.generation}`;
+          }
+        }
+        yield* sql`DELETE FROM visualization_session_capabilities WHERE NOT EXISTS(
+          SELECT 1 FROM visualization_session_active_runtimes active
+          WHERE active.generation = visualization_session_capabilities.runtime_generation
+        )`;
         yield* sql`INSERT INTO visualization_session_runtime(singleton,generation) VALUES(1,${runtimeGeneration})
       ON CONFLICT(singleton) DO UPDATE SET generation = excluded.generation`;
-        yield* sql`DELETE FROM visualization_session_capabilities`;
       }),
     );
     const currentOwner = Effect.gen(function* () {
-      const rows = yield* sql`UPDATE visualization_session_runtime SET generation = generation
-      WHERE singleton = 1 AND generation = ${runtimeGeneration} RETURNING generation`;
+      const rows =
+        yield* sql`UPDATE visualization_session_active_runtimes SET generation = generation
+      WHERE generation = ${runtimeGeneration} RETURNING generation`;
       if (closed || rows.length !== 1) return yield* visualizationDenied();
     });
     const serialized = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -361,6 +396,7 @@ export const makeVisualizationSessionRuntime = (options: {
             yield* sql.withTransaction(
               Effect.gen(function* () {
                 yield* sql`DELETE FROM visualization_session_capabilities WHERE runtime_generation = ${runtimeGeneration}`;
+                yield* sql`DELETE FROM visualization_session_active_runtimes WHERE generation = ${runtimeGeneration}`;
                 yield* sql`DELETE FROM visualization_session_runtime WHERE singleton = 1 AND generation = ${runtimeGeneration}`;
               }),
             );
@@ -403,15 +439,54 @@ const remoteAuthorize = async (
   if (Result.isFailure(decoded)) throw visualizationDenied();
   return decoded.success;
 };
+const remoteAuthorizeFromEndpoints = async (
+  endpoints: ReadonlyArray<ProviderDaemonClientConfig>,
+  token: string,
+  signal?: AbortSignal,
+) => {
+  if (!validToken(token)) throw visualizationDenied();
+  for (const endpoint of endpoints) {
+    if (signal?.aborted) throw visualizationDenied();
+    let response;
+    try {
+      response = await requestProviderDaemonJson(endpoint, VISUALIZATION_SESSION_DAEMON_PATH, {
+        method: "POST",
+        body: JSON.stringify({ token }),
+        timeoutMs: 10_000,
+        maxResponseBytes: 16 * 1024,
+        ...(signal ? { signal } : {}),
+      });
+    } catch (cause) {
+      if (endpoint.transport === "ipc" && isSocketNotFoundError(cause)) {
+        continue;
+      }
+      throw visualizationDenied();
+    }
+    if (response.statusCode === 200) {
+      const decoded = decodeAuthority(JSON.parse(response.body));
+      if (Result.isFailure(decoded)) throw visualizationDenied();
+      return decoded.success;
+    }
+    if (response.statusCode === 403) {
+      continue;
+    }
+    throw visualizationDenied();
+  }
+  throw visualizationDenied();
+};
 export const makeVisualizationSessionService = Effect.gen(function* () {
   const config = yield* ServerConfig;
-  const endpoint = config.providerDaemon ?? config.providerSupervisor;
+  const endpoints = config.providerDaemon
+    ? [config.providerDaemon, ...(config.drainingProviderDaemons ?? [])]
+    : config.providerSupervisor
+      ? [config.providerSupervisor]
+      : undefined;
   return {
     authorize: (token: string) =>
       Effect.tryPromise({
         try: (signal) =>
-          endpoint
-            ? remoteAuthorize(endpoint, token, signal)
+          endpoints
+            ? remoteAuthorizeFromEndpoints(endpoints, token, signal)
             : dispatchVisualizationSessionAuthorization(token),
         catch: () => visualizationDenied(),
       }),
@@ -433,6 +508,10 @@ export const VisualizationSessionRuntimeLive = Layer.effectDiscard(
     }
     const runtime = yield* makeVisualizationSessionRuntime({
       mcpPort: config.cafeMcpPort ?? config.port,
+      ...(config.providerDaemonId !== undefined ? { daemonId: config.providerDaemonId } : {}),
+      ...(config.drainingDaemonIds !== undefined
+        ? { preserveDaemonIds: config.drainingDaemonIds }
+        : {}),
       executable:
         process.platform === "linux" && process.env.APPIMAGE
           ? process.env.APPIMAGE

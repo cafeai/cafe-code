@@ -45,7 +45,7 @@ import {
 } from "./attachmentPaths.ts";
 import { resolveAttachmentPathById } from "./attachmentStore.ts";
 import { resolveStaticDir, ServerConfig } from "./config.ts";
-import { ensureHttpsCertificateMaterial } from "./httpsCertificate.ts";
+import { readHttpsTrustCertificate } from "./httpsCertificate.ts";
 import { BrowserTraceCollector } from "./observability/Services/BrowserTraceCollector.ts";
 import {
   WebPushNotifications,
@@ -357,10 +357,7 @@ export function resolveHttpsBootstrapLocale(
   return resolveUiLocale("system", primary ? [primary] : []);
 }
 
-// Serves the public self-signed certificate (PEM) so devices can trust the HTTPS
-// listener. Reachable over plain HTTP on purpose (bootstrap), and intentionally
-// unauthenticated because the certificate is public material already presented in
-// every TLS handshake. The private key is never exposed here.
+// Serves the public trust certificate (PEM) over HTTP for device enrollment.
 export const httpsCertificateRouteLayer = HttpRouter.add(
   "GET",
   CAFE_CODE_HTTPS_CERTIFICATE_PATH,
@@ -370,14 +367,14 @@ export const httpsCertificateRouteLayer = HttpRouter.add(
       return HttpServerResponse.text("HTTPS is not enabled on this backend.", { status: 404 });
     }
 
-    const material = yield* ensureHttpsCertificateMaterial(config).pipe(
+    const certificate = yield* readHttpsTrustCertificate(config).pipe(
       Effect.catch(() => Effect.succeed(null)),
     );
-    if (!material) {
+    if (!certificate) {
       return HttpServerResponse.text("Certificate is not available.", { status: 503 });
     }
 
-    return HttpServerResponse.text(material.cert, {
+    return HttpServerResponse.text(certificate, {
       status: 200,
       // application/x-x509-ca-cert triggers the certificate install flow on mobile.
       contentType: "application/x-x509-ca-cert",

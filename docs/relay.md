@@ -1,6 +1,6 @@
 # Encrypted relay access
 
-Last updated: 2026-11-15 03:21:57 JST (UTC+0900)
+Last updated: 2026-12-07 18:20:00 PST (UTC-0800)
 
 Cafe supports outbound relay hosting, relay connections in Saved environments,
 and a trusted browser viewer. Direct connections keep their existing pairing
@@ -104,27 +104,37 @@ first-factor challenge grants at most two minutes to enter a code. Incorrect
 codes do not refresh this deadline or authorize application streams; anonymous
 handshake deadlines, pending-host bounds and ordinary attempt limits remain.
 
-HTTP opens beyond the two active bulk streams wait in a cancellable FIFO, bounded
+HTTP opens beyond the eight active bulk streams wait in a cancellable FIFO, bounded
 to 64 requests and 64 KiB of encoded metadata per session. Retirement rejects the
-remaining queue. This avoids rejecting ordinary concurrent loads and socket-token
-requests with `BUSY`. Inner control sends are paced below the peer's existing
-32-per-second limit; cumulative credit updates for the same stream coalesce
-without moving an older channel ceiling after a newer one. Receive limits and
-stream/window and data/control retention ceilings are unchanged. The separate
-HTTP queue is also charged to the existing aggregate pending-byte budget. A native regression reproduces the
-old closure with 32 small concurrent HTTP requests and qualifies the surviving
-connection after this change.
+remaining queue. This avoids rejecting ordinary concurrent loads with `BUSY`. Inner
+control sends are paced below the peer's control rate limit; cumulative credit updates
+coalesce across a quarter-window threshold or 40 ms idle timer without moving an older
+channel ceiling after a newer one. Inner `OPEN`, `OPEN_OK`, and `DATA` frames may set
+`INNER_FLAG.FIN` inline so bodiless requests/responses and single-chunk payloads avoid
+an extra `FIN` frame. Outer `WINDOW` updates coalesce across a quarter-window threshold
+or 50 ms idle timer. The separate HTTP queue is also charged to the aggregate pending-byte
+budget. A native regression reproduces the old closure with 32 small concurrent HTTP
+requests and qualifies the surviving connection after this change.
 
-HTTP bodies and both RPC adapters share a payload-slice limit that includes the inner frame header inside the existing 16 KiB
-padding bucket. Previously, a 16 KiB payload plus its header padded to 32 KiB,
-using the entire per-stream window for half as much useful data. The smaller
-payload slice retains both stream and channel windows and permits two data
-frames in the same stream window. Padding buckets and the wire format remain
-compatible with existing peers. RPC previously used 8 KiB payload slices padded
-to 16 KiB; the shared limit avoids leaving that application/chat hydration path
-at half the useful bytes per window. This changes no snapshot framing, checksum,
-message-size ceiling, parser budget or authentication behavior. Large thread
-snapshots retain their existing bounded base64 framing and integrity checks.
+HTTP bodies and both RPC adapters share a `32_752`-byte payload-slice limit (`RELAY_DATA_CHUNK_BYTES`)
+that fits cleanly inside the 32 KiB padding bucket (`32_768` bytes including the 16-byte inner
+header). Per-stream credit is 512 KiB, inner channel credit is 1 MiB, and outer circuit
+credit is 1 MiB + 128 KiB framing headroom so Noise records never split mid-frame across
+outer flow-control boundaries. Up to 32 concurrent inner streams and 8 concurrent bulk HTTP
+streams are permitted per session. This changes no snapshot framing, checksum, message-size
+ceiling, parser budget or authentication behavior. Large thread snapshots retain their
+existing bounded base64 framing and integrity checks.
+
+Viewer session startup pipelines `BIND` and `AUTH` without waiting an extra round trip for
+`BIND_ACK` (still verifying `BIND_ACK` before accepting `AUTH_OK`), includes
+`viewerBuildDigest` directly inside `AUTH_OK` so the hosted launcher skips the separate
+HTTP version probe, and delivers freshly minted primary + standby resume tickets
+asynchronously via `INNER.TICKETS` so `AUTH_OK` is never blocked on relay ticket minting.
+Saved relay environments open `/ws` directly using Bearer auth inside Noise without an
+extra `POST /api/auth/ws-token` round trip. The browser transport flushes pending writes on
+incoming WebSocket messages in addition to its timer, and `ActiveRelay` triggers bounded
+`probeLiveness` checks on `online`, `visibilitychange`, and `navigator.connection` changes
+to recover quickly from mobile roaming or sleep.
 
 Relay RPC additionally negotiates `gzip-records-v1` in its existing encrypted
 OPEN metadata header `x-cafe-relay-rpc-encoding`. A supporting host acknowledges
@@ -230,11 +240,15 @@ resumes only when this tab still holds its saved device key and bearer. A bearer
 device. Closing the browser session or removing its session storage loses that device’s local credentials.
 
 At `relay.cafecode.sh`, the trusted launcher owns discovery, pairing, reconnect
-and that tab’s credentials. After host authentication, it reads the manifest
-from the running backend and fetches that build’s files inside Noise. The
-backend embeds the paired manifest digest at compile time. It serves bounded
-gzip payloads for verified manifest entries. The launcher bounds decompression
-and verifies length and SHA-256 before serving each file to the browser. Local
+and that tab’s credentials. After host authentication, `AUTH_OK` carries the host's
+`viewerBuildDigest`; the launcher checks a bounded SHA-256-verified `CacheStorage`
+(`cafe-relay-viewer-assets-v1`, up to 256 entries) for the manifest and each asset before
+fetching compressed bytes inside Noise, and deduplicates concurrent in-flight loads for the
+same digest. The backend embeds the paired manifest digest at compile time, pre-gzips the
+manifest once, verifies on-disk asset integrity before serving, and caches bounded gzip
+buffers (up to 24 MiB, using stored level 0 for already-compressed images/fonts and level 6
+for text/JS/CSS). The launcher bounds decompression and verifies length and SHA-256 before
+serving each file to the browser (and evicts/refetches any corrupted cache entry). Local
 rebuilds at the same version cannot change a running backend’s admitted bundle.
 Desktop installers place the paired client files beside the Electron archive so
 the backend can apply the same native file checks as a source build.
@@ -278,12 +292,19 @@ Existing hosts need refreshed private credentials/configuration and adoption to
 use newly enrolled capacity nodes; host config hot reload is not implemented.
 Likewise renew the host descriptor before its expiry (default thirty days).
 
-Hosts measure their own relay RTT, smooth observations, and apply hysteresis.
-They register at the best node and keep a warm standby. Viewer discovery can
-start in another region and return the serving node; application bytes go through
-one relay. GeoDNS can later optimize bootstrap location; it must not replace the
-host pin, root checks, or host-to-relay selection policy. There is no guarantee of
-the global end-to-end mathematical minimum, or migration without a short reconnect.
+Hosts measure their own relay RTT concurrently across all eligible nodes (using a warm
+two-request `/v1/latency` probe), smooth observations, apply hysteresis, and open primary
+plus warm-standby registrations concurrently while publishing `hostRttMs` in directory
+records. Hosts also mint viewer resume tickets across both primary and warm-standby nodes
+so failover avoids the anonymous recovery lane. Viewer discovery caches the signed network
+descriptor in memory, hedges `/v1/lookup` across remaining nodes after 400 ms (or immediate
+failure), tracks measured viewer-to-node RTTs, and ranks candidate registrations by
+combined `hostRttMs + viewerRtt` (with 15 ms hysteresis). Mesh peers poll every 15 s with a
+4 s timeout and evict unreachable peers' stale directory entries after two failed polls or
+a failed on-demand refresh. Application bytes always traverse one relay. GeoDNS can later
+optimize bootstrap location; it must not replace the host pin, root checks, or host/viewer
+selection policy. There is no guarantee of the global end-to-end mathematical minimum, or
+migration without a short reconnect.
 
 Each transport has a fresh Noise channel. A relay loss invalidates its tickets
 and boot-specific registration; an already paired viewer can use bounded recovery
@@ -316,8 +337,12 @@ verify again against the [official distribution manifest](https://nodejs.org/dis
 before extracting. The relay bundle includes its locked JS dependencies; no
 package installation runs on a VPS.
 
-Public 8443 serves only WSS and bounded discovery/latency/health responses.
-Private 9443 binds the node's WireGuard address. UK 19443 serves immutable trusted
+Public 443 (or explicit 8443 when configured in `publicUrl`) serves only WSS and bounded
+discovery/latency/health responses over keep-alive HTTP/1.1 connections; `ops/relay/cafecode-relay-test.service`
+grants `CAP_NET_BIND_SERVICE` so the unprivileged relay UID can bind port 443 directly
+without proxying WebSocket traffic through Cloudflare. `GET /v1/network` is cacheable for
+60 s and `OPTIONS /v1/lookup` sets `access-control-max-age: 86400`. Private 9443 binds the
+node's WireGuard address with its own isolated `meshSockets` admission budget. UK 19443 serves immutable trusted
 viewer assets through a distinct unprivileged nginx service, with no API proxy.
 Its nginx config uses bounded connections/timeouts and the standard
 [static file and symlink controls](https://nginx.org/en/docs/http/ngx_http_core_module.html#disable_symlinks).
@@ -364,13 +389,20 @@ authority.
 
 `ops/relay/wrangler.json` deploys the separate `cafecode-relay-edge` Worker in
 the account owning `cafecode.sh`. Its custom domains provision DNS and TLS for
-`relay.cafecode.sh` (trusted launcher), `relay-uk.cafecode.sh`,
-`relay-ca.cafecode.sh`, and `relay-us-west.cafecode.sh`. The regional names
-forward only the public discovery/health paths and WebSocket upgrade to their
-fixed OVH TLS origins on port 8443. WireGuard mesh traffic remains direct and
-private. The application circuit still uses exactly one OVH relay; Cloudflare
-adds an edge transport proxy. Host latency measurements include that edge path.
-The apex website and unrelated Workers are outside this deployment.
+`relay.cafecode.sh` (trusted launcher), and optionally `relay-uk.cafecode.sh`,
+`relay-ca.cafecode.sh`, and `relay-us-west.cafecode.sh` when regional traffic is routed
+through Cloudflare. For lowest latency and to bypass Cloudflare's edge proxy hop on
+WebSocket connections, regional hostnames (`relay-uk.cafecode.sh`, `relay-ca.cafecode.sh`,
+`relay-us-west.cafecode.sh`) can instead be configured as DNS-only A/AAAA records pointing
+directly to each OVH VPS listening on TLS port 443 (with Certbot certificates for those
+regional hostnames), leaving Cloudflare solely on `relay.cafecode.sh` and
+`*.relay.cafecode.sh` for the static launcher. When the Worker proxies regional routes, it
+caches `GET /v1/network` for 60 s, sets `access-control-max-age: 86400` on CORS preflights,
+forwards `accept-encoding`/`if-none-match` on isolated viewer assets with
+`public, max-age=31536000, immutable` on `/assets/*`, and supports optional
+`RELAY_ORIGIN_UK` / `RELAY_ORIGIN_CA` / `RELAY_ORIGIN_US_WEST` origin overrides. WireGuard
+mesh traffic remains direct and private. The application circuit still uses exactly one OVH
+relay. The apex website and unrelated Workers are outside this deployment.
 
 The launcher rollout needs a proxied wildcard DNS record for
 `*.relay.cafecode.sh` and an edge certificate covering that exact wildcard.

@@ -1,14 +1,18 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as path from "node:path";
 import * as crypto from "node:crypto";
 import * as http from "node:http";
 import * as fs from "node:fs/promises";
 
 import {
+  PROVIDER_DAEMON_DRAIN_PATH,
   PROVIDER_DAEMON_HEALTH_PATH,
   PROVIDER_DAEMON_STARTUP_READINESS_PATH,
   PROVIDER_DAEMON_LEASES_PATH,
   PROVIDER_DAEMON_RETIRE_PATH,
   ProviderDaemonBootstrap,
+  ProviderDaemonDrainRequest,
+  ProviderDaemonDrainResponse,
   ProviderDaemonHealth,
   ProviderDaemonStartupReadiness,
   ProviderDaemonLeaseResponse,
@@ -1210,6 +1214,8 @@ describe("DesktopProviderDaemonManager", () => {
                 assert.equal(bootstrap.dataProfile, "production");
                 assert.equal(bootstrap.cafeCodeHome, baseDir);
                 assert.isString(bootstrap.socketPath);
+                assert.match(path.basename(bootstrap.socketPath!), /^d-[a-f0-9]{16}\.sock$/);
+                const spawnedSocketPath = bootstrap.socketPath!;
                 const server = http.createServer((request, response) => {
                   const expected =
                     request.url === PROVIDER_DAEMON_LEASES_PATH
@@ -1244,6 +1250,9 @@ describe("DesktopProviderDaemonManager", () => {
                         journalState: "ready",
                         ok: true,
                         mode: "provider-daemon",
+                        ...(bootstrap.daemonId === undefined
+                          ? {}
+                          : { daemonId: bootstrap.daemonId }),
                         dataProfile: "production",
                         dataProfileId: dataProfileIdentity("production", baseDir),
                         pid: 1_234_567,
@@ -1271,6 +1280,7 @@ describe("DesktopProviderDaemonManager", () => {
                     encodeProviderDaemonHealthJson({
                       ok: true,
                       mode: "provider-daemon",
+                      ...(bootstrap.daemonId === undefined ? {} : { daemonId: bootstrap.daemonId }),
                       dataProfile: "production",
                       dataProfileId: dataProfileIdentity("production", baseDir),
                       pid: 1_234_567,
@@ -1331,6 +1341,10 @@ describe("DesktopProviderDaemonManager", () => {
           yield* Effect.gen(function* () {
             const manager = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
             yield* manager.ensureRunning;
+            const endpoint = yield* manager.currentConfig;
+            assert.isTrue(Option.isSome(endpoint));
+            const spawnedSocketPath = Option.getOrThrow(endpoint).socketPath!;
+            assert.match(path.basename(spawnedSocketPath), /^d-[a-f0-9]{16}\.sock$/);
             const markerBefore = yield* fileSystem.readFileString(markerPath);
             const credentialBefore = yield* fileSystem.readFile(credentialPath);
             const snapshotBefore = yield* manager.snapshot;
@@ -1374,9 +1388,7 @@ describe("DesktopProviderDaemonManager", () => {
             assert.deepEqual(yield* manager.snapshot, snapshotBefore);
             assert.equal(yield* fileSystem.readFileString(markerPath), markerBefore);
             assert.deepEqual(yield* fileSystem.readFile(credentialPath), credentialBefore);
-            assert.isTrue(
-              yield* fileSystem.exists(`${baseDir}/provider-daemon-ipc/provider-daemon.sock`),
-            );
+            assert.isTrue(yield* fileSystem.exists(spawnedSocketPath));
           }).pipe(
             Effect.provide(
               makeManagerLayer(baseDir, markerPath, backendEntryPath, undefined, {
@@ -1999,5 +2011,860 @@ describe("DesktopProviderDaemonManager", () => {
         ),
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drains active IPC daemon into provider-daemon-draining, passes drainingDaemonIds to green, aggregates active sessions, verifies update readiness, and retires both on stop",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fixtureScope = yield* Effect.scope;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          directory: "/tmp",
+          prefix: "cafe-bg-mgr-",
+        });
+        const ipcDir = `${baseDir}/provider-daemon-ipc`;
+        const drainingDir = `${baseDir}/provider-daemon-draining`;
+        const markerPath = `${baseDir}/provider-daemon.json`;
+        const credentialPath = `${baseDir}/provider-daemon-token.bin`;
+        const backendEntryPath = `${baseDir}/backend.mjs`;
+        const bundle = "// blue green manager test backend\n";
+        yield* writeSyntheticBackend(fileSystem, backendEntryPath, bundle);
+        const greenBuildId = makeRuntimeBuildId({
+          appVersion: "0.0.0-test",
+          backendEntryPath,
+          backendBundle: bundle,
+        });
+        const blueBuildId = "b".repeat(64);
+        const blueDaemonId = "1122334455667788";
+        const blueSocketPath = `${ipcDir}/d-${blueDaemonId}.sock`;
+        const bluePid = 2_234_567;
+        const greenPid = 2_234_568;
+        let blueAlive = true;
+        let blueDraining = false;
+        let blueDrainCalls = 0;
+        let blueRetireCalls = 0;
+        let greenRunning = true;
+        let greenSpawns = 0;
+        let greenRetireCalls = 0;
+        let observedGreenId: string | undefined;
+
+        yield* Effect.promise(async () => {
+          await fs.mkdir(ipcDir, { recursive: true, mode: 0o700 });
+          await fs.chmod(ipcDir, 0o700);
+          await fs.writeFile(credentialPath, TEST_TOKEN, { mode: 0o600 });
+          await fs.chmod(credentialPath, 0o600);
+          await fs.writeFile(
+            markerPath,
+            `${encodeProviderDaemonMarkerJson({
+              version: 2,
+              mode: "provider-daemon",
+              daemonId: blueDaemonId,
+              dataProfile: "production",
+              dataProfileId: dataProfileIdentity("production", baseDir),
+              protocolVersion: 1,
+              pid: bluePid,
+              ppid: process.pid,
+              transport: "ipc",
+              httpBaseUrl: "http://provider-daemon.local",
+              socketPath: blueSocketPath,
+              credentialPath,
+              credentialEncrypted: true,
+              createdAt: "1970-01-01T00:00:00.000Z",
+              updatedAt: "1970-01-01T00:00:00.000Z",
+              appVersion: "0.0.0-test",
+              runtimeBuildId: blueBuildId,
+            })}\n`,
+            { mode: 0o600 },
+          );
+          await fs.chmod(markerPath, 0o600);
+        });
+
+        const decodeDrainReq = Schema.decodeUnknownSync(
+          Schema.fromJsonString(ProviderDaemonDrainRequest),
+        );
+        const encodeDrainRes = Schema.encodeSync(
+          Schema.fromJsonString(ProviderDaemonDrainResponse),
+        );
+        const decodeRetireReq = Schema.decodeUnknownSync(
+          Schema.fromJsonString(
+            Schema.Struct({
+              protocolVersion: Schema.Literal(1),
+              pid: Schema.Number,
+              startedAt: Schema.String,
+              runtimeBuildId: Schema.String,
+              dataProfile: Schema.Literals(["production", "debug"]),
+              dataProfileId: Schema.String,
+              nonce: Schema.String,
+            }),
+          ),
+        );
+
+        const blueServer = http.createServer((request, response) => {
+          const chunks: Buffer[] = [];
+          request.on("data", (chunk: Buffer) => chunks.push(chunk));
+          request.on("end", () => {
+            const rawBody = Buffer.concat(chunks).toString("utf8");
+            const auth = request.headers.authorization;
+            if (request.url === PROVIDER_DAEMON_DRAIN_PATH && request.method === "POST") {
+              if (auth !== `Bearer ${TEST_TOKEN}`) {
+                response.writeHead(403);
+                response.end();
+                return;
+              }
+              blueDrainCalls += 1;
+              blueDraining = true;
+              const req = decodeDrainReq(rawBody);
+              response.writeHead(200, { "content-type": "application/json" });
+              response.end(encodeDrainRes({ accepted: true, ...req }));
+              return;
+            }
+            if (request.url === PROVIDER_DAEMON_RETIRE_PATH && request.method === "POST") {
+              if (auth !== `Bearer ${TEST_TOKEN}`) {
+                response.writeHead(403);
+                response.end();
+                return;
+              }
+              blueRetireCalls += 1;
+              const req = decodeRetireReq(rawBody);
+              response.writeHead(200, { "content-type": "application/json" });
+              response.once("finish", () => {
+                blueAlive = false;
+                void fs.rm(blueSocketPath, { force: true });
+              });
+              response.end(JSON.stringify({ accepted: true, ...req }));
+              return;
+            }
+            if (auth !== `Bearer ${TEST_TOKEN}` && auth !== `Bearer ${TEST_LEASE_TOKEN}`) {
+              response.writeHead(401);
+              response.end();
+              return;
+            }
+            response.writeHead(200, { "content-type": "application/json" });
+            if (request.url === PROVIDER_DAEMON_LEASES_PATH && request.method === "POST") {
+              response.end(
+                encodeProviderDaemonLeaseResponseJson({
+                  leaseId: "blue-lease-000000000000000000",
+                  token: TEST_LEASE_TOKEN,
+                  capabilities: ["health", "events", "rpc"],
+                  issuedAt: "1970-01-01T00:00:00.000Z",
+                }),
+              );
+              return;
+            }
+            response.end(
+              encodeProviderDaemonHealthJson({
+                ok: true,
+                mode: "provider-daemon",
+                daemonId: blueDaemonId,
+                draining: blueDraining,
+                dataProfile: "production",
+                dataProfileId: dataProfileIdentity("production", baseDir),
+                protocolVersion: 1,
+                pid: bluePid,
+                ppid: process.pid,
+                version: "0.0.0-test",
+                runtimeBuildId: blueBuildId,
+                retirementProtocol: 1,
+                drainProtocol: 1,
+                startedAt: "1970-01-01T00:00:00.000Z",
+                activeSessionCount: 2,
+                configuredInstanceCount: 1,
+                eventCursor: 7,
+                transport: "ipc",
+              }),
+            );
+          });
+        });
+
+        yield* Scope.addFinalizer(
+          fixtureScope,
+          Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                blueServer.closeAllConnections();
+                blueServer.close(() => resolve());
+              }),
+          ),
+        );
+        yield* Effect.promise(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              blueServer.once("error", reject);
+              blueServer.listen(blueSocketPath, resolve);
+            }),
+        );
+
+        const realKill = process.kill.bind(process);
+        vi.spyOn(process, "kill").mockImplementation(((
+          pid: number,
+          signal?: NodeJS.Signals | 0,
+        ) => {
+          if (pid === bluePid && signal === 0) {
+            if (!blueAlive) {
+              throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+            }
+            return true;
+          }
+          return realKill(pid, signal as NodeJS.Signals);
+        }) as typeof process.kill);
+
+        const guardedSpawner: TestProcessSpawner = {
+          ...spawner,
+          spawn: (command) =>
+            Effect.gen(function* () {
+              greenSpawns += 1;
+              if (command._tag !== "StandardCommand") {
+                return yield* Effect.die(
+                  new FakeProviderDaemonError({ cause: "expected std cmd" }),
+                );
+              }
+              const fd3 = command.options.additionalFds?.fd3;
+              if (fd3?.type !== "input" || !fd3.stream) {
+                return yield* Effect.die(new FakeProviderDaemonError({ cause: "expected fd3" }));
+              }
+              const bootstrap = yield* Schema.decodeUnknownEffect(
+                Schema.fromJsonString(ProviderDaemonBootstrap),
+              )(yield* fd3.stream.pipe(Stream.decodeText(), Stream.mkString)).pipe(Effect.orDie);
+              assert.isDefined(bootstrap.daemonId);
+              assert.notEqual(bootstrap.daemonId, blueDaemonId);
+              observedGreenId = bootstrap.daemonId;
+              assert.deepEqual(bootstrap.drainingDaemonIds, [blueDaemonId]);
+              assert.equal(bootstrap.socketPath, `${ipcDir}/d-${bootstrap.daemonId!}.sock`);
+
+              const greenServer = http.createServer((request, response) => {
+                const expectedAuth =
+                  request.url === PROVIDER_DAEMON_LEASES_PATH
+                    ? bootstrap.token
+                    : greenRunning && request.url !== PROVIDER_DAEMON_STARTUP_READINESS_PATH
+                      ? TEST_LEASE_TOKEN
+                      : bootstrap.token;
+                const auth = request.headers.authorization;
+                if (auth !== `Bearer ${bootstrap.token}` && auth !== `Bearer ${expectedAuth}`) {
+                  response.writeHead(401);
+                  response.end();
+                  return;
+                }
+                response.writeHead(200, { "content-type": "application/json" });
+                if (request.url === PROVIDER_DAEMON_LEASES_PATH) {
+                  response.end(
+                    encodeProviderDaemonLeaseResponseJson({
+                      leaseId: "green-lease-00000000000000000",
+                      token: TEST_LEASE_TOKEN,
+                      capabilities: ["health", "events", "rpc"],
+                      issuedAt: "1970-01-01T00:00:00.000Z",
+                    }),
+                  );
+                  return;
+                }
+                if (request.url === PROVIDER_DAEMON_STARTUP_READINESS_PATH) {
+                  response.end(
+                    encodeProviderDaemonStartupReadinessJson({
+                      readinessProtocol: 1,
+                      journalState: "ready",
+                      ok: true,
+                      mode: "provider-daemon",
+                      daemonId: bootstrap.daemonId,
+                      dataProfile: "production",
+                      dataProfileId: dataProfileIdentity("production", baseDir),
+                      pid: greenPid,
+                      ppid: process.pid,
+                      version: "0.0.0-test",
+                      protocolVersion: 1,
+                      runtimeBuildId: greenBuildId,
+                      startedAt: "1970-01-01T00:00:00.000Z",
+                      transport: "ipc",
+                    }),
+                  );
+                  return;
+                }
+                response.end(
+                  encodeProviderDaemonHealthJson({
+                    ok: true,
+                    mode: "provider-daemon",
+                    daemonId: bootstrap.daemonId,
+                    dataProfile: "production",
+                    dataProfileId: dataProfileIdentity("production", baseDir),
+                    protocolVersion: 1,
+                    pid: greenPid,
+                    ppid: process.pid,
+                    version: "0.0.0-test",
+                    runtimeBuildId: greenBuildId,
+                    retirementProtocol: 1,
+                    drainProtocol: 1,
+                    startedAt: "1970-01-01T00:00:00.000Z",
+                    activeSessionCount: 1,
+                    configuredInstanceCount: 1,
+                    eventCursor: 2,
+                    transport: "ipc",
+                  }),
+                );
+              });
+              yield* Scope.addFinalizer(
+                fixtureScope,
+                Effect.promise(
+                  () =>
+                    new Promise<void>((resolve) => {
+                      greenServer.closeAllConnections();
+                      greenServer.close(() => resolve());
+                    }),
+                ),
+              );
+              yield* Effect.promise(
+                () =>
+                  new Promise<void>((resolve, reject) => {
+                    greenServer.once("error", reject);
+                    greenServer.listen(bootstrap.socketPath!, resolve);
+                  }),
+              );
+              return ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(greenPid),
+                stdout: Stream.empty,
+                stderr: Stream.empty,
+                all: Stream.empty,
+                exitCode: Effect.never,
+                isRunning: Effect.sync(() => greenRunning),
+                kill: () =>
+                  Effect.sync(() => {
+                    greenRetireCalls += 1;
+                    greenRunning = false;
+                  }),
+                stdin: Sink.drain,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+                unref: Effect.succeed(Effect.void),
+              });
+            }),
+        };
+
+        yield* Effect.gen(function* () {
+          const manager = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
+          const greenEndpoint = yield* manager.ensureRunning;
+          assert.equal(blueDrainCalls, 1);
+          assert.equal(blueRetireCalls, 0);
+          assert.equal(greenSpawns, 1);
+          assert.isTrue(blueAlive);
+          assert.equal(greenEndpoint.daemonId, observedGreenId);
+          assert.equal(greenEndpoint.socketPath, `${ipcDir}/d-${observedGreenId!}.sock`);
+
+          const drainedConfigs = yield* manager.currentDrainingConfigs!;
+          assert.equal(drainedConfigs.length, 1);
+          assert.equal(drainedConfigs[0]?.daemonId, blueDaemonId);
+          assert.equal(drainedConfigs[0]?.socketPath, blueSocketPath);
+          assert.equal(drainedConfigs[0]?.token, TEST_LEASE_TOKEN);
+          assert.isTrue(yield* fileSystem.exists(`${drainingDir}/${blueDaemonId}.json`));
+          assert.isTrue(yield* fileSystem.exists(`${drainingDir}/${blueDaemonId}.token.bin`));
+
+          const totalActive = yield* manager.refreshActiveSessionCount!;
+          assert.equal(Option.getOrUndefined(totalActive), 3);
+
+          yield* manager.prepareForUpdate!;
+          assert.equal(blueRetireCalls, 0);
+
+          yield* manager.stop;
+          assert.equal(greenRetireCalls, 1);
+          assert.equal(blueRetireCalls, 1);
+          assert.isFalse(blueAlive);
+          assert.isFalse(yield* fileSystem.exists(`${drainingDir}/${blueDaemonId}.json`));
+          assert.isFalse(yield* fileSystem.exists(`${drainingDir}/${blueDaemonId}.token.bin`));
+          assert.equal((yield* manager.currentDrainingConfigs!).length, 0);
+        }).pipe(
+          Effect.provide(
+            makeManagerLayer(baseDir, markerPath, backendEntryPath, undefined, {
+              fileSystem,
+              spawner: guardedSpawner,
+            }),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  for (const mode of ["idle", "legacy-no-drain-protocol"] as const) {
+    it.effect(`retires rather than draining on incompatible startup when ${mode}`, () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fixtureScope = yield* Effect.scope;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          directory: "/tmp",
+          prefix: `cafe-retire-${mode}-`,
+        });
+        const ipcDir = `${baseDir}/provider-daemon-ipc`;
+        const drainingDir = `${baseDir}/provider-daemon-draining`;
+        const markerPath = `${baseDir}/provider-daemon.json`;
+        const credentialPath = `${baseDir}/provider-daemon-token.bin`;
+        const backendEntryPath = `${baseDir}/backend.mjs`;
+        const bundle = "// retire fast-path fixture\n";
+        yield* writeSyntheticBackend(fileSystem, backendEntryPath, bundle);
+        const greenBuildId = makeRuntimeBuildId({
+          appVersion: "0.0.0-test",
+          backendEntryPath,
+          backendBundle: bundle,
+        });
+        const oldBuildId = "c".repeat(64);
+        const oldDaemonId = "2233445566778899";
+        const oldSocketPath = `${ipcDir}/d-${oldDaemonId}.sock`;
+        const oldPid = 2_345_678;
+        let oldAlive = true;
+        let drainCalls = 0;
+        let retireCalls = 0;
+
+        yield* Effect.promise(async () => {
+          await fs.mkdir(ipcDir, { recursive: true, mode: 0o700 });
+          await fs.writeFile(credentialPath, TEST_TOKEN, { mode: 0o600 });
+          await fs.writeFile(
+            markerPath,
+            `${encodeProviderDaemonMarkerJson({
+              version: 2,
+              mode: "provider-daemon",
+              daemonId: oldDaemonId,
+              dataProfile: "production",
+              dataProfileId: dataProfileIdentity("production", baseDir),
+              protocolVersion: 1,
+              pid: oldPid,
+              ppid: process.pid,
+              transport: "ipc",
+              httpBaseUrl: "http://provider-daemon.local",
+              socketPath: oldSocketPath,
+              credentialPath,
+              credentialEncrypted: true,
+              createdAt: "1970-01-01T00:00:00.000Z",
+              updatedAt: "1970-01-01T00:00:00.000Z",
+              appVersion: "0.0.0-test",
+              runtimeBuildId: oldBuildId,
+            })}\n`,
+            { mode: 0o600 },
+          );
+        });
+
+        const oldServer = http.createServer((request, response) => {
+          const chunks: Buffer[] = [];
+          request.on("data", (chunk: Buffer) => chunks.push(chunk));
+          request.on("end", () => {
+            const rawBody = Buffer.concat(chunks).toString("utf8");
+            if (request.url === PROVIDER_DAEMON_DRAIN_PATH) {
+              drainCalls += 1;
+              response.writeHead(403);
+              response.end();
+              return;
+            }
+            if (request.url === PROVIDER_DAEMON_RETIRE_PATH) {
+              retireCalls += 1;
+              const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+              response.writeHead(200, { "content-type": "application/json" });
+              response.once("finish", () => {
+                oldAlive = false;
+                void fs.rm(oldSocketPath, { force: true });
+              });
+              response.end(JSON.stringify({ accepted: true, ...parsed }));
+              return;
+            }
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(
+              encodeProviderDaemonHealthJson({
+                ok: true,
+                mode: "provider-daemon",
+                daemonId: oldDaemonId,
+                dataProfile: "production",
+                dataProfileId: dataProfileIdentity("production", baseDir),
+                protocolVersion: 1,
+                pid: oldPid,
+                ppid: process.pid,
+                version: "0.0.0-test",
+                runtimeBuildId: oldBuildId,
+                retirementProtocol: 1,
+                ...(mode === "idle" ? { drainProtocol: 1 as const } : {}),
+                startedAt: "1970-01-01T00:00:00.000Z",
+                activeSessionCount: mode === "idle" ? 0 : 2,
+                configuredInstanceCount: 1,
+                eventCursor: 3,
+                transport: "ipc",
+              }),
+            );
+          });
+        });
+        yield* Scope.addFinalizer(
+          fixtureScope,
+          Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                oldServer.closeAllConnections();
+                oldServer.close(() => resolve());
+              }),
+          ),
+        );
+        yield* Effect.promise(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              oldServer.once("error", reject);
+              oldServer.listen(oldSocketPath, resolve);
+            }),
+        );
+
+        const realKill = process.kill.bind(process);
+        vi.spyOn(process, "kill").mockImplementation(((
+          pid: number,
+          signal?: NodeJS.Signals | 0,
+        ) => {
+          if (pid === oldPid && signal === 0) {
+            if (!oldAlive) {
+              throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+            }
+            return true;
+          }
+          return realKill(pid, signal as NodeJS.Signals);
+        }) as typeof process.kill);
+
+        const guardedSpawner: TestProcessSpawner = {
+          ...spawner,
+          spawn: (command) =>
+            Effect.gen(function* () {
+              if (command._tag !== "StandardCommand") {
+                return yield* Effect.die(new FakeProviderDaemonError({ cause: "std cmd" }));
+              }
+              const fd3 = command.options.additionalFds?.fd3;
+              if (fd3?.type !== "input" || !fd3.stream) {
+                return yield* Effect.die(new FakeProviderDaemonError({ cause: "fd3" }));
+              }
+              const bootstrap = yield* Schema.decodeUnknownEffect(
+                Schema.fromJsonString(ProviderDaemonBootstrap),
+              )(yield* fd3.stream.pipe(Stream.decodeText(), Stream.mkString)).pipe(Effect.orDie);
+              assert.isUndefined(bootstrap.drainingDaemonIds);
+              const greenServer = http.createServer((request, response) => {
+                response.writeHead(200, { "content-type": "application/json" });
+                if (request.url === PROVIDER_DAEMON_LEASES_PATH) {
+                  response.end(
+                    encodeProviderDaemonLeaseResponseJson({
+                      leaseId: "lease-retire-00000000000000000",
+                      token: TEST_LEASE_TOKEN,
+                      capabilities: ["health", "events", "rpc"],
+                      issuedAt: "1970-01-01T00:00:00.000Z",
+                    }),
+                  );
+                  return;
+                }
+                response.end(
+                  encodeProviderDaemonStartupReadinessJson({
+                    readinessProtocol: 1,
+                    journalState: "ready",
+                    ok: true,
+                    mode: "provider-daemon",
+                    daemonId: bootstrap.daemonId,
+                    dataProfile: "production",
+                    dataProfileId: dataProfileIdentity("production", baseDir),
+                    pid: 2_345_679,
+                    ppid: process.pid,
+                    version: "0.0.0-test",
+                    protocolVersion: 1,
+                    runtimeBuildId: greenBuildId,
+                    startedAt: "1970-01-01T00:00:00.000Z",
+                    transport: "ipc",
+                  }),
+                );
+              });
+              yield* Scope.addFinalizer(
+                fixtureScope,
+                Effect.promise(
+                  () =>
+                    new Promise<void>((resolve) => {
+                      greenServer.closeAllConnections();
+                      greenServer.close(() => resolve());
+                    }),
+                ),
+              );
+              yield* Effect.promise(
+                () =>
+                  new Promise<void>((resolve, reject) => {
+                    greenServer.once("error", reject);
+                    greenServer.listen(bootstrap.socketPath!, resolve);
+                  }),
+              );
+              return ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(2_345_679),
+                stdout: Stream.empty,
+                stderr: Stream.empty,
+                all: Stream.empty,
+                exitCode: Effect.never,
+                isRunning: Effect.succeed(true),
+                kill: () => Effect.void,
+                stdin: Sink.drain,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+                unref: Effect.succeed(Effect.void),
+              });
+            }),
+        };
+
+        yield* Effect.gen(function* () {
+          const manager = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
+          yield* manager.ensureRunning;
+          assert.equal(drainCalls, 0);
+          assert.equal(retireCalls, 1);
+          assert.isFalse(oldAlive);
+          assert.isFalse(yield* fileSystem.exists(drainingDir));
+        }).pipe(
+          Effect.provide(
+            makeManagerLayer(baseDir, markerPath, backendEntryPath, undefined, {
+              fileSystem,
+              spawner: guardedSpawner,
+            }),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+  }
+
+  it.effect(
+    "recovers when primary marker already reports draining: true and never replays an uncertain drain POST",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fixtureScope = yield* Effect.scope;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          directory: "/tmp",
+          prefix: "cafe-drain-crash-",
+        });
+        const ipcDir = `${baseDir}/provider-daemon-ipc`;
+        const markerPath = `${baseDir}/provider-daemon.json`;
+        const credentialPath = `${baseDir}/provider-daemon-token.bin`;
+        const backendEntryPath = `${baseDir}/backend.mjs`;
+        const bundle = "// crash recovery fixture\n";
+        yield* writeSyntheticBackend(fileSystem, backendEntryPath, bundle);
+        const greenBuildId = makeRuntimeBuildId({
+          appVersion: "0.0.0-test",
+          backendEntryPath,
+          backendBundle: bundle,
+        });
+        const blueDaemonId = "33445566778899aa";
+        const blueSocketPath = `${ipcDir}/d-${blueDaemonId}.sock`;
+        const bluePid = 2_456_789;
+        let failDrain = true;
+        let drainCalls = 0;
+
+        yield* Effect.promise(async () => {
+          await fs.mkdir(ipcDir, { recursive: true, mode: 0o700 });
+          await fs.writeFile(credentialPath, TEST_TOKEN, { mode: 0o600 });
+          await fs.writeFile(
+            markerPath,
+            `${encodeProviderDaemonMarkerJson({
+              version: 2,
+              mode: "provider-daemon",
+              daemonId: blueDaemonId,
+              dataProfile: "production",
+              dataProfileId: dataProfileIdentity("production", baseDir),
+              protocolVersion: 1,
+              pid: bluePid,
+              ppid: process.pid,
+              transport: "ipc",
+              httpBaseUrl: "http://provider-daemon.local",
+              socketPath: blueSocketPath,
+              credentialPath,
+              credentialEncrypted: true,
+              createdAt: "1970-01-01T00:00:00.000Z",
+              updatedAt: "1970-01-01T00:00:00.000Z",
+              appVersion: "0.0.0-test",
+              runtimeBuildId: greenBuildId,
+            })}\n`,
+            { mode: 0o600 },
+          );
+        });
+
+        const decodeDrainReq = Schema.decodeUnknownSync(
+          Schema.fromJsonString(ProviderDaemonDrainRequest),
+        );
+        const encodeDrainRes = Schema.encodeSync(
+          Schema.fromJsonString(ProviderDaemonDrainResponse),
+        );
+        const blueServer = http.createServer((request, response) => {
+          const chunks: Buffer[] = [];
+          request.on("data", (chunk: Buffer) => chunks.push(chunk));
+          request.on("end", () => {
+            const rawBody = Buffer.concat(chunks).toString("utf8");
+            if (request.url === PROVIDER_DAEMON_DRAIN_PATH) {
+              drainCalls += 1;
+              if (failDrain) {
+                response.destroy();
+                return;
+              }
+              const req = decodeDrainReq(rawBody);
+              response.writeHead(200, { "content-type": "application/json" });
+              response.end(encodeDrainRes({ accepted: true, ...req, alreadyDraining: true }));
+              return;
+            }
+            response.writeHead(200, { "content-type": "application/json" });
+            if (request.url === PROVIDER_DAEMON_LEASES_PATH) {
+              response.end(
+                encodeProviderDaemonLeaseResponseJson({
+                  leaseId: "blue-lease-crash-0000000000000",
+                  token: TEST_LEASE_TOKEN,
+                  capabilities: ["health", "events", "rpc"],
+                  issuedAt: "1970-01-01T00:00:00.000Z",
+                }),
+              );
+              return;
+            }
+            response.end(
+              encodeProviderDaemonHealthJson({
+                ok: true,
+                mode: "provider-daemon",
+                daemonId: blueDaemonId,
+                draining: true,
+                dataProfile: "production",
+                dataProfileId: dataProfileIdentity("production", baseDir),
+                protocolVersion: 1,
+                pid: bluePid,
+                ppid: process.pid,
+                version: "0.0.0-test",
+                runtimeBuildId: greenBuildId,
+                retirementProtocol: 1,
+                drainProtocol: 1,
+                startedAt: "1970-01-01T00:00:00.000Z",
+                activeSessionCount: 1,
+                configuredInstanceCount: 1,
+                eventCursor: 1,
+                transport: "ipc",
+              }),
+            );
+          });
+        });
+        yield* Scope.addFinalizer(
+          fixtureScope,
+          Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                blueServer.closeAllConnections();
+                blueServer.close(() => resolve());
+              }),
+          ),
+        );
+        yield* Effect.promise(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              blueServer.once("error", reject);
+              blueServer.listen(blueSocketPath, resolve);
+            }),
+        );
+
+        const realKill = process.kill.bind(process);
+        vi.spyOn(process, "kill").mockImplementation(((
+          pid: number,
+          signal?: NodeJS.Signals | 0,
+        ) => {
+          if (pid === bluePid && signal === 0) return true;
+          return realKill(pid, signal as NodeJS.Signals);
+        }) as typeof process.kill);
+
+        // Uncertain drain POST on manager 1 reserves compatibility failure and does not replay on retry.
+        yield* Effect.gen(function* () {
+          const manager = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
+          const firstExit = yield* manager.ensureRunning.pipe(Effect.exit);
+          assert.isTrue(Exit.isFailure(firstExit));
+          assert.equal(drainCalls, 1);
+          const secondExit = yield* manager.ensureRunning.pipe(Effect.exit);
+          assert.isTrue(Exit.isFailure(secondExit));
+          assert.equal(drainCalls, 1);
+        }).pipe(Effect.provide(makeManagerLayer(baseDir, markerPath, backendEntryPath)));
+
+        // Fresh desktop process sees draining: true, writes draining files cleanly, and spawns green.
+        failDrain = false;
+        const guardedSpawner: TestProcessSpawner = {
+          ...spawner,
+          spawn: (command) =>
+            Effect.gen(function* () {
+              if (command._tag !== "StandardCommand") {
+                return yield* Effect.die(new FakeProviderDaemonError({ cause: "std cmd" }));
+              }
+              const fd3 = command.options.additionalFds?.fd3;
+              if (fd3?.type !== "input" || !fd3.stream) {
+                return yield* Effect.die(new FakeProviderDaemonError({ cause: "fd3" }));
+              }
+              const bootstrap = yield* Schema.decodeUnknownEffect(
+                Schema.fromJsonString(ProviderDaemonBootstrap),
+              )(yield* fd3.stream.pipe(Stream.decodeText(), Stream.mkString)).pipe(Effect.orDie);
+              assert.deepEqual(bootstrap.drainingDaemonIds, [blueDaemonId]);
+              const greenServer = http.createServer((request, response) => {
+                response.writeHead(200, { "content-type": "application/json" });
+                if (request.url === PROVIDER_DAEMON_LEASES_PATH) {
+                  response.end(
+                    encodeProviderDaemonLeaseResponseJson({
+                      leaseId: "lease-green-crash-0000000000000",
+                      token: TEST_LEASE_TOKEN,
+                      capabilities: ["health", "events", "rpc"],
+                      issuedAt: "1970-01-01T00:00:00.000Z",
+                    }),
+                  );
+                  return;
+                }
+                response.end(
+                  encodeProviderDaemonStartupReadinessJson({
+                    readinessProtocol: 1,
+                    journalState: "ready",
+                    ok: true,
+                    mode: "provider-daemon",
+                    daemonId: bootstrap.daemonId,
+                    dataProfile: "production",
+                    dataProfileId: dataProfileIdentity("production", baseDir),
+                    pid: 2_456_790,
+                    ppid: process.pid,
+                    version: "0.0.0-test",
+                    protocolVersion: 1,
+                    runtimeBuildId: greenBuildId,
+                    startedAt: "1970-01-01T00:00:00.000Z",
+                    transport: "ipc",
+                  }),
+                );
+              });
+              yield* Scope.addFinalizer(
+                fixtureScope,
+                Effect.promise(
+                  () =>
+                    new Promise<void>((resolve) => {
+                      greenServer.closeAllConnections();
+                      greenServer.close(() => resolve());
+                    }),
+                ),
+              );
+              yield* Effect.promise(
+                () =>
+                  new Promise<void>((resolve, reject) => {
+                    greenServer.once("error", reject);
+                    greenServer.listen(bootstrap.socketPath!, resolve);
+                  }),
+              );
+              return ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(2_456_790),
+                stdout: Stream.empty,
+                stderr: Stream.empty,
+                all: Stream.empty,
+                exitCode: Effect.never,
+                isRunning: Effect.succeed(true),
+                kill: () => Effect.void,
+                stdin: Sink.drain,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+                unref: Effect.succeed(Effect.void),
+              });
+            }),
+        };
+
+        yield* Effect.gen(function* () {
+          const manager = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
+          const greenEndpoint = yield* manager.ensureRunning;
+          assert.notEqual(greenEndpoint.daemonId, blueDaemonId);
+          assert.equal(drainCalls, 2);
+          const drainingConfigs = yield* manager.currentDrainingConfigs!;
+          assert.equal(drainingConfigs.length, 1);
+          assert.equal(drainingConfigs[0]?.daemonId, blueDaemonId);
+        }).pipe(
+          Effect.provide(
+            makeManagerLayer(baseDir, markerPath, backendEntryPath, undefined, {
+              fileSystem,
+              spawner: guardedSpawner,
+            }),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

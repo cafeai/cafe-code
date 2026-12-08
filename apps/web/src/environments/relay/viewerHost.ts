@@ -94,7 +94,7 @@ export async function openHostViewer(relay: BrowserRelay): Promise<void> {
         return;
       }
       const port = ports[0];
-      if (!lifetime.active || !port || ports.length !== 1 || pending.size >= 32) {
+      if (!lifetime.active || !port || ports.length !== 1 || pending.size >= 128) {
         for (const port of ports) {
           port.postMessage({ kind: "error" });
           port.close();

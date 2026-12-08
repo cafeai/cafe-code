@@ -3,10 +3,12 @@ import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as Headers from "effect/unstable/http/Headers";
 import { AuthSessionId } from "@cafecode/contracts/auth";
 import { ProviderInstanceId, ThreadId } from "@cafecode/contracts";
+import { httpsProxyAuthority } from "../../httpTransport.ts";
 import { TwoFactorService } from "../Services/TwoFactorService.ts";
 import { totpAtStep } from "../totp.ts";
 
@@ -41,13 +43,27 @@ const makeServerAuthLayer = (overrides?: Partial<ServerConfigShape>) =>
 const makeCookieRequest = (
   sessionToken: string,
   cookieName = "t3_session",
-): Parameters<ServerAuthShape["authenticateHttpRequest"]>[0] =>
-  ({
+  options?: {
+    readonly httpsProxy?: boolean;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly method?: string;
+    readonly url?: string;
+  },
+): Parameters<ServerAuthShape["authenticateHttpRequest"]>[0] => {
+  const baseHeaders = options?.headers ?? {};
+  const headers = options?.httpsProxy
+    ? httpsProxyAuthority.headers(baseHeaders, "127.0.0.1")
+    : baseHeaders;
+  return {
+    method: options?.method ?? "GET",
+    url: options?.url ?? "/",
     cookies: {
       [cookieName]: sessionToken,
     },
-    headers: {},
-  }) as unknown as Parameters<ServerAuthShape["authenticateHttpRequest"]>[0];
+    headers: Headers.fromInput(headers as Record<string, string>),
+    remoteAddress: options?.httpsProxy ? Option.some("127.0.0.1") : Option.none(),
+  } as unknown as Parameters<ServerAuthShape["authenticateHttpRequest"]>[0];
+};
 
 const requestMetadata = {
   deviceType: "desktop" as const,
@@ -294,13 +310,13 @@ it.layer(NodeServices.layer)("ServerAuthLive", (it) => {
           expect((yield* production.getDescriptor()).sessionCookieName).toBe("t3_session");
 
           // Browsers send same-host cookies across ports. Each profile selects
-          // only its own cookie, for both the HTTP and HTTPS sibling names.
-          for (const [productionCookie, debugCookie] of [
-            ["t3_session", "t3_debug_session_13773"],
-            ["t3_session_https_3774", "t3_debug_session_https_13774"],
+          // only its own cookie for the active transport (HTTP vs HTTPS sibling).
+          for (const [productionCookie, debugCookie, httpsProxy] of [
+            ["t3_session", "t3_debug_session_13773", false],
+            ["t3_session_https_3774", "t3_debug_session_https_13774", true],
           ] as const) {
             const both = {
-              ...makeCookieRequest(debugSession.sessionToken, debugCookie),
+              ...makeCookieRequest(debugSession.sessionToken, debugCookie, { httpsProxy }),
               cookies: {
                 [productionCookie]: productionSession.sessionToken,
                 [debugCookie]: debugSession.sessionToken,
@@ -314,12 +330,12 @@ it.layer(NodeServices.layer)("ServerAuthLive", (it) => {
             // an otherwise valid token for this exact recipient.
             const debugWrongName = yield* Effect.flip(
               debug.authenticateHttpRequest(
-                makeCookieRequest(debugSession.sessionToken, productionCookie),
+                makeCookieRequest(debugSession.sessionToken, productionCookie, { httpsProxy }),
               ),
             );
             const productionWrongName = yield* Effect.flip(
               production.authenticateHttpRequest(
-                makeCookieRequest(productionSession.sessionToken, debugCookie),
+                makeCookieRequest(productionSession.sessionToken, debugCookie, { httpsProxy }),
               ),
             );
             expect(debugWrongName.status).toBe(401);
@@ -329,12 +345,12 @@ it.layer(NodeServices.layer)("ServerAuthLive", (it) => {
             // issued by the other isolated credential store remains invalid.
             const debugForeignToken = yield* Effect.flip(
               debug.authenticateHttpRequest(
-                makeCookieRequest(productionSession.sessionToken, debugCookie),
+                makeCookieRequest(productionSession.sessionToken, debugCookie, { httpsProxy }),
               ),
             );
             const productionForeignToken = yield* Effect.flip(
               production.authenticateHttpRequest(
-                makeCookieRequest(debugSession.sessionToken, productionCookie),
+                makeCookieRequest(debugSession.sessionToken, productionCookie, { httpsProxy }),
               ),
             );
             expect(debugForeignToken.status).toBe(401);
@@ -424,29 +440,207 @@ it.layer(NodeServices.layer)("ServerAuthLive", (it) => {
     }).pipe(Effect.provide(makeServerAuthLayer())),
   );
 
-  it.effect("accepts browser sessions carried by the HTTPS sibling cookie name", () =>
-    Effect.gen(function* () {
-      const serverAuth = yield* ServerAuth;
+  it.effect(
+    "isolates HTTP and HTTPS sibling cookies by transport so neither shadows the other",
+    () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* ServerAuth;
 
-      const pairingCredential = yield* serverAuth.issuePairingCredential();
-      const exchanged = yield* serverAuth.exchangeBootstrapCredential(
-        pairingCredential.credential,
-        requestMetadata,
-      );
-      const verified = yield* serverAuth.authenticateHttpRequest(
-        makeCookieRequest(exchanged.sessionToken, "t3_session_https_9443"),
-      );
+        const ownerExchange = yield* serverAuth.exchangeBootstrapCredential(
+          "desktop-bootstrap-token",
+          requestMetadata,
+        );
+        const pairingCredential = yield* serverAuth.issuePairingCredential();
+        const clientExchange = yield* serverAuth.exchangeBootstrapCredential(
+          pairingCredential.credential,
+          requestMetadata,
+        );
 
-      expect(verified.role).toBe("client");
-      expect(verified.subject).toBe("one-time-token");
-    }).pipe(
-      Effect.provide(
-        makeServerAuthLayer({
-          httpsEnabled: true,
-          httpsPort: 9443,
-        }),
+        // Valid HTTPS sibling cookie succeeds over HTTPS even when plain-HTTP cookie is stale/invalid.
+        const httpsVerified = yield* serverAuth.authenticateHttpRequest({
+          ...makeCookieRequest(ownerExchange.sessionToken, "t3_session_https_9443", {
+            httpsProxy: true,
+          }),
+          cookies: {
+            t3_session: "stale-or-expired-http-token",
+            t3_session_https_9443: ownerExchange.sessionToken,
+          },
+        });
+        expect(httpsVerified.role).toBe("owner");
+
+        // Plain-HTTP client cookie cannot shadow HTTPS owner cookie over HTTPS.
+        const httpsWithBothRoles = yield* serverAuth.authenticateHttpRequest({
+          ...makeCookieRequest(ownerExchange.sessionToken, "t3_session_https_9443", {
+            httpsProxy: true,
+          }),
+          cookies: {
+            t3_session: clientExchange.sessionToken,
+            t3_session_https_9443: ownerExchange.sessionToken,
+          },
+        });
+        expect(httpsWithBothRoles.role).toBe("owner");
+
+        // Over HTTPS, plain-HTTP cookie alone is rejected (no fallback to HTTP cookie).
+        expect(
+          (yield* Effect.flip(
+            serverAuth.authenticateHttpRequest(
+              makeCookieRequest(ownerExchange.sessionToken, "t3_session", { httpsProxy: true }),
+            ),
+          )).status,
+        ).toBe(401);
+
+        // Over plain HTTP, HTTPS cookie alone is rejected and cannot shadow HTTP client cookie.
+        expect(
+          (yield* Effect.flip(
+            serverAuth.authenticateHttpRequest(
+              makeCookieRequest(ownerExchange.sessionToken, "t3_session_https_9443"),
+            ),
+          )).status,
+        ).toBe(401);
+        const plainHttpWithBoth = yield* serverAuth.authenticateHttpRequest({
+          ...makeCookieRequest(clientExchange.sessionToken, "t3_session"),
+          cookies: {
+            t3_session: clientExchange.sessionToken,
+            t3_session_https_9443: ownerExchange.sessionToken,
+          },
+        });
+        expect(plainHttpWithBoth.role).toBe("client");
+      }).pipe(
+        Effect.provide(
+          makeServerAuthLayer({
+            desktopBootstrapToken: "desktop-bootstrap-token",
+            httpsEnabled: true,
+            httpsPort: 9443,
+          }),
+        ),
       ),
-    ),
+  );
+
+  it.effect(
+    "enforces Origin and Sec-Fetch-Site only on cookie-authenticated mutations and WS upgrades",
+    () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* ServerAuth;
+        const cookie = yield* serverAuth.exchangeBootstrapCredential(
+          "desktop-bootstrap-token",
+          requestMetadata,
+        );
+        const bearer = yield* serverAuth.exchangeBootstrapCredentialForBearerSession(
+          (yield* serverAuth.issuePairingCredential()).credential,
+          requestMetadata,
+        );
+        const ownerSession = yield* serverAuth.authenticateHttpRequest(
+          makeCookieRequest(cookie.sessionToken),
+        );
+        const wsToken = yield* serverAuth.issueWebSocketToken(ownerSession);
+
+        // Matching Origin (including default port normalization and IPv6 brackets) passes.
+        for (const [host, origin, httpsProxy] of [
+          ["localhost:80", "http://localhost", false],
+          ["[::1]:443", "https://[::1]", true],
+          ["127.0.0.1:5733", "HTTP://127.0.0.1:5733", false],
+          ["192.168.1.50:9443", "https://192.168.1.50:9443", true],
+        ] as const) {
+          const httpReq = makeCookieRequest(
+            cookie.sessionToken,
+            httpsProxy ? "t3_session_https_9443" : "t3_session",
+            {
+              method: "POST",
+              httpsProxy,
+              headers: { host, origin },
+            },
+          );
+          expect((yield* serverAuth.authenticateHttpRequest(httpReq)).sessionId).toBe(
+            ownerSession.sessionId,
+          );
+          const wsReq = makeCookieRequest(
+            cookie.sessionToken,
+            httpsProxy ? "t3_session_https_9443" : "t3_session",
+            {
+              method: "GET",
+              httpsProxy,
+              headers: { host, origin },
+            },
+          );
+          expect((yield* serverAuth.authenticateWebSocketUpgrade(wsReq)).sessionId).toBe(
+            ownerSession.sessionId,
+          );
+        }
+
+        // Cross-origin / cross-site cookie POSTs and WS upgrades fail with 403.
+        for (const headers of [
+          { host: "localhost:5733", origin: "http://evil.example" },
+          { host: "localhost:5733", origin: "http://localhost:8888" },
+          { host: "localhost:5733", origin: "null" },
+          { host: "localhost:5733", "sec-fetch-site": "cross-site" },
+          { origin: "http://localhost:5733" },
+        ] satisfies ReadonlyArray<Record<string, string>>) {
+          expect(
+            (yield* Effect.flip(
+              serverAuth.authenticateHttpRequest(
+                makeCookieRequest(cookie.sessionToken, "t3_session", { method: "POST", headers }),
+              ),
+            )).status,
+          ).toBe(403);
+          expect(
+            (yield* Effect.flip(
+              serverAuth.authenticateWebSocketUpgrade(
+                makeCookieRequest(cookie.sessionToken, "t3_session", { method: "GET", headers }),
+              ),
+            )).status,
+          ).toBe(403);
+        }
+
+        // Safe GETs with mismatched Origin remain allowed, and Bearer / wsToken are exempt.
+        expect(
+          (yield* serverAuth.authenticateHttpRequest(
+            makeCookieRequest(cookie.sessionToken, "t3_session", {
+              method: "GET",
+              headers: { host: "localhost:5733", origin: "https://other.example" },
+            }),
+          )).sessionId,
+        ).toBe(ownerSession.sessionId);
+
+        const bearerCrossOrigin = {
+          method: "POST",
+          url: "/",
+          cookies: {},
+          headers: Headers.fromInput({
+            authorization: `Bearer ${bearer.sessionToken}`,
+            host: "localhost:5733",
+            origin: "https://remote-client.example",
+            "sec-fetch-site": "cross-site",
+          }),
+          remoteAddress: Option.none(),
+        } as unknown as Parameters<ServerAuthShape["authenticateHttpRequest"]>[0];
+        expect((yield* serverAuth.authenticateHttpRequest(bearerCrossOrigin)).role).toBe("client");
+        expect((yield* serverAuth.authenticateWebSocketUpgrade(bearerCrossOrigin)).role).toBe(
+          "client",
+        );
+
+        const wsTokenCrossOrigin = {
+          method: "GET",
+          url: `/ws?wsToken=${encodeURIComponent(wsToken.token)}`,
+          cookies: { t3_session: cookie.sessionToken },
+          headers: Headers.fromInput({
+            host: "localhost:5733",
+            origin: "https://remote-client.example",
+            "sec-fetch-site": "cross-site",
+          }),
+          remoteAddress: Option.none(),
+        } as unknown as Parameters<ServerAuthShape["authenticateWebSocketUpgrade"]>[0];
+        expect((yield* serverAuth.authenticateWebSocketUpgrade(wsTokenCrossOrigin)).sessionId).toBe(
+          ownerSession.sessionId,
+        );
+      }).pipe(
+        Effect.provide(
+          makeServerAuthLayer({
+            desktopBootstrapToken: "desktop-bootstrap-token",
+            httpsEnabled: true,
+            httpsPort: 9443,
+          }),
+        ),
+      ),
   );
 
   it.effect("issues startup pairing URLs that bootstrap owner sessions", () =>

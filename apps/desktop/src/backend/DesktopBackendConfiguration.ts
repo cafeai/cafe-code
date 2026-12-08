@@ -164,6 +164,9 @@ const resolveBackendStartConfig = Effect.fn("desktop.backendConfiguration.resolv
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
     const backendExposure = yield* serverExposure.backendConfig;
     const providerDaemonConfig = Option.getOrUndefined(yield* providerDaemon.currentConfig);
+    const drainingProviderDaemons = providerDaemon.currentDrainingConfigs
+      ? yield* providerDaemon.currentDrainingConfigs
+      : [];
 
     return {
       executablePath: process.execPath,
@@ -197,6 +200,7 @@ const resolveBackendStartConfig = Effect.fn("desktop.backendConfiguration.resolv
           onSome: (otlpMetricsUrl) => ({ otlpMetricsUrl }),
         }),
         ...(providerDaemonConfig ? { providerDaemon: providerDaemonConfig } : {}),
+        ...(drainingProviderDaemons.length > 0 ? { drainingProviderDaemons } : {}),
       },
       httpBaseUrl: backendExposure.httpBaseUrl,
       captureOutput: true,

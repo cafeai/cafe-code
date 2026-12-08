@@ -27,6 +27,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   standaloneChats: Schema.optionalKey(Schema.Boolean),
   // Older backends expect the Gemini bypass choice on the command wire.
   fullAccessChats: Schema.optionalKey(Schema.Boolean),
+  // Older backends keep follow-up queues local to the client browser storage.
+  serverFollowUpQueue: Schema.optionalKey(Schema.Boolean),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
 

@@ -5798,6 +5798,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     );
     const providerItemId = boundedClaudeNativeIdentifier(itemId, "native-provider-item-id");
 
+    const boundedPayload = boundedClaudeNativeMessagePayload(message);
+    let payload: unknown = boundedPayload;
+    if (context.secretHooks?.hasValues()) {
+      try {
+        payload = context.secretHooks.redact(boundedPayload);
+      } catch {
+        payload = {
+          type: message.type,
+          payloadOmitted: "secret-redaction-bound",
+        };
+      }
+    }
+
     yield* nativeEventLogger.write(
       {
         observedAt,
@@ -5814,13 +5827,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               }
             : {}),
           ...(providerItemId ? { itemId: ProviderItemId.make(providerItemId) } : {}),
-          payload: redactClaudeNativeProviderIdentities(
-            boundedClaudeNativeMessagePayload(
-              context.secretHooks?.hasValues()
-                ? (context.secretHooks.redact(message) as SDKMessage)
-                : message,
-            ),
-          ),
+          payload: redactClaudeNativeProviderIdentities(payload),
         },
       },
       context.session.threadId,

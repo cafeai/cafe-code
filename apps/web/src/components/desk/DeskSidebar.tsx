@@ -48,7 +48,10 @@ import {
   sidebarGroupKeysContaining,
   type SidebarThreadGroupNode,
 } from "../sidebar/threadGroups.logic";
-import { attachSidebarListAnimation } from "../sidebar/sidebarListAnimation";
+import {
+  attachSidebarListAnimation,
+  SIDEBAR_LIST_ANIMATION_MAX_ITEMS,
+} from "../sidebar/sidebarListAnimation";
 import { Button } from "../ui/button";
 import { SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -831,7 +834,11 @@ export function DeskSidebar({
               }}
             />
             <SidebarMenuSub
-              ref={attachSidebarListAnimation}
+              ref={
+                roots.length <= SIDEBAR_LIST_ANIMATION_MAX_ITEMS
+                  ? attachSidebarListAnimation
+                  : undefined
+              }
               className="mx-1 my-0 w-full translate-x-0 gap-0.5 overflow-hidden px-1.5 py-0"
             >
               {roots.map((entry) =>

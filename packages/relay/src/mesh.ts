@@ -58,6 +58,7 @@ export class RelayMesh {
       readonly owner: ReturnType<RelayDirectory["begin"]>;
       pending: boolean;
       generation: number;
+      failures: number;
       bootId: string | undefined;
     }
   >();
@@ -102,6 +103,7 @@ export class RelayMesh {
           owner: this.directory.begin(node.id),
           pending: false,
           generation: 0,
+          failures: 0,
           bootId: undefined,
         });
   }
@@ -124,7 +126,7 @@ export class RelayMesh {
   }
   private schedule(): void {
     if (this.lifetime.active)
-      this.lifetime.later(RELAY_LIMITS.renewMs, () => {
+      this.lifetime.later(RELAY_LIMITS.meshPollMs, () => {
         void this.sync().finally(() => this.schedule());
       });
   }
@@ -178,8 +180,8 @@ export class RelayMesh {
       release();
     }
   }
-  sync(): Promise<void> {
-    const job = this.performSync();
+  sync(evictOnFailure = false): Promise<void> {
+    const job = this.performSync(evictOnFailure);
     this.jobs.add(job);
     void job.then(
       () => this.jobs.delete(job),
@@ -191,9 +193,9 @@ export class RelayMesh {
     if (!this.lifetime.active || monotonicMillis() - this.lastDemandRefresh < 2_000) return;
     this.lastDemandRefresh = monotonicMillis();
     await Promise.allSettled([...this.jobs]);
-    if (this.lifetime.active) await this.sync();
+    if (this.lifetime.active) await this.sync(true);
   }
-  private async performSync(): Promise<void> {
+  private async performSync(evictOnFailure = false): Promise<void> {
     if (!this.lifetime.active) return;
     // Two in-flight peers at most, independent of the membership maximum.
     const nodes = this.network.nodes.filter((node) => node.id !== this.nodeId);
@@ -232,6 +234,7 @@ export class RelayMesh {
               MeshResponse,
               RELAY_LIMITS.metadataBytes,
               request,
+              RELAY_LIMITS.lookupMs,
             );
             requireRelay(
               response.nonce === request.nonce &&
@@ -253,8 +256,20 @@ export class RelayMesh {
                 this.peers.get(node.id) === peer &&
                 peer.generation === generation,
             );
+            peer.failures = 0;
             peer.owner.publish(response.snapshot, epochNow());
             peer.bootId = response.snapshot.bootId;
+          } catch {
+            if (
+              this.lifetime.active &&
+              this.peers.get(node.id) === peer &&
+              peer.generation === generation
+            ) {
+              peer.failures++;
+              // Drop a dead peer's stale priority-0 records promptly rather than
+              // advertising unreachable relays for the full 120s lease window.
+              if (evictOnFailure || peer.failures >= 2) peer.owner.clear();
+            }
           } finally {
             release();
             if (this.peers.get(node.id) === peer && peer.generation === generation)

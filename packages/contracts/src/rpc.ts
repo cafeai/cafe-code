@@ -686,6 +686,15 @@ export const WsOrchestrationHardDeleteThreadRpc = Rpc.make(
   },
 );
 
+export const WsOrchestrationSetFollowUpEditHoldRpc = Rpc.make(
+  ORCHESTRATION_WS_METHODS.setFollowUpEditHold,
+  {
+    payload: OrchestrationRpcSchemas.setFollowUpEditHold.input,
+    success: OrchestrationRpcSchemas.setFollowUpEditHold.output,
+    error: OrchestrationDispatchCommandError,
+  },
+);
+
 export const WsOrchestrationRepairAssistantMessageFromProviderJournalRpc = Rpc.make(
   ORCHESTRATION_WS_METHODS.repairAssistantMessageFromProviderJournal,
   {
@@ -983,6 +992,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationGetArchivedShellSnapshotRpc,
   WsOrchestrationGetDeletedShellSnapshotRpc,
   WsOrchestrationHardDeleteThreadRpc,
+  WsOrchestrationSetFollowUpEditHoldRpc,
   WsOrchestrationRepairAssistantMessageFromProviderJournalRpc,
   WsOrchestrationRepairThreadAssistantMessagesRpc,
   WsOrchestrationGetThreadTurnActivityPageRpc,

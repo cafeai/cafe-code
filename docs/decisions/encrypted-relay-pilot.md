@@ -41,12 +41,18 @@ bounds Noise handshake records to 4 KiB and 16 KiB total rather than inheriting
 an upstream 16 MiB decoder allowance. Independent original partial-record
 lifetimes do not refresh from unrelated WINDOW traffic.
 
-Inner records carry a 16-byte header, at most 16 KiB data and deterministic
-padding buckets up to 32768 bytes. Flow control charges complete encoded/padded
-bytes and encryption/outer overhead. Windows are absolute cumulative ceilings;
-repeated credits cannot create capacity. Each circuit has 64 KiB channel credit,
-32 KiB per-stream credit, sixteen streams and at most two bulk HTTP streams.
-Authenticated FIN reports the exact byte count; EOF/reset is incomplete.
+Inner records carry a 16-byte header (bytes `6..7` carry `INNER_FLAG.FIN` on `OPEN`,
+`OPEN_OK`, and `DATA`), at most 32,752 data bytes (`RELAY_DATA_CHUNK_BYTES`), and
+deterministic padding buckets up to 32,768 bytes. Flow control charges complete
+encoded/padded bytes and encryption/outer overhead. Windows are absolute cumulative
+ceilings; repeated credits cannot create capacity. Each circuit has 1 MiB inner channel
+credit, 1 MiB + 128 KiB outer circuit credit (framing/control headroom so Noise records do
+not split mid-frame), 512 KiB per-stream credit, 32 concurrent streams, and at most eight
+bulk HTTP streams. Authenticated FIN (either standalone `INNER.FIN` or inline
+`INNER_FLAG.FIN`) reports the exact byte count; EOF/reset is incomplete. `INNER.TICKETS`
+asynchronously delivers multi-node (primary + standby, up to 8) resume tickets after
+`AUTH_OK`, and `AUTH_OK` carries `viewerBuildDigest` so hosted viewers skip an extra HTTP
+probe round trip.
 
 RESET may cross already-admitted DATA/FIN. Previously allocated IDs below this
 channel's exact monotonic allocation watermark may be drained without retaining
@@ -60,13 +66,15 @@ their admission slot; at most sixteen are admitted per channel, including at
 most two bulk handlers through cancellation. Host handshake
 and closing-session work also retains an exact bounded owner until joined.
 
-Admission is layered: eight native accepted sockets including TLS/live sockets,
-eight anonymous owners, four host preauthentication handshakes, two recovery
-owners (at most one per locator), 64 combined transport/circuit owners, 256 KiB
-per-owner pending bytes and 16 MiB aggregate pending bytes. Control has a separate
-32 KiB reservation. Registrations are capped at 32, tickets/directory at 1024,
-tickets per registration at 32, IP tracking at 4096 prefixes. Capacities reserve
-synchronously before async work and release exact reservations at owned close.
+Admission is layered: 32 concurrent pre-TLS/pre-request handshake sockets (released as
+soon as TLS/HTTP/WS admission completes so live WebSockets do not hold handshake slots),
+16 dedicated WireGuard mesh sockets, 16 anonymous owners, eight host preauthentication
+handshakes, eight recovery owners (at most two per locator), 256 combined transport/circuit
+owners, 1.5 MiB per-owner pending bytes (upgraded to 4 MiB for registered host legs), and
+64 MiB aggregate pending bytes. Control has a separate 64 KiB reservation. Registrations
+are capped at 32, tickets/directory at 1024, tickets per registration at 32, IP tracking
+at 4096 prefixes. Capacities reserve synchronously before async work and release exact
+reservations at owned close.
 
 IPv6 limits aggregate by /64. Native TCP admission uses actual socket addresses.
 HTTP and WebSocket admission accept Cloudflare's forwarded client address only
@@ -231,9 +239,13 @@ document navigation. Private media uses inert blob URLs with exact
 abort/revocation ownership. Relays cannot supply viewer HTML, scripts, service
 workers, proxy destinations or navigation redirects.
 
-Host selection smooths measured host-to-relay RTT and uses hysteresis; a primary
-and standby maintain live registrations. Discovery may redirect geographically
-near viewers to the host's better relay. Mesh serving needs no quorum and does
-not forward app bytes across relay nodes. A descriptor/root/network is explicitly
-selected, so alternative meshes need no official bootstrap. This pilot deliberately
-starts with static VPS hostnames; DNS steering is a later bootstrap optimization.
+Host selection measures all eligible nodes concurrently, smooths measured host-to-relay RTT,
+applies hysteresis, opens primary and warm-standby registrations concurrently, publishes
+`hostRttMs` in directory records, and mints viewer resume tickets across both primary and
+standby nodes. Viewers hedge `/v1/lookup` after 400 ms, measure viewer-to-node RTT, and
+rank candidates by combined `hostRttMs + viewerRtt` (with 15 ms hysteresis). Mesh peers
+poll every 15 s and evict unreachable peers' directory records after two failed polls or
+failed on-demand refresh. Mesh serving needs no quorum and does not forward app bytes
+across relay nodes. A descriptor/root/network is explicitly selected, so alternative meshes
+need no official bootstrap. Regional endpoints support direct TLS on port 443 (`CAP_NET_BIND_SERVICE`)
+as well as explicit ports.

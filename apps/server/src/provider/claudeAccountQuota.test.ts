@@ -6,6 +6,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -464,5 +466,50 @@ describe("Claude control-only account allowances", () => {
         expect(peer.commands).toHaveLength(2);
         expect(peer.kills).toEqual(["SIGTERM", "SIGTERM"]);
       }),
+  );
+
+  it.effect(
+    "emits update wakeups only on fresh lookups and reading retirement, not on cache hits",
+    () =>
+      Effect.gen(function* () {
+        const peer = fixture();
+        const quota = yield* makeClaudeAccountQuotaReader(
+          "selected-claude",
+          Effect.succeed(environment),
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, peer.spawner));
+        yield* Effect.addFinalizer(() => quota.shutdown);
+
+        const emissions = yield* Ref.make(0);
+        yield* quota.streamUpdates.pipe(
+          Stream.runForEach(() => Ref.update(emissions, (count) => count + 1)),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* Effect.yieldNow;
+
+        expect((yield* quota.read).report).not.toBeNull();
+        yield* Effect.yieldNow;
+        expect(peer.commands).toHaveLength(1);
+        expect(yield* Ref.get(emissions)).toBe(1);
+
+        yield* TestClock.adjust(10_000);
+        expect((yield* quota.read).report).not.toBeNull();
+        yield* Effect.yieldNow;
+        expect(peer.commands).toHaveLength(1);
+        expect(yield* Ref.get(emissions)).toBe(1);
+
+        quota.retireReading();
+        yield* Effect.yieldNow;
+        expect(yield* Ref.get(emissions)).toBe(2);
+
+        quota.retireReading();
+        yield* Effect.yieldNow;
+        expect(yield* Ref.get(emissions)).toBe(2);
+
+        yield* TestClock.adjust(51_000);
+        expect((yield* quota.read).report).not.toBeNull();
+        yield* Effect.yieldNow;
+        expect(peer.commands).toHaveLength(2);
+        expect(yield* Ref.get(emissions)).toBe(3);
+      }).pipe(Effect.scoped),
   );
 });

@@ -178,6 +178,28 @@ describe("environmentBootstrap", () => {
     expect(fetchMock).toHaveBeenCalledWith(
       "http://127.0.0.1:5733/.well-known/cafe-code/environment",
     );
+    expect(getPrimaryKnownEnvironment()?.target).toEqual({
+      httpBaseUrl: "http://127.0.0.1:3773/",
+      wsBaseUrl: "ws://127.0.0.1:5733/",
+    });
+  });
+
+  it("rewrites configured loopback dev wsBaseUrl to the Vite dev server origin", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(BASE_ENVIRONMENT));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("VITE_DEV_SERVER_URL", "http://localhost:5733");
+    vi.stubEnv("VITE_HTTP_URL", "http://localhost:13773");
+    vi.stubEnv("VITE_WS_URL", "ws://localhost:13773");
+    installTestBrowser("http://localhost:5733/");
+
+    await expect(resolveInitialPrimaryEnvironmentDescriptor()).resolves.toEqual(BASE_ENVIRONMENT);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost:5733/.well-known/cafe-code/environment",
+    );
+    expect(getPrimaryKnownEnvironment()?.target).toEqual({
+      httpBaseUrl: "http://localhost:13773/",
+      wsBaseUrl: "ws://localhost:5733/",
+    });
   });
 
   it("immediately reflects a changed desktop bootstrap endpoint on the same bridge function", () => {

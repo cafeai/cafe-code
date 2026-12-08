@@ -88,7 +88,7 @@ export function resolveThreadPr(
 
 // The shared status dot and label live in a dependency-light module; they are
 // re-exported here for existing callers.
-export { ThreadStatusDot, ThreadStatusLabel } from "./ThreadStatusLabel";
+export { ThreadStatusDot, ThreadStatusLabel, ThreadStatusLabelView } from "./ThreadStatusLabel";
 
 /**
  * Non-interactive leading status icons for a thread row in compact contexts

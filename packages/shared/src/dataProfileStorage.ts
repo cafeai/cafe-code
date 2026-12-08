@@ -28,6 +28,7 @@ const privateDirectories = [
   "userdata/tls",
   "userdata/attachments",
   "userdata/provider-daemon-ipc",
+  "userdata/provider-daemon-draining",
   "userdata/chromium-session",
   "caches",
   "worktrees",

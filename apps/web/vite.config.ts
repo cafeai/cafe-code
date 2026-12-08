@@ -43,7 +43,28 @@ function resolveDevProxyTarget(wsUrl: string | undefined): string | undefined {
   }
 }
 
+function isLoopbackProxyTarget(targetUrl: string | undefined): boolean {
+  if (!targetUrl) {
+    return false;
+  }
+
+  try {
+    const normalizedHostname = new URL(targetUrl).hostname
+      .trim()
+      .toLowerCase()
+      .replace(/^\[(.*)\]$/, "$1");
+    return (
+      normalizedHostname === "localhost" ||
+      normalizedHostname === "127.0.0.1" ||
+      normalizedHostname === "::1"
+    );
+  } catch {
+    return false;
+  }
+}
+
 const devProxyTarget = resolveDevProxyTarget(configuredWsUrl);
+const devProxyChangeOrigin = !isLoopbackProxyTarget(devProxyTarget);
 
 export default defineConfig({
   plugins: [
@@ -83,15 +104,20 @@ export default defineConfig({
           proxy: {
             "/.well-known": {
               target: devProxyTarget,
-              changeOrigin: true,
+              changeOrigin: devProxyChangeOrigin,
             },
             "/api": {
               target: devProxyTarget,
-              changeOrigin: true,
+              changeOrigin: devProxyChangeOrigin,
             },
             "/attachments": {
               target: devProxyTarget,
-              changeOrigin: true,
+              changeOrigin: devProxyChangeOrigin,
+            },
+            "/ws": {
+              target: devProxyTarget,
+              changeOrigin: devProxyChangeOrigin,
+              ws: true,
             },
           },
         }

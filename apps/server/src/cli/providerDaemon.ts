@@ -99,7 +99,12 @@ export const resolveProviderDaemonServerConfig = (input: {
       // stdout/stderr pipes. Give each runtime role a child-owned trace file so
       // diagnostics survive desktop restarts without two processes rotating the
       // backend's `server.trace.ndjson` concurrently.
-      serverTracePath: path.join(derivedPaths.logsDir, `${input.runtimeRole}.trace.ndjson`),
+      serverTracePath: path.join(
+        derivedPaths.logsDir,
+        input.bootstrap.daemonId !== undefined
+          ? `${input.runtimeRole}-${input.bootstrap.daemonId}.trace.ndjson`
+          : `${input.runtimeRole}.trace.ndjson`,
+      ),
       host: input.bootstrap.host ?? "127.0.0.1",
       staticDir: undefined,
       devUrl: undefined,
@@ -109,6 +114,8 @@ export const resolveProviderDaemonServerConfig = (input: {
       autoBootstrapProjectFromCwd: false,
       logWebSocketEvents: false,
       providerDaemon: undefined,
+      providerDaemonId: input.bootstrap.daemonId,
+      drainingDaemonIds: input.bootstrap.drainingDaemonIds,
       providerSupervisor: input.providerSupervisor,
       cafeMcpPort: input.bootstrap.cafeMcpPort,
       ...(input.bootstrap.startupProgressFd === 4 ? { startupProgressFd: 4 as const } : {}),
@@ -159,6 +166,10 @@ export const runProviderDaemonCommand = (flags: { readonly bootstrapFd: Option.O
 
     return yield* runProviderDaemonServerForever({
       mode: "provider-daemon",
+      ...(bootstrap.daemonId !== undefined ? { daemonId: bootstrap.daemonId } : {}),
+      ...(bootstrap.drainingDaemonIds !== undefined
+        ? { drainingDaemonIds: bootstrap.drainingDaemonIds }
+        : {}),
       transport: bootstrap.transport ?? "tcp",
       ...(bootstrap.host !== undefined ? { host: bootstrap.host } : {}),
       ...(bootstrap.port !== undefined ? { port: bootstrap.port } : {}),

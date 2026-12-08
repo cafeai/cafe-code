@@ -469,4 +469,77 @@ describe("FollowUpQueueShelf", () => {
       host.remove();
     }
   });
+
+  it("shows Paused badge and Resume button when paused and invokes onResume", async () => {
+    const onResume = vi.fn();
+    const host = document.createElement("div");
+    document.body.append(host);
+
+    const screen = await render(
+      <FollowUpQueueShelf
+        paused
+        items={[
+          {
+            id: "queued-paused-1",
+            preview: "Follow up after pause",
+            promptText: "Follow up after pause",
+            images: [],
+            queuedAt: "2026-05-22T00:00:00.000Z",
+            expanded: false,
+            canExpand: false,
+            blockedReason: null,
+          },
+        ]}
+        actionLabel="Send"
+        actionTitle="Send message"
+        onToggleExpanded={vi.fn()}
+        onAction={vi.fn()}
+        onRemove={vi.fn()}
+        onResume={onResume}
+        onClear={vi.fn()}
+        onExpandImage={vi.fn()}
+      />,
+      { container: host },
+    );
+
+    try {
+      const pausedBadge = host.querySelector('[data-cafe-followup-queue-paused="true"]');
+      expect(pausedBadge?.textContent).toBe("Paused");
+      const resumeButton = page.getByRole("button", { name: "Resume" });
+      await expect.element(resumeButton).toBeVisible();
+      await resumeButton.click();
+      expect(onResume).toHaveBeenCalledTimes(1);
+
+      await screen.rerender(
+        <FollowUpQueueShelf
+          paused={false}
+          items={[
+            {
+              id: "queued-paused-1",
+              preview: "Follow up after pause",
+              promptText: "Follow up after pause",
+              images: [],
+              queuedAt: "2026-05-22T00:00:00.000Z",
+              expanded: false,
+              canExpand: false,
+              blockedReason: null,
+            },
+          ]}
+          actionLabel="Send"
+          actionTitle="Send message"
+          onToggleExpanded={vi.fn()}
+          onAction={vi.fn()}
+          onRemove={vi.fn()}
+          onResume={onResume}
+          onClear={vi.fn()}
+          onExpandImage={vi.fn()}
+        />,
+      );
+      expect(host.querySelector('[data-cafe-followup-queue-paused="true"]')).toBeNull();
+      await expect.element(page.getByRole("button", { name: "Resume" })).not.toBeInTheDocument();
+    } finally {
+      await screen.unmount();
+      host.remove();
+    }
+  });
 });

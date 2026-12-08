@@ -8,6 +8,7 @@ import type {
   OrchestrationMessage,
   OrchestrationProposedPlanId,
   OrchestrationProposedPlan,
+  OrchestrationQueuedFollowUp,
   OrchestrationReadModel,
   OrchestrationShellSnapshot,
   OrchestrationShellStreamEvent,
@@ -107,6 +108,10 @@ export interface EnvironmentState {
   pendingRequestRetentionTruncatedByThreadId?: Record<ThreadId, boolean | undefined>;
   /** Detail-only origin/description/provenance, read by the metadata dialog. */
   threadOrganizationById?: Record<ThreadId, ThreadOrganizationDetail>;
+  /** Server-owned follow-up queue items per thread. */
+  queuedFollowUpsByThreadId?: Record<ThreadId, readonly OrchestrationQueuedFollowUp[]>;
+  /** Server-owned follow-up queue pause flags per thread. */
+  followUpQueuePausedByThreadId?: Record<ThreadId, boolean>;
   proposedPlanIdsByThreadId: Record<ThreadId, string[]>;
   proposedPlanByThreadId: Record<ThreadId, Record<string, ProposedPlan>>;
   turnDiffIdsByThreadId: Record<ThreadId, TurnId[]>;
@@ -171,6 +176,17 @@ function arraysEqual<T>(left: readonly T[], right: readonly T[]): boolean {
 // Accepts the open `instanceId` string carried on `ModelSelection`; malformed
 // values pass through unchanged, while valid slugs use any registered alias
 // table for model normalization.
+function compareQueuedFollowUps(
+  left: OrchestrationQueuedFollowUp,
+  right: OrchestrationQueuedFollowUp,
+): number {
+  return (
+    left.sortOrder - right.sortOrder ||
+    left.queuedAt.localeCompare(right.queuedAt) ||
+    left.id.localeCompare(right.id)
+  );
+}
+
 function normalizeModelSelection<T extends { instanceId: string; model: string }>(selection: T): T {
   if (!isProviderDriverKind(selection.instanceId)) {
     return selection;
@@ -333,6 +349,10 @@ function mapThread(thread: OrchestrationThread, environmentId: EnvironmentId): T
     activities: thread.activities.map((activity) => ({ ...activity })),
     pendingRequestRetentionTruncated: thread.pendingRequestRetentionTruncated,
     goal: thread.goal ?? null,
+    ...(thread.queuedFollowUps !== undefined && thread.queuedFollowUps.length > 0
+      ? { queuedFollowUps: thread.queuedFollowUps }
+      : {}),
+    ...(thread.followUpQueuePaused === true ? { followUpQueuePaused: true } : {}),
     organization: {
       groupId: thread.groupId ?? null,
       origin: thread.origin ?? null,
@@ -1031,6 +1051,42 @@ function writeThreadState(
     };
   }
 
+  if (previousThread?.queuedFollowUps !== nextThread.queuedFollowUps) {
+    if (nextThread.queuedFollowUps !== undefined && nextThread.queuedFollowUps.length > 0) {
+      nextState = {
+        ...nextState,
+        queuedFollowUpsByThreadId: {
+          ...nextState.queuedFollowUpsByThreadId,
+          [nextThread.id]: nextThread.queuedFollowUps,
+        },
+      };
+    } else if (nextState.queuedFollowUpsByThreadId?.[nextThread.id] !== undefined) {
+      const { [nextThread.id]: _removedFollowUps, ...rest } = nextState.queuedFollowUpsByThreadId;
+      nextState = {
+        ...nextState,
+        queuedFollowUpsByThreadId: rest,
+      };
+    }
+  }
+
+  if (previousThread?.followUpQueuePaused !== nextThread.followUpQueuePaused) {
+    if (nextThread.followUpQueuePaused === true) {
+      nextState = {
+        ...nextState,
+        followUpQueuePausedByThreadId: {
+          ...nextState.followUpQueuePausedByThreadId,
+          [nextThread.id]: true,
+        },
+      };
+    } else if (nextState.followUpQueuePausedByThreadId?.[nextThread.id] !== undefined) {
+      const { [nextThread.id]: _removedPaused, ...rest } = nextState.followUpQueuePausedByThreadId;
+      nextState = {
+        ...nextState,
+        followUpQueuePausedByThreadId: rest,
+      };
+    }
+  }
+
   if (
     previousThread?.pendingRequestRetentionTruncated !== nextThread.pendingRequestRetentionTruncated
   ) {
@@ -1226,6 +1282,10 @@ function removeThreadState(state: EnvironmentState, threadId: ThreadId): Environ
     state.sidebarThreadSummaryById;
   const { [threadId]: _removedOrganization, ...threadOrganizationById } =
     state.threadOrganizationById ?? {};
+  const { [threadId]: _removedFollowUps, ...queuedFollowUpsByThreadId } =
+    state.queuedFollowUpsByThreadId ?? {};
+  const { [threadId]: _removedFollowUpPaused, ...followUpQueuePausedByThreadId } =
+    state.followUpQueuePausedByThreadId ?? {};
 
   return {
     ...state,
@@ -1247,6 +1307,8 @@ function removeThreadState(state: EnvironmentState, threadId: ThreadId): Environ
     turnDiffSummaryByThreadId,
     sidebarThreadSummaryById,
     threadOrganizationById,
+    queuedFollowUpsByThreadId,
+    followUpQueuePausedByThreadId,
   };
 }
 
@@ -2133,6 +2195,18 @@ function syncEnvironmentShellSnapshot(
       state.pendingRequestRetentionTruncatedByThreadId ?? {},
       nextThreadIds,
     ),
+    threadOrganizationById: retainThreadScopedRecord(
+      state.threadOrganizationById ?? {},
+      nextThreadIds,
+    ),
+    queuedFollowUpsByThreadId: retainThreadScopedRecord(
+      state.queuedFollowUpsByThreadId ?? {},
+      nextThreadIds,
+    ),
+    followUpQueuePausedByThreadId: retainThreadScopedRecord(
+      state.followUpQueuePausedByThreadId ?? {},
+      nextThreadIds,
+    ),
     proposedPlanIdsByThreadId: retainThreadScopedRecord(
       state.proposedPlanIdsByThreadId,
       nextThreadIds,
@@ -2518,6 +2592,7 @@ function applyEnvironmentOrchestrationEvent(
       return updateThreadState(state, event.payload.threadId, (thread) => ({
         ...thread,
         archivedAt: event.payload.archivedAt,
+        ...((thread.queuedFollowUps?.length ?? 0) > 0 ? { followUpQueuePaused: true } : {}),
         updatedAt: event.payload.updatedAt,
       }));
 
@@ -2690,12 +2765,21 @@ function applyEnvironmentOrchestrationEvent(
           event.payload.turnId !== undefined &&
           latestTurn !== null &&
           latestTurn.turnId === event.payload.turnId;
-        if (!shouldUpdateLatestTurn && nextMessages === thread.messages) {
+        const shouldPauseFollowUpQueue =
+          event.payload.preserveFollowUpQueue !== true &&
+          (thread.queuedFollowUps?.length ?? 0) > 0 &&
+          thread.followUpQueuePaused !== true;
+        if (
+          !shouldUpdateLatestTurn &&
+          nextMessages === thread.messages &&
+          !shouldPauseFollowUpQueue
+        ) {
           return thread;
         }
         return {
           ...thread,
           messages: nextMessages,
+          ...(shouldPauseFollowUpQueue ? { followUpQueuePaused: true } : {}),
           ...(shouldUpdateLatestTurn && latestTurn !== null && event.payload.turnId !== undefined
             ? {
                 latestTurn: buildLatestTurn({
@@ -2805,21 +2889,29 @@ function applyEnvironmentOrchestrationEvent(
       });
 
     case "thread.session-stop-requested":
-      return updateThreadState(state, event.payload.threadId, (thread) =>
-        thread.session === null
-          ? thread
-          : {
-              ...thread,
-              session: {
-                ...thread.session,
-                status: "closed",
-                orchestrationStatus: "stopped",
-                activeTurnId: undefined,
-                updatedAt: event.payload.createdAt,
-              },
-              updatedAt: event.occurredAt,
-            },
-      );
+      return updateThreadState(state, event.payload.threadId, (thread) => {
+        const shouldPauseQueue =
+          (thread.queuedFollowUps?.length ?? 0) > 0 && thread.followUpQueuePaused !== true;
+        if (thread.session === null && !shouldPauseQueue) {
+          return thread;
+        }
+        return {
+          ...thread,
+          ...(thread.session === null
+            ? {}
+            : {
+                session: {
+                  ...thread.session,
+                  status: "closed",
+                  orchestrationStatus: "stopped",
+                  activeTurnId: undefined,
+                  updatedAt: event.payload.createdAt,
+                },
+              }),
+          ...(shouldPauseQueue ? { followUpQueuePaused: true } : {}),
+          updatedAt: event.occurredAt,
+        };
+      });
 
     case "thread.proposed-plan-upserted":
       return updateThreadState(state, event.payload.threadId, (thread) => {
@@ -2947,6 +3039,7 @@ function applyEnvironmentOrchestrationEvent(
           proposedPlans,
           activities,
           pendingSourceProposedPlan: undefined,
+          ...((thread.queuedFollowUps?.length ?? 0) > 0 ? { followUpQueuePaused: true } : {}),
           latestTurn:
             latestCheckpoint === null
               ? null
@@ -3015,6 +3108,135 @@ function applyEnvironmentOrchestrationEvent(
             ? true
             : thread.pendingRequestRetentionTruncated,
           latestTurn,
+          updatedAt: event.occurredAt,
+        };
+      });
+
+    case "thread.follow-up-enqueued":
+      return updateThreadState(state, event.payload.threadId, (thread) => {
+        const queuedFollowUps = [
+          ...(thread.queuedFollowUps ?? []).filter((entry) => entry.id !== event.payload.item.id),
+          event.payload.item,
+        ].toSorted(compareQueuedFollowUps);
+        const paused =
+          event.payload.resumeQueue === true ? false : (thread.followUpQueuePaused ?? false);
+        const { queuedFollowUps: _q, followUpQueuePaused: _p, ...rest } = thread;
+        return {
+          ...rest,
+          ...(queuedFollowUps.length > 0 ? { queuedFollowUps } : {}),
+          ...(paused ? { followUpQueuePaused: true } : {}),
+          updatedAt: event.occurredAt,
+        };
+      });
+
+    case "thread.follow-up-updated":
+      return updateThreadState(state, event.payload.threadId, (thread) => {
+        const existing = thread.queuedFollowUps ?? [];
+        let queuedFollowUps: readonly OrchestrationQueuedFollowUp[];
+        if (event.payload.prioritize === true) {
+          const others = existing
+            .filter((entry) => entry.id !== event.payload.item.id)
+            .toSorted(compareQueuedFollowUps);
+          queuedFollowUps = [event.payload.item, ...others].map((entry, index) => ({
+            ...entry,
+            sortOrder: index,
+          }));
+        } else {
+          queuedFollowUps = [
+            ...existing.filter((entry) => entry.id !== event.payload.item.id),
+            event.payload.item,
+          ].toSorted(compareQueuedFollowUps);
+        }
+        const paused =
+          event.payload.resumeQueue === true ? false : (thread.followUpQueuePaused ?? false);
+        const { queuedFollowUps: _q, followUpQueuePaused: _p, ...rest } = thread;
+        return {
+          ...rest,
+          ...(queuedFollowUps.length > 0 ? { queuedFollowUps } : {}),
+          ...(paused ? { followUpQueuePaused: true } : {}),
+          updatedAt: event.occurredAt,
+        };
+      });
+
+    case "thread.follow-up-removed":
+      return updateThreadState(state, event.payload.threadId, (thread) => {
+        const queuedFollowUps = (thread.queuedFollowUps ?? []).filter(
+          (entry) => entry.id !== event.payload.itemId,
+        );
+        const paused = queuedFollowUps.length === 0 ? false : (thread.followUpQueuePaused ?? false);
+        const { queuedFollowUps: _q, followUpQueuePaused: _p, ...rest } = thread;
+        return {
+          ...rest,
+          ...(queuedFollowUps.length > 0 ? { queuedFollowUps } : {}),
+          ...(paused ? { followUpQueuePaused: true } : {}),
+          updatedAt: event.occurredAt,
+        };
+      });
+
+    case "thread.follow-up-cleared":
+      return updateThreadState(state, event.payload.threadId, (thread) => {
+        const { queuedFollowUps: _q, followUpQueuePaused: _p, ...rest } = thread;
+        return {
+          ...rest,
+          updatedAt: event.occurredAt,
+        };
+      });
+
+    case "thread.follow-up-dispatched":
+      return updateThreadState(state, event.payload.threadId, (thread) => {
+        const queuedFollowUps = (thread.queuedFollowUps ?? []).filter(
+          (entry) => entry.id !== event.payload.itemId,
+        );
+        const paused = queuedFollowUps.length === 0 ? false : (thread.followUpQueuePaused ?? false);
+        const { queuedFollowUps: _q, followUpQueuePaused: _p, ...rest } = thread;
+        return {
+          ...rest,
+          ...(queuedFollowUps.length > 0 ? { queuedFollowUps } : {}),
+          ...(paused ? { followUpQueuePaused: true } : {}),
+          updatedAt: event.occurredAt,
+        };
+      });
+
+    case "thread.follow-up-blocked":
+      return updateThreadState(state, event.payload.threadId, (thread) => {
+        const queuedFollowUps = (thread.queuedFollowUps ?? []).map((entry) =>
+          entry.id === event.payload.itemId
+            ? {
+                ...entry,
+                revision: event.payload.revision,
+                blockedCode: event.payload.blockedCode,
+                blockedReason: event.payload.blockedReason,
+                updatedAt: event.payload.updatedAt,
+              }
+            : entry,
+        );
+        const { queuedFollowUps: _q, followUpQueuePaused: _p, ...rest } = thread;
+        return {
+          ...rest,
+          ...(queuedFollowUps.length > 0 ? { queuedFollowUps } : {}),
+          ...(thread.followUpQueuePaused === true ? { followUpQueuePaused: true } : {}),
+          updatedAt: event.occurredAt,
+        };
+      });
+
+    case "thread.follow-up-resumed":
+      return updateThreadState(state, event.payload.threadId, (thread) => {
+        const queuedFollowUps = (thread.queuedFollowUps ?? []).map((entry) =>
+          event.payload.itemId === undefined || entry.id === event.payload.itemId
+            ? entry.blockedCode !== null || entry.blockedReason !== null
+              ? {
+                  ...entry,
+                  blockedCode: null,
+                  blockedReason: null,
+                  updatedAt: event.payload.resumedAt,
+                }
+              : entry
+            : entry,
+        );
+        const { queuedFollowUps: _q, followUpQueuePaused: _p, ...rest } = thread;
+        return {
+          ...rest,
+          ...(queuedFollowUps.length > 0 ? { queuedFollowUps } : {}),
           updatedAt: event.occurredAt,
         };
       });

@@ -1,10 +1,13 @@
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as AcpError from "./errors.ts";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
+import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import * as Ref from "effect/Ref";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
@@ -825,6 +828,84 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
       );
       assert.instanceOf(error, AcpError.AcpProcessExitedError);
       assert.equal(error.code, 0);
+    }),
+  );
+
+  it.effect("fails post-termination requests and skips queue admission callbacks", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const termination = yield* Deferred.make<AcpError.AcpError>();
+      const expectedTermination = new AcpError.AcpProcessExitedError({ code: 19 });
+      const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio,
+        terminationError: Effect.succeed(expectedTermination),
+        serverRequestMethods: new Set(),
+        onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
+      });
+
+      yield* Queue.end(input);
+      assert.strictEqual(yield* Deferred.await(termination), expectedTermination);
+
+      const plainError = yield* transport.request("x/after-exit", { ok: true }).pipe(Effect.flip);
+      assert.strictEqual(plainError, expectedTermination);
+
+      let isCurrentCalled = false;
+      let onQueuedCalled = false;
+      const admittedError = yield* transport
+        .request(
+          "x/after-exit-admitted",
+          { ok: true },
+          {
+            isCurrent: () => {
+              isCurrentCalled = true;
+              return true;
+            },
+            onQueued: () =>
+              Effect.sync(() => {
+                onQueuedCalled = true;
+              }),
+          },
+        )
+        .pipe(Effect.flip);
+
+      assert.strictEqual(admittedError, expectedTermination);
+      assert.isFalse(isCurrentCalled);
+      assert.isFalse(onQueuedCalled);
+    }),
+  );
+
+  it.effect("terminates the protocol when the outgoing stdout sink fails", () =>
+    Effect.gen(function* () {
+      const input = yield* Queue.unbounded<Uint8Array>();
+      const termination = yield* Deferred.make<AcpError.AcpError>();
+      const brokenPipe = PlatformError.systemError({
+        _tag: "Unknown",
+        module: "Stdio",
+        method: "stdout",
+        cause: new Error("broken pipe"),
+      });
+      const stdio = Stdio.make({
+        args: Effect.succeed([]),
+        stdin: Stream.fromQueue(input),
+        stdout: () => Sink.fail(brokenPipe),
+        stderr: () => Sink.drain,
+      });
+      const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio,
+        serverRequestMethods: new Set(),
+        onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
+      });
+
+      const firstError = yield* transport
+        .request("x/write-fail", { hello: "world" })
+        .pipe(Effect.flip);
+      const terminationError = yield* Deferred.await(termination);
+      assert.instanceOf(terminationError, AcpError.AcpTransportError);
+      assert.strictEqual((terminationError as AcpError.AcpTransportError).cause, brokenPipe);
+      assert.strictEqual(firstError, terminationError);
+
+      const secondError = yield* transport.request("x/after-write-fail", {}).pipe(Effect.flip);
+      assert.strictEqual(secondError, terminationError);
     }),
   );
 });

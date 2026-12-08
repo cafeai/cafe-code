@@ -8059,10 +8059,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           !session ||
           session.stopped ||
           session.retirementStarted ||
-          session.subagentRuntimeId !== expectedRuntimeId ||
+          (session.subagentRuntimeId !== undefined &&
+            session.subagentRuntimeId !== expectedRuntimeId) ||
           session.activeAuthRecoveryTasksById.size > 0 ||
           !session.runtime.closeIfIdle
         ) {
+          return false;
+        }
+        const snapshot = yield* session.runtime.getSession;
+        if (snapshot.subagentRuntimeId !== expectedRuntimeId) {
           return false;
         }
         const closed = yield* session.runtime.closeIfIdle;

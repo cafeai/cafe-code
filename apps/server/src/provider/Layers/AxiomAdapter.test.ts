@@ -10,6 +10,7 @@ import {
   AxiomSettings,
   ProviderDriverKind,
   ProviderInstanceId,
+  SubagentRuntimeId,
   ThreadId,
   type ProviderRuntimeEvent,
 } from "@cafecode/contracts";
@@ -1089,6 +1090,20 @@ describe("Axiom scoped ACP adapter", () => {
       const refreshed = yield* adapter.refreshSecurity!(input);
       expect(refreshed.report?.attestation.state).toBe("verified");
       expect(refreshed.report?.reply.state).toBe("none");
+    }).pipe(Effect.provide(layer), Effect.scoped),
+  );
+  it.effect("reapIdleSession only closes idle sessions matching exact subagentRuntimeId", () =>
+    Effect.gen(function* () {
+      const { adapter } = yield* setup;
+      const current = (yield* adapter.listSessions())[0]!;
+      expect(current.subagentRuntimeId).toBeDefined();
+      const wrongRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000099");
+      expect(yield* adapter.reapIdleSession!(threadId, wrongRuntimeId)).toBe(false);
+      expect(yield* adapter.hasSession(threadId)).toBe(true);
+
+      expect(yield* adapter.reapIdleSession!(threadId, current.subagentRuntimeId!)).toBe(true);
+      expect(yield* adapter.hasSession(threadId)).toBe(false);
+      expect(yield* adapter.listSessions()).toEqual([]);
     }).pipe(Effect.provide(layer), Effect.scoped),
   );
 });

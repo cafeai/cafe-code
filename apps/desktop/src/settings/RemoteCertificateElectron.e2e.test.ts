@@ -18,9 +18,9 @@ const require = createRequire(import.meta.url);
 
 // Explicit native qualification: starts a separate Electron with an isolated
 // profile and synthetic localhost peers. It never uses Cafe/user credentials.
-it.runIf(process.env.CAFE_CODE_REMOTE_TLS_E2E === "1")(
-  "qualifies exact-origin certificate approval in real Electron HTTPS and WSS",
-  async () => {
+it.runIf(process.env.CAFE_CODE_REMOTE_TLS_E2E === "1").each(["leaf", "authority"])(
+  "qualifies exact-origin %s trust in real Electron HTTPS and WSS",
+  async (identity) => {
     const directory = await mkdtemp(join(tmpdir(), "cafe-electron-tls-test-"));
     try {
       const source = await readFile(
@@ -28,17 +28,29 @@ it.runIf(process.env.CAFE_CODE_REMOTE_TLS_E2E === "1")(
         "utf8",
       );
       // The isolated fixture is outside the checkout, so bare package imports
-      // cannot resolve there. Retain the exact installed DateTime dependency
-      // used by this policy without sharing a user profile or weakening TLS.
+      // cannot resolve there. Keep the actual policy dependencies.
       const policy = stripTypeScriptTypes(source).replace(
-        'from "effect/DateTime"',
-        `from ${JSON.stringify(pathToFileURL(require.resolve("effect/DateTime")).href)}`,
+        /from "(effect\/DateTime|@cafecode\/shared\/environmentEndpoint)"/g,
+        (_import, specifier: string) =>
+          `from ${JSON.stringify(
+            specifier === "@cafecode/shared/environmentEndpoint"
+              ? new URL("../../../../packages/shared/src/environmentEndpoint.ts", import.meta.url)
+                  .href
+              : pathToFileURL(require.resolve(specifier)).href,
+          )}`,
       );
       await writeFile(join(directory, "policy.mjs"), policy);
-      for (const name of ["test-only-cert.pem", "test-only-key.pem"]) {
+      const [cert, key] =
+        identity === "authority"
+          ? ["test-only-ca-chain.pem", "test-only-ca-key.pem"]
+          : ["test-only-cert.pem", "test-only-key.pem"];
+      for (const [source, target] of [
+        [cert, "test-only-cert.pem"],
+        [key, "test-only-key.pem"],
+      ] as const) {
         await copyFile(
-          new URL(`./__fixtures__/remote-tls/${name}`, import.meta.url),
-          join(directory, name),
+          new URL(`./__fixtures__/remote-tls/${source}`, import.meta.url),
+          join(directory, target),
         );
       }
       const env = { ...process.env };
@@ -49,6 +61,7 @@ it.runIf(process.env.CAFE_CODE_REMOTE_TLS_E2E === "1")(
         [
           fileURLToPath(new URL("./__fixtures__/remote-tls/electron-probe.cjs", import.meta.url)),
           directory,
+          identity,
         ],
         { env, timeout: 25_000, maxBuffer: 65_536 },
       );

@@ -4,7 +4,7 @@ import {
   supportsCafeSecrets,
   containsCafeSecrets,
   hasCafeSecretReference,
-  redactCafeSecretText,
+  mapCafeSecretAnswerTexts,
 } from "@cafecode/shared/cafeSecrets";
 import { CafeSecretsStoreError, getThreadSecretsStore } from "./secrets/store.ts";
 import { axiomConfigurationKey } from "./provider/acp/AxiomAcpSupport.ts";
@@ -16,11 +16,13 @@ import type { ProviderSecurityInput } from "@cafecode/contracts";
 import * as Crypto from "node:crypto";
 
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
@@ -33,6 +35,7 @@ import {
   ClaudeSettings,
   type ClientOrchestrationCommand,
   EventId,
+  ExternalLauncherError,
   type OrchestrationCommand,
   OrchestrationDispatchCommandError,
   type OrchestrationEvent,
@@ -55,7 +58,7 @@ import {
   WsRpcGroup,
 } from "@cafecode/contracts";
 import { clamp } from "effect/Number";
-import { HttpRouter, HttpServerRequest } from "effect/unstable/http";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import { RpcSerialization, RpcServer } from "effect/unstable/rpc";
 
 import { ServerConfig } from "./config.ts";
@@ -63,9 +66,10 @@ import {
   canReadProviderActivityDiagnostic,
   hasObservedPrivateRpcTransport,
 } from "./websocket/providerDiagnosticAccess.ts";
+import { isHttpsProxyRequest } from "./httpTransport.ts";
 import { Keybindings } from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
-import { normalizeDispatchCommand } from "./orchestration/Normalizer.ts";
+import { normalizeDispatchCommand, scrubCafeSecretTitle } from "./orchestration/Normalizer.ts";
 import { dispatchProviderNativeThreadFork } from "./orchestration/threadFork.ts";
 import { OrchestrationEngineService } from "./orchestration/Services/OrchestrationEngine.ts";
 import { ProviderRuntimeIngestionService } from "./orchestration/Services/ProviderRuntimeIngestion.ts";
@@ -146,6 +150,10 @@ import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import { hardDeleteThreadLocalData } from "./orchestration/threadHardDelete.ts";
+import {
+  FollowUpQueueReactor,
+  type FollowUpQueueReactorShape,
+} from "./orchestration/Services/FollowUpQueueReactor.ts";
 import { makeStandaloneWorkspaceStore } from "./orchestration/standaloneWorkspace.ts";
 import {
   compatibleStandaloneShellSnapshot,
@@ -159,15 +167,17 @@ import {
 import {
   SessionCredentialService,
   type SessionCredentialChange,
+  type SessionCredentialServiceShape,
 } from "./auth/Services/SessionCredentialService.ts";
 import { respondToAuthError } from "./auth/http.ts";
+import { validateRelayNetworkSettings } from "./relay/networks.ts";
 import { describeProviderDataProfiles } from "./provider/debugProviderProfile.ts";
 import { deriveProviderInstanceConfigMap } from "./provider/Layers/ProviderInstanceRegistryHydration.ts";
 import { ensureSystemPromptFile } from "./systemPromptFile.ts";
 import { makeWebSocketConnectionFlowControl } from "./websocket/ConnectionFlowControl.ts";
 import { encodeThreadDetailSnapshotStreamItems } from "./websocket/ThreadDetailSnapshotStream.ts";
 import { addProviderWebSocketDiagnostics } from "@cafecode/shared/providerPipelineDiagnostics";
-import type { AuthenticatedSession } from "./auth/Services/ServerAuth.ts";
+import { AuthError, type AuthenticatedSession } from "./auth/Services/ServerAuth.ts";
 import {
   OpenAiRealtimeDictation,
   type OpenAiRealtimeDictationShape,
@@ -188,6 +198,119 @@ function isStreamingAssistantMessageEvent(event: OrchestrationEvent): boolean {
 }
 
 const PROVIDER_STATUS_DEBOUNCE_MS = 200;
+const MAX_SLEEP_CHUNK_MS = 24 * 60 * 60 * 1000;
+
+function hasQuestionAnswerSecrets(answers: Readonly<Record<string, unknown>>): boolean {
+  let found = false;
+  try {
+    mapCafeSecretAnswerTexts(answers, (text) => {
+      if (containsCafeSecrets(text) || hasCafeSecretReference(text)) {
+        found = true;
+      }
+      return text;
+    });
+  } catch {
+    return true;
+  }
+  return found;
+}
+
+type SecretBearingClientCommand = Extract<
+  ClientOrchestrationCommand,
+  {
+    readonly type:
+      | "thread.turn.start"
+      | "thread.turn.steer"
+      | "thread.user-input.respond"
+      | "thread.create"
+      | "thread.meta.update"
+      | "thread.follow-up.enqueue"
+      | "thread.follow-up.update";
+  }
+>;
+
+function isSecretBearingClientCommand(
+  command: ClientOrchestrationCommand,
+): command is SecretBearingClientCommand {
+  switch (command.type) {
+    case "thread.turn.start":
+      return (
+        containsCafeSecrets(command.message.text) ||
+        hasCafeSecretReference(command.message.text) ||
+        (command.titleSeed !== undefined &&
+          (containsCafeSecrets(command.titleSeed) || hasCafeSecretReference(command.titleSeed))) ||
+        (command.bootstrap?.createThread !== undefined &&
+          (containsCafeSecrets(command.bootstrap.createThread.title) ||
+            hasCafeSecretReference(command.bootstrap.createThread.title)))
+      );
+    case "thread.turn.steer":
+      return (
+        containsCafeSecrets(command.message.text) || hasCafeSecretReference(command.message.text)
+      );
+    case "thread.follow-up.enqueue":
+    case "thread.follow-up.update":
+      return containsCafeSecrets(command.promptText) || hasCafeSecretReference(command.promptText);
+    case "thread.user-input.respond":
+      return hasQuestionAnswerSecrets(command.answers);
+    case "thread.create":
+      return containsCafeSecrets(command.title) || hasCafeSecretReference(command.title);
+    case "thread.meta.update":
+      return (
+        command.title !== undefined &&
+        (containsCafeSecrets(command.title) || hasCafeSecretReference(command.title))
+      );
+    default:
+      return false;
+  }
+}
+
+function awaitSessionRemoved(
+  sessions: SessionCredentialServiceShape,
+  sessionId: AuthSessionId,
+): Effect.Effect<void> {
+  return sessions.streamChanges.pipe(
+    Stream.filter((change) => change.type === "clientRemoved" && change.sessionId === sessionId),
+    Stream.take(1),
+    Stream.runDrain,
+  );
+}
+
+function awaitSessionExpired(
+  sessions: SessionCredentialServiceShape,
+  session: AuthenticatedSession,
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    if (!session.expiresAt) {
+      return yield* Effect.never;
+    }
+    const expiresAtMs = DateTime.toEpochMillis(session.expiresAt);
+    while (true) {
+      const remainingMs = expiresAtMs - (yield* Clock.currentTimeMillis);
+      if (remainingMs > 0) {
+        yield* Effect.sleep(Duration.millis(Math.min(remainingMs, MAX_SLEEP_CHUNK_MS)));
+        continue;
+      }
+      const active = yield* sessions.validateActiveSession(session).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false)),
+      );
+      if (!active) {
+        return;
+      }
+      yield* Effect.sleep(Duration.millis(MAX_SLEEP_CHUNK_MS));
+    }
+  });
+}
+
+function awaitSessionTerminated(
+  sessions: SessionCredentialServiceShape,
+  session: AuthenticatedSession,
+): Effect.Effect<void> {
+  return Effect.raceFirst(
+    awaitSessionRemoved(sessions, session.sessionId),
+    awaitSessionExpired(sessions, session),
+  );
+}
 
 function toAuthAccessStreamEvent(
   change: BootstrapCredentialChange | SessionCredentialChange,
@@ -292,10 +415,14 @@ const makeWsRpcLayer = (
   providerMaintenanceRunner: ProviderMaintenanceRunner.ProviderMaintenanceRunnerShape,
   mcpManagement: McpManagementShape,
   sameMachineVisualizationTransport = false,
+  connectionId: string = crypto.randomUUID(),
+  followUpQueueReactor?: FollowUpQueueReactorShape,
 ) =>
   WsRpcGroup.toLayer(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
+      const requireActiveSession = <E>(onInvalid: () => E): Effect.Effect<void, E> =>
+        sessions.validateActiveSession(currentSession).pipe(Effect.mapError(onInvalid));
       const ownedProviderLoginIds = new Set<string>();
       const projectionSnapshotQuery = yield* ProjectionSnapshotQuery;
       const orchestrationEngine = yield* OrchestrationEngineService;
@@ -1076,49 +1203,83 @@ const makeWsRpcLayer = (
           observeRpcEffect(
             ORCHESTRATION_WS_METHODS.dispatchCommand,
             Effect.gen(function* () {
+              yield* requireActiveSession(
+                () =>
+                  new OrchestrationDispatchCommandError({
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
               let command = receivedCommand;
+              const touchesSecrets = isSecretBearingClientCommand(receivedCommand);
+              if (touchesSecrets) {
+                const allowDraft =
+                  (receivedCommand.type === "thread.turn.start" &&
+                    Boolean(receivedCommand.bootstrap?.createThread)) ||
+                  receivedCommand.type === "thread.create";
+                yield* secretOperation(() => Promise.resolve(undefined), {
+                  threadId: receivedCommand.threadId,
+                  allowDraft,
+                }).pipe(
+                  Effect.mapError(
+                    (error) => new OrchestrationDispatchCommandError({ message: error.message }),
+                  ),
+                );
+              }
               if (
-                command.type === "thread.turn.start" &&
-                command.bootstrap &&
-                (containsCafeSecrets(command.message.text) ||
-                  hasCafeSecretReference(command.message.text))
+                receivedCommand.type === "thread.turn.start" &&
+                receivedCommand.bootstrap &&
+                touchesSecrets
               ) {
+                const allowDraft = Boolean(receivedCommand.bootstrap.createThread);
                 const existing = yield* projectionSnapshotQuery.getThreadShellById(
-                  command.threadId,
+                  receivedCommand.threadId,
                 );
                 const instanceId =
-                  command.modelSelection?.instanceId ??
-                  command.bootstrap.createThread?.modelSelection.instanceId ??
+                  receivedCommand.modelSelection?.instanceId ??
+                  receivedCommand.bootstrap.createThread?.modelSelection.instanceId ??
                   (Option.isSome(existing) ? existing.value.modelSelection.instanceId : undefined);
                 if (!instanceId || !(yield* secretProviderSupported(instanceId)))
                   return yield* new OrchestrationDispatchCommandError({
                     message:
                       "Cafe Secrets are not supported by the current provider. Escape literal text with a backslash: \\[sec:VALUE].",
                   });
-                const secretThreadId = command.threadId;
-                const secretText = command.message.text;
-                const prepared = yield* secretOperation(
-                  () => threadSecrets.prepare(secretThreadId, secretText),
-                  { threadId: secretThreadId, allowDraft: true },
-                );
+                const secretThreadId = receivedCommand.threadId;
+                const messageHasSecrets =
+                  containsCafeSecrets(receivedCommand.message.text) ||
+                  hasCafeSecretReference(receivedCommand.message.text);
+                const preparedText = messageHasSecrets
+                  ? (yield* secretOperation(
+                      () => threadSecrets.prepare(secretThreadId, receivedCommand.message.text),
+                      { threadId: secretThreadId, allowDraft },
+                    ).pipe(
+                      Effect.mapError(
+                        (error) =>
+                          new OrchestrationDispatchCommandError({ message: error.message }),
+                      ),
+                    )).text
+                  : receivedCommand.message.text;
                 const values = yield* secretOperation(
                   () => threadSecrets.snapshot(secretThreadId),
-                  { threadId: secretThreadId, allowDraft: true },
+                  { threadId: secretThreadId, allowDraft },
+                ).pipe(
+                  Effect.mapError(
+                    (error) => new OrchestrationDispatchCommandError({ message: error.message }),
+                  ),
                 );
                 command = {
-                  ...command,
-                  message: { ...command.message, text: prepared.text },
-                  ...(command.titleSeed === undefined
+                  ...receivedCommand,
+                  message: { ...receivedCommand.message, text: preparedText },
+                  ...(receivedCommand.titleSeed === undefined
                     ? {}
-                    : { titleSeed: redactCafeSecretText(command.titleSeed, values) }),
+                    : { titleSeed: scrubCafeSecretTitle(receivedCommand.titleSeed, values) }),
                   bootstrap: {
-                    ...command.bootstrap,
-                    ...(command.bootstrap.createThread
+                    ...receivedCommand.bootstrap,
+                    ...(receivedCommand.bootstrap.createThread
                       ? {
                           createThread: {
-                            ...command.bootstrap.createThread,
-                            title: redactCafeSecretText(
-                              command.bootstrap.createThread.title,
+                            ...receivedCommand.bootstrap.createThread,
+                            title: scrubCafeSecretTitle(
+                              receivedCommand.bootstrap.createThread.title,
                               values,
                             ),
                           },
@@ -1326,6 +1487,11 @@ const makeWsRpcLayer = (
                     ),
                   ),
                 ),
+                Effect.tap(() =>
+                  followUpQueueReactor
+                    ? followUpQueueReactor.clearThreadEditHolds(input.threadId)
+                    : Effect.void,
+                ),
                 Effect.tap(() => providerRuntimeIngestion.completeThreadHardDelete(input)),
               )
               .pipe(
@@ -1498,6 +1664,22 @@ const makeWsRpcLayer = (
             }),
             { "rpc.aggregate": "orchestration" },
           ),
+        [ORCHESTRATION_WS_METHODS.setFollowUpEditHold]: (input) =>
+          observeRpcEffect(
+            ORCHESTRATION_WS_METHODS.setFollowUpEditHold,
+            Effect.gen(function* () {
+              yield* requireActiveSession(
+                () =>
+                  new OrchestrationDispatchCommandError({
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              if (followUpQueueReactor) {
+                yield* followUpQueueReactor.setEditHold(connectionId, input.threadId, input.itemId);
+              }
+            }),
+            { "rpc.aggregate": "orchestration" },
+          ),
         [ORCHESTRATION_WS_METHODS.controlTask]: (input) =>
           Effect.gen(function* () {
             if (
@@ -1510,6 +1692,12 @@ const makeWsRpcLayer = (
                   "Task controls require an owner connection over HTTPS or the same machine.",
               });
             }
+            yield* requireActiveSession(
+              () =>
+                new OrchestrationGetSnapshotError({
+                  message: "Task controls require a current authenticated owner session.",
+                }),
+            );
             // Native dispatch independently binds this exact chat, owning turn,
             // account, runtime generation and server-minted task incarnation.
             // Never materialize or recover a provider as a side effect of control.
@@ -2017,6 +2205,9 @@ const makeWsRpcLayer = (
                 ),
               ),
             ],
+            providerRegistry.streamInstanceAccountQuotaUpdates
+              ? [providerRegistry.streamInstanceAccountQuotaUpdates(input.instanceId)]
+              : [],
           ).pipe(Stream.provideService(References.TracerEnabled, false));
         },
         [WS_METHODS.serverListProviderSkills]: (input) =>
@@ -2080,13 +2271,20 @@ const makeWsRpcLayer = (
               }),
             );
           }
-          return (
-            providerRegistry.usageReset?.(input) ??
-            Effect.fail(
+          return requireActiveSession(
+            () =>
               new ProviderUsageResetError({
-                message: "Usage resets are unavailable on this server.",
+                message: "Usage resets require a current authenticated owner session.",
               }),
-            )
+          ).pipe(
+            Effect.andThen(
+              providerRegistry.usageReset?.(input) ??
+                Effect.fail(
+                  new ProviderUsageResetError({
+                    message: "Usage resets are unavailable on this server.",
+                  }),
+                ),
+            ),
           );
         },
         [WS_METHODS.serverUpdateProvider]: (input) =>
@@ -2139,6 +2337,13 @@ const makeWsRpcLayer = (
           observeRpcEffect(
             WS_METHODS.serverLoginProvider,
             Effect.gen(function* () {
+              yield* requireActiveSession(
+                () =>
+                  new ServerProviderLoginError({
+                    instanceId: input.instanceId,
+                    reason: "The authenticated session is no longer active.",
+                  }),
+              );
               const settings = yield* serverSettings.getSettings;
               const instance = deriveProviderInstanceConfigMap(settings)[input.instanceId];
               if (
@@ -2226,6 +2431,12 @@ const makeWsRpcLayer = (
                   "Private interactions require an owner connection over HTTPS or the same machine.",
               });
             }
+            yield* requireActiveSession(
+              () =>
+                new ProviderInteractionError({
+                  message: "Private interactions require a current authenticated owner session.",
+                }),
+            );
             yield* providerService.respondToInteraction(input).pipe(
               Effect.mapError(
                 () =>
@@ -2247,6 +2458,12 @@ const makeWsRpcLayer = (
                   "Private interactions require an owner connection over HTTPS or the same machine.",
               });
             }
+            yield* requireActiveSession(
+              () =>
+                new ProviderInteractionError({
+                  message: "Private interactions require a current authenticated owner session.",
+                }),
+            );
             return yield* providerService.resolveInteractionUrl(input).pipe(
               Effect.mapError(
                 () =>
@@ -2297,11 +2514,42 @@ const makeWsRpcLayer = (
           observeRpcEffect(
             WS_METHODS.serverUpdateSettings,
             Effect.gen(function* () {
+              yield* requireActiveSession(
+                () =>
+                  new ServerSettingsError({
+                    settingsPath: "settings.json",
+                    detail: "The authenticated session is no longer active.",
+                  }),
+              );
               if (patch.mcpEnabled !== undefined && !mcpAccess.canManage) {
                 return yield* new ServerSettingsError({
                   settingsPath: "settings.json",
                   detail: "Only an owner connection can change Cafe MCP access.",
                 });
+              }
+              if (patch.httpsCertificateNames !== undefined && currentSession.role !== "owner") {
+                return yield* new ServerSettingsError({
+                  settingsPath: "settings.json",
+                  detail: "Only an owner connection can change HTTPS certificate addresses.",
+                });
+              }
+              if (
+                (patch.relayEnabled !== undefined || patch.relayNetworks !== undefined) &&
+                currentSession.role !== "owner"
+              ) {
+                return yield* new ServerSettingsError({
+                  settingsPath: "settings.json",
+                  detail: "Only an owner connection can change Cafe Relay settings.",
+                });
+              }
+              if (patch.relayNetworks !== undefined) {
+                const relayNetworkError = validateRelayNetworkSettings(patch.relayNetworks);
+                if (relayNetworkError !== null) {
+                  return yield* new ServerSettingsError({
+                    settingsPath: "settings.json",
+                    detail: relayNetworkError,
+                  });
+                }
               }
               const updated = yield* serverSettings.updateSettings(patch);
               return redactServerSettingsForClient(updated);
@@ -2327,7 +2575,17 @@ const makeWsRpcLayer = (
         [WS_METHODS.dictationSetApiKey]: ({ apiKey }) =>
           observeRpcEffect(
             WS_METHODS.dictationSetApiKey,
-            Effect.all([requireSecureDictationTransport, requireDictationOwner]).pipe(
+            Effect.all([
+              requireActiveSession(
+                () =>
+                  new DictationError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              ),
+              requireSecureDictationTransport,
+              requireDictationOwner,
+            ]).pipe(
               Effect.flatMap(() => dictation.setApiKey(apiKey)),
               Effect.flatMap(dictationStatus),
             ),
@@ -2335,7 +2593,17 @@ const makeWsRpcLayer = (
         [WS_METHODS.dictationClearApiKey]: (_input) =>
           observeRpcEffect(
             WS_METHODS.dictationClearApiKey,
-            Effect.all([requireSecureDictationTransport, requireDictationOwner]).pipe(
+            Effect.all([
+              requireActiveSession(
+                () =>
+                  new DictationError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              ),
+              requireSecureDictationTransport,
+              requireDictationOwner,
+            ]).pipe(
               Effect.flatMap(() => dictation.clearApiKey),
               Effect.flatMap(dictationStatus),
             ),
@@ -2343,7 +2611,16 @@ const makeWsRpcLayer = (
         [WS_METHODS.dictationCreateClientSecret]: ({ model }) =>
           observeRpcEffect(
             WS_METHODS.dictationCreateClientSecret,
-            requireSecureDictationTransport.pipe(
+            Effect.all([
+              requireActiveSession(
+                () =>
+                  new DictationError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              ),
+              requireSecureDictationTransport,
+            ]).pipe(
               Effect.flatMap(() =>
                 dictation.createClientSecret({
                   safetyIdentifier: dictationSafetyIdentifier,
@@ -2355,7 +2632,17 @@ const makeWsRpcLayer = (
         [WS_METHODS.dictationRewriteText]: (input) =>
           observeRpcEffect(
             WS_METHODS.dictationRewriteText,
-            Effect.all([requireSecureDictationTransport, requireDictationOwner]).pipe(
+            Effect.all([
+              requireActiveSession(
+                () =>
+                  new DictationError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              ),
+              requireSecureDictationTransport,
+              requireDictationOwner,
+            ]).pipe(
               Effect.flatMap(() =>
                 dictation.rewriteText({
                   ...input,
@@ -2368,17 +2655,55 @@ const makeWsRpcLayer = (
           observeRpcEffect(WS_METHODS.usageStatsGet, usageStats.get, {
             "rpc.aggregate": "server",
           }),
-        [WS_METHODS.scheduledFollowupsList]: (input) => scheduledFollowups.list(input),
-        [WS_METHODS.scheduledFollowupsSummary]: (_input) => scheduledFollowups.summary(),
+        [WS_METHODS.scheduledFollowupsList]: (input) =>
+          requireActiveSession(
+            () =>
+              new ScheduledFollowupError({
+                message: "The authenticated session is no longer active.",
+              }),
+          ).pipe(Effect.andThen(scheduledFollowups.list(input))),
+        [WS_METHODS.scheduledFollowupsSummary]: (_input) =>
+          requireActiveSession(
+            () =>
+              new ScheduledFollowupError({
+                message: "The authenticated session is no longer active.",
+              }),
+          ).pipe(Effect.andThen(scheduledFollowups.summary())),
         [WS_METHODS.scheduledFollowupsSave]: (input) =>
-          ownerScheduleMutation(scheduledFollowups.save(input)),
+          requireActiveSession(
+            () =>
+              new ScheduledFollowupError({
+                message: "The authenticated session is no longer active.",
+              }),
+          ).pipe(Effect.andThen(ownerScheduleMutation(scheduledFollowups.save(input)))),
         [WS_METHODS.scheduledFollowupsSetStatus]: (input) =>
-          ownerScheduleMutation(scheduledFollowups.setStatus(input)),
+          requireActiveSession(
+            () =>
+              new ScheduledFollowupError({
+                message: "The authenticated session is no longer active.",
+              }),
+          ).pipe(Effect.andThen(ownerScheduleMutation(scheduledFollowups.setStatus(input)))),
         [WS_METHODS.scheduledFollowupsRunNow]: (input) =>
-          ownerScheduleMutation(scheduledFollowups.runNow(input)),
-        [WS_METHODS.scheduledFollowupsHistory]: (input) => scheduledFollowups.history(input),
+          requireActiveSession(
+            () =>
+              new ScheduledFollowupError({
+                message: "The authenticated session is no longer active.",
+              }),
+          ).pipe(Effect.andThen(ownerScheduleMutation(scheduledFollowups.runNow(input)))),
+        [WS_METHODS.scheduledFollowupsHistory]: (input) =>
+          requireActiveSession(
+            () =>
+              new ScheduledFollowupError({
+                message: "The authenticated session is no longer active.",
+              }),
+          ).pipe(Effect.andThen(scheduledFollowups.history(input))),
         [WS_METHODS.scheduledFollowupsNotification]: (input) =>
-          scheduledFollowups.notification(input.threadId, input.turnId),
+          requireActiveSession(
+            () =>
+              new ScheduledFollowupError({
+                message: "The authenticated session is no longer active.",
+              }),
+          ).pipe(Effect.andThen(scheduledFollowups.notification(input.threadId, input.turnId))),
         [WS_METHODS.subscribeUsageStats]: (_input) =>
           observeRpcStreamEffect(
             WS_METHODS.subscribeUsageStats,
@@ -2425,9 +2750,19 @@ const makeWsRpcLayer = (
             },
           ),
         [WS_METHODS.serverSignalProcess]: (input) =>
-          observeRpcEffect(WS_METHODS.serverSignalProcess, processDiagnostics.signal(input), {
-            "rpc.aggregate": "server",
-          }),
+          observeRpcEffect(
+            WS_METHODS.serverSignalProcess,
+            requireActiveSession(
+              () =>
+                new AuthError({
+                  message: "The authenticated session is no longer active.",
+                  status: 401,
+                }),
+            ).pipe(Effect.orDie, Effect.andThen(processDiagnostics.signal(input))),
+            {
+              "rpc.aggregate": "server",
+            },
+          ),
         [WS_METHODS.sourceControlLookupRepository]: (input) =>
           observeRpcEffect(
             WS_METHODS.sourceControlLookupRepository,
@@ -2461,27 +2796,54 @@ const makeWsRpcLayer = (
         [WS_METHODS.projectsWriteFile]: (input) =>
           observeRpcEffect(
             WS_METHODS.projectsWriteFile,
-            workspaceFileSystem.writeFile(input).pipe(
-              Effect.mapError((cause) => {
-                const message = isWorkspacePathOutsideRootError(cause)
-                  ? "Workspace file path must stay within the project root."
-                  : "Failed to write workspace file";
-                return new ProjectWriteFileError({
-                  message,
-                  cause,
-                });
-              }),
+            requireActiveSession(
+              () =>
+                new ProjectWriteFileError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(
+              Effect.andThen(
+                workspaceFileSystem.writeFile(input).pipe(
+                  Effect.mapError((cause) => {
+                    const message = isWorkspacePathOutsideRootError(cause)
+                      ? "Workspace file path must stay within the project root."
+                      : "Failed to write workspace file";
+                    return new ProjectWriteFileError({
+                      message,
+                      cause,
+                    });
+                  }),
+                ),
+              ),
             ),
             { "rpc.aggregate": "workspace" },
           ),
         [WS_METHODS.shellOpenInEditor]: (input) =>
-          observeRpcEffect(WS_METHODS.shellOpenInEditor, externalLauncher.launchEditor(input), {
-            "rpc.aggregate": "workspace",
-          }),
+          observeRpcEffect(
+            WS_METHODS.shellOpenInEditor,
+            requireActiveSession(
+              () =>
+                new ExternalLauncherError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(externalLauncher.launchEditor(input))),
+            {
+              "rpc.aggregate": "workspace",
+            },
+          ),
         [WS_METHODS.shellOpenTerminal]: (input) =>
-          observeRpcEffect(WS_METHODS.shellOpenTerminal, externalLauncher.launchTerminal(input), {
-            "rpc.aggregate": "workspace",
-          }),
+          observeRpcEffect(
+            WS_METHODS.shellOpenTerminal,
+            requireActiveSession(
+              () =>
+                new ExternalLauncherError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(externalLauncher.launchTerminal(input))),
+            {
+              "rpc.aggregate": "workspace",
+            },
+          ),
         [WS_METHODS.filesystemBrowse]: (input) =>
           observeRpcEffect(
             WS_METHODS.filesystemBrowse,
@@ -2668,30 +3030,85 @@ const makeWsRpcLayer = (
           observeRpcStreamEffect(
             WS_METHODS.subscribeAuthAccess,
             Effect.gen(function* () {
-              const initialSnapshot = yield* loadAuthAccessSnapshot();
-              const revisionRef = yield* Ref.make(1);
-              const accessChanges: Stream.Stream<
-                BootstrapCredentialChange | SessionCredentialChange
-              > = Stream.merge(bootstrapCredentials.streamChanges, sessions.streamChanges);
+              if (currentSession.role !== "owner") {
+                return yield* Effect.die(
+                  new AuthError({
+                    message: "Only owner sessions can subscribe to auth access.",
+                    status: 403,
+                  }),
+                );
+              }
+              yield* requireActiveSession(
+                () =>
+                  new AuthError({
+                    message: "The authenticated session is no longer active.",
+                    status: 401,
+                  }),
+              ).pipe(Effect.orDie);
 
-              const liveEvents: Stream.Stream<AuthAccessStreamEvent> = accessChanges.pipe(
-                Stream.mapEffect((change) =>
-                  Ref.updateAndGet(revisionRef, (revision) => revision + 1).pipe(
-                    Effect.map((revision) =>
-                      toAuthAccessStreamEvent(change, revision, currentSessionId),
+              return Stream.unwrap(
+                Effect.gen(function* () {
+                  const changeQueue = yield* Queue.unbounded<
+                    BootstrapCredentialChange | SessionCredentialChange
+                  >();
+                  yield* Effect.addFinalizer(() => Queue.shutdown(changeQueue));
+                  // Subscribe to each PubSub source immediately before reading the
+                  // initial SQL snapshot so events around the snapshot boundary
+                  // are never lost before live streaming pulls from the queue.
+                  yield* Stream.runForEach(bootstrapCredentials.streamChanges, (change) =>
+                    Queue.offer(changeQueue, change),
+                  ).pipe(Effect.forkScoped({ startImmediately: true }));
+                  yield* Stream.runForEach(sessions.streamChanges, (change) =>
+                    Queue.offer(changeQueue, change),
+                  ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+                  const initialSnapshot = yield* loadAuthAccessSnapshot();
+                  const visiblePairingLinkIds = new Set(
+                    initialSnapshot.pairingLinks.map((pairingLink) => pairingLink.id),
+                  );
+                  const revisionRef = yield* Ref.make(1);
+                  const liveEvents: Stream.Stream<AuthAccessStreamEvent> = Stream.fromQueue(
+                    changeQueue,
+                  ).pipe(
+                    Stream.filter((change) => {
+                      if (change.type === "pairingLinkUpserted") {
+                        const visible =
+                          change.pairingLink.role === "client" &&
+                          change.pairingLink.subject !== "owner-bootstrap";
+                        if (visible) {
+                          visiblePairingLinkIds.add(change.pairingLink.id);
+                        }
+                        return visible;
+                      }
+                      if (change.type === "pairingLinkRemoved") {
+                        return visiblePairingLinkIds.delete(change.id);
+                      }
+                      return true;
+                    }),
+                    Stream.takeWhile(
+                      (change) =>
+                        !(change.type === "clientRemoved" && change.sessionId === currentSessionId),
                     ),
-                  ),
-                ),
-              );
+                    Stream.mapEffect((change) =>
+                      Ref.updateAndGet(revisionRef, (revision) => revision + 1).pipe(
+                        Effect.map((revision) =>
+                          toAuthAccessStreamEvent(change, revision, currentSessionId),
+                        ),
+                      ),
+                    ),
+                    Stream.interruptWhen(awaitSessionTerminated(sessions, currentSession)),
+                  );
 
-              return Stream.concat(
-                Stream.make({
-                  version: 1 as const,
-                  revision: 1,
-                  type: "snapshot" as const,
-                  payload: initialSnapshot,
+                  return Stream.concat(
+                    Stream.make({
+                      version: 1 as const,
+                      revision: 1,
+                      type: "snapshot" as const,
+                      payload: initialSnapshot,
+                    }),
+                    liveEvents,
+                  );
                 }),
-                liveEvents,
               );
             }),
             { "rpc.aggregate": "auth" },
@@ -2721,10 +3138,14 @@ export const websocketRpcRouteLayer = Layer.unwrap(
     const dictation = yield* OpenAiRealtimeDictation;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const mcpManagement = yield* McpManagement;
+    const followUpQueueReactor = Option.getOrUndefined(
+      yield* Effect.serviceOption(FollowUpQueueReactor),
+    );
     return HttpRouter.add(
       "GET",
       "/ws",
       Effect.gen(function* () {
+        const connectionId = crypto.randomUUID();
         const request = yield* HttpServerRequest.HttpServerRequest;
         const serverAuth = yield* ServerAuth;
         const sessions = yield* SessionCredentialService;
@@ -2736,8 +3157,10 @@ export const websocketRpcRouteLayer = Layer.unwrap(
         // a local/IPC boundary; direct non-loopback cleartext always fails shut.
         const relay = yield* Effect.serviceOption(RelayRequestContext);
         const isRelay = Option.isSome(relay);
+        const viaHttpsProxy = isHttpsProxyRequest(request);
         const secureSecretTransport =
           isRelay ||
+          viaHttpsProxy ||
           Option.match(request.remoteAddress, {
             onNone: () => false,
             onSome: hasObservedPrivateRpcTransport,
@@ -2753,7 +3176,9 @@ export const websocketRpcRouteLayer = Layer.unwrap(
               orchestrationSubscriptionHub,
               providerMaintenanceRunner,
               mcpManagement,
-              !isRelay && secureSecretTransport && !request.headers["x-cafe-code-https-proxy"],
+              !isRelay && !viaHttpsProxy && secureSecretTransport,
+              connectionId,
+              followUpQueueReactor,
             ).pipe(
               Layer.provideMerge(
                 isRelay ? RpcSerialization.layerNdjson : RpcSerialization.layerJson,
@@ -2785,8 +3210,21 @@ export const websocketRpcRouteLayer = Layer.unwrap(
         );
         return yield* Effect.acquireUseRelease(
           sessions.markConnected(session.sessionId),
-          () => rpcWebSocketHttpEffect,
-          () => sessions.markDisconnected(session.sessionId),
+          () =>
+            Effect.raceFirst(
+              rpcWebSocketHttpEffect,
+              awaitSessionTerminated(sessions, session).pipe(Effect.as(HttpServerResponse.empty())),
+            ),
+          () =>
+            sessions
+              .markDisconnected(session.sessionId)
+              .pipe(
+                Effect.ensuring(
+                  followUpQueueReactor
+                    ? followUpQueueReactor.releaseConnectionEditHolds(connectionId)
+                    : Effect.void,
+                ),
+              ),
         );
       }).pipe(Effect.catchTag("AuthError", respondToAuthError)),
     );

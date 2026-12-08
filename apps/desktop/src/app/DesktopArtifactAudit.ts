@@ -170,8 +170,10 @@ export async function auditPackagedDesktopArtifact(
   const resourceEntries = await readdir(resourcesPath, { withFileTypes: true });
   if (
     platform === "darwin" &&
-    !resourceEntries.some(
-      (entry) => entry.name === "mac-keep-awake" && entry.isFile() && !entry.isSymbolicLink(),
+    !["mac-keep-awake", "mac-provider-daemon-control"].every((helper) =>
+      resourceEntries.some(
+        (entry) => entry.name === helper && entry.isFile() && !entry.isSymbolicLink(),
+      ),
     )
   )
     return false;
@@ -180,7 +182,15 @@ export async function auditPackagedDesktopArtifact(
     "app.asar.unpacked",
     "app-update.yml",
     ...(platform === "darwin"
-      ? ["icon.icns", "mac-dictation-target", "mac-keep-awake", "en.lproj", "ja.lproj", "ko.lproj"]
+      ? [
+          "icon.icns",
+          "mac-dictation-target",
+          "mac-keep-awake",
+          "mac-provider-daemon-control",
+          "en.lproj",
+          "ja.lproj",
+          "ko.lproj",
+        ]
       : []),
     ...(platform === "win32" ? ["elevate.exe", "managed-runtime"] : []),
   ]);

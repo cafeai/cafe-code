@@ -147,6 +147,15 @@ const mergeProviderModels = (
   return [...mergedModels, ...previousModels.filter((model) => !nextSlugs.has(model.slug))];
 };
 
+const isNewerAccountRateLimits = (
+  previous: ServerProviderAccountRateLimits,
+  next: ServerProviderAccountRateLimits,
+): boolean => {
+  const previousMs = Date.parse(previous.checkedAt);
+  const nextMs = Date.parse(next.checkedAt);
+  return Number.isFinite(previousMs) && Number.isFinite(nextMs) && previousMs > nextMs;
+};
+
 export const mergeProviderSnapshot = (
   previousProvider: ServerProvider | undefined,
   nextProvider: ServerProvider,
@@ -190,6 +199,26 @@ export const mergeProviderSnapshot = (
       : streakReconciledProvider;
 
   const catalogueProvider = retainNativeCodexModelCatalog(previousProvider, reconciledProvider);
+  const shouldPreservePreviousRateLimits = (() => {
+    if (previousProvider.accountRateLimits === undefined) return false;
+    if (
+      reconciledProvider.driver === ProviderDriverKind.make("grok") ||
+      reconciledProvider.driver === ProviderDriverKind.make("gemini")
+    ) {
+      return false;
+    }
+    if (reconciledProvider.driver === ProviderDriverKind.make("codex")) {
+      if (!isSameAuthenticatedProviderAccount(previousProvider, reconciledProvider)) return false;
+      return (
+        reconciledProvider.accountRateLimits === undefined ||
+        isNewerAccountRateLimits(
+          previousProvider.accountRateLimits,
+          reconciledProvider.accountRateLimits,
+        )
+      );
+    }
+    return reconciledProvider.accountRateLimits === undefined;
+  })();
   return {
     ...catalogueProvider,
     // A trusted Codex producer explicitly distinguishes static fallback from
@@ -207,23 +236,12 @@ export const mergeProviderSnapshot = (
         ? catalogueProvider.models
         : mergeProviderModels(previousProvider.models, catalogueProvider.models),
     // Carry forward event-sourced account rate limits when an incoming snapshot
-    // omits them. Claude's periodic probe never sends a prompt, so it produces no
-    // `accountRateLimits`; without this, each refresh would wipe the limits accrued
-    // from `rate_limit_event`s.
-    //
-    // Codex has both full probe snapshots and sparse live updates. Preserve the
-    // latest redacted usage when the same authenticated account suffers a transient
-    // probe failure, but clear it on auth/account churn so a percentage from one
-    // account can never be presented as another account's quota. The Gemini
-    // driver's historical readings come only from its exact live owner.
-    // The registry must not revive an omitted reading after the driver
-    // withdraws it. Grok also has no stable account identity.
-    ...(reconciledProvider.accountRateLimits === undefined &&
-    previousProvider.accountRateLimits !== undefined &&
-    reconciledProvider.driver !== ProviderDriverKind.make("grok") &&
-    reconciledProvider.driver !== ProviderDriverKind.make("gemini") &&
-    (reconciledProvider.driver !== ProviderDriverKind.make("codex") ||
-      isSameAuthenticatedProviderAccount(previousProvider, reconciledProvider))
+    // omits them (or, for Codex on the same authenticated account, when an
+    // incoming full-probe snapshot carries an older checkedAt timestamp than a
+    // live/turn update already held in memory). The Gemini driver's historical
+    // readings come only from its exact live owner; Grok also has no stable
+    // account identity.
+    ...(shouldPreservePreviousRateLimits
       ? { accountRateLimits: previousProvider.accountRateLimits }
       : {}),
   };
@@ -368,6 +386,10 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
     // coalesced updates across every instance.
     const changesPubSub = yield* Effect.acquireRelease(
       PubSub.unbounded<ReadonlyArray<ServerProvider>>(),
+      PubSub.shutdown,
+    );
+    const accountQuotaUpdatesPubSub = yield* Effect.acquireRelease(
+      PubSub.unbounded<ProviderInstanceId>(),
       PubSub.shutdown,
     );
 
@@ -1131,6 +1153,19 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
               }),
             ),
           ).pipe(Effect.forkScoped);
+          if (instance.streamAccountQuotaUpdates) {
+            yield* Stream.runForEach(instance.streamAccountQuotaUpdates, () =>
+              instanceRegistry
+                .getInstance(instance.instanceId)
+                .pipe(
+                  Effect.flatMap((currentInstance) =>
+                    currentInstance === instance
+                      ? PubSub.publish(accountQuotaUpdatesPubSub, instance.instanceId)
+                      : Effect.void,
+                  ),
+                ),
+            ).pipe(Effect.forkScoped);
+          }
         }
 
         // Force-refresh every new/rebuilt instance with a small global
@@ -1351,6 +1386,11 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
         }),
       readInstanceAccountQuota: (instanceId) =>
         readBoundInstanceQuota(instanceRegistry.getInstance(instanceId)),
+      streamInstanceAccountQuotaUpdates: (instanceId) =>
+        Stream.fromPubSub(accountQuotaUpdatesPubSub).pipe(
+          Stream.filter((updatedInstanceId) => updatedInstanceId === instanceId),
+          Stream.map((): void => undefined),
+        ),
       awaitInstanceInitialRefresh,
       discoverSkills: (instanceId, cwd) =>
         discoverBoundProviderSkills(instanceRegistry.getInstance(instanceId), cwd),

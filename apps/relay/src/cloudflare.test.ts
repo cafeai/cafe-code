@@ -33,6 +33,7 @@ describe("Cloudflare relay gateway policy", () => {
         f.origin,
       );
       expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
       const [url, init] = f.origin.mock.calls.at(-1)!;
       expect(new URL(String(url)).pathname).toBe(`/v1/host/${path}`);
       expect(new Headers(init!.headers).get("authorization")).toBeNull();
@@ -71,6 +72,15 @@ describe("Cloudflare relay gateway policy", () => {
       f.origin,
     );
     expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("public, max-age=60");
+    const preflight = await relayEdgeFetch(
+      new Request("https://relay-uk.cafecode.sh/v1/lookup", { method: "OPTIONS" }),
+      f.env,
+      f.origin,
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-max-age")).toBe("86400");
+    expect(preflight.headers.get("cache-control")).toBeNull();
     const headers = new Headers(f.origin.mock.calls[0]![1]!.headers);
     expect(headers.get("cf-connecting-ip")).toBe("203.0.113.9");
     expect(headers.get("x-cafe-relay-forward-key")).toBe(key);
@@ -183,13 +193,32 @@ describe("Cloudflare relay gateway policy", () => {
       expect(reply.headers.get("content-security-policy")).toBe(
         "frame-ancestors https://relay.cafecode.sh",
       );
+      expect(reply.headers.get("cache-control")).toBe(
+        path?.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-store",
+      );
       const request = f.assets.mock.calls.at(-1)![0];
       expect(request.url).toBe("https://relay.cafecode.sh" + asset);
       expect([...request.headers]).toEqual([]);
     }
+    const compressedAsset = await relayEdgeFetch(
+      new Request(origin + "/assets/frame-fixture.js", {
+        headers: {
+          "accept-encoding": "gzip, br",
+          "if-none-match": '"etag-1"',
+          cookie: "private=1",
+        },
+      }),
+      f.env,
+      f.origin,
+    );
+    expect(compressedAsset.status).toBe(200);
+    const forwardedHeaders = new Headers(f.assets.mock.calls.at(-1)![0].headers);
+    expect(forwardedHeaders.get("accept-encoding")).toBe("gzip, br");
+    expect(forwardedHeaders.get("if-none-match")).toBe('"etag-1"');
+    expect(forwardedHeaders.get("cookie")).toBeNull();
     for (const path of ["/", "/api/auth/session", "/_relay/frame?other=1", "/relay-launcher.html"])
       expect((await relayEdgeFetch(new Request(origin + path), f.env, f.origin)).status).toBe(404);
-    expect(f.assets).toHaveBeenCalledTimes(3);
+    expect(f.assets).toHaveBeenCalledTimes(4);
     expect(f.origin).not.toHaveBeenCalled();
   });
 

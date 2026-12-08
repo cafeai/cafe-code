@@ -158,6 +158,8 @@ export async function configureNetwork(directory: string, specFile: string): Pro
       const forwardedIpKeys = previousConfigs[index]?.forwardedIpKeys;
       const hostWork = previousConfigs[index]?.hostWork;
       const selfService = previousConfigs[index]?.selfService;
+      const publicUrl = relayEndpoint(spec.nodes[index]!.publicUrl);
+      const listenPort = publicUrl.port ? Number(publicUrl.port) : 443;
       const config: RelayNodeConfig = {
         version: 1,
         rootPublicKey: root.publicKey,
@@ -174,7 +176,7 @@ export async function configureNetwork(directory: string, specFile: string): Pro
             tokenDigest: opaque(sha256(unopaque(token, 32))),
           },
         ],
-        listen: { host: "::", port: 8443 },
+        listen: { host: "::", port: listenPort },
         tls: {
           key: "/etc/cafecode-relay-test/tls.key",
           certificate: "/etc/cafecode-relay-test/tls.crt",

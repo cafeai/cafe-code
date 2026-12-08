@@ -1,9 +1,12 @@
 import {
   CommandId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   EventId,
+  FollowUpQueueItemId,
   MessageId,
   ProjectId,
   ProviderDriverKind,
+  ProviderInstanceId,
   RuntimeItemId,
   ThreadId,
   TurnId,
@@ -1726,5 +1729,477 @@ describe("orchestration projector", () => {
     expect(thread?.checkpoints).toHaveLength(500);
     expect(thread?.checkpoints[0]?.turnId).toBe("turn-100");
     expect(thread?.checkpoints.at(-1)?.turnId).toBe("turn-599");
+  });
+
+  it("closes matching active session on real thread.turn-diff-completed while preserving missing placeholders and mismatched active turns", async () => {
+    const createdAt = "2026-06-01T10:00:00.000Z";
+    const startedAt = "2026-06-01T10:00:05.000Z";
+    const completedAt = "2026-06-01T10:00:10.000Z";
+    const threadId = ThreadId.make("thread-session-close-on-diff");
+    const turnId = TurnId.make("turn-active");
+
+    const base = await Effect.runPromise(
+      projectEvent(
+        createEmptyReadModel(createdAt),
+        makeEvent({
+          sequence: 1,
+          type: "thread.created",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: createdAt,
+          commandId: "cmd-create",
+          payload: {
+            threadId,
+            projectId: "project-1",
+            title: "demo",
+            modelSelection: {
+              provider: ProviderDriverKind.make("codex"),
+              model: "gpt-5-codex",
+            },
+            runtimeMode: "full-access",
+            branch: null,
+            worktreePath: null,
+            createdAt,
+            updatedAt: createdAt,
+          },
+        }),
+      ),
+    );
+
+    const running = await Effect.runPromise(
+      projectEvent(
+        base,
+        makeEvent({
+          sequence: 2,
+          type: "thread.session-set",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: startedAt,
+          commandId: "cmd-running",
+          payload: {
+            threadId,
+            session: {
+              threadId,
+              status: "running",
+              providerName: "codex",
+              runtimeMode: "full-access",
+              activeTurnId: turnId,
+              lastError: "previous warning",
+              updatedAt: startedAt,
+            },
+          },
+        }),
+      ),
+    );
+
+    // 1. Placeholder ("missing") must keep the session running.
+    const afterMissing = await Effect.runPromise(
+      projectEvent(
+        running,
+        makeEvent({
+          sequence: 3,
+          type: "thread.turn-diff-completed",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:06.000Z",
+          commandId: "cmd-diff-missing",
+          payload: {
+            threadId,
+            turnId,
+            checkpointTurnCount: 1,
+            checkpointRef: "provider-diff:evt-1",
+            status: "missing",
+            files: [],
+            assistantMessageId: null,
+            completedAt: "2026-06-01T10:00:06.000Z",
+          },
+        }),
+      ),
+    );
+    expect(afterMissing.threads[0]?.session).toMatchObject({
+      status: "running",
+      activeTurnId: turnId,
+      lastError: "previous warning",
+      updatedAt: startedAt,
+    });
+
+    // 2. Real diff for a different turnId must leave the current active session intact.
+    const afterMismatch = await Effect.runPromise(
+      projectEvent(
+        afterMissing,
+        makeEvent({
+          sequence: 4,
+          type: "thread.turn-diff-completed",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:07.000Z",
+          commandId: "cmd-diff-other",
+          payload: {
+            threadId,
+            turnId: "turn-other",
+            checkpointTurnCount: 1,
+            checkpointRef: "refs/cafe/checkpoints/other/turn/1",
+            status: "ready",
+            files: [],
+            assistantMessageId: null,
+            completedAt: "2026-06-01T10:00:07.000Z",
+          },
+        }),
+      ),
+    );
+    expect(afterMismatch.threads[0]?.session).toMatchObject({
+      status: "running",
+      activeTurnId: turnId,
+    });
+
+    // 3. Real "ready" diff for activeTurnId closes session to ready and clears lastError.
+    const afterReady = await Effect.runPromise(
+      projectEvent(
+        afterMissing,
+        makeEvent({
+          sequence: 4,
+          type: "thread.turn-diff-completed",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: completedAt,
+          commandId: "cmd-diff-ready",
+          payload: {
+            threadId,
+            turnId,
+            checkpointTurnCount: 1,
+            checkpointRef: "refs/cafe/checkpoints/thread/turn/1",
+            status: "ready",
+            files: [],
+            assistantMessageId: null,
+            completedAt,
+          },
+        }),
+      ),
+    );
+    expect(afterReady.threads[0]?.session).toMatchObject({
+      status: "ready",
+      activeTurnId: null,
+      lastError: null,
+      updatedAt: completedAt,
+    });
+
+    // 4. Real "error" diff for activeTurnId closes session to error and retains lastError and maxIso updatedAt.
+    const newerSessionUpdatedAt = "2026-06-01T10:00:15.000Z";
+    const runningWithNewerTimestamp = await Effect.runPromise(
+      projectEvent(
+        base,
+        makeEvent({
+          sequence: 2,
+          type: "thread.session-set",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: newerSessionUpdatedAt,
+          commandId: "cmd-running-newer",
+          payload: {
+            threadId,
+            session: {
+              threadId,
+              status: "running",
+              providerName: "codex",
+              runtimeMode: "full-access",
+              activeTurnId: turnId,
+              lastError: "retained error",
+              updatedAt: newerSessionUpdatedAt,
+            },
+          },
+        }),
+      ),
+    );
+    const afterError = await Effect.runPromise(
+      projectEvent(
+        runningWithNewerTimestamp,
+        makeEvent({
+          sequence: 3,
+          type: "thread.turn-diff-completed",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: completedAt,
+          commandId: "cmd-diff-error",
+          payload: {
+            threadId,
+            turnId,
+            checkpointTurnCount: 1,
+            checkpointRef: "refs/cafe/checkpoints/thread/turn/1",
+            status: "error",
+            files: [],
+            assistantMessageId: null,
+            completedAt,
+          },
+        }),
+      ),
+    );
+    expect(afterError.threads[0]?.session).toMatchObject({
+      status: "error",
+      activeTurnId: null,
+      lastError: "retained error",
+      updatedAt: newerSessionUpdatedAt,
+    });
+  });
+
+  it("projects follow-up queue events, pause/resume transitions, prioritization, and field omission", async () => {
+    const createdAt = "2026-06-01T10:00:00.000Z";
+    const threadId = ThreadId.make("thread-follow-up-projector");
+    const itemAId = FollowUpQueueItemId.make("fu-a");
+    const itemBId = FollowUpQueueItemId.make("fu-b");
+
+    let model = await Effect.runPromise(
+      projectEvent(
+        createEmptyReadModel(createdAt),
+        makeEvent({
+          sequence: 1,
+          type: "thread.created",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: createdAt,
+          commandId: "cmd-create",
+          payload: {
+            threadId,
+            projectId: ProjectId.make("project-1"),
+            title: "Follow-up projector",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5-codex",
+            },
+            runtimeMode: "full-access",
+            branch: null,
+            worktreePath: null,
+            createdAt,
+            updatedAt: createdAt,
+          },
+        }),
+      ),
+    );
+    expect("queuedFollowUps" in model.threads[0]!).toBe(false);
+    expect("followUpQueuePaused" in model.threads[0]!).toBe(false);
+
+    const makeItem = (id: FollowUpQueueItemId, sortOrder: number, revision = 1) => ({
+      id,
+      sortOrder,
+      revision,
+      promptText: `Prompt ${id}`,
+      attachments: [],
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5-codex",
+      },
+      runtimeMode: "full-access" as const,
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      queuedAt: createdAt,
+      updatedAt: createdAt,
+      blockedCode: null,
+      blockedReason: null,
+    });
+
+    model = await Effect.runPromise(
+      projectEvent(
+        model,
+        makeEvent({
+          sequence: 2,
+          type: "thread.follow-up-enqueued",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:01.000Z",
+          commandId: "cmd-enq-a",
+          payload: { threadId, item: makeItem(itemAId, 0) },
+        }),
+      ),
+    );
+    model = await Effect.runPromise(
+      projectEvent(
+        model,
+        makeEvent({
+          sequence: 3,
+          type: "thread.follow-up-enqueued",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:02.000Z",
+          commandId: "cmd-enq-b",
+          payload: { threadId, item: makeItem(itemBId, 1) },
+        }),
+      ),
+    );
+    expect(model.threads[0]?.queuedFollowUps?.map((item) => item.id)).toEqual([itemAId, itemBId]);
+
+    // Manual turn interrupt pauses queue unless preserveFollowUpQueue: true.
+    model = await Effect.runPromise(
+      projectEvent(
+        model,
+        makeEvent({
+          sequence: 4,
+          type: "thread.turn-interrupt-requested",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:03.000Z",
+          commandId: "cmd-interrupt-pause",
+          payload: { threadId, createdAt: "2026-06-01T10:00:03.000Z" },
+        }),
+      ),
+    );
+    expect(model.threads[0]?.followUpQueuePaused).toBe(true);
+
+    // Prioritize + resumeQueue moves itemB to front and unpauses.
+    model = await Effect.runPromise(
+      projectEvent(
+        model,
+        makeEvent({
+          sequence: 5,
+          type: "thread.follow-up-updated",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:04.000Z",
+          commandId: "cmd-prioritize-b",
+          payload: {
+            threadId,
+            item: { ...makeItem(itemBId, 0, 2), promptText: "Edited B" },
+            prioritize: true,
+            resumeQueue: true,
+          },
+        }),
+      ),
+    );
+    expect(model.threads[0]?.queuedFollowUps?.map((item) => [item.id, item.sortOrder])).toEqual([
+      [itemBId, 0],
+      [itemAId, 1],
+    ]);
+    expect("followUpQueuePaused" in model.threads[0]!).toBe(false);
+
+    // preserveFollowUpQueue: true keeps unpaused.
+    model = await Effect.runPromise(
+      projectEvent(
+        model,
+        makeEvent({
+          sequence: 6,
+          type: "thread.turn-interrupt-requested",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:05.000Z",
+          commandId: "cmd-interrupt-preserve",
+          payload: {
+            threadId,
+            preserveFollowUpQueue: true,
+            createdAt: "2026-06-01T10:00:05.000Z",
+          },
+        }),
+      ),
+    );
+    expect("followUpQueuePaused" in model.threads[0]!).toBe(false);
+
+    // Block + resume events.
+    model = await Effect.runPromise(
+      projectEvent(
+        model,
+        makeEvent({
+          sequence: 7,
+          type: "thread.follow-up-blocked",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:06.000Z",
+          commandId: "cmd-block-b",
+          payload: {
+            threadId,
+            itemId: itemBId,
+            revision: 3,
+            blockedCode: "provider-unavailable",
+            blockedReason: "Provider disabled",
+            updatedAt: "2026-06-01T10:00:06.000Z",
+          },
+        }),
+      ),
+    );
+    expect(model.threads[0]?.queuedFollowUps?.[0]?.blockedCode).toBe("provider-unavailable");
+
+    model = await Effect.runPromise(
+      projectEvent(
+        model,
+        makeEvent({
+          sequence: 8,
+          type: "thread.session-stop-requested",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:07.000Z",
+          commandId: "cmd-stop",
+          payload: { threadId, createdAt: "2026-06-01T10:00:07.000Z" },
+        }),
+      ),
+    );
+    expect(model.threads[0]?.followUpQueuePaused).toBe(true);
+
+    model = await Effect.runPromise(
+      projectEvent(
+        model,
+        makeEvent({
+          sequence: 9,
+          type: "thread.follow-up-resumed",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:08.000Z",
+          commandId: "cmd-resume",
+          payload: { threadId, resumedAt: "2026-06-01T10:00:08.000Z" },
+        }),
+      ),
+    );
+    expect("followUpQueuePaused" in model.threads[0]!).toBe(false);
+    expect(model.threads[0]?.queuedFollowUps?.[0]?.blockedCode).toBeNull();
+
+    // Dispatch removes itemB; archived pauses non-empty queue; cleared omits both fields.
+    model = await Effect.runPromise(
+      projectEvent(
+        model,
+        makeEvent({
+          sequence: 10,
+          type: "thread.follow-up-dispatched",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:09.000Z",
+          commandId: "cmd-dispatch-b",
+          payload: {
+            threadId,
+            itemId: itemBId,
+            revision: 3,
+            messageId: MessageId.make("fu-b"),
+            dispatchedAt: "2026-06-01T10:00:09.000Z",
+          },
+        }),
+      ),
+    );
+    expect(model.threads[0]?.queuedFollowUps?.map((item) => item.id)).toEqual([itemAId]);
+
+    model = await Effect.runPromise(
+      projectEvent(
+        model,
+        makeEvent({
+          sequence: 11,
+          type: "thread.reverted",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:10.000Z",
+          commandId: "cmd-revert",
+          payload: { threadId, turnCount: 1 },
+        }),
+      ),
+    );
+    expect(model.threads[0]?.followUpQueuePaused).toBe(true);
+
+    model = await Effect.runPromise(
+      projectEvent(
+        model,
+        makeEvent({
+          sequence: 12,
+          type: "thread.follow-up-cleared",
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: "2026-06-01T10:00:11.000Z",
+          commandId: "cmd-clear",
+          payload: { threadId, clearedAt: "2026-06-01T10:00:11.000Z" },
+        }),
+      ),
+    );
+    expect("queuedFollowUps" in model.threads[0]!).toBe(false);
+    expect("followUpQueuePaused" in model.threads[0]!).toBe(false);
   });
 });

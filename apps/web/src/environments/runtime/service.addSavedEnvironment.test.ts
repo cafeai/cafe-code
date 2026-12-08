@@ -1,5 +1,6 @@
 import { EnvironmentId } from "@cafecode/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RemoteEnvironmentCertificateError } from "../remote/certificate";
 
 let mockSavedRecords: Array<Record<string, unknown>> = [];
 
@@ -324,6 +325,98 @@ describe("direct saved environments", () => {
     expect(mockBootstrapRemotePasswordBearerSession).not.toHaveBeenCalled();
     expect(mockWriteSavedEnvironmentBearerToken).not.toHaveBeenCalled();
   });
+
+  it.each(["changed", "untrusted"] as const)(
+    "opens certificate review from Reconnect when inspection reports %s",
+    async (inspection) => {
+      const record = remoteRecord();
+      mockSavedRecords = [record];
+      mockReadSavedEnvironmentBearerToken.mockResolvedValue("existing-bearer");
+      const inspectRemoteCertificate = vi.fn().mockResolvedValue(inspection);
+      const prepareRemoteCertificate = vi.fn(async () => {
+        expect(mockFetchRemoteEnvironmentDescriptor).not.toHaveBeenCalled();
+        expect(mockReadSavedEnvironmentBearerToken).not.toHaveBeenCalled();
+        return "approved";
+      });
+      window.desktopBridge = {
+        inspectRemoteCertificate,
+        prepareRemoteCertificate,
+      } as unknown as NonNullable<typeof window.desktopBridge>;
+      const { reconnectSavedEnvironment } = await import("./service");
+      await reconnectSavedEnvironment(record.environmentId);
+      expect(inspectRemoteCertificate).toHaveBeenCalledExactlyOnceWith(record.httpBaseUrl);
+      expect(prepareRemoteCertificate).toHaveBeenCalledExactlyOnceWith(record.httpBaseUrl);
+      expect(mockFetchRemoteEnvironmentDescriptor).toHaveBeenCalledExactlyOnceWith({
+        httpBaseUrl: record.httpBaseUrl,
+      });
+      expect(mockReadSavedEnvironmentBearerToken).toHaveBeenCalledExactlyOnceWith(
+        record.environmentId,
+      );
+      expect(mockBootstrapRemoteBearerSession).not.toHaveBeenCalled();
+      expect(mockBootstrapRemotePasswordBearerSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it("shares one review across simultaneous reconnect clicks and preserves the sign-in on cancel", async () => {
+    const record = remoteRecord();
+    mockSavedRecords = [record];
+    let decline!: () => void;
+    const approval = new Promise<"declined">((resolve) => {
+      decline = () => resolve("declined");
+    });
+    const inspectRemoteCertificate = vi.fn().mockResolvedValue("changed");
+    const prepareRemoteCertificate = vi.fn(() => approval);
+    window.desktopBridge = {
+      inspectRemoteCertificate,
+      prepareRemoteCertificate,
+    } as unknown as NonNullable<typeof window.desktopBridge>;
+    const { reconnectSavedEnvironment } = await import("./service");
+    const first = reconnectSavedEnvironment(record.environmentId);
+    const second = reconnectSavedEnvironment(record.environmentId);
+    try {
+      await vi.waitFor(() => expect(prepareRemoteCertificate).toHaveBeenCalledTimes(1));
+      expect(inspectRemoteCertificate).toHaveBeenCalledTimes(2);
+    } finally {
+      decline();
+      await Promise.all([first, second]);
+    }
+    expect(prepareRemoteCertificate).toHaveBeenCalledTimes(1);
+    expect(mockFetchRemoteEnvironmentDescriptor).not.toHaveBeenCalled();
+    expect(mockReadSavedEnvironmentBearerToken).not.toHaveBeenCalled();
+    expect(mockRemoveSavedEnvironmentBearerToken).not.toHaveBeenCalled();
+    expect(mockPatchRuntime).toHaveBeenCalledWith(
+      record.environmentId,
+      expect.objectContaining({ certificateStatus: "changed" }),
+    );
+  });
+
+  it.each(["changed", "invalid-certificate"] as const)(
+    "uses the actual connection failure if the certificate becomes %s after inspection",
+    async (status) => {
+      const record = remoteRecord();
+      mockSavedRecords = [record];
+      mockReadSavedEnvironmentBearerToken.mockResolvedValue("existing-bearer");
+      mockFetchRemoteSessionState.mockRejectedValueOnce(
+        new RemoteEnvironmentCertificateError(status),
+      );
+      const prepareRemoteCertificate = vi.fn().mockResolvedValue("approved");
+      window.desktopBridge = {
+        inspectRemoteCertificate: vi.fn().mockResolvedValue("unchanged"),
+        prepareRemoteCertificate,
+      } as unknown as NonNullable<typeof window.desktopBridge>;
+      const { reconnectSavedEnvironment } = await import("./service");
+      const result = reconnectSavedEnvironment(record.environmentId);
+      if (status === "invalid-certificate") {
+        await expect(result).rejects.toBeInstanceOf(RemoteEnvironmentCertificateError);
+        expect(prepareRemoteCertificate).not.toHaveBeenCalled();
+        expect(mockFetchRemoteEnvironmentDescriptor).not.toHaveBeenCalled();
+        return;
+      }
+      await result;
+      expect(prepareRemoteCertificate).toHaveBeenCalledExactlyOnceWith(record.httpBaseUrl);
+      expect(mockFetchRemoteSessionState).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("retires a pending failed attempt before starting the approved connection", async () => {
     mockSavedRecords = [remoteRecord()];
@@ -780,4 +873,206 @@ describe("direct saved environments", () => {
       expect.objectContaining({ connectionState: "error" }),
     );
   });
+
+  it("transitions to requires-auth and clears stored bearer when session is unauthenticated and ws-token returns 401", async () => {
+    const record = remoteRecord();
+    mockSavedRecords = [record];
+    mockReadSavedEnvironmentBearerToken.mockResolvedValue("expired-bearer");
+    const wsAuthError = { status: 401, message: "Unauthorized" };
+    mockIsRemoteEnvironmentAuthHttpError.mockImplementation((error) => error === wsAuthError);
+    mockResolveRemoteWebSocketConnectionUrl.mockRejectedValueOnce(wsAuthError);
+    mockClientGetConfig.mockRejectedValueOnce(new Error("RpcClientError: socket failed"));
+    mockFetchRemoteSessionState.mockResolvedValueOnce({ authenticated: false });
+
+    const { WsTransport } = await import("../../rpc/wsTransport");
+    vi.mocked(WsTransport).mockImplementationOnce(function (
+      urlProvider: () => Promise<string>,
+      handlers: {
+        onSessionStart?: () => void;
+        onAttempt?: (socketUrl: string | null) => void;
+        shouldRetryUrlError?: (error: unknown) => boolean;
+        onTerminalError?: (message: string) => void;
+      },
+    ) {
+      queueMicrotask(async () => {
+        handlers.onSessionStart?.();
+        handlers.onAttempt?.(null);
+        try {
+          await urlProvider();
+        } catch (error) {
+          expect(handlers.shouldRetryUrlError?.(error)).toBe(false);
+          handlers.onTerminalError?.("Unable to connect to the Cafe Code server WebSocket.");
+        }
+      });
+      return undefined as never;
+    } as never);
+
+    mockCreateEnvironmentConnection.mockImplementationOnce((input) => ({
+      kind: "saved" as const,
+      environmentId: input.knownEnvironment.environmentId,
+      knownEnvironment: input.knownEnvironment,
+      client: input.client,
+      ensureBootstrapped: async () => undefined,
+      reconnect: async () => undefined,
+      dispose: async () => undefined,
+    }));
+
+    const { reconnectSavedEnvironment, readEnvironmentConnection } = await import("./service");
+
+    await expect(reconnectSavedEnvironment(record.environmentId)).rejects.toThrow(
+      "Saved environment credential expired. Add it again to sign in.",
+    );
+
+    expect(mockPatchRuntime).toHaveBeenCalledWith(
+      record.environmentId,
+      expect.objectContaining({
+        authState: "requires-auth",
+        role: null,
+      }),
+    );
+    expect(mockPatchRuntime).toHaveBeenCalledWith(
+      record.environmentId,
+      expect.objectContaining({
+        connectionState: "error",
+        reconnectPhase: "exhausted",
+        lastError: expect.stringMatching(/credential.*expired/i),
+      }),
+    );
+    expect(mockRemoveSavedEnvironmentBearerToken).toHaveBeenCalledExactlyOnceWith(
+      record.environmentId,
+    );
+    expect(readEnvironmentConnection(record.environmentId)).toBeNull();
+  });
+
+  it("retires an in-flight failing connection before direct addSavedEnvironment persists and connects the new credential", async () => {
+    const record = remoteRecord();
+    mockSavedRecords = [record];
+    mockReadSavedEnvironmentBearerToken.mockResolvedValue("old-expired-bearer");
+    mockWriteSavedEnvironmentBearerToken.mockResolvedValue(true);
+    mockBootstrapRemoteBearerSession.mockResolvedValueOnce({
+      sessionToken: "new-fresh-bearer",
+      role: "owner",
+    });
+
+    const authError = { status: 401, message: "Unauthorized" };
+    mockIsRemoteEnvironmentAuthHttpError.mockImplementation((error) => error === authError);
+
+    let rejectOldSessionState!: (reason: unknown) => void;
+    let signalOldSessionStateStarted!: () => void;
+    const oldSessionStateStarted = new Promise<void>((resolve) => {
+      signalOldSessionStateStarted = resolve;
+    });
+    mockFetchRemoteSessionState
+      .mockImplementationOnce(() => {
+        signalOldSessionStateStarted();
+        return new Promise((_, reject) => {
+          rejectOldSessionState = reject;
+        });
+      })
+      .mockResolvedValueOnce({ authenticated: true, role: "owner" });
+
+    const { addSavedEnvironment, readEnvironmentConnection, reconnectSavedEnvironment } =
+      await import("./service");
+
+    const pendingReconnect = reconnectSavedEnvironment(record.environmentId);
+    await oldSessionStateStarted;
+
+    try {
+      const added = await addSavedEnvironment({
+        label: "Remote environment",
+        host: "remote.example.com",
+        pairingCode: "123456",
+      });
+      mockPatchRuntime.mockClear();
+      rejectOldSessionState(authError);
+      await expect(pendingReconnect).resolves.toBeUndefined();
+
+      expect(added.environmentId).toBe(record.environmentId);
+      expect(mockWriteSavedEnvironmentBearerToken).toHaveBeenCalledExactlyOnceWith(
+        record.environmentId,
+        "new-fresh-bearer",
+      );
+      expect(mockRemoveSavedEnvironmentBearerToken).not.toHaveBeenCalled();
+      expect(mockFetchRemoteSessionState).toHaveBeenNthCalledWith(1, {
+        httpBaseUrl: record.httpBaseUrl,
+        bearerToken: "old-expired-bearer",
+      });
+      expect(mockFetchRemoteSessionState).toHaveBeenNthCalledWith(2, {
+        httpBaseUrl: record.httpBaseUrl,
+        bearerToken: "new-fresh-bearer",
+      });
+      expect(mockCreateEnvironmentConnection).toHaveBeenCalledTimes(2);
+      expect(readEnvironmentConnection(record.environmentId)).not.toBeNull();
+      expect(mockPatchRuntime).not.toHaveBeenCalled();
+    } finally {
+      rejectOldSessionState(authError);
+      await pendingReconnect.catch(() => undefined);
+    }
+  });
+
+  it.each([true, false])(
+    "ignores an in-flight reconnect refreshMetadata (authenticated: %s) after disconnectSavedEnvironment disposes the connection",
+    async (authenticated) => {
+      const record = remoteRecord();
+      mockSavedRecords = [record];
+      mockReadSavedEnvironmentBearerToken.mockResolvedValue("existing-bearer");
+
+      mockCreateEnvironmentConnection.mockImplementation((input) => {
+        queueMicrotask(async () => {
+          input.onConfigSnapshot?.(await mockClientGetConfig());
+        });
+        return {
+          kind: "saved" as const,
+          environmentId: input.knownEnvironment.environmentId,
+          knownEnvironment: input.knownEnvironment,
+          client: input.client,
+          ensureBootstrapped: async () => undefined,
+          reconnect: async () => {
+            await input.refreshMetadata?.();
+          },
+          dispose: async () => undefined,
+        };
+      });
+
+      let resolveLateSessionState!: (value: { authenticated: boolean; role?: "owner" }) => void;
+      let signalLateSessionStateStarted!: () => void;
+      const lateSessionStateStarted = new Promise<void>((resolve) => {
+        signalLateSessionStateStarted = resolve;
+      });
+      mockFetchRemoteSessionState
+        .mockResolvedValueOnce({ authenticated: true, role: "owner" })
+        .mockImplementationOnce(() => {
+          signalLateSessionStateStarted();
+          return new Promise((resolve) => {
+            resolveLateSessionState = resolve;
+          });
+        });
+
+      const { disconnectSavedEnvironment, readEnvironmentConnection, reconnectSavedEnvironment } =
+        await import("./service");
+
+      await reconnectSavedEnvironment(record.environmentId);
+      expect(readEnvironmentConnection(record.environmentId)).not.toBeNull();
+
+      const inFlightReconnect = reconnectSavedEnvironment(record.environmentId);
+      await lateSessionStateStarted;
+
+      try {
+        await disconnectSavedEnvironment(record.environmentId);
+        mockPatchRuntime.mockClear();
+
+        resolveLateSessionState(
+          authenticated ? { authenticated: true, role: "owner" } : { authenticated: false },
+        );
+        await expect(inFlightReconnect).resolves.toBeUndefined();
+
+        expect(readEnvironmentConnection(record.environmentId)).toBeNull();
+        expect(mockPatchRuntime).not.toHaveBeenCalled();
+        expect(mockRemoveSavedEnvironmentBearerToken).not.toHaveBeenCalled();
+      } finally {
+        resolveLateSessionState({ authenticated: true, role: "owner" });
+        await inFlightReconnect.catch(() => undefined);
+      }
+    },
+  );
 });

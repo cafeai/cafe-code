@@ -38,30 +38,52 @@ export function isLoopbackHostname(hostname: string): boolean {
   return LOOPBACK_HOSTNAMES.has(normalizeHostname(hostname));
 }
 
-function resolveHttpRequestBaseUrl(httpBaseUrl: string): string {
+function resolveLoopbackDevProxyOrigin(baseUrl: string): string | null {
   const configuredDevServerUrl = import.meta.env.VITE_DEV_SERVER_URL?.trim();
   if (!configuredDevServerUrl) {
-    return httpBaseUrl;
+    return null;
   }
 
-  const currentUrl = new URL(window.location.href);
-  const targetUrl = new URL(httpBaseUrl);
+  const currentUrl = new URL(window.location.href ?? window.location.origin);
+  const targetUrl = new URL(baseUrl);
   const devServerUrl = new URL(configuredDevServerUrl, currentUrl.origin);
 
   const isCurrentOriginDevServer =
     (currentUrl.protocol === "http:" || currentUrl.protocol === "https:") &&
     currentUrl.origin === devServerUrl.origin;
 
+  const comparableTargetProtocol =
+    targetUrl.protocol === "ws:"
+      ? "http:"
+      : targetUrl.protocol === "wss:"
+        ? "https:"
+        : targetUrl.protocol;
+  const isSameOriginAsDevServer =
+    currentUrl.protocol === comparableTargetProtocol && currentUrl.host === targetUrl.host;
+
   if (
     !isCurrentOriginDevServer ||
-    currentUrl.origin === targetUrl.origin ||
+    isSameOriginAsDevServer ||
     !isLoopbackHostname(currentUrl.hostname) ||
     !isLoopbackHostname(targetUrl.hostname)
   ) {
-    return httpBaseUrl;
+    return null;
   }
 
   return currentUrl.origin;
+}
+
+function resolveHttpRequestBaseUrl(httpBaseUrl: string): string {
+  return resolveLoopbackDevProxyOrigin(httpBaseUrl) ?? httpBaseUrl;
+}
+
+export function resolveWsRequestBaseUrl(wsBaseUrl: string): string {
+  const devProxyOrigin = resolveLoopbackDevProxyOrigin(wsBaseUrl);
+  if (!devProxyOrigin) {
+    return wsBaseUrl;
+  }
+  const currentProtocol = new URL(devProxyOrigin).protocol;
+  return swapBaseUrlProtocol(devProxyOrigin, currentProtocol === "https:" ? "wss:" : "ws:");
 }
 
 function resolveConfiguredPrimaryTarget(): PrimaryEnvironmentTarget | null {
@@ -162,9 +184,15 @@ export function readPrimaryEnvironmentTarget(): PrimaryEnvironmentTarget | null 
       source: "configured",
       target: { httpBaseUrl: relay.httpBaseUrl, wsBaseUrl: relay.wsBaseUrl },
     };
-  return (
+  const primaryTarget =
     resolveDesktopPrimaryTarget() ??
     resolveConfiguredPrimaryTarget() ??
-    resolveWindowOriginPrimaryTarget()
-  );
+    resolveWindowOriginPrimaryTarget();
+  return {
+    source: primaryTarget.source,
+    target: {
+      httpBaseUrl: primaryTarget.target.httpBaseUrl,
+      wsBaseUrl: resolveWsRequestBaseUrl(primaryTarget.target.wsBaseUrl),
+    },
+  };
 }

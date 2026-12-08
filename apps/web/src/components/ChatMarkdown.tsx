@@ -965,7 +965,7 @@ function ChatMarkdown({
       <MarkdownRenderingContext.Provider value={renderingContext}>
         <ReactMarkdown
           remarkPlugins={[
-            remarkGfm,
+            [remarkGfm, { singleTilde: false }],
             remarkChatMath,
             remarkMermaid,
             [remarkNativeFileDestinations, { cwd }],

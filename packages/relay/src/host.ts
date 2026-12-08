@@ -85,13 +85,27 @@ export class RelayHost {
     this.measure =
       input.measureLatency ??
       (async (node, lifetime) => {
+        const endpoint = relayHttpEndpoint(node, "/v1/latency", this.allowLoopbackTest);
+        // Warm DNS/TLS once, then time a warm keep-alive request so cold
+        // handshakes do not skew relay selection.
+        await fetchCanonical(
+          fetch,
+          lifetime,
+          endpoint,
+          LatencyResponse,
+          1024,
+          undefined,
+          RELAY_LIMITS.lookupMs,
+        );
         const start = monotonicMillis();
         await fetchCanonical(
           fetch,
           lifetime,
-          relayHttpEndpoint(node, "/v1/latency", this.allowLoopbackTest),
+          endpoint,
           LatencyResponse,
           1024,
+          undefined,
+          RELAY_LIMITS.lookupMs,
         );
         return Math.max(0, monotonicMillis() - start);
       });
@@ -140,23 +154,22 @@ export class RelayHost {
         (_, index) => eligible[(this.probeCursor + index) % eligible.length]!,
       );
       this.probeCursor = (this.probeCursor + sample.length) % Math.max(1, eligible.length);
-      for (let offset = 0; offset < sample.length; offset += 2)
-        await Promise.allSettled(
-          sample.slice(offset, offset + 2).map(async (node) => {
-            try {
-              const rtt = await this.measure(node, this.lifetime);
-              requireRelay(Number.isFinite(rtt) && rtt >= 0 && this.lifetime.active);
-              const old = this.observations.get(node.id);
-              this.observations.set(node.id, {
-                nodeId: node.id,
-                rtt: old ? old.rtt * 0.75 + rtt * 0.25 : rtt,
-                measuredAt: epochNow(),
-              });
-            } catch {
-              if (!this.serving.has(node.id)) this.observations.delete(node.id);
-            }
-          }),
-        );
+      await Promise.allSettled(
+        sample.map(async (node) => {
+          try {
+            const rtt = await this.measure(node, this.lifetime);
+            requireRelay(Number.isFinite(rtt) && rtt >= 0 && this.lifetime.active);
+            const old = this.observations.get(node.id);
+            this.observations.set(node.id, {
+              nodeId: node.id,
+              rtt: old ? old.rtt * 0.75 + rtt * 0.25 : rtt,
+              measuredAt: epochNow(),
+            });
+          } catch {
+            if (!this.serving.has(node.id)) this.observations.delete(node.id);
+          }
+        }),
+      );
     }
     const desired = selectHostRelays(
       eligible,
@@ -165,9 +178,32 @@ export class RelayHost {
       epochNow(),
     );
     this.primaryNodeId = desired[0]?.id;
-    const ordered = [...desired, ...eligible.filter((node) => !desired.includes(node))];
-    for (const node of ordered) {
-      if (!desired.some((value) => !this.serving.has(value.id)) && this.serving.size >= 2) break;
+    // Open desired primary and warm-standby nodes concurrently so startup does
+    // not pay two serial reservation + WebSocket registration waterfalls.
+    const toOpenDesired = desired.filter((node) => {
+      if (this.serving.has(node.id) || this.acquiring.has(node.id)) return false;
+      return this.credentials.some((value) => value.nodeId === node.id);
+    });
+    if (toOpenDesired.length) {
+      const slots = Math.max(0, 3 - (this.serving.size + this.acquiring.size));
+      await Promise.allSettled(
+        toOpenDesired.slice(0, slots).map(async (node) => {
+          const credential = this.credentials.find((value) => value.nodeId === node.id);
+          if (!credential || this.serving.has(node.id) || this.acquiring.has(node.id)) return;
+          this.acquiring.add(node.id);
+          try {
+            await this.open(node, credential);
+          } catch {
+            /* Fallback nodes remain eligible below. */
+          } finally {
+            this.acquiring.delete(node.id);
+          }
+        }),
+      );
+    }
+    const fallbacks = eligible.filter((node) => !desired.includes(node));
+    for (const node of fallbacks) {
+      if (this.serving.size >= Math.min(2, eligible.length)) break;
       if (this.serving.size + this.acquiring.size >= 3) break;
       const credential = this.credentials.find((value) => value.nodeId === node.id);
       if (!credential || this.serving.has(node.id) || this.acquiring.has(node.id)) continue;
@@ -187,9 +223,10 @@ export class RelayHost {
         if (!live.some((node) => node.id === entry.node.id)) live.push(entry.node);
     this.primaryNodeId = live[0]?.id;
     for (const [id, entry] of this.serving) {
-      if (live.slice(0, 2).some((node) => node.id === id))
-        entry.leg.setPriority(id === this.primaryNodeId ? 0 : 1);
-      else entry.connection.retire();
+      if (live.slice(0, 2).some((node) => node.id === id)) {
+        const observed = this.observations.get(id)?.rtt;
+        entry.leg.setPriority(id === this.primaryNodeId ? 0 : 1, observed);
+      } else entry.connection.retire();
     }
     for (const [id, reservation] of this.reservations) {
       if (this.serving.has(id) || desired.some((node) => node.id === id)) continue;
@@ -307,19 +344,29 @@ export class RelayHost {
         ...(this.handlers.open ? { open: this.handlers.open } : {}),
         ...(this.handlers.validate ? { validate: this.handlers.validate } : {}),
         tickets: async () => {
-          const issued = await leg.mintTickets(
-            offer.registrationId,
-            "resume",
-            offer.admissionPublicKey,
-            4,
-            2_000,
+          // Mint resume tickets across both primary and warm-standby relays so
+          // failover never needs the scarce unauthenticated recovery lane.
+          const targets = [...this.serving.values()].filter((entry) => entry.connection.active);
+          if (!targets.length) return [];
+          const perNode = targets.length > 1 ? 2 : 4;
+          const results = await Promise.allSettled(
+            targets.map(async (entry) => {
+              const issued = await entry.leg.mintTickets(
+                entry.registrationId,
+                "resume",
+                offer.admissionPublicKey,
+                perNode,
+                2_000,
+              );
+              return issued.tickets.map((ticket) => ({
+                ...ticket,
+                nodeId: entry.node.id,
+                registrationId: entry.registrationId,
+                admissionPublicKey: offer.admissionPublicKey,
+              }));
+            }),
           );
-          return issued.tickets.map((ticket) => ({
-            ...ticket,
-            nodeId: node.id,
-            registrationId: offer.registrationId,
-            admissionPublicKey: offer.admissionPublicKey,
-          }));
+          return results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
         },
       };
       let adopted = false;
@@ -370,6 +417,7 @@ export class RelayHost {
         credential.admissionIdentity,
         node.id === this.primaryNodeId ? 0 : 1,
         reservation.credential,
+        this.observations.get(node.id)?.rtt,
       );
       requireRelay(this.lifetime.active && connection.active, "UNAVAILABLE");
       this.serving.set(node.id, {

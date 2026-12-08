@@ -1177,6 +1177,7 @@ const make = Effect.gen(function* () {
       OrchestrationCommand,
       { type: "thread.session.set" }
     >["codexRootReplacement"];
+    readonly pendingMessageId?: MessageId;
     readonly createdAt: string;
   }) =>
     orchestrationEngine.dispatch({
@@ -1199,6 +1200,7 @@ const make = Effect.gen(function* () {
       ...(input.codexRootReplacement !== undefined
         ? { codexRootReplacement: input.codexRootReplacement }
         : {}),
+      ...(input.pendingMessageId !== undefined ? { pendingMessageId: input.pendingMessageId } : {}),
       createdAt: input.createdAt,
     });
 
@@ -2907,6 +2909,7 @@ const make = Effect.gen(function* () {
       readonly supersededCompletedRootTurnId?: TurnId;
       readonly steerIntent?: { readonly messageId: MessageId; readonly intentSequence: number };
       readonly expectedTurnStartIntentSequence?: number;
+      readonly pendingMessageId?: MessageId;
     }) {
       const providerSessions = yield* providerService
         .listSessions()
@@ -3064,6 +3067,7 @@ const make = Effect.gen(function* () {
         activeProviderSession?.providerInstanceId ?? currentSession?.providerInstanceId;
       if (
         !replacesCompletedAggregateRoot &&
+        input.pendingMessageId === undefined &&
         currentSession?.status === "running" &&
         currentSession.activeTurnId === input.turnId &&
         currentSession.providerName === providerName &&
@@ -3113,6 +3117,9 @@ const make = Effect.gen(function* () {
           ? { expectedTurnStartIntentSequence: input.expectedTurnStartIntentSequence }
           : {}),
         ...(codexRootReplacement !== undefined ? { codexRootReplacement } : {}),
+        ...(input.pendingMessageId !== undefined
+          ? { pendingMessageId: input.pendingMessageId }
+          : {}),
       });
       yield* codexRootReplacement === undefined
         ? commitSession.pipe(
@@ -3153,6 +3160,7 @@ const make = Effect.gen(function* () {
       readonly intentCreatedAt: string;
       readonly supersededCompletedRootTurnId?: TurnId;
       readonly expectedTurnStartIntentSequence?: number;
+      readonly pendingMessageId?: MessageId;
     }) {
       if (input.turn.clientCorrelationId !== undefined) {
         const acceptedAt = DateTime.formatIso(yield* DateTime.now);
@@ -3175,6 +3183,9 @@ const make = Effect.gen(function* () {
         createdAt: input.intentCreatedAt,
         ...(input.expectedTurnStartIntentSequence !== undefined
           ? { expectedTurnStartIntentSequence: input.expectedTurnStartIntentSequence }
+          : {}),
+        ...(input.pendingMessageId !== undefined
+          ? { pendingMessageId: input.pendingMessageId }
           : {}),
         ...(input.supersededCompletedRootTurnId !== undefined
           ? {
@@ -3464,6 +3475,15 @@ const make = Effect.gen(function* () {
       if (targetBranch === oldBranch) return;
 
       const renamed = yield* gitWorkflow.renameBranch({ cwd, oldBranch, newBranch: targetBranch });
+      const latestThread = yield* resolveThread(input.threadId);
+      if (
+        !latestThread ||
+        latestThread.projectId !== thread.projectId ||
+        latestThread.branch !== oldBranch ||
+        latestThread.worktreePath !== cwd
+      ) {
+        return;
+      }
       yield* orchestrationEngine.dispatch({
         type: "thread.meta.update",
         commandId: serverCommandId("worktree-branch-rename"),
@@ -3850,6 +3870,7 @@ const make = Effect.gen(function* () {
               ),
             );
       if (
+        event.payload.queuedFollowUp === undefined &&
         event.payload.codexReview === undefined &&
         runtimeActiveSession?.status === "running" &&
         runtimeActiveSession.activeTurnId !== undefined &&
@@ -4437,7 +4458,7 @@ const make = Effect.gen(function* () {
         Effect.matchCauseEffect({
           onFailure: (cause) => {
             const activeTurnId = detectCodexActiveTurnRunningStartFailure(cause);
-            if (activeTurnId !== undefined) {
+            if (activeTurnId !== undefined && event.payload.queuedFollowUp === undefined) {
               return recoverActiveCodexStartAsSteer(activeTurnId, cause);
             }
             if (terminalSteerRecovery !== undefined) {
@@ -5023,6 +5044,7 @@ const make = Effect.gen(function* () {
                   intentSequence: event.sequence,
                   turn,
                   intentCreatedAt: event.payload.createdAt,
+                  pendingMessageId: event.payload.messageId,
                   ...(completedRoot !== undefined && expectedTurnId !== null
                     ? { supersededCompletedRootTurnId: expectedTurnId }
                     : {}),
@@ -5303,6 +5325,7 @@ const make = Effect.gen(function* () {
                   threadId: event.payload.threadId,
                   turnId: turn.turnId,
                   createdAt: event.payload.createdAt,
+                  pendingMessageId: event.payload.messageId,
                 });
                 if (terminalRecoveryValidation?.evidence !== undefined) {
                   yield* recordTerminalCodexSteerRecoveryDelivered({

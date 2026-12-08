@@ -30,8 +30,8 @@ export interface HostCapacityGrant {
 interface Leg {
   readonly connection: PacketConnection;
   readonly hello: C.Hello;
-  readonly controls: TokenBucket;
-  readonly data: TokenBucket;
+  controls: TokenBucket;
+  data: TokenBucket;
   readonly circuits: Set<Circuit>;
   readonly cancelAnonymous: () => void;
   challenged: boolean;
@@ -47,6 +47,7 @@ interface Registration {
   readonly reservationId: string;
   expiresAt: number;
   priority: 0 | 1;
+  hostRttMs: number | undefined;
 }
 interface Direction {
   readonly credit: CreditWindow;
@@ -91,7 +92,7 @@ export class RelayBroker {
   private readonly tickets = new TicketStore();
   private readonly anonymous = new Budget(RELAY_LIMITS.anonymousCircuits);
   private readonly recovery = new Budget(RELAY_LIMITS.recoveryCircuits);
-  private readonly recoveringLocators = new Set<string>();
+  private readonly recoveringLocators = new Map<string, number>();
   private readonly globalControls: TokenBucket;
   private readonly globalData: TokenBucket;
   private readonly publishOwn: ReturnType<RelayDirectory["begin"]>;
@@ -122,8 +123,8 @@ export class RelayBroker {
     this.now = input.now ?? epochNow;
     this.directory = input.directory ?? new RelayDirectory(input.network);
     this.publishOwn = this.directory.begin(this.nodeId);
-    this.globalControls = new TokenBucket(512, 256, this.now());
-    this.globalData = new TokenBucket(1024, 512, this.now());
+    this.globalControls = new TokenBucket(2048, 1024, this.now());
+    this.globalData = new TokenBucket(8192, 4096, this.now());
     this.publish();
     this.sweep();
   }
@@ -145,8 +146,8 @@ export class RelayBroker {
     const leg: Leg = {
       connection,
       hello,
-      controls: new TokenBucket(64, 32, now),
-      data: new TokenBucket(128, 64, now),
+      controls: new TokenBucket(256, 128, now),
+      data: new TokenBucket(1024, 600, now),
       circuits: new Set(),
       challenged: false,
       pending: false,
@@ -222,6 +223,7 @@ export class RelayBroker {
       requireRelay(paidExpiry > this.now(), "EXPIRED");
       host.expiresAt = Math.min(this.now() + RELAY_LIMITS.leaseMs, paidExpiry);
       host.priority = request.priority;
+      if (request.hostRttMs !== undefined) host.hostRttMs = request.hostRttMs;
       this.publish();
       return;
     }
@@ -271,10 +273,8 @@ export class RelayBroker {
           readCanonical(C.Accept, frame.payload).registrationId === circuit.host.id,
       );
       circuit.accepted = true;
-      requireRelay(
-        this.send(circuit.viewer, OUTER.ACCEPT, circuit.id, { registrationId: circuit.host.id }),
-        "BUSY",
-      );
+      if (!this.send(circuit.viewer, OUTER.ACCEPT, circuit.id, { registrationId: circuit.host.id }))
+        this.closeCircuit(circuit);
       return;
     }
     if (frame.opcode === OUTER.AUTHORIZE) {
@@ -290,7 +290,7 @@ export class RelayBroker {
     if (frame.opcode === OUTER.WINDOW) {
       const ceiling = readCanonical(C.Window, frame.payload).ceiling;
       (isHost ? circuit.fromViewer : circuit.fromHost).credit.update(ceiling);
-      requireRelay(other.connection.send(encoded, true), "BUSY");
+      if (!other.connection.send(encoded, true)) this.closeCircuit(circuit);
       return;
     }
     requireRelay(frame.opcode === OUTER.DATA && frame.payload.byteLength > 0);
@@ -344,12 +344,20 @@ export class RelayBroker {
         id: randomOpaque(16),
         reservationId: paid.credential.id,
         priority: request.priority,
+        hostRttMs: request.hostRttMs,
         expiresAt: Math.min(this.now() + RELAY_LIMITS.leaseMs, paid.expiresAt),
       };
       this.registrations.set(request.locator, host);
       leg.host = host;
+      const nowRegistered = this.now();
+      leg.controls = new TokenBucket(1024, 512, nowRegistered);
+      leg.data = new TokenBucket(4096, 2048, nowRegistered);
+      leg.connection.raiseMaxPending(RELAY_LIMITS.hostPendingBytes);
       leg.cancelAnonymous();
-      if (previous) previous.leg.connection.retire();
+      if (previous) {
+        this.tickets.revokeRegistration(previous.id);
+        previous.leg.connection.retire();
+      }
       requireRelay(
         this.send(leg, OUTER.REGISTERED, ZERO_CIRCUIT, {
           registrationId: host.id,
@@ -388,17 +396,20 @@ export class RelayBroker {
     };
     try {
       if (request.recovery) {
-        requireRelay(!this.recoveringLocators.has(request.locator), "BUSY");
+        const activeRecovery = this.recoveringLocators.get(request.locator) ?? 0;
+        requireRelay(activeRecovery < RELAY_LIMITS.recoveryPerLocator, "BUSY");
         releaseRecovery = this.recovery.reserve();
         requireRelay(releaseRecovery, "BUSY");
-        this.recoveringLocators.add(request.locator);
+        this.recoveringLocators.set(request.locator, activeRecovery + 1);
         const release = releaseRecovery;
         let heldRecovery = true;
         releaseRecovery = () => {
           if (!heldRecovery) return;
           heldRecovery = false;
           release();
-          this.recoveringLocators.delete(request.locator);
+          const remaining = (this.recoveringLocators.get(request.locator) ?? 1) - 1;
+          if (remaining <= 0) this.recoveringLocators.delete(request.locator);
+          else this.recoveringLocators.set(request.locator, remaining);
         };
       } else {
         requireRelay(request.ticket);
@@ -430,8 +441,8 @@ export class RelayBroker {
       );
       if (reservation) requireRelay(reservation.commit(this.now()), "EXPIRED");
       const initialCredit = () => {
-        const credit = new CreditWindow(RELAY_LIMITS.channelWindowBytes);
-        credit.update(RELAY_LIMITS.channelWindowBytes);
+        const credit = new CreditWindow(RELAY_LIMITS.outerChannelWindowBytes);
+        credit.update(RELAY_LIMITS.outerChannelWindowBytes);
         return { credit };
       };
       const lifetime = new Lifetime();
@@ -525,6 +536,7 @@ export class RelayBroker {
         registrationId: host.id,
         expiresAt: host.expiresAt,
         priority: host.priority,
+        ...(host.hostRttMs !== undefined ? { hostRttMs: host.hostRttMs } : {}),
       })),
     };
   }

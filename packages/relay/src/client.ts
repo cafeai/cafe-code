@@ -7,7 +7,7 @@ import { relayEndpoint } from "./descriptor.ts";
 import { lookupHost, type RelayFetch } from "./discovery.ts";
 import { RelayError, requireRelay } from "./errors.ts";
 import { RelayLeg, type EndpointCircuit } from "./leg.ts";
-import { Lifetime, epochNow } from "./lifetime.ts";
+import { Lifetime, epochNow, monotonicMillis } from "./lifetime.ts";
 import { RELAY_LIMITS } from "./limits.ts";
 import { OUTER, ZERO_CIRCUIT } from "./protocol.ts";
 import { RelaySession } from "./session.ts";
@@ -41,6 +41,8 @@ export async function connectViewer(input: {
   readonly dial: RelayDial;
   readonly lifetime: Lifetime;
   readonly fetcher?: RelayFetch;
+  readonly viewerRtts?: ReadonlyMap<string, number>;
+  readonly onNodeRtt?: (nodeId: string, rttMs: number) => void;
   readonly allowLoopbackTest?: boolean;
   readonly resources?: RelayResources;
 }): Promise<{
@@ -59,27 +61,48 @@ export async function connectViewer(input: {
     lifetime: input.lifetime,
     ...(input.fetcher ? { fetcher: input.fetcher } : {}),
     preferredNodeId: target.preferredNodeId,
+    ...(input.viewerRtts ? { viewerRtts: input.viewerRtts } : {}),
+    ...(input.onNodeRtt ? { onNodeRtt: input.onNodeRtt } : {}),
     ...(input.allowLoopbackTest ? { allowLoopbackTest: true } : {}),
   });
-  const attempts = candidates.flatMap((candidate) => {
-    const ticket = target.tickets.find(
-      (value) =>
-        value.nodeId === candidate.node.id &&
-        value.registrationId === candidate.registrationId &&
-        value.expiresAt > epochNow(),
-    );
-    const first = { ...candidate, ticket };
-    return ticket && target.paired ? [first, { ...candidate, ticket: undefined }] : [first];
-  });
-  for (const candidate of attempts) {
-    const ticket = candidate.ticket;
-    if (!ticket && !target.paired) continue;
+  const orderedCandidates = target.paired
+    ? candidates
+    : [...candidates].sort((a, b) => {
+        const hasA = target.tickets.some(
+          (value) =>
+            value.nodeId === a.node.id &&
+            value.registrationId === a.registrationId &&
+            value.expiresAt > epochNow(),
+        );
+        const hasB = target.tickets.some(
+          (value) =>
+            value.nodeId === b.node.id &&
+            value.registrationId === b.registrationId &&
+            value.expiresAt > epochNow(),
+        );
+        return Number(hasB) - Number(hasA);
+      });
+  const dialAttempt = async (
+    candidate: (typeof orderedCandidates)[number],
+    ticket: ViewerTicket | undefined,
+  ): Promise<{
+    readonly result?: {
+      readonly session: RelaySession;
+      readonly close: () => Promise<void>;
+      readonly nodeId: string;
+      readonly registrationId: string;
+      readonly admissionIdentity: RelayIdentity;
+    };
+    readonly receivedHello: boolean;
+  }> => {
     relayEndpoint(candidate.node.url, input.allowLoopbackTest);
     let connection: PacketConnection | undefined;
+    let receivedHello = false;
     const abort = () => connection?.retire();
     input.lifetime.signal.addEventListener("abort", abort, { once: true });
     try {
       requireRelay(input.lifetime.active, "UNAVAILABLE");
+      const started = monotonicMillis();
       connection = input.dial(candidate.node, resources);
       const leg = new RelayLeg(connection, resources, target.network.networkId, candidate.node.id);
       const offered = deferred<EndpointCircuit>();
@@ -102,6 +125,8 @@ export async function connectViewer(input: {
       const admission = ticket?.admissionIdentity ?? (await createIdentity()),
         nonce = randomOpaque(16);
       const hello = await leg.hello;
+      receivedHello = true;
+      input.onNodeRtt?.(candidate.node.id, Math.max(0, monotonicMillis() - started));
       const unsigned = {
         locator: target.locator,
         registrationId: candidate.registrationId,
@@ -123,19 +148,21 @@ export async function connectViewer(input: {
         direction: "viewer",
         expectedHostKey: target.hostPublicKey,
       });
-      await session.bound;
       requireRelay(input.lifetime.active && connection.active && session.active, "UNAVAILABLE");
       const held = connection;
       void session.closed.then(() => held.retire());
       return {
-        session,
-        nodeId: candidate.node.id,
-        registrationId: candidate.registrationId,
-        admissionIdentity: admission,
-        close: async () => {
-          input.lifetime.signal.removeEventListener("abort", abort);
-          await session.close();
-          await held.close();
+        receivedHello,
+        result: {
+          session,
+          nodeId: candidate.node.id,
+          registrationId: candidate.registrationId,
+          admissionIdentity: admission,
+          close: async () => {
+            input.lifetime.signal.removeEventListener("abort", abort);
+            await session.close();
+            await held.close();
+          },
         },
       };
     } catch (error) {
@@ -148,6 +175,24 @@ export async function connectViewer(input: {
         ["HOST_IDENTITY_MISMATCH", "NETWORK_MISMATCH", "CRYPTO_FAILURE"].includes(error.code)
       )
         throw error;
+      return { receivedHello };
+    }
+  };
+  for (const candidate of orderedCandidates) {
+    const ticket = target.tickets.find(
+      (value) =>
+        value.nodeId === candidate.node.id &&
+        value.registrationId === candidate.registrationId &&
+        value.expiresAt > epochNow(),
+    );
+    if (!ticket && !target.paired) continue;
+    const first = await dialAttempt(candidate, ticket);
+    if (first.result) return first.result;
+    // Only fall back from ticket -> recovery on the same node when the relay
+    // actually answered HELLO (so a dead/unreachable VPS is never dialed twice).
+    if (ticket && target.paired && first.receivedHello) {
+      const recovery = await dialAttempt(candidate, undefined);
+      if (recovery.result) return recovery.result;
     }
   }
   throw new RelayError("UNAVAILABLE");

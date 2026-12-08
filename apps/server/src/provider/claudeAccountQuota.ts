@@ -11,6 +11,7 @@ import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { mapClaudeAccountQuotaReport } from "./claudeSessionQuota.ts";
@@ -204,14 +205,20 @@ export const makeClaudeAccountQuotaReader = Effect.fn("makeClaudeAccountQuotaRea
   resolveEnvironment: Effect.Effect<NodeJS.ProcessEnv>,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const updates = yield* PubSub.unbounded<void>();
   let generation = 0;
   let selectedEnvironment: NodeJS.ProcessEnv | undefined;
   let observedLogin: LoginObservation | undefined;
   let lastReport: ProviderSessionQuotaReport | null = null;
 
+  const notifyUpdatesSync = () => {
+    Effect.runSync(PubSub.publish(updates, undefined));
+  };
   const retireReading = () => {
+    const hadReport = lastReport !== null;
     generation++;
     lastReport = null;
+    if (hadReport) notifyUpdatesSync();
   };
   const bindReading = (report: ProviderSessionQuotaReport, stale: boolean) => {
     const readingGeneration = generation;
@@ -264,9 +271,13 @@ export const makeClaudeAccountQuotaReader = Effect.fn("makeClaudeAccountQuotaRea
         if (readingGeneration !== generation)
           return { generation: readingGeneration, reading: NO_ACCOUNT_QUOTA };
         if (fresh) lastReport = fresh;
+        const reading = fresh ? bindReading(fresh, false) : readLastReport();
+        if (reading.report !== null) {
+          yield* PubSub.publish(updates, undefined);
+        }
         return {
           generation: readingGeneration,
-          reading: fresh ? bindReading(fresh, false) : readLastReport(),
+          reading,
         };
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
   });
@@ -276,6 +287,8 @@ export const makeClaudeAccountQuotaReader = Effect.fn("makeClaudeAccountQuotaRea
       Effect.sync(() => adoptEnvironment(environment)),
     observeAuthentication,
     retireReading,
+    streamUpdates: Stream.fromPubSub(updates),
+    shutdown: PubSub.shutdown(updates),
     // Preserve the original shared retry floor even after the cached entry
     // loses its presentation authority. Only the next admitted read can renew it.
     read: Effect.uninterruptibleMask((restore) =>

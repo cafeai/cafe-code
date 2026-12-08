@@ -12,6 +12,7 @@ import {
   type OrchestrationThreadDetailSnapshotChunk,
   type ServerConfig,
   ThreadId,
+  type RemoteCertificateInspection,
 } from "@cafecode/contracts";
 import {
   encodedJsonByteLength,
@@ -143,6 +144,22 @@ class SavedEnvironmentConnectionCancelledError extends Error {
   }
 }
 
+class SavedEnvironmentUnauthenticatedError extends Error {
+  readonly status = 401;
+
+  constructor() {
+    super("Saved environment session is not authenticated.");
+    this.name = "SavedEnvironmentUnauthenticatedError";
+  }
+}
+
+function isSavedEnvironmentAuthError(error: unknown): boolean {
+  return (
+    error instanceof SavedEnvironmentUnauthenticatedError ||
+    (isRemoteEnvironmentAuthHttpError(error) && error.status === 401)
+  );
+}
+
 function isSavedEnvironmentConnectionCancelledError(
   error: unknown,
 ): error is SavedEnvironmentConnectionCancelledError {
@@ -159,6 +176,7 @@ const pendingSavedEnvironmentConnections = new Map<
   EnvironmentId,
   PendingSavedEnvironmentConnection
 >();
+const pendingSavedCertificateReviews = new WeakMap<SavedEnvironmentRecord, Promise<void>>();
 const environmentConnectionListeners = new Set<() => void>();
 const threadDetailSubscriptions = new Map<string, ThreadDetailSubscriptionEntry>();
 const lastAppliedProjectionVersionByEnvironment = new Map<
@@ -1053,7 +1071,7 @@ function emitEnvironmentConnectionRegistryChange() {
 
 function getRuntimeErrorFields(error: unknown) {
   const isAuthError =
-    (isRemoteEnvironmentAuthHttpError(error) && error.status === 401) ||
+    isSavedEnvironmentAuthError(error) ||
     (error instanceof Error &&
       /credential.*(?:expired|missing)|missing.*credential/iu.test(error.message));
   return {
@@ -1439,6 +1457,7 @@ function createSavedEnvironmentClient(
   // live-session terminal callback owns publication; late retired probes cannot
   // mutate a replacement environment or expose arbitrary URL-provider errors.
   let certificateError: RemoteEnvironmentCertificateError | undefined;
+  let authError: unknown;
 
   return createWsRpcClient(
     new WsTransport(
@@ -1450,6 +1469,13 @@ function createSavedEnvironmentClient(
               environmentId: environmentId,
             }),
           );
+        }
+        if (record.transport === "relay") {
+          const url = new URL("/ws", record.wsBaseUrl);
+          if (url.protocol !== "ws:" && url.protocol !== "wss:") {
+            throw new Error(uiText("Remote WebSocket URLs must use WS or WSS."));
+          }
+          return url.toString();
         }
         return await resolveRemoteWebSocketConnectionUrl({
           wsBaseUrl: record.wsBaseUrl,
@@ -1477,16 +1503,25 @@ function createSavedEnvironmentClient(
         },
         onAttempt: () => {
           certificateError = undefined;
+          authError = undefined;
           recordRuntimeConnectionAttempt(environmentId);
         },
         // Only transient token issuance is replayable. The saved bearer is
         // authoritative; enrollment and credential rejection need user action.
         shouldRetryUrlError: (error) => {
           certificateError = error instanceof RemoteEnvironmentCertificateError ? error : undefined;
+          authError =
+            isRemoteEnvironmentAuthHttpError(error) && error.status === 401 ? error : undefined;
           return isRetryableRemoteWebSocketUrlError(error);
         },
         onTerminalError: (message) => {
-          setRuntimeError(environmentId, certificateError ?? new Error(message));
+          if (authError) {
+            useSavedEnvironmentRuntimeStore.getState().patch(environmentId, {
+              authState: "requires-auth",
+              role: null,
+            });
+          }
+          setRuntimeError(environmentId, certificateError ?? authError ?? new Error(message));
         },
         onRetryScheduled: (info) => {
           useSavedEnvironmentRuntimeStore
@@ -1553,7 +1588,7 @@ async function refreshSavedEnvironmentMetadata(
     );
   }
 
-  const [serverConfig, sessionState] = await Promise.all([
+  const [configResult, sessionStateResult] = await Promise.allSettled([
     configHint ? Promise.resolve(configHint) : client.server.getConfig(),
     fetchRemoteSessionState({
       httpBaseUrl: record.httpBaseUrl,
@@ -1564,16 +1599,53 @@ async function refreshSavedEnvironmentMetadata(
   const current = getSavedEnvironmentRecord(environmentId);
   if (isRetired() || !current || current.httpBaseUrl !== record.httpBaseUrl) return;
 
+  const serverConfig = configResult.status === "fulfilled" ? configResult.value : null;
+  const patchRequiresAuth = () => {
+    useSavedEnvironmentRuntimeStore.getState().patch(record.environmentId, {
+      authState: "requires-auth",
+      role: null,
+      ...(serverConfig
+        ? {
+            descriptor: serverConfig.environment,
+            serverConfig,
+          }
+        : {}),
+    });
+  };
+
+  if (sessionStateResult.status === "rejected") {
+    if (isSavedEnvironmentAuthError(sessionStateResult.reason)) {
+      patchRequiresAuth();
+    }
+    throw sessionStateResult.reason;
+  }
+
+  const sessionState = sessionStateResult.value;
+  if (!sessionState.authenticated) {
+    patchRequiresAuth();
+    if (serverConfig && !current.label.trim()) {
+      useSavedEnvironmentRegistryStore
+        .getState()
+        .rename(record.environmentId, serverConfig.environment.label);
+    }
+    throw new SavedEnvironmentUnauthenticatedError();
+  }
+
+  if (configResult.status === "rejected") {
+    throw configResult.reason;
+  }
+
+  const resolvedConfig = configResult.value;
   useSavedEnvironmentRuntimeStore.getState().patch(record.environmentId, {
-    authState: sessionState.authenticated ? "authenticated" : "requires-auth",
-    descriptor: serverConfig.environment,
-    serverConfig,
-    role: sessionState.authenticated ? (sessionState.role ?? roleHint ?? null) : null,
+    authState: "authenticated",
+    descriptor: resolvedConfig.environment,
+    serverConfig: resolvedConfig,
+    role: sessionState.role ?? roleHint ?? null,
   });
   if (!current.label.trim()) {
     useSavedEnvironmentRegistryStore
       .getState()
-      .rename(record.environmentId, serverConfig.environment.label);
+      .rename(record.environmentId, resolvedConfig.environment.label);
   }
   return sessionState;
 }
@@ -1656,7 +1728,7 @@ async function ensureSavedEnvironmentConnection(
       let connectionOwner: EnvironmentConnection | undefined;
       let renewal: ReturnType<typeof createSavedSessionRenewal> | undefined;
       let disposal: Promise<void> | undefined;
-      const dispose = () => {
+      const disposeResources = () => {
         relayOwner?.retire();
         return (disposal ??= (async () => {
           // Both owners must close even when one rejects. A late encrypted
@@ -1669,6 +1741,10 @@ async function ensureSavedEnvironmentConnection(
           if (results.some((result) => result.status === "rejected"))
             throw new Error("Saved environment transport could not close.");
         })());
+      };
+      const dispose = () => {
+        pendingEntry.cancelled = true;
+        return disposeResources();
       };
       pendingEntry.dispose = dispose;
       try {
@@ -1826,11 +1902,10 @@ async function ensureSavedEnvironmentConnection(
             await refreshMetadata(roleHint, initialServerConfig);
           } catch (error) {
             assertCurrent();
-            const isAuthError = isRemoteEnvironmentAuthHttpError(error) && error.status === 401;
-            if (!isAuthError) {
+            if (!isSavedEnvironmentAuthError(error)) {
               throw error;
             }
-            await dispose();
+            await disposeResources();
             await removeSavedEnvironmentBearerToken(activeRecord.environmentId);
             throw new Error("Saved environment credential expired. Add it again to sign in.", {
               cause: error,
@@ -1852,12 +1927,12 @@ async function ensureSavedEnvironmentConnection(
           setRuntimeError(activeRecord.environmentId, error);
           const removed = await removeConnection(activeRecord.environmentId).catch(() => false);
           if (!removed) {
-            await dispose().catch(() => undefined);
+            await disposeResources().catch(() => undefined);
           }
           throw error;
         }
       } catch (error) {
-        await dispose().catch(() => undefined);
+        await disposeResources().catch(() => undefined);
         throw error;
       }
     }),
@@ -2001,11 +2076,8 @@ export async function disconnectSavedEnvironment(environmentId: EnvironmentId): 
   setRuntimeDisconnected(environmentId);
 }
 
-export async function reconnectSavedEnvironment(environmentId: EnvironmentId): Promise<void> {
-  const record = getSavedEnvironmentRecord(environmentId);
-  if (!record) {
-    throw new Error(uiText("Saved environment not found."));
-  }
+async function reconnectSavedEnvironmentTransport(record: SavedEnvironmentRecord): Promise<void> {
+  const { environmentId } = record;
 
   const connection = environmentConnections.get(environmentId);
   if (!connection) {
@@ -2026,22 +2098,81 @@ export async function reconnectSavedEnvironment(environmentId: EnvironmentId): P
   try {
     await connection.reconnect();
   } catch (error) {
+    if (environmentConnections.get(environmentId) !== connection) {
+      return;
+    }
+    if (isSavedEnvironmentAuthError(error)) {
+      await removeConnection(environmentId).catch(() => false);
+      await removeSavedEnvironmentBearerToken(environmentId).catch(() => undefined);
+    }
     setRuntimeError(environmentId, error);
     throw error;
   }
 }
 
-/** Trust changes are admitted only by this explicit user action, never by retrying. */
+function needsSavedCertificateReview(
+  status: RemoteCertificateInspection | null | undefined,
+): status is "changed" | "untrusted" {
+  return status === "changed" || status === "untrusted";
+}
+
+/** Explicit UI action. Startup, background retries and sign-in renewal use the transport. */
+export async function reconnectSavedEnvironment(environmentId: EnvironmentId): Promise<void> {
+  const record = getSavedEnvironmentRecord(environmentId);
+  if (!record) throw new Error(uiText("Saved environment not found."));
+
+  const desktop = globalThis.window?.desktopBridge;
+  if (
+    record.transport === "relay" ||
+    !record.httpBaseUrl.startsWith("https://") ||
+    !desktop?.prepareRemoteCertificate
+  ) {
+    return reconnectSavedEnvironmentTransport(record);
+  }
+
+  const inspection = await desktop
+    .inspectRemoteCertificate?.(record.httpBaseUrl)
+    .catch(() => undefined);
+  if (getSavedEnvironmentRecord(environmentId) !== record) return;
+  if (needsSavedCertificateReview(inspection)) {
+    setRuntimeError(environmentId, new RemoteEnvironmentCertificateError(inspection));
+    return reviewSavedEnvironmentCertificate(environmentId);
+  }
+
+  // The certificate can change between inspection and the connection attempt.
+  // Preserve normal browser trust and reuse its finite TLS failure classification.
+  try {
+    await reconnectSavedEnvironmentTransport(record);
+  } catch (error) {
+    if (getSavedEnvironmentRecord(environmentId) !== record) return;
+    const status =
+      error instanceof RemoteEnvironmentCertificateError
+        ? error.certificateStatus
+        : useSavedEnvironmentRuntimeStore.getState().byId?.[environmentId]?.certificateStatus;
+    if (!needsSavedCertificateReview(status)) throw error;
+    return reviewSavedEnvironmentCertificate(environmentId);
+  }
+}
+
+/** Only explicit Reconnect and Review certificate actions can enter this path. */
 export async function reviewSavedEnvironmentCertificate(
   environmentId: EnvironmentId,
 ): Promise<void> {
   const record = getSavedEnvironmentRecord(environmentId);
   const prepare = window.desktopBridge?.prepareRemoteCertificate;
-  if (!record || new URL(record.httpBaseUrl).protocol !== "https:" || !prepare) {
+  if (
+    !record ||
+    record.transport === "relay" ||
+    new URL(record.httpBaseUrl).protocol !== "https:" ||
+    !prepare
+  ) {
     throw new RemoteCertificateReviewError(
       uiText("Certificate review is available only for saved HTTPS servers in the desktop app."),
     );
   }
+  const pending = pendingSavedCertificateReviews.get(record);
+  if (pending) return pending;
+
   const assertCurrent = () => {
     if (getSavedEnvironmentRecord(environmentId) !== record) {
       throw new RemoteCertificateReviewError(
@@ -2051,27 +2182,35 @@ export async function reviewSavedEnvironmentCertificate(
       );
     }
   };
-  const result = await prepare(record.httpBaseUrl);
-  assertCurrent();
-  if (result === "declined") return;
-  if (result !== "approved" && result !== "unchanged") {
-    throw new RemoteCertificateReviewError(remoteCertificatePreparationMessage(result));
+  const review = (async () => {
+    const result = await prepare(record.httpBaseUrl);
+    assertCurrent();
+    if (result === "declined") return;
+    if (result !== "approved" && result !== "unchanged") {
+      throw new RemoteCertificateReviewError(remoteCertificatePreparationMessage(result));
+    }
+    // Check the public identity before allowing the saved bearer to be used again.
+    const descriptor = await fetchRemoteEnvironmentDescriptor({ httpBaseUrl: record.httpBaseUrl });
+    assertCurrent();
+    if (descriptor.environmentId !== environmentId) {
+      throw new RemoteCertificateReviewError(
+        uiText(
+          "This address now belongs to a different Cafe Code server. Add it separately to sign in.",
+        ),
+      );
+    }
+    // A failed first connection may still be awaiting its config snapshot. Retire
+    // that exact session so approval cannot rejoin the already failed attempt.
+    await disconnectSavedEnvironment(environmentId);
+    assertCurrent();
+    await reconnectSavedEnvironmentTransport(record);
+  })();
+  pendingSavedCertificateReviews.set(record, review);
+  try {
+    await review;
+  } finally {
+    pendingSavedCertificateReviews.delete(record);
   }
-  // Check the public identity before allowing the saved bearer to be used again.
-  const descriptor = await fetchRemoteEnvironmentDescriptor({ httpBaseUrl: record.httpBaseUrl });
-  assertCurrent();
-  if (descriptor.environmentId !== environmentId) {
-    throw new RemoteCertificateReviewError(
-      uiText(
-        "This address now belongs to a different Cafe Code server. Add it separately to sign in.",
-      ),
-    );
-  }
-  // A failed first connection may still be awaiting its config snapshot. Retire
-  // that exact session so approval cannot rejoin the already failed attempt.
-  await disconnectSavedEnvironment(environmentId);
-  assertCurrent();
-  await reconnectSavedEnvironment(environmentId);
 }
 
 export async function removeSavedEnvironment(environmentId: EnvironmentId): Promise<void> {
@@ -2203,6 +2342,7 @@ export async function addSavedEnvironment(
     lastConnectedAt: isoNow(),
   };
 
+  await disconnectSavedEnvironment(environmentId);
   await persistSavedEnvironmentRecord(record);
   const didPersistBearerToken = await writeSavedEnvironmentBearerToken(
     environmentId,
@@ -2213,7 +2353,6 @@ export async function addSavedEnvironment(
     throw new Error(uiText("Unable to persist saved environment credentials."));
   }
   useSavedEnvironmentRegistryStore.getState().upsert(record);
-  await removeConnection(environmentId).catch(() => false);
   await ensureSavedEnvironmentConnection(record, {
     bearerToken: bearerSession.sessionToken,
     role: bearerSession.role,

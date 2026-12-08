@@ -92,6 +92,7 @@ import type { ServerRemoveKeybindingInput, ServerUpsertKeybindingInput } from ".
 import * as Schema from "effect/Schema";
 import type {
   ClientOrchestrationCommand,
+  FollowUpEditHoldInput,
   OrchestrationShellSnapshot,
   OrchestrationShellStreamItem,
   OrchestrationThreadTurnActivityPage,
@@ -771,6 +772,7 @@ export interface EnvironmentApi {
       input: OrchestrationThreadTurnWorkLogPresenceInput,
     ) => Promise<OrchestrationThreadTurnWorkLogPresenceResult>;
     hardDeleteThread: (input: ThreadHardDeleteInput) => Promise<ThreadHardDeleteResult>;
+    setFollowUpEditHold?: (input: FollowUpEditHoldInput) => Promise<void>;
     repairAssistantMessageFromProviderJournal: (
       input: ProviderJournalMessageRepairInput,
     ) => Promise<ProviderJournalMessageRepairResult>;

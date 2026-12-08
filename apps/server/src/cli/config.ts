@@ -519,6 +519,7 @@ export const resolveServerConfig = (
       autoBootstrapProjectFromCwd,
       logWebSocketEvents,
       providerDaemon: bootstrap?.providerDaemon,
+      drainingProviderDaemons: bootstrap?.drainingProviderDaemons,
       providerSupervisor: undefined,
     };
 

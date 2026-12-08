@@ -70,12 +70,16 @@ export const NoOpProviderEventLoggers: ProviderEventLoggersShape = {
 export const ProviderEventLoggersLive = Layer.effect(
   ProviderEventLoggers,
   Effect.gen(function* () {
-    const { providerEventLogPath } = yield* ServerConfig;
+    const { providerEventLogPath, providerDaemonId } = yield* ServerConfig;
+    const globalThreadSegment =
+      providerDaemonId !== undefined ? `_global-${providerDaemonId}` : undefined;
     const native = yield* makeEventNdjsonLogger(providerEventLogPath, {
       stream: "native",
+      ...(globalThreadSegment !== undefined ? { globalThreadSegment } : {}),
     });
     const canonical = yield* makeEventNdjsonLogger(providerEventLogPath, {
       stream: "canonical",
+      ...(globalThreadSegment !== undefined ? { globalThreadSegment } : {}),
     });
     return {
       native,

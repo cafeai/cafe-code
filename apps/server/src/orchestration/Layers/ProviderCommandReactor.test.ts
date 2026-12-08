@@ -1209,6 +1209,8 @@ describe("ProviderCommandReactor", () => {
         Option.getOrUndefined(await Effect.runPromise(snapshotQuery.getThreadDetailById(threadId))),
       getUnsettledCodexSteerIntentEvents: () =>
         Effect.runPromise(snapshotQuery.getUnsettledCodexSteerIntentEvents()),
+      getThreadCheckpointContext: (threadId: ThreadId, turnId?: TurnId) =>
+        Effect.runPromise(snapshotQuery.getThreadCheckpointContext(threadId, turnId)),
       startSession,
       sendTurn,
       prepareFailedRootRecovery,
@@ -15265,5 +15267,191 @@ describe("ProviderCommandReactor", () => {
       turnId,
       state: "completed",
     });
+  });
+
+  it("skips worktree branch metadata update when thread moves mid-rename", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+    const renameEntered = Effect.runSync(Deferred.make<void>());
+    const releaseRename = Effect.runSync(Deferred.make<void>());
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-rename-race-project-2"),
+        projectId: asProjectId("project-2"),
+        title: "Destination Project",
+        workspaceRoot: "/tmp/provider-project-2",
+        defaultModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5-codex",
+        },
+        createdAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-rename-race-setup"),
+        threadId,
+        title: "New thread",
+        branch: "t3code/1234abcd",
+        worktreePath: "/tmp/provider-project-worktree",
+      }),
+    );
+
+    harness.generateThreadMetadata.mockReturnValue(
+      Effect.succeed({ title: "Generated title", branch: "generated-branch" }),
+    );
+    harness.renameBranch.mockImplementation(() =>
+      Deferred.succeed(renameEntered, undefined).pipe(
+        Effect.andThen(Deferred.await(releaseRename)),
+        Effect.as({ branch: "t3code/generated-branch" }),
+      ),
+    );
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-rename-race-turn"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-rename-race"),
+          role: "user",
+          text: "Start work in worktree",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: now,
+      }),
+    );
+
+    await Effect.runPromise(Deferred.await(renameEntered));
+
+    // User moves the thread to project-2 while git renameBranch is still in flight.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-rename-race-move"),
+        threadId,
+        projectId: asProjectId("project-2"),
+      }),
+    );
+
+    await Effect.runPromise(Deferred.succeed(releaseRename, undefined));
+    // Title generation runs concurrently after generateThreadMetadata settles; wait for title or drain.
+    await waitFor(async () => (await harness.readModel()).threads[0]?.title === "Generated title");
+    await harness.drain();
+
+    const movedThread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+    expect(movedThread?.projectId).toBe("project-2");
+    expect(movedThread?.branch).toBeNull();
+    expect(movedThread?.worktreePath).toBeNull();
+    expect(harness.refreshStatus).not.toHaveBeenCalled();
+  });
+
+  it("binds request epoch and pending_message_id when promoting a post-move steer to next turn", async () => {
+    const harness = await createHarness({ liveSteer: "supported" });
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+    const oldTurnId = TurnId.make("turn-pre-move");
+    const nextTurnId = TurnId.make("turn-steer-next");
+    const steerMessageId = asMessageId("msg-post-move-steer");
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-steer-promote-project-2"),
+        projectId: asProjectId("project-2"),
+        title: "Destination Project",
+        workspaceRoot: "/tmp/provider-project-2",
+        defaultModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5-codex",
+        },
+        createdAt: now,
+      }),
+    );
+
+    // Stale running projection while the native runtime has already finished oldTurnId.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-steer-promote-stale-session"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          runtimeMode: "full-access",
+          activeTurnId: oldTurnId,
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+
+    // Move thread to project-2, establishing a workspace fence.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-steer-promote-move"),
+        threadId,
+        projectId: asProjectId("project-2"),
+      }),
+    );
+
+    // Native steerTurn finds no active turn (stale projection), triggering deliverPersistedSteerAsNextTurn.
+    harness.steerTurn.mockReturnValue(
+      Effect.fail(
+        new ProviderAdapterRequestError({
+          provider: "codex",
+          method: "turn/steer",
+          detail: "no active turn to steer",
+        }),
+      ),
+    );
+    harness.sendTurn.mockImplementation(() => Effect.succeed({ threadId, turnId: nextTurnId }));
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.steer",
+        commandId: CommandId.make("cmd-steer-promote-request"),
+        threadId,
+        message: {
+          messageId: steerMessageId,
+          role: "user",
+          text: "Continue in destination project",
+          attachments: [],
+        },
+        createdAt: "2026-01-01T00:00:02.000Z",
+      }),
+    );
+
+    await waitFor(async () => {
+      const detail = await harness.readThreadDetail(threadId);
+      return detail?.session?.activeTurnId === nextTurnId;
+    });
+    await harness.drain();
+
+    const context = await harness.getThreadCheckpointContext(threadId, nextTurnId);
+    expect(Option.isSome(context)).toBe(true);
+    if (Option.isSome(context)) {
+      expect(context.value.projectId).toBe("project-2");
+      expect(context.value.workspaceFence?.eligibleTurn).toBe(true);
+    }
+
+    const rows = await Effect.runPromise(
+      harness.sql<{ readonly pendingMessageId: string | null }>`
+        SELECT pending_message_id AS "pendingMessageId"
+        FROM projection_turns
+        WHERE thread_id = ${threadId} AND turn_id = ${nextTurnId}
+      `,
+    );
+    expect(rows).toEqual([{ pendingMessageId: steerMessageId }]);
   });
 });

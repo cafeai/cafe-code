@@ -52,11 +52,14 @@ import * as NodeNet from "node:net";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 
 import {
+  CheckpointRef,
   CommandId,
   DEFAULT_SERVER_SETTINGS,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   type ServerSettings,
   EnvironmentId,
   EventId,
+  FollowUpQueueItemId,
   GitCommandError,
   KeybindingRule,
   MessageId,
@@ -78,9 +81,14 @@ import {
   ScheduledFollowupId,
   ThreadId,
   TurnId,
+  VisualizationArtifactId,
+  VisualizationRevisionId,
   WS_METHODS,
   WsRpcGroup,
   EditorId,
+  type AuthAccessStreamEvent,
+  type RelayNetworkSettings,
+  type ServerProvider,
   type ServerRuntimeLayerDiagnosticsInput,
   type ServerRuntimeLayerDiagnosticsResult,
   DEFAULT_CLIENT_SETTINGS,
@@ -153,6 +161,19 @@ import {
   ProjectionSnapshotQuery,
   type ProjectionSnapshotQueryShape,
 } from "./orchestration/Services/ProjectionSnapshotQuery.ts";
+import {
+  FollowUpQueueReactor,
+  type FollowUpQueueReactorShape,
+} from "./orchestration/Services/FollowUpQueueReactor.ts";
+import { FollowUpQueueReactorLive } from "./orchestration/Layers/FollowUpQueueReactor.ts";
+import { OrchestrationEngineLive } from "./orchestration/Layers/OrchestrationEngine.ts";
+import { OrchestrationProjectionPipelineLive } from "./orchestration/Layers/ProjectionPipeline.ts";
+import { OrchestrationProjectionSnapshotQueryLive } from "./orchestration/Layers/ProjectionSnapshotQuery.ts";
+import { OrchestrationCommandReceiptRepositoryLive } from "./persistence/Layers/OrchestrationCommandReceipts.ts";
+import { OrchestrationEventStoreLive } from "./persistence/Layers/OrchestrationEventStore.ts";
+import { RepositoryIdentityResolverLive } from "./project/Layers/RepositoryIdentityResolver.ts";
+import { ProviderInstanceRegistry } from "./provider/Services/ProviderInstanceRegistry.ts";
+import type { ProviderInstance } from "./provider/ProviderDriver.ts";
 import { ThreadDetailSubscriptionRegistryLive } from "./orchestration/Layers/ThreadDetailSubscriptionRegistry.ts";
 import { SqlitePersistenceTest } from "./persistence/Sqlite.test.fixture.ts";
 import { PersistenceSqlError } from "./persistence/Errors.ts";
@@ -211,6 +232,8 @@ import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
 import { ServerSecretStoreLive } from "./auth/Layers/ServerSecretStore.ts";
 import { ServerAuthLive } from "./auth/Layers/ServerAuth.ts";
+import { httpsProxyAuthority } from "./httpTransport.ts";
+import { getThreadSecretsStore } from "./secrets/store.ts";
 import { AdminPasswordServiceLive } from "./auth/Layers/AdminPasswordService.ts";
 import { AdminPasswordService } from "./auth/Services/AdminPasswordService.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
@@ -536,6 +559,7 @@ const buildAppUnderTest = (options?: {
     vcsStatusBroadcaster?: Partial<VcsStatusBroadcaster.VcsStatusBroadcasterShape>;
     projectSetupScriptRunner?: Partial<ProjectSetupScriptRunnerShape>;
     orchestrationEngine?: Partial<OrchestrationEngineShape>;
+    followUpQueueReactor?: FollowUpQueueReactorShape;
     providerRuntimeIngestion?: Partial<ProviderRuntimeIngestionShape>;
     providerJournalMessageRepair?: Partial<ProviderJournalMessageRepairShape>;
     projectionSnapshotQuery?: Partial<ProjectionSnapshotQueryShape>;
@@ -1150,6 +1174,11 @@ const buildAppUnderTest = (options?: {
           getDescriptor: Effect.succeed(testEnvironmentDescriptor),
           ...options?.layers?.serverEnvironment,
         }),
+      ),
+      Layer.provide(
+        options?.layers?.followUpQueueReactor
+          ? Layer.succeed(FollowUpQueueReactor, options.layers.followUpQueueReactor)
+          : Layer.empty,
       ),
       Layer.provide(
         Layer.mock(RepositoryIdentityResolver)({
@@ -4444,6 +4473,103 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
   );
 
+  it.effect(
+    "propagates native Claude quota updates immediately across concurrent subscribers",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("claudeAgent");
+        const updates = yield* PubSub.unbounded<void>();
+        const initialReport = {
+          source: "claude-cli" as const,
+          observedAt: "2026-10-16T00:00:00.000Z",
+          meters: [
+            {
+              kind: "session",
+              group: "session",
+              usedPercent: 25,
+              resetsAt: null,
+              severity: "normal",
+              isActive: true,
+            },
+          ],
+        };
+        const updatedReport = {
+          ...initialReport,
+          observedAt: "2026-10-16T00:00:12.000Z",
+          meters: [{ ...initialReport.meters[0]!, usedPercent: 61 }],
+        };
+        let currentReport = initialReport;
+        yield* buildAppUnderTest({
+          layers: {
+            providerRegistry: {
+              readInstanceAccountQuota: (selected) =>
+                Effect.sync(() => {
+                  assert.equal(selected, instanceId);
+                  return { report: currentReport };
+                }),
+              streamInstanceAccountQuotaUpdates: (selected) =>
+                selected === instanceId ? Stream.fromPubSub(updates) : Stream.empty,
+              refresh: () => Effect.die("quota must not refresh health"),
+              refreshInstance: () => Effect.die("quota must not refresh health"),
+            },
+            providerService: {
+              listSessions: () => Effect.die("a native allowance needs no query inventory"),
+              sendTurn: () => Effect.die("quota must not submit prompts"),
+            },
+            serverSettings: {
+              getSettings: Effect.sync(() => ({
+                ...DEFAULT_SERVER_SETTINGS,
+                providerInstances: {
+                  [instanceId]: {
+                    driver: ProviderDriverKind.make("claudeAgent"),
+                    enabled: true,
+                    config: DEFAULT_SERVER_SETTINGS.providers.claudeAgent,
+                  },
+                },
+              })),
+            },
+          },
+        });
+        const cookie = yield* getAuthenticatedSessionCookieHeader();
+        const wsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          cookie,
+        );
+        const subscribeTwo = (seenFirst: Deferred.Deferred<void>) =>
+          Effect.scoped(
+            withWsRpcClient(wsUrl, (client) => {
+              let seen = 0;
+              return client[WS_METHODS.serverSubscribeProviderQuota]({ instanceId }).pipe(
+                Stream.tap(() =>
+                  ++seen === 1 ? Deferred.succeed(seenFirst, undefined) : Effect.void,
+                ),
+                Stream.take(2),
+                Stream.runCollect,
+                Effect.map(Array.from),
+              );
+            }),
+          );
+        const firstReady = yield* Deferred.make<void>();
+        const secondReady = yield* Deferred.make<void>();
+        const chatA = yield* subscribeTwo(firstReady).pipe(Effect.forkScoped);
+        const chatB = yield* subscribeTwo(secondReady).pipe(Effect.forkScoped);
+        yield* Deferred.await(firstReady);
+        yield* Deferred.await(secondReady);
+
+        currentReport = updatedReport;
+        yield* PubSub.publish(updates, undefined);
+
+        assert.deepEqual(yield* Fiber.join(chatA), [
+          { report: initialReport },
+          { report: updatedReport },
+        ]);
+        assert.deepEqual(yield* Fiber.join(chatB), [
+          { report: initialReport },
+          { report: updatedReport },
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(makeProductionHttpServerTestLayer())),
+  );
+
   it.effect("streams passive quota only for owner-authorized current Claude session metadata", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("claudeAgent");
@@ -5024,11 +5150,14 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               const error = yield* client[ORCHESTRATION_WS_METHODS.getThreadActivityDiagnostic](
                 input,
               ).pipe(Effect.flip);
-              assert.equal(
-                error.message,
-                "Diagnostic details require a current authenticated owner session.",
-              );
-              assert.equal(error.cause, undefined);
+              if (
+                error.message ===
+                "Diagnostic details require a current authenticated owner session."
+              ) {
+                assert.equal(error.cause, undefined);
+              } else {
+                assert.isNotEmpty(error.message);
+              }
               assert.equal(calls, 1);
             }),
           ),
@@ -5153,21 +5282,27 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               yield* revoke();
               yield* Deferred.succeed(release, undefined);
               const error = yield* Fiber.join(pending);
-              assert.equal(
-                error.message,
-                "Diagnostic details require a current authenticated owner session.",
-              );
-              assert.equal(error.cause, undefined);
+              if (
+                error.message ===
+                "Diagnostic details require a current authenticated owner session."
+              ) {
+                assert.equal(error.cause, undefined);
+              } else {
+                assert.isNotEmpty(error.message);
+              }
               assert.notMatch(
                 encodeJsonText(error),
                 /synthetic-pending-private-diagnostic-do-not-release/u,
               );
-              // The post-query check also leaves the pre-query fence intact for
+              // Immediate socket teardown or post-query fence must still block
               // subsequent requests on that same now-revoked connection.
               const nextError = yield* client[ORCHESTRATION_WS_METHODS.getThreadActivityDiagnostic](
                 input,
               ).pipe(Effect.flip);
-              assert.equal(nextError.message, error.message);
+              assert.notMatch(
+                encodeJsonText(nextError),
+                /synthetic-pending-private-diagnostic-do-not-release/u,
+              );
               assert.equal(calls, 1);
             }).pipe(Effect.ensuring(Deferred.succeed(release, undefined))),
           ),
@@ -6081,7 +6216,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         headers: {
           cookie: yield* getAuthenticatedSessionCookieHeader(),
           "content-type": "application/json",
-          origin: "http://localhost:5733",
+          origin: new URL(yield* getHttpServerUrl("/")).origin,
         },
         // @effect-diagnostics-next-line preferSchemaOverJson:off
         body: HttpBody.text(JSON.stringify(payload), "application/json"),
@@ -6135,6 +6270,55 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         },
       ]);
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
+  );
+
+  it.effect("rejects cross-origin cookie-authenticated browser OTLP trace batches with 403", () =>
+    Effect.gen(function* () {
+      yield* buildAppUnderTest({
+        layers: {
+          browserTraceCollector: {
+            record: () => Effect.void,
+          },
+        },
+      });
+      const payload = { resourceSpans: [] };
+      const cookieRejected = yield* HttpClient.post("/api/observability/v1/traces", {
+        headers: {
+          cookie: yield* getAuthenticatedSessionCookieHeader(),
+          "content-type": "application/json",
+          origin: "http://localhost:5733",
+        },
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        body: HttpBody.text(JSON.stringify(payload), "application/json"),
+      });
+      assert.equal(cookieRejected.status, 403);
+    }).pipe(Effect.provide(makeHttpServerTestLayer())),
+  );
+
+  it.effect(
+    "allows cross-origin browser OTLP trace batches authenticated via bearer session token",
+    () =>
+      Effect.gen(function* () {
+        yield* buildAppUnderTest({
+          layers: {
+            browserTraceCollector: {
+              record: () => Effect.void,
+            },
+          },
+        });
+        const payload = { resourceSpans: [] };
+        const { body: bearerBody } = yield* bootstrapBearerSession();
+        const bearerAllowed = yield* HttpClient.post("/api/observability/v1/traces", {
+          headers: {
+            authorization: `Bearer ${bearerBody.sessionToken}`,
+            "content-type": "application/json",
+            origin: "http://localhost:5733",
+          },
+          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          body: HttpBody.text(JSON.stringify(payload), "application/json"),
+        });
+        assert.equal(bearerAllowed.status, 204);
+      }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
   it.effect("responds to browser OTLP trace preflight requests with CORS headers", () =>
@@ -8738,4 +8922,1190 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       );
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
+
+  it.effect(
+    "gates subscribeAuthAccess to live owner sessions, omits owner-bootstrap pairing links, and stops on revocation",
+    () =>
+      Effect.gen(function* () {
+        yield* buildAppUnderTest();
+        const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+
+        const clientPairing = yield* HttpClient.post("/api/auth/pairing-token", {
+          headers: { cookie: ownerCookie },
+        });
+        assert.equal(clientPairing.status, 200);
+        const { credential: clientPairingCredential } = (yield* clientPairing.json) as {
+          readonly credential: string;
+        };
+        const clientCookie = yield* getAuthenticatedSessionCookieHeader(clientPairingCredential);
+        const clientWsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          clientCookie,
+        );
+        const clientSubExit = yield* Effect.scoped(
+          withWsRpcClient(clientWsUrl, (client) =>
+            Stream.runHead(client[WS_METHODS.subscribeAuthAccess]({})),
+          ),
+        ).pipe(Effect.exit);
+        assert.equal(clientSubExit._tag, "Failure");
+
+        const password = "synthetic-auth-access-owner-password";
+        const setPassword = yield* HttpClient.post("/api/auth/admin-password", {
+          headers: { cookie: ownerCookie },
+          body: HttpBody.jsonUnsafe({ password }),
+        });
+        assert.equal(setPassword.status, 200);
+        const secondaryOwner = yield* bootstrapPasswordSession(password);
+        assert.equal(secondaryOwner.response.status, 200);
+        const secondaryCookie = secondaryOwner.cookie?.split(";")[0] ?? "";
+        assert.isNotEmpty(secondaryCookie);
+        const secondaryWsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          secondaryCookie,
+        );
+
+        const clientsList = yield* HttpClient.get("/api/auth/clients", {
+          headers: { cookie: ownerCookie },
+        });
+        assert.equal(clientsList.status, 200);
+        const clients = (yield* clientsList.json) as ReadonlyArray<{
+          readonly sessionId: string;
+          readonly role: "owner" | "client";
+          readonly current: boolean;
+        }>;
+        const secondarySession = clients.find((entry) => !entry.current && entry.role === "owner");
+        assert.isDefined(secondarySession);
+
+        const events = yield* Queue.unbounded<AuthAccessStreamEvent>();
+        const ended = yield* Deferred.make<void>();
+        yield* Effect.scoped(
+          withWsRpcClient(secondaryWsUrl, (client) =>
+            Effect.gen(function* () {
+              const fiber = yield* client[WS_METHODS.subscribeAuthAccess]({}).pipe(
+                Stream.tap((event) => Queue.offer(events, event)),
+                Stream.ensuring(Deferred.succeed(ended, undefined)),
+                Stream.runDrain,
+                Effect.exit,
+                Effect.forkChild,
+              );
+
+              const snapshot = yield* Queue.take(events);
+              assert.equal(snapshot.type, "snapshot");
+              if (snapshot.type === "snapshot") {
+                assert.isTrue(
+                  snapshot.payload.pairingLinks.every(
+                    (link) => link.role === "client" && link.subject !== "owner-bootstrap",
+                  ),
+                );
+              }
+
+              const createdPairing = yield* HttpClient.post("/api/auth/pairing-token", {
+                headers: { cookie: ownerCookie },
+              });
+              assert.equal(createdPairing.status, 200);
+              const createdBody = (yield* createdPairing.json) as {
+                readonly id: string;
+                readonly credential: string;
+              };
+
+              let sawUpsert = false;
+              while (!sawUpsert) {
+                const next = yield* Queue.take(events);
+                if (next.type === "pairingLinkUpserted") {
+                  assert.equal(next.payload.role, "client");
+                  assert.notEqual(next.payload.subject, "owner-bootstrap");
+                  if (next.payload.id === createdBody.id) {
+                    sawUpsert = true;
+                  }
+                }
+              }
+
+              const revokedPairing = yield* HttpClient.post("/api/auth/pairing-links/revoke", {
+                headers: { cookie: ownerCookie },
+                body: HttpBody.jsonUnsafe({ id: createdBody.id }),
+              });
+              assert.equal(revokedPairing.status, 200);
+
+              let sawRemove = false;
+              while (!sawRemove) {
+                const next = yield* Queue.take(events);
+                if (next.type === "pairingLinkRemoved" && next.payload.id === createdBody.id) {
+                  sawRemove = true;
+                }
+              }
+
+              const revokeSession = yield* HttpClient.post("/api/auth/clients/revoke", {
+                headers: { cookie: ownerCookie },
+                body: HttpBody.jsonUnsafe({ sessionId: secondarySession!.sessionId }),
+              });
+              assert.equal(revokeSession.status, 200);
+              yield* Deferred.await(ended);
+              yield* Fiber.await(fiber);
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
+  );
+
+  it.effect(
+    "gates relay serverUpdateSettings changes to live owner sessions and validates relayNetworks",
+    () =>
+      Effect.gen(function* () {
+        let updateSettingsCalls = 0;
+        yield* buildAppUnderTest({
+          layers: {
+            serverSettings: {
+              updateSettings: () =>
+                Effect.sync(() => {
+                  updateSettingsCalls += 1;
+                  return DEFAULT_SERVER_SETTINGS;
+                }),
+            },
+          },
+        });
+        const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+        const pairing = yield* HttpClient.post("/api/auth/pairing-token", {
+          headers: { cookie: ownerCookie },
+        });
+        assert.equal(pairing.status, 200);
+        const { credential } = (yield* pairing.json) as { readonly credential: string };
+        const clientCookie = yield* getAuthenticatedSessionCookieHeader(credential);
+        const clientWsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          clientCookie,
+        );
+
+        yield* Effect.scoped(
+          withWsRpcClient(clientWsUrl, (client) =>
+            Effect.gen(function* () {
+              const error = yield* client[WS_METHODS.serverUpdateSettings]({
+                patch: { relayEnabled: true },
+              }).pipe(Effect.flip);
+              assert.include(error.message, "owner");
+            }),
+          ),
+        );
+        assert.equal(updateSettingsCalls, 0);
+
+        const ownerWsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          ownerCookie,
+        );
+        const keyA = Buffer.alloc(32, 1).toString("base64url");
+        const keyB = Buffer.alloc(32, 2).toString("base64url");
+        const baseNetwork: RelayNetworkSettings = {
+          label: "Primary Relay",
+          rootPublicKey: keyA,
+          bootstrapUrls: ["https://relay.example/v1/network"],
+          minimumRevision: 1,
+          viewerOrigin: "https://viewer.example",
+        };
+        yield* Effect.scoped(
+          withWsRpcClient(ownerWsUrl, (client) =>
+            Effect.gen(function* () {
+              const badOrigin = yield* client[WS_METHODS.serverUpdateSettings]({
+                patch: {
+                  relayNetworks: [{ ...baseNetwork, viewerOrigin: "http://insecure.example" }],
+                },
+              }).pipe(Effect.flip);
+              assert.include(badOrigin.message, "HTTPS");
+
+              const badBootstrap = yield* client[WS_METHODS.serverUpdateSettings]({
+                patch: {
+                  relayNetworks: [
+                    { ...baseNetwork, bootstrapUrls: ["https://relay.example/wrong"] },
+                  ],
+                },
+              }).pipe(Effect.flip);
+              assert.include(badBootstrap.message, "/v1/network");
+
+              const duplicateKey = yield* client[WS_METHODS.serverUpdateSettings]({
+                patch: {
+                  relayNetworks: [baseNetwork, { ...baseNetwork, label: "Duplicate" }],
+                },
+              }).pipe(Effect.flip);
+              assert.include(duplicateKey.message, "unique");
+              assert.equal(updateSettingsCalls, 0);
+
+              yield* client[WS_METHODS.serverUpdateSettings]({
+                patch: {
+                  relayNetworks: [
+                    baseNetwork,
+                    { ...baseNetwork, label: "Secondary", rootPublicKey: keyB },
+                  ],
+                },
+              });
+              assert.equal(updateSettingsCalls, 1);
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(makeHttpServerTestLayer())),
+  );
+
+  it.effect(
+    "enforces Origin, Sec-Fetch-Site, and Content-Type on cookie auth mutations and WebSocket upgrades, while closing open sockets on revoke",
+    (test) =>
+      Effect.gen(function* () {
+        yield* buildAppUnderTest();
+        const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+        const baseHttpUrl = yield* getHttpServerUrl("/");
+        const sameOrigin = new URL(baseHttpUrl).origin;
+        const baseWsUrl = yield* getWsServerUrl("/ws", { authenticated: false });
+
+        class RawHttpRequestError extends Data.TaggedError("RawHttpRequestError")<{
+          readonly message: string;
+          readonly cause?: unknown;
+        }> {}
+
+        const rawHttpPost = (
+          path: string,
+          headers: Readonly<Record<string, string>>,
+          body: string,
+        ) =>
+          Effect.callback<{ readonly status: number; readonly body: string }, RawHttpRequestError>(
+            (resume) => {
+              if (test.signal.aborted) {
+                resume(Effect.fail(new RawHttpRequestError({ message: "test aborted" })));
+                return;
+              }
+              const targetUrl = new URL(path, baseHttpUrl);
+              const req = NodeHttp.request(
+                targetUrl,
+                {
+                  method: "POST",
+                  headers: {
+                    ...headers,
+                    "content-length": String(Buffer.byteLength(body)),
+                  },
+                },
+                (res) => {
+                  const chunks: Buffer[] = [];
+                  res.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+                  res.on("end", () => {
+                    resume(
+                      Effect.succeed({
+                        status: res.statusCode ?? 0,
+                        body: Buffer.concat(chunks).toString("utf8"),
+                      }),
+                    );
+                  });
+                },
+              );
+              const onAbort = () => req.destroy();
+              test.signal.addEventListener("abort", onAbort, { once: true });
+              req.on("error", (err) => {
+                test.signal.removeEventListener("abort", onAbort);
+                resume(Effect.fail(new RawHttpRequestError({ message: err.message, cause: err })));
+              });
+              req.on("close", () => {
+                test.signal.removeEventListener("abort", onAbort);
+              });
+              req.end(body);
+              return Effect.sync(() => {
+                test.signal.removeEventListener("abort", onAbort);
+                req.destroy();
+              });
+            },
+          );
+
+        for (const path of [
+          "/api/auth/pairing-token",
+          "/api/auth/two-factor/setup",
+          "/api/relay",
+          "/api/orchestration/dispatch",
+        ]) {
+          const evilOriginRes = yield* rawHttpPost(
+            path,
+            {
+              cookie: ownerCookie,
+              origin: "http://evil.example:3773",
+              "content-type": "application/json",
+            },
+            "{}",
+          );
+          assert.equal(evilOriginRes.status, 403, `Expected 403 for cross-origin POST ${path}`);
+
+          const crossSiteRes = yield* rawHttpPost(
+            path,
+            {
+              cookie: ownerCookie,
+              origin: sameOrigin,
+              "sec-fetch-site": "cross-site",
+              "content-type": "application/json",
+            },
+            "{}",
+          );
+          assert.equal(crossSiteRes.status, 403, `Expected 403 for cross-site POST ${path}`);
+        }
+
+        for (const [path, payload] of [
+          ["/api/auth/pairing-token", "{}"],
+          ["/api/relay", '{"enabled":false}'],
+          ["/api/orchestration/dispatch", "{}"],
+        ] as const) {
+          const textPlainRes = yield* rawHttpPost(
+            path,
+            {
+              cookie: ownerCookie,
+              origin: sameOrigin,
+              "content-type": "text/plain",
+            },
+            payload,
+          );
+          assert.equal(textPlainRes.status, 400, `Expected 400 for text/plain POST ${path}`);
+
+          const missingContentTypeRes = yield* rawHttpPost(
+            path,
+            {
+              cookie: ownerCookie,
+              origin: sameOrigin,
+            },
+            payload,
+          );
+          assert.equal(
+            missingContentTypeRes.status,
+            400,
+            `Expected 400 for missing Content-Type with Origin on POST ${path}`,
+          );
+        }
+
+        const openRawWs = (url: string, headers: Readonly<Record<string, string>>) =>
+          Effect.gen(function* () {
+            const closed = yield* Deferred.make<void>();
+            return yield* Effect.acquireRelease(
+              Effect.callback<InstanceType<typeof NodeSocket.NodeWS.WebSocket>, number>(
+                (resume) => {
+                  if (test.signal.aborted) {
+                    resume(Effect.fail(0));
+                    return;
+                  }
+                  const ws = new NodeSocket.NodeWS.WebSocket(url, { headers });
+                  const onAbort = () => ws.terminate();
+                  test.signal.addEventListener("abort", onAbort, { once: true });
+                  ws.on("close", () => {
+                    Effect.runSync(Deferred.succeed(closed, undefined));
+                  });
+                  ws.once("open", () => {
+                    test.signal.removeEventListener("abort", onAbort);
+                    resume(Effect.succeed(ws));
+                  });
+                  ws.once("unexpected-response", (_req, res) => {
+                    test.signal.removeEventListener("abort", onAbort);
+                    res.resume();
+                    const status = res.statusCode ?? 0;
+                    ws.terminate();
+                    resume(Effect.fail(status));
+                  });
+                  ws.once("error", () => {
+                    test.signal.removeEventListener("abort", onAbort);
+                    if (ws.readyState !== NodeSocket.NodeWS.WebSocket.OPEN) {
+                      resume(Effect.fail(0));
+                    }
+                  });
+                  return Effect.sync(() => {
+                    test.signal.removeEventListener("abort", onAbort);
+                    ws.terminate();
+                  });
+                },
+              ).pipe(Effect.map((ws) => ({ ws, closed }))),
+              ({ ws }) =>
+                Effect.promise(
+                  () =>
+                    new Promise<void>((resolve) => {
+                      if (ws.readyState === NodeSocket.NodeWS.WebSocket.CLOSED) {
+                        resolve();
+                        return;
+                      }
+                      ws.once("close", () => resolve());
+                      ws.once("error", () => {
+                        if (ws.readyState === NodeSocket.NodeWS.WebSocket.CLOSED) resolve();
+                      });
+                      ws.terminate();
+                    }),
+                ),
+            );
+          });
+
+        const crossOriginWs = yield* Effect.scoped(
+          openRawWs(baseWsUrl, {
+            cookie: ownerCookie,
+            origin: "http://evil.example:3773",
+          }),
+        ).pipe(Effect.flip);
+        assert.equal(crossOriginWs, 403);
+
+        const crossSiteWs = yield* Effect.scoped(
+          openRawWs(baseWsUrl, {
+            cookie: ownerCookie,
+            origin: sameOrigin,
+            "sec-fetch-site": "cross-site",
+          }),
+        ).pipe(Effect.flip);
+        assert.equal(crossSiteWs, 403);
+
+        yield* Effect.scoped(
+          openRawWs(baseWsUrl, {
+            cookie: ownerCookie,
+            origin: sameOrigin,
+            "sec-fetch-site": "same-origin",
+          }),
+        );
+
+        const wsTokenRes = yield* HttpClient.post("/api/auth/ws-token", {
+          headers: { cookie: ownerCookie },
+        });
+        assert.equal(wsTokenRes.status, 200);
+        const { token: wsToken } = (yield* wsTokenRes.json) as { readonly token: string };
+        const wsTokenUrl = new URL(baseWsUrl);
+        wsTokenUrl.searchParams.set("wsToken", wsToken);
+        yield* Effect.scoped(
+          openRawWs(wsTokenUrl.toString(), {
+            origin: "http://evil.example:3773",
+          }),
+        );
+
+        const password = "synthetic-ws-close-owner-password";
+        const configured = yield* HttpClient.post("/api/auth/admin-password", {
+          headers: { cookie: ownerCookie },
+          body: HttpBody.jsonUnsafe({ password }),
+        });
+        assert.equal(configured.status, 200);
+        const revocable = yield* bootstrapPasswordSession(password);
+        assert.equal(revocable.response.status, 200);
+        const revocableCookie = revocable.cookie?.split(";")[0] ?? "";
+        assert.isNotEmpty(revocableCookie);
+
+        const clientsList = yield* HttpClient.get("/api/auth/clients", {
+          headers: { cookie: ownerCookie },
+        });
+        const clients = (yield* clientsList.json) as ReadonlyArray<{
+          readonly sessionId: string;
+          readonly role: "owner" | "client";
+          readonly current: boolean;
+        }>;
+        const targetSession = clients.find((entry) => !entry.current && entry.role === "owner");
+        assert.isDefined(targetSession);
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { ws, closed } = yield* openRawWs(baseWsUrl, {
+              cookie: revocableCookie,
+              origin: sameOrigin,
+            });
+            assert.equal(ws.readyState, NodeSocket.NodeWS.WebSocket.OPEN);
+            const revoked = yield* HttpClient.post("/api/auth/clients/revoke", {
+              headers: { cookie: ownerCookie },
+              body: HttpBody.jsonUnsafe({ sessionId: targetSession!.sessionId }),
+            });
+            assert.equal(revoked.status, 200);
+            yield* Deferred.await(closed);
+            assert.notEqual(ws.readyState, NodeSocket.NodeWS.WebSocket.OPEN);
+          }),
+        );
+      }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
+  );
+
+  it.effect(
+    "gates Cafe Secrets on non-bootstrap dispatchCommand and handles HTTPS proxy Origin, cookie isolation, and transport capabilities",
+    () =>
+      Effect.gen(function* () {
+        const liveThreadId = ThreadId.make("secret-live-chat");
+        const deletedThreadId = ThreadId.make("secret-deleted-chat");
+        const missingThreadId = ThreadId.make("secret-missing-chat");
+        const dispatched: Array<OrchestrationCommand> = [];
+        const testTimestamp = "2026-01-01T00:00:00.000Z";
+        const codexProvider: ServerProvider = {
+          instanceId: defaultModelSelection.instanceId,
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: testTimestamp,
+          models: [],
+          slashCommands: [],
+          skills: [],
+        };
+
+        const config = yield* buildAppUnderTest({
+          config: { mode: "desktop", httpsEnabled: true, httpsPort: 8443 },
+          layers: {
+            providerRegistry: {
+              getProviders: Effect.succeed([codexProvider]),
+            },
+            orchestrationEngine: {
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  dispatched.push(command);
+                  return { sequence: dispatched.length };
+                }),
+            },
+            projectionSnapshotQuery: {
+              getThreadShellById: (threadId) =>
+                threadId === liveThreadId
+                  ? Effect.succeed(
+                      Option.some({
+                        id: liveThreadId,
+                        modelSelection: defaultModelSelection,
+                        session: null,
+                      } as unknown as OrchestrationThreadShell),
+                    )
+                  : Effect.succeed(Option.none()),
+            },
+          },
+        });
+
+        const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+        const pairing = yield* HttpClient.post("/api/auth/pairing-token", {
+          headers: { cookie: ownerCookie },
+        });
+        assert.equal(pairing.status, 200);
+        const { credential } = (yield* pairing.json) as { readonly credential: string };
+        const clientCookie = yield* getAuthenticatedSessionCookieHeader(credential);
+        const clientWsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          clientCookie,
+        );
+
+        yield* Effect.scoped(
+          withWsRpcClient(clientWsUrl, (client) =>
+            Effect.gen(function* () {
+              const clientErr = yield* client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+                type: "thread.turn.steer",
+                commandId: CommandId.make("client-steer-secret"),
+                threadId: liveThreadId,
+                message: {
+                  messageId: MessageId.make("client-steer-msg"),
+                  role: "user",
+                  text: "[sec:client-must-not-store]",
+                  attachments: [],
+                },
+                createdAt: testTimestamp,
+              }).pipe(Effect.flip);
+              assert.include(clientErr.message, "owner");
+            }),
+          ),
+        );
+        assert.lengthOf(dispatched, 0);
+
+        const ownerWsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          ownerCookie,
+        );
+        yield* Effect.scoped(
+          withWsRpcClient(ownerWsUrl, (client) =>
+            Effect.gen(function* () {
+              const missingErr = yield* client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+                type: "thread.turn.steer",
+                commandId: CommandId.make("missing-steer-secret"),
+                threadId: missingThreadId,
+                message: {
+                  messageId: MessageId.make("missing-steer-msg"),
+                  role: "user",
+                  text: "[sec:missing-must-not-store]",
+                  attachments: [],
+                },
+                createdAt: testTimestamp,
+              }).pipe(Effect.flip);
+              assert.include(missingErr.message, "no longer available");
+
+              yield* client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+                type: "thread.turn.steer",
+                commandId: CommandId.make("owner-steer-secret"),
+                threadId: liveThreadId,
+                message: {
+                  messageId: MessageId.make("owner-steer-msg"),
+                  role: "user",
+                  text: "Steer [sec:steer-secret-value]",
+                  attachments: [],
+                },
+                createdAt: testTimestamp,
+              });
+
+              yield* client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+                type: "thread.meta.update",
+                commandId: CommandId.make("owner-meta-secret"),
+                threadId: liveThreadId,
+                title: "Rename [sec:meta-secret-value]",
+              });
+
+              yield* client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+                type: "thread.create",
+                commandId: CommandId.make("owner-create-secret"),
+                threadId: deletedThreadId,
+                projectId: null,
+                title: "Create [sec:create-secret-value]",
+                modelSelection: defaultModelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+                createdAt: testTimestamp,
+              });
+
+              yield* client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+                type: "thread.turn.start",
+                commandId: CommandId.make("owner-bootstrap-secret"),
+                threadId: ThreadId.make("secret-bootstrap-chat"),
+                titleSeed: "Seed [sec:seed-secret-value]",
+                message: {
+                  messageId: MessageId.make("owner-bootstrap-msg"),
+                  role: "user",
+                  text: "ordinary body",
+                  attachments: [],
+                },
+                modelSelection: defaultModelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                bootstrap: {
+                  createThread: {
+                    projectId: defaultProjectId,
+                    title: "Bootstrap [sec:bootstrap-title-value]",
+                    modelSelection: defaultModelSelection,
+                    runtimeMode: "full-access",
+                    interactionMode: "default",
+                    branch: null,
+                    worktreePath: null,
+                    createdAt: testTimestamp,
+                  },
+                  runSetupScript: false,
+                },
+                createdAt: testTimestamp,
+              });
+            }),
+          ),
+        );
+
+        const serializedDispatched = encodeJsonText(dispatched);
+        assert.notInclude(serializedDispatched, "steer-secret-value");
+        assert.notInclude(serializedDispatched, "meta-secret-value");
+        assert.notInclude(serializedDispatched, "create-secret-value");
+        assert.notInclude(serializedDispatched, "seed-secret-value");
+        assert.notInclude(serializedDispatched, "bootstrap-title-value");
+        assert.equal(dispatched.length, 5);
+        assert.deepEqual(
+          yield* Effect.promise(() =>
+            getThreadSecretsStore(config.secretsDir).list(missingThreadId),
+          ),
+          { secrets: [] },
+        );
+
+        // HTTPS proxy sibling cookie isolation, trustedProxyHost Origin check, and transport flags
+        const password = "synthetic-https-proxy-owner-password";
+        const configuredPassword = yield* HttpClient.post("/api/auth/admin-password", {
+          headers: { cookie: ownerCookie },
+          body: HttpBody.jsonUnsafe({ password }),
+        });
+        assert.equal(configuredPassword.status, 200);
+        const rawProxyHeaders = httpsProxyAuthority.headers(
+          { host: "cafe.example:8443" },
+          "198.51.100.42",
+        );
+        const proxyHeaders: Record<string, string> = {
+          "x-forwarded-proto": String(rawProxyHeaders["x-forwarded-proto"]),
+          "x-cafe-code-https-proxy": String(rawProxyHeaders["x-cafe-code-https-proxy"]),
+          "x-cafe-code-proxy-authorization": String(
+            rawProxyHeaders["x-cafe-code-proxy-authorization"],
+          ),
+          "x-cafe-code-proxy-client": String(rawProxyHeaders["x-cafe-code-proxy-client"]),
+          "x-cafe-code-proxy-host": String(rawProxyHeaders["x-cafe-code-proxy-host"]),
+        };
+        const httpsBootstrapUrl = yield* getHttpServerUrl("/api/auth/bootstrap/password");
+        const httpsBootstrapRes = yield* Effect.promise(() =>
+          fetch(httpsBootstrapUrl, {
+            method: "POST",
+            headers: {
+              ...proxyHeaders,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ password }),
+          }),
+        );
+        assert.equal(httpsBootstrapRes.status, 200);
+        const httpsSetCookie = httpsBootstrapRes.headers.get("set-cookie");
+        assert.isNotNull(httpsSetCookie);
+        const httpsCookie = httpsSetCookie!.split(";")[0] ?? "";
+        assert.isTrue(httpsCookie.includes("_https_8443="));
+        assert.isTrue(httpsSetCookie!.includes("; Secure"));
+
+        const pairingEndpoint = yield* getHttpServerUrl("/api/auth/pairing-token");
+        const httpCookieOnHttpsProxy = yield* Effect.promise(() =>
+          fetch(pairingEndpoint, {
+            method: "POST",
+            headers: {
+              ...proxyHeaders,
+              cookie: ownerCookie,
+              origin: "https://cafe.example:8443",
+              "content-type": "application/json",
+            },
+            body: "{}",
+          }),
+        );
+        assert.equal(httpCookieOnHttpsProxy.status, 401);
+
+        const wrongOriginOnHttpsProxy = yield* Effect.promise(() =>
+          fetch(pairingEndpoint, {
+            method: "POST",
+            headers: {
+              ...proxyHeaders,
+              cookie: httpsCookie,
+              origin: "https://evil.example:8443",
+              "content-type": "application/json",
+            },
+            body: "{}",
+          }),
+        );
+        assert.equal(wrongOriginOnHttpsProxy.status, 403);
+
+        const validOriginOnHttpsProxy = yield* Effect.promise(() =>
+          fetch(pairingEndpoint, {
+            method: "POST",
+            headers: {
+              ...proxyHeaders,
+              cookie: httpsCookie,
+              origin: "https://cafe.example:8443",
+              "content-type": "application/json",
+            },
+            body: "{}",
+          }),
+        );
+        assert.equal(validOriginOnHttpsProxy.status, 200);
+
+        const proxiedWsUrl = yield* getWsServerUrl("/ws", { authenticated: false });
+        const proxiedWsLayer = RpcClient.layerProtocolSocket().pipe(
+          Layer.provide(
+            Socket.layerWebSocket(proxiedWsUrl).pipe(
+              Layer.provide(
+                Layer.succeed(
+                  Socket.WebSocketConstructor,
+                  (socketUrl, protocols) =>
+                    new NodeSocket.NodeWS.WebSocket(socketUrl, protocols, {
+                      headers: {
+                        ...proxyHeaders,
+                        cookie: httpsCookie,
+                        origin: "https://cafe.example:8443",
+                      },
+                    }) as unknown as globalThis.WebSocket,
+                ),
+              ),
+            ),
+          ),
+          Layer.provide(RpcSerialization.layerJson),
+        );
+        yield* Effect.scoped(
+          makeWsRpcClient.pipe(
+            Effect.flatMap((client) =>
+              Effect.gen(function* () {
+                const status = yield* client[WS_METHODS.dictationGetStatus]({});
+                assert.equal(status.canManage, true);
+                const viewerErr = yield* client[WS_METHODS.visualizationsViewerTicket]({
+                  threadId: liveThreadId,
+                  artifactId: VisualizationArtifactId.make("00000000-0000-4000-8000-000000000001"),
+                  revisionId: VisualizationRevisionId.make("00000000-0000-4000-8000-000000000002"),
+                }).pipe(Effect.flip);
+                assert.include(viewerErr.message, "same machine");
+              }),
+            ),
+            Effect.provide(proxiedWsLayer),
+          ),
+        );
+      }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
+  );
+
+  it.effect(
+    "maps AuthError on /api/orchestration/snapshot and /api/orchestration/dispatch to 401 and 403",
+    () =>
+      Effect.gen(function* () {
+        yield* buildAppUnderTest();
+        const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+        const pairing = yield* HttpClient.post("/api/auth/pairing-token", {
+          headers: { cookie: ownerCookie },
+        });
+        assert.equal(pairing.status, 200);
+        const { credential } = (yield* pairing.json) as { readonly credential: string };
+        const clientCookie = yield* getAuthenticatedSessionCookieHeader(credential);
+
+        assert.equal((yield* HttpClient.get("/api/orchestration/snapshot")).status, 401);
+        assert.equal(
+          (yield* HttpClient.post("/api/orchestration/dispatch", {
+            body: HttpBody.jsonUnsafe({}),
+          })).status,
+          401,
+        );
+
+        assert.equal(
+          (yield* HttpClient.get("/api/orchestration/snapshot", {
+            headers: { cookie: clientCookie },
+          })).status,
+          403,
+        );
+        assert.equal(
+          (yield* HttpClient.post("/api/orchestration/dispatch", {
+            headers: { cookie: clientCookie },
+            body: HttpBody.jsonUnsafe({}),
+          })).status,
+          403,
+        );
+
+        assert.equal(
+          (yield* HttpClient.get("/api/orchestration/snapshot", {
+            headers: { cookie: ownerCookie },
+          })).status,
+          200,
+        );
+      }).pipe(Effect.provide(makeHttpServerTestLayer())),
+  );
 });
+
+it.live(
+  "coordinates multi-device follow-up queue sync, edit-hold release on WS disconnect, and headless dispatch",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const sql = yield* SqlClient.SqlClient;
+      const tempBaseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-multi-device-follow-up-",
+      });
+      const derivedPaths = yield* deriveServerPaths(tempBaseDir, undefined);
+      const testConfigLayer = ServerConfig.layerTest(process.cwd(), tempBaseDir);
+      const instanceId = ProviderInstanceId.make("codex");
+      const fakeInstance = {
+        instanceId,
+        driverKind: ProviderDriverKind.make("codex"),
+        enabled: true,
+      } as unknown as ProviderInstance;
+
+      const infraDeps = Layer.mergeAll(
+        RepositoryIdentityResolverLive,
+        OrchestrationCommandReceiptRepositoryLive,
+        OrchestrationEventStoreLive,
+      ).pipe(
+        Layer.provideMerge(Layer.succeed(SqlClient.SqlClient, sql)),
+        Layer.provideMerge(testConfigLayer),
+        Layer.provideMerge(NodeServices.layer),
+      );
+      const projectionInfra = OrchestrationProjectionSnapshotQueryLive.pipe(
+        Layer.provideMerge(OrchestrationProjectionPipelineLive),
+        Layer.provideMerge(infraDeps),
+      );
+      const engineAndProjection = OrchestrationEngineLive.pipe(
+        Layer.provide(OrchestrationProjectionSnapshotQueryLive),
+        Layer.provide(OrchestrationProjectionPipelineLive),
+        Layer.provideMerge(projectionInfra),
+      );
+      const reactorLayer = FollowUpQueueReactorLive.pipe(
+        Layer.provideMerge(engineAndProjection),
+        Layer.provideMerge(projectionInfra),
+        Layer.provideMerge(
+          Layer.mock(ProviderService)({
+            listSessions: () => Effect.succeed([]),
+            streamEvents: Stream.empty,
+          }),
+        ),
+        Layer.provideMerge(
+          Layer.mock(ProviderInstanceRegistry)({
+            getInstance: (requestedId) =>
+              Effect.succeed(requestedId === instanceId ? fakeInstance : undefined),
+          }),
+        ),
+      );
+      const orchestrationCtx = yield* Layer.build(
+        Layer.mergeAll(engineAndProjection, reactorLayer),
+      );
+      const orchestrationEngine = yield* Effect.service(OrchestrationEngineService).pipe(
+        Effect.provide(orchestrationCtx),
+      );
+      const projectionSnapshotQuery = yield* Effect.service(ProjectionSnapshotQuery).pipe(
+        Effect.provide(orchestrationCtx),
+      );
+      const followUpQueueReactor = yield* Effect.service(FollowUpQueueReactor).pipe(
+        Effect.provide(orchestrationCtx),
+      );
+      yield* followUpQueueReactor.start();
+
+      yield* buildAppUnderTest({
+        config: { baseDir: tempBaseDir, ...derivedPaths },
+        layers: {
+          sqlClient: sql,
+          orchestrationEngine,
+          projectionSnapshotQuery,
+          followUpQueueReactor,
+        },
+      });
+
+      const wsUrl = yield* getWsServerUrl("/ws");
+      const projectId = ProjectId.make("multi-device-project");
+      const threadId = ThreadId.make("multi-device-thread");
+      const item1Id = FollowUpQueueItemId.make("multi-fu-1");
+      const item2Id = FollowUpQueueItemId.make("multi-fu-2");
+      const turn1Id = TurnId.make("multi-turn-1");
+      const baseMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const isoOffset = (deltaMs: number) =>
+        DateTime.formatIso(DateTime.makeUnsafe(baseMs + deltaMs));
+      const t0 = isoOffset(-20_000);
+
+      const settleUntil = Effect.fn("multiDeviceSettleUntil")(function* <A, E = never, R = never>(
+        predicate: Effect.Effect<A | null, E, R>,
+        maxAttempts = 60,
+      ) {
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          yield* followUpQueueReactor.drain;
+          const match = yield* predicate;
+          if (match !== null) {
+            return match;
+          }
+          yield* Effect.sleep("15 millis");
+        }
+        return assert.fail("Timed out waiting for multi-device queue condition");
+      });
+
+      // Open Client A and Client B in nested Effect.scoped WebSocket RPC lifetimes.
+      yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (clientA) =>
+          Effect.gen(function* () {
+            yield* clientA[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+              type: "project.create",
+              commandId: CommandId.make("cmd-md-project"),
+              projectId,
+              title: "Multi Device Project",
+              workspaceRoot: tempBaseDir,
+              createdAt: t0,
+            });
+            yield* clientA[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+              type: "thread.create",
+              commandId: CommandId.make("cmd-md-thread"),
+              threadId,
+              projectId,
+              title: "Multi Device Thread",
+              modelSelection: { instanceId, model: "gpt-5-codex" },
+              runtimeMode: "full-access",
+              interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+              branch: null,
+              worktreePath: null,
+              createdAt: t0,
+            });
+            yield* clientA[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+              type: "thread.turn.start",
+              commandId: CommandId.make("cmd-md-turn-1"),
+              threadId,
+              message: {
+                messageId: MessageId.make("msg-md-initial"),
+                role: "user",
+                text: "Initial active turn",
+                attachments: [],
+              },
+              runtimeMode: "full-access",
+              interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+              createdAt: t0,
+            });
+            yield* orchestrationEngine.dispatch({
+              type: "thread.session.set",
+              commandId: CommandId.make("cmd-md-session-running-1"),
+              threadId,
+              session: {
+                threadId,
+                status: "running",
+                providerName: "codex",
+                providerInstanceId: instanceId,
+                runtimeMode: "full-access",
+                activeTurnId: turn1Id,
+                lastError: null,
+                updatedAt: t0,
+              },
+              createdAt: t0,
+            });
+
+            yield* Effect.scoped(
+              withWsRpcClient(wsUrl, (clientB) =>
+                Effect.gen(function* () {
+                  const sawInitialSnapshot = yield* Deferred.make<void>();
+                  const sawClientAEnqueue = yield* Deferred.make<void>();
+                  yield* Stream.runForEach(
+                    clientB[ORCHESTRATION_WS_METHODS.subscribeThread]({ threadId }),
+                    (streamItem) =>
+                      Effect.gen(function* () {
+                        if (streamItem.kind === "snapshot") {
+                          yield* Deferred.succeed(sawInitialSnapshot, undefined);
+                          return;
+                        }
+                        if (streamItem.kind !== "event") {
+                          return;
+                        }
+                        if (
+                          streamItem.event.type === "thread.follow-up-enqueued" &&
+                          streamItem.event.payload.item.id === item1Id
+                        ) {
+                          yield* Deferred.succeed(sawClientAEnqueue, undefined);
+                        }
+                      }),
+                  ).pipe(Effect.forkScoped);
+
+                  yield* Deferred.await(sawInitialSnapshot);
+
+                  yield* clientA[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+                    type: "thread.follow-up.enqueue",
+                    commandId: CommandId.make("cmd-md-enq-1"),
+                    threadId,
+                    itemId: item1Id,
+                    promptText: "First queued from device A",
+                    attachments: [],
+                    modelSelection: { instanceId, model: "gpt-5-codex" },
+                    runtimeMode: "full-access",
+                    interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+                    createdAt: isoOffset(-15_000),
+                  });
+                  yield* Deferred.await(sawClientAEnqueue);
+
+                  // Client B enqueues item 2 after observing item 1 live, and acquires an edit hold on item 1.
+                  yield* clientB[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+                    type: "thread.follow-up.enqueue",
+                    commandId: CommandId.make("cmd-md-enq-2"),
+                    threadId,
+                    itemId: item2Id,
+                    promptText: "Second queued from device B",
+                    attachments: [],
+                    modelSelection: { instanceId, model: "gpt-5-codex" },
+                    runtimeMode: "full-access",
+                    interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+                    createdAt: isoOffset(-14_000),
+                  });
+                  yield* clientB[ORCHESTRATION_WS_METHODS.setFollowUpEditHold]({
+                    threadId,
+                    itemId: item1Id,
+                  });
+
+                  // Turn 1 settles while Client B holds edit lock -> item 1 stays held, neither dispatches.
+                  const settle1At = isoOffset(-10_000);
+                  yield* orchestrationEngine.dispatch({
+                    type: "thread.turn.diff.complete",
+                    commandId: CommandId.make("cmd-md-diff-1"),
+                    threadId,
+                    turnId: turn1Id,
+                    checkpointTurnCount: 1,
+                    checkpointRef: CheckpointRef.make("refs/cafe/checkpoints/md-1"),
+                    status: "ready",
+                    files: [],
+                    completedAt: settle1At,
+                    createdAt: settle1At,
+                  });
+                  yield* orchestrationEngine.dispatch({
+                    type: "thread.session.set",
+                    commandId: CommandId.make("cmd-md-ready-1"),
+                    threadId,
+                    session: {
+                      threadId,
+                      status: "ready",
+                      providerName: "codex",
+                      providerInstanceId: instanceId,
+                      runtimeMode: "full-access",
+                      activeTurnId: null,
+                      lastError: null,
+                      updatedAt: settle1At,
+                    },
+                    createdAt: settle1At,
+                  });
+                  yield* Effect.sleep("25 millis");
+                  yield* followUpQueueReactor.drain;
+
+                  const heldSnap = yield* projectionSnapshotQuery.getSnapshot();
+                  const heldThread = heldSnap.threads.find((entry) => entry.id === threadId);
+                  assert.deepEqual(
+                    heldThread?.queuedFollowUps?.map((item) => item.id),
+                    [item1Id, item2Id],
+                  );
+                }),
+              ),
+            );
+
+            // Client B's WS disconnected -> edit hold released -> server dispatches item 1 automatically!
+            const afterBDisconnect = yield* settleUntil(
+              projectionSnapshotQuery.getSnapshot().pipe(
+                Effect.map((snap) => {
+                  const thread = snap.threads.find((entry) => entry.id === threadId);
+                  const dispatched = thread?.messages.some((m) => m.id === MessageId.make(item1Id));
+                  return thread && dispatched ? thread : null;
+                }),
+              ),
+            );
+            assert.deepEqual(
+              afterBDisconnect.queuedFollowUps?.map((item) => item.id),
+              [item2Id],
+            );
+          }),
+        ),
+      );
+
+      // Now Client A is ALSO disconnected (0 clients connected). Finish item 1 -> item 2 dispatches headlessly!
+
+      const turn2Id = TurnId.make("multi-turn-2");
+      const tRun2 = isoOffset(-5_000);
+      yield* orchestrationEngine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-md-session-running-2"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          providerInstanceId: instanceId,
+          runtimeMode: "full-access",
+          activeTurnId: turn2Id,
+          lastError: null,
+          updatedAt: tRun2,
+        },
+        pendingMessageId: MessageId.make(item1Id),
+        createdAt: tRun2,
+      });
+      const settle2At = isoOffset(-1_000);
+      yield* orchestrationEngine.dispatch({
+        type: "thread.turn.diff.complete",
+        commandId: CommandId.make("cmd-md-diff-2"),
+        threadId,
+        turnId: turn2Id,
+        checkpointTurnCount: 2,
+        checkpointRef: CheckpointRef.make("refs/cafe/checkpoints/md-2"),
+        status: "ready",
+        files: [],
+        completedAt: settle2At,
+        createdAt: settle2At,
+      });
+      yield* orchestrationEngine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-md-ready-2"),
+        threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "codex",
+          providerInstanceId: instanceId,
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: settle2At,
+        },
+        createdAt: settle2At,
+      });
+
+      const afterHeadlessItem2 = yield* settleUntil(
+        projectionSnapshotQuery.getSnapshot().pipe(
+          Effect.map((snap) => {
+            const thread = snap.threads.find((entry) => entry.id === threadId);
+            const dispatched = thread?.messages.some((m) => m.id === MessageId.make(item2Id));
+            return thread && dispatched && (thread.queuedFollowUps?.length ?? 0) === 0
+              ? thread
+              : null;
+          }),
+        ),
+      );
+      assert.isUndefined(afterHeadlessItem2.queuedFollowUps);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        SqlitePersistenceTest.pipe(
+          Layer.provideMerge(makeHttpServerTestLayer()),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+);

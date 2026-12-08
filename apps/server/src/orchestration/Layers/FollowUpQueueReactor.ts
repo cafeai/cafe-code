@@ -1,0 +1,471 @@
+import {
+  CommandId,
+  type FollowUpQueueBlockedCode,
+  type FollowUpQueueItemId,
+  type OrchestrationEvent,
+  type OrchestrationQueuedFollowUp,
+  type ThreadId,
+} from "@cafecode/contracts";
+import {
+  findCafeSecretReferenceRanges,
+  hasCafeSecretReference,
+  supportsCafeSecrets,
+} from "@cafecode/shared/cafeSecrets";
+import { makeDrainableWorker } from "@cafecode/shared/DrainableWorker";
+import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+
+import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { ServerConfig } from "../../config.ts";
+import { fileAttachmentStoragePaths } from "../../fileAttachmentStore.ts";
+import {
+  isThreadBusyForFollowUpDispatch,
+  readThreadFollowUpState,
+} from "../../persistence/threadFollowUpQueue.ts";
+import { ProviderInstanceRegistry } from "../../provider/Services/ProviderInstanceRegistry.ts";
+import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { hasActiveSubagentSessionWork } from "../../provider/subagentConcurrencyPolicy.ts";
+import { getThreadSecretsStore } from "../../secrets/store.ts";
+import {
+  OrchestrationCommandInvariantError,
+  OrchestrationCommandPreviouslyRejectedError,
+} from "../Errors.ts";
+import {
+  FollowUpQueueReactor,
+  type FollowUpQueueReactorShape,
+} from "../Services/FollowUpQueueReactor.ts";
+import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
+
+const isCommandInvariantError = Schema.is(OrchestrationCommandInvariantError);
+const isCommandPreviouslyRejectedError = Schema.is(OrchestrationCommandPreviouslyRejectedError);
+
+function safeFileAttachmentStoragePaths(
+  attachmentsDir: string,
+  attachmentId: string,
+): { readonly data: string; readonly metadata: string } | null {
+  try {
+    return fileAttachmentStoragePaths(attachmentsDir, attachmentId);
+  } catch {
+    return null;
+  }
+}
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const orchestrationEngine = yield* OrchestrationEngineService;
+  const providerService = yield* ProviderService;
+  const providerInstanceRegistry = yield* ProviderInstanceRegistry;
+  const serverConfig = yield* ServerConfig;
+  const fileSystem = yield* FileSystem.FileSystem;
+
+  // In-memory edit holds keyed by connectionId -> (threadId -> itemId).
+  // Releasing or disconnecting a hold wakes the thread's evaluation worker.
+  const editHoldsByConnection = new Map<string, Map<ThreadId, FollowUpQueueItemId>>();
+  const queuedThreadIds = new Set<ThreadId>();
+
+  const hasActiveEditHold = (threadId: ThreadId, itemId: FollowUpQueueItemId): boolean => {
+    for (const threadHolds of editHoldsByConnection.values()) {
+      if (threadHolds.get(threadId) === itemId) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const blockHeadItem = Effect.fn("FollowUpQueueReactor.blockHeadItem")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly item: OrchestrationQueuedFollowUp;
+    readonly blockedCode: FollowUpQueueBlockedCode;
+    readonly blockedReason: string;
+  }) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const commandId = CommandId.make(
+      `server:follow-up-block:${input.threadId}:${input.item.id}:r${input.item.revision}:${input.blockedCode}:${crypto.randomUUID()}`,
+    );
+    yield* orchestrationEngine
+      .dispatch({
+        type: "thread.follow-up.block",
+        commandId,
+        threadId: input.threadId,
+        itemId: input.item.id,
+        expectedRevision: input.item.revision,
+        blockedCode: input.blockedCode,
+        blockedReason: input.blockedReason,
+        updatedAt: now,
+      })
+      .pipe(
+        Effect.catchIf(
+          (error) => isCommandInvariantError(error) || isCommandPreviouslyRejectedError(error),
+          () => Effect.void,
+        ),
+      );
+  });
+
+  const validateHeadForDispatch = Effect.fn("FollowUpQueueReactor.validateHeadForDispatch")(
+    function* (threadId: ThreadId, head: OrchestrationQueuedFollowUp) {
+      const instance = yield* providerInstanceRegistry.getInstance(head.modelSelection.instanceId);
+      if (!instance || !instance.enabled) {
+        yield* blockHeadItem({
+          threadId,
+          item: head,
+          blockedCode: "provider-unavailable",
+          blockedReason: "The selected provider is unavailable or disabled.",
+        });
+        return false;
+      }
+
+      if (hasCafeSecretReference(head.promptText)) {
+        if (!supportsCafeSecrets(instance.driverKind)) {
+          yield* blockHeadItem({
+            threadId,
+            item: head,
+            blockedCode: "secrets-unavailable",
+            blockedReason: "The selected provider does not support Cafe Secrets.",
+          });
+          return false;
+        }
+        const secretValues = yield* Effect.tryPromise(() =>
+          getThreadSecretsStore(serverConfig.secretsDir).snapshot(threadId),
+        ).pipe(
+          Effect.map((values) => ({ ok: true as const, values })),
+          Effect.catch(() => Effect.succeed({ ok: false as const })),
+        );
+        if (!secretValues.ok) {
+          yield* blockHeadItem({
+            threadId,
+            item: head,
+            blockedCode: "secrets-unavailable",
+            blockedReason: "Cafe Secrets storage is unavailable for this chat.",
+          });
+          return false;
+        }
+        const references = findCafeSecretReferenceRanges(head.promptText);
+        if (references.some((reference) => !secretValues.values.has(reference.id))) {
+          yield* blockHeadItem({
+            threadId,
+            item: head,
+            blockedCode: "secrets-unavailable",
+            blockedReason:
+              "One or more Cafe Secrets referenced by this follow-up are no longer available.",
+          });
+          return false;
+        }
+      }
+
+      for (const attachment of head.attachments) {
+        const commitmentRows = yield* sql<{ readonly attachmentId: string }>`
+          SELECT attachment_id AS "attachmentId"
+          FROM attachment_content_commitments
+          WHERE attachment_id = ${attachment.id} AND thread_id = ${threadId}
+          LIMIT 1
+        `.pipe(Effect.catch(() => Effect.succeed([] as Array<{ readonly attachmentId: string }>)));
+        if (commitmentRows.length === 0) {
+          yield* blockHeadItem({
+            threadId,
+            item: head,
+            blockedCode: "attachments-unavailable",
+            blockedReason: "One or more attachments for this follow-up are no longer available.",
+          });
+          return false;
+        }
+
+        if (attachment.type === "file") {
+          const storagePaths = safeFileAttachmentStoragePaths(
+            serverConfig.attachmentsDir,
+            attachment.id,
+          );
+          const dataStat = storagePaths
+            ? yield* fileSystem
+                .stat(storagePaths.data)
+                .pipe(Effect.catch(() => Effect.succeed(null)))
+            : null;
+          const metaStat = storagePaths
+            ? yield* fileSystem
+                .stat(storagePaths.metadata)
+                .pipe(Effect.catch(() => Effect.succeed(null)))
+            : null;
+          if (!dataStat || dataStat.type !== "File" || !metaStat || metaStat.type !== "File") {
+            yield* blockHeadItem({
+              threadId,
+              item: head,
+              blockedCode: "attachments-unavailable",
+              blockedReason: "One or more attachments for this follow-up are no longer available.",
+            });
+            return false;
+          }
+        } else {
+          const imagePath = resolveAttachmentPath({
+            attachmentsDir: serverConfig.attachmentsDir,
+            attachment,
+          });
+          const imageStat = imagePath
+            ? yield* fileSystem.stat(imagePath).pipe(Effect.catch(() => Effect.succeed(null)))
+            : null;
+          if (!imageStat || imageStat.type !== "File") {
+            yield* blockHeadItem({
+              threadId,
+              item: head,
+              blockedCode: "attachments-unavailable",
+              blockedReason: "One or more attachments for this follow-up are no longer available.",
+            });
+            return false;
+          }
+        }
+      }
+
+      return true;
+    },
+  );
+
+  const evaluateThread = Effect.fn("FollowUpQueueReactor.evaluateThread")(function* (
+    threadId: ThreadId,
+  ) {
+    const activeThreads = yield* sql<{ readonly threadId: string }>`
+      SELECT t.thread_id AS "threadId"
+      FROM projection_threads t
+      WHERE t.thread_id = ${threadId}
+        AND t.deleted_at IS NULL
+        AND t.archived_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads h WHERE h.thread_id = t.thread_id)
+      LIMIT 1
+    `;
+    if (activeThreads.length === 0) {
+      return;
+    }
+
+    const state = yield* readThreadFollowUpState(sql, threadId);
+    if (state.paused || state.items.length === 0) {
+      return;
+    }
+
+    const head = state.items[0];
+    if (!head || head.blockedCode !== null) {
+      return;
+    }
+
+    if (hasActiveEditHold(threadId, head.id)) {
+      return;
+    }
+
+    const sessions = yield* providerService.listSessions();
+    const liveSession = sessions.find((session) => session.threadId === threadId);
+    if (liveSession && hasActiveSubagentSessionWork(liveSession)) {
+      return;
+    }
+
+    if (yield* isThreadBusyForFollowUpDispatch(sql, threadId)) {
+      return;
+    }
+
+    const valid = yield* validateHeadForDispatch(threadId, head);
+    if (!valid) {
+      return;
+    }
+
+    const controlRows = yield* sql<{ readonly sequence: number }>`
+      SELECT sequence
+      FROM orchestration_runtime_recovery_controls
+        INDEXED BY idx_runtime_recovery_controls_thread_sequence
+      WHERE thread_id = ${threadId}
+      ORDER BY sequence DESC
+      LIMIT 1
+    `;
+    const expectedControlSequence = controlRows[0]?.sequence ?? 0;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const commandId = CommandId.make(
+      `server:follow-up-dispatch:${threadId}:${head.id}:r${head.revision}:c${expectedControlSequence}:${crypto.randomUUID()}`,
+    );
+
+    yield* orchestrationEngine
+      .dispatch({
+        type: "thread.follow-up.dispatch",
+        commandId,
+        threadId,
+        itemId: head.id,
+        expectedRevision: head.revision,
+        expectedControlSequence,
+        createdAt: now,
+      })
+      .pipe(
+        Effect.catchIf(
+          (error) => isCommandInvariantError(error) || isCommandPreviouslyRejectedError(error),
+          (error) =>
+            Effect.logDebug("follow-up queue dispatch deferred", {
+              threadId,
+              itemId: head.id,
+              reason: error.message,
+            }),
+        ),
+      );
+  });
+
+  const evaluateThreadSafely = (threadId: ThreadId) =>
+    Effect.sync(() => {
+      queuedThreadIds.delete(threadId);
+    }).pipe(
+      Effect.andThen(evaluateThread(threadId)),
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) {
+          return Effect.failCause(cause);
+        }
+        return Effect.logWarning("follow-up queue reactor failed to evaluate thread", {
+          threadId,
+          cause: Cause.pretty(cause),
+        });
+      }),
+    );
+
+  const worker = yield* makeDrainableWorker(evaluateThreadSafely);
+
+  const enqueueThread = (threadId: ThreadId): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (queuedThreadIds.has(threadId)) {
+        return Effect.void;
+      }
+      queuedThreadIds.add(threadId);
+      return worker.enqueue(threadId);
+    });
+
+  const setEditHold: FollowUpQueueReactorShape["setEditHold"] = (connectionId, threadId, itemId) =>
+    Effect.gen(function* () {
+      let threadHolds = editHoldsByConnection.get(connectionId);
+      const previousItemId = threadHolds?.get(threadId) ?? null;
+
+      if (itemId === null) {
+        if (threadHolds) {
+          threadHolds.delete(threadId);
+          if (threadHolds.size === 0) {
+            editHoldsByConnection.delete(connectionId);
+          }
+        }
+      } else {
+        if (!threadHolds) {
+          threadHolds = new Map();
+          editHoldsByConnection.set(connectionId, threadHolds);
+        }
+        threadHolds.set(threadId, itemId);
+      }
+
+      if (previousItemId !== null && previousItemId !== itemId) {
+        yield* enqueueThread(threadId);
+      }
+    });
+
+  const releaseConnectionEditHolds: FollowUpQueueReactorShape["releaseConnectionEditHolds"] = (
+    connectionId,
+  ) =>
+    Effect.gen(function* () {
+      const threadHolds = editHoldsByConnection.get(connectionId);
+      if (!threadHolds) {
+        return;
+      }
+      editHoldsByConnection.delete(connectionId);
+      for (const threadId of threadHolds.keys()) {
+        yield* enqueueThread(threadId);
+      }
+    });
+
+  const clearThreadEditHolds: FollowUpQueueReactorShape["clearThreadEditHolds"] = (threadId) =>
+    Effect.sync(() => {
+      for (const [connectionId, threadHolds] of editHoldsByConnection) {
+        threadHolds.delete(threadId);
+        if (threadHolds.size === 0) {
+          editHoldsByConnection.delete(connectionId);
+        }
+      }
+    });
+
+  const shouldWakeForDomainEvent = (event: OrchestrationEvent): ThreadId | null => {
+    switch (event.type) {
+      case "thread.deleted":
+        return null;
+      case "thread.follow-up-enqueued":
+      case "thread.follow-up-updated":
+      case "thread.follow-up-resumed":
+      case "thread.follow-up-removed":
+      case "thread.follow-up-dispatched":
+      case "thread.turn-diff-completed":
+      case "thread.reverted":
+      case "thread.unarchived":
+      case "thread.goal-synced":
+      case "thread.activity-appended":
+        return event.payload.threadId;
+      case "thread.session-set":
+        if (
+          event.payload.session.status !== "running" &&
+          event.payload.session.status !== "starting"
+        ) {
+          return event.payload.threadId;
+        }
+        return null;
+      default:
+        return null;
+    }
+  };
+
+  const shouldWakeForProviderEvent = (eventType: string): boolean =>
+    eventType === "turn.completed" ||
+    eventType === "turn.aborted" ||
+    eventType === "session.state.changed" ||
+    eventType === "session.exited" ||
+    eventType === "thread.state.changed" ||
+    eventType === "task.completed" ||
+    eventType === "request.resolved" ||
+    eventType === "user-input.resolved" ||
+    eventType === "runtime.error";
+
+  const start: FollowUpQueueReactorShape["start"] = Effect.fn("start")(function* () {
+    yield* Effect.forkScoped(
+      Stream.runForEach(orchestrationEngine.streamDomainEvents, (event) => {
+        if (event.type === "thread.deleted") {
+          return clearThreadEditHolds(event.payload.threadId);
+        }
+        const threadId = shouldWakeForDomainEvent(event);
+        return threadId !== null ? enqueueThread(threadId) : Effect.void;
+      }),
+      { startImmediately: true },
+    );
+
+    yield* Effect.forkScoped(
+      Stream.runForEach(providerService.streamEvents, (event) => {
+        if (!shouldWakeForProviderEvent(event.type)) {
+          return Effect.void;
+        }
+        return enqueueThread(event.threadId);
+      }),
+      { startImmediately: true },
+    );
+
+    const pendingThreads = yield* sql<{ readonly threadId: ThreadId }>`
+      SELECT DISTINCT f.thread_id AS "threadId"
+      FROM projection_thread_follow_ups f
+      JOIN projection_threads t ON t.thread_id = f.thread_id
+      LEFT JOIN projection_thread_follow_up_state s ON s.thread_id = f.thread_id
+      WHERE t.deleted_at IS NULL
+        AND t.archived_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads h WHERE h.thread_id = t.thread_id)
+        AND COALESCE(s.paused, 0) = 0
+        AND f.blocked_code IS NULL
+    `.pipe(Effect.catch(() => Effect.succeed([] as Array<{ readonly threadId: ThreadId }>)));
+
+    for (const row of pendingThreads) {
+      yield* enqueueThread(row.threadId);
+    }
+  });
+
+  return {
+    start,
+    drain: worker.drain,
+    setEditHold,
+    releaseConnectionEditHolds,
+    clearThreadEditHolds,
+  } satisfies FollowUpQueueReactorShape;
+});
+
+export const FollowUpQueueReactorLive = Layer.effect(FollowUpQueueReactor, make);

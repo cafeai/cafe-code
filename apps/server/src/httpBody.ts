@@ -160,11 +160,30 @@ export const readHttpBody = (
       }),
   );
 
+const refuseInvalidJsonContentType = (
+  request: HttpServerRequest.HttpServerRequest,
+): Effect.Effect<void, HttpBodyError> => {
+  const rawContentType = request.headers["content-type"];
+  const mediaType =
+    typeof rawContentType === "string"
+      ? rawContentType.split(";", 1)[0]?.trim().toLowerCase()
+      : undefined;
+  if (
+    (rawContentType !== undefined && mediaType !== "application/json") ||
+    (request.headers["origin"] !== undefined && rawContentType === undefined)
+  ) {
+    if (request.source instanceof IncomingMessage) retireNativeBody(request, request.source);
+    return Effect.fail(new HttpBodyError({ status: 400 }));
+  }
+  return Effect.void;
+};
+
 export const readHttpJson = (
   request: HttpServerRequest.HttpServerRequest,
   maxBytes = CONTROL_BODY_BYTES,
 ) =>
-  readHttpBody(request, maxBytes).pipe(
+  refuseInvalidJsonContentType(request).pipe(
+    Effect.andThen(readHttpBody(request, maxBytes)),
     Effect.flatMap((bytes) =>
       Effect.try({
         try: (): unknown => decodeJsonBody(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),

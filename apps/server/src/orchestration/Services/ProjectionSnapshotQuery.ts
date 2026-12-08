@@ -381,6 +381,14 @@ export interface ProjectionSnapshotQueryShape {
   ) => Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError>;
 
   /**
+   * Read a single non-deleted thread shell row by id, including archived threads.
+   * Optional so narrow test doubles need not implement it.
+   */
+  readonly getThreadShellByIdIncludingArchived?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError>;
+
+  /**
    * Read the narrow runtime thread state (thread id, latest turn, and session)
    * needed by provider runtime ingestion without loading liveWork, sidebar
    * organization, or owned-group display metadata.

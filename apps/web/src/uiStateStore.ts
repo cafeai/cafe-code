@@ -38,6 +38,7 @@ export interface PersistedUiState {
   standaloneChatsExpanded?: boolean;
   projectsSectionExpanded?: boolean;
   expandedThreadGroupKeys?: string[];
+  collapsedQuotaBucketIds?: string[];
 }
 
 export interface UiProjectState {
@@ -62,6 +63,8 @@ export interface UiProjectState {
 }
 
 export const MAX_EXPANDED_THREAD_GROUP_KEYS = 256;
+export const MAX_COLLAPSED_QUOTA_BUCKET_IDS = 128;
+const MAX_QUOTA_BUCKET_ID_LENGTH = 256;
 
 export interface UiThreadState {
   threadLastVisitedAtById: Record<string, string>;
@@ -97,6 +100,8 @@ export interface UiSessionRailState {
   sessionRailDocked: boolean;
   /** Client-local preferred width shared by the docked Tasks and authored-plan column. */
   chatRightPanelWidth: number | null;
+  /** Multi-bucket quota group IDs minimized by the user across sessions. */
+  collapsedQuotaBucketIds: readonly string[];
 }
 
 export interface UiState
@@ -134,6 +139,7 @@ const initialState: UiState = {
   navigationSidebarOpen: true,
   sessionRailDocked: false,
   chatRightPanelWidth: null,
+  collapsedQuotaBucketIds: [],
 };
 
 const persistedCollapsedProjectCwds = new Set<string>();
@@ -224,6 +230,38 @@ function sanitizeBooleanRecord(input: unknown): Record<string, boolean> {
   );
 }
 
+function sanitizeBoundedKeys(
+  input: unknown,
+  maxLength: number,
+  maxEntries: number,
+  trim = false,
+): string[] {
+  if (!Array.isArray(input)) {
+    return [];
+  }
+  return [
+    ...new Set(
+      input
+        .filter((key): key is string => typeof key === "string")
+        .map((key) => (trim ? key.trim() : key))
+        .filter((key) => key.length > 0 && key.length <= maxLength),
+    ),
+  ].slice(-maxEntries);
+}
+
+function updateBoundedKeyList(
+  current: readonly string[],
+  key: string,
+  present: boolean,
+  maxEntries: number,
+): readonly string[] {
+  if (current.includes(key) === present) {
+    return current;
+  }
+  const remaining = current.filter((entry) => entry !== key);
+  return present ? [...remaining, key].slice(-maxEntries) : remaining;
+}
+
 function hasLegacyCodeReviewCollapsed(input: unknown): boolean {
   if (input === null || typeof input !== "object" || Array.isArray(input)) return false;
   let inspected = 0;
@@ -275,16 +313,17 @@ export function hydratePersistedUiState(parsed: PersistedUiState): UiState {
     chatRightPanelWidth: normalizeChatRightPanelWidth(parsed.chatRightPanelWidth),
     standaloneChatsExpanded: parsed.standaloneChatsExpanded !== false,
     projectsSectionExpanded: parsed.projectsSectionExpanded !== false,
-    expandedThreadGroupKeys: Array.isArray(parsed.expandedThreadGroupKeys)
-      ? [
-          ...new Set(
-            parsed.expandedThreadGroupKeys.filter(
-              (key): key is string =>
-                typeof key === "string" && key.length > 0 && key.length <= 512,
-            ),
-          ),
-        ].slice(-MAX_EXPANDED_THREAD_GROUP_KEYS)
-      : [],
+    expandedThreadGroupKeys: sanitizeBoundedKeys(
+      parsed.expandedThreadGroupKeys,
+      512,
+      MAX_EXPANDED_THREAD_GROUP_KEYS,
+    ),
+    collapsedQuotaBucketIds: sanitizeBoundedKeys(
+      parsed.collapsedQuotaBucketIds,
+      MAX_QUOTA_BUCKET_ID_LENGTH,
+      MAX_COLLAPSED_QUOTA_BUCKET_IDS,
+      true,
+    ),
   };
 }
 
@@ -344,6 +383,7 @@ export function persistState(state: UiState): void {
         standaloneChatsExpanded: state.standaloneChatsExpanded,
         projectsSectionExpanded: state.projectsSectionExpanded,
         expandedThreadGroupKeys: [...state.expandedThreadGroupKeys],
+        collapsedQuotaBucketIds: [...state.collapsedQuotaBucketIds],
       } satisfies PersistedUiState),
     );
     if (!legacyKeysCleanedUp) {
@@ -708,14 +748,38 @@ export function setStandaloneChatsExpanded(state: UiState, expanded: boolean): U
 }
 
 export function setThreadGroupExpanded(state: UiState, key: string, expanded: boolean): UiState {
-  const present = state.expandedThreadGroupKeys.includes(key);
-  if (present === expanded) return state;
-  const remaining = state.expandedThreadGroupKeys.filter((entry) => entry !== key);
+  const next = updateBoundedKeyList(
+    state.expandedThreadGroupKeys,
+    key,
+    expanded,
+    MAX_EXPANDED_THREAD_GROUP_KEYS,
+  );
+  if (next === state.expandedThreadGroupKeys) return state;
   return {
     ...state,
-    expandedThreadGroupKeys: expanded
-      ? [...remaining, key].slice(-MAX_EXPANDED_THREAD_GROUP_KEYS)
-      : remaining,
+    expandedThreadGroupKeys: next,
+  };
+}
+
+export function setQuotaBucketCollapsed(
+  state: UiState,
+  bucketId: string,
+  collapsed: boolean,
+): UiState {
+  const normalized = bucketId.trim();
+  if (normalized.length === 0 || normalized.length > MAX_QUOTA_BUCKET_ID_LENGTH) {
+    return state;
+  }
+  const next = updateBoundedKeyList(
+    state.collapsedQuotaBucketIds,
+    normalized,
+    collapsed,
+    MAX_COLLAPSED_QUOTA_BUCKET_IDS,
+  );
+  if (next === state.collapsedQuotaBucketIds) return state;
+  return {
+    ...state,
+    collapsedQuotaBucketIds: next,
   };
 }
 
@@ -811,6 +875,7 @@ interface UiStateStore extends UiState {
   setStandaloneChatsExpanded: (expanded: boolean) => void;
   setProjectsSectionExpanded: (expanded: boolean) => void;
   setThreadGroupExpanded: (key: string, expanded: boolean) => void;
+  setQuotaBucketCollapsed: (bucketId: string, collapsed: boolean) => void;
   toggleProject: (projectId: string) => void;
   setProjectExpanded: (projectId: string, expanded: boolean) => void;
   reorderProjects: (
@@ -842,6 +907,8 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
     set((state) => setProjectsSectionExpanded(state, expanded)),
   setThreadGroupExpanded: (key, expanded) =>
     set((state) => setThreadGroupExpanded(state, key, expanded)),
+  setQuotaBucketCollapsed: (bucketId, collapsed) =>
+    set((state) => setQuotaBucketCollapsed(state, bucketId, collapsed)),
   toggleProject: (projectId) => set((state) => toggleProject(state, projectId)),
   setProjectExpanded: (projectId, expanded) =>
     set((state) => setProjectExpanded(state, projectId, expanded)),

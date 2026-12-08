@@ -212,6 +212,7 @@ describe("DesktopEnvironment", () => {
         "providerDaemonMarkerPath",
         "providerDaemonCredentialPath",
         "providerDaemonIpcDir",
+        "providerDaemonDrainingDir",
         "serverSettingsPath",
         "logDir",
         "displayName",

@@ -24,6 +24,13 @@ import {
   ThreadApprovalResponseRequestedPayload as ContractsThreadApprovalResponseRequestedPayloadSchema,
   ThreadCheckpointRevertRequestedPayload as ContractsThreadCheckpointRevertRequestedPayloadSchema,
   ThreadSessionStopRequestedPayload as ContractsThreadSessionStopRequestedPayloadSchema,
+  ThreadFollowUpEnqueuedPayload as ContractsThreadFollowUpEnqueuedPayloadSchema,
+  ThreadFollowUpUpdatedPayload as ContractsThreadFollowUpUpdatedPayloadSchema,
+  ThreadFollowUpRemovedPayload as ContractsThreadFollowUpRemovedPayloadSchema,
+  ThreadFollowUpClearedPayload as ContractsThreadFollowUpClearedPayloadSchema,
+  ThreadFollowUpDispatchedPayload as ContractsThreadFollowUpDispatchedPayloadSchema,
+  ThreadFollowUpBlockedPayload as ContractsThreadFollowUpBlockedPayloadSchema,
+  ThreadFollowUpResumedPayload as ContractsThreadFollowUpResumedPayloadSchema,
 } from "@cafecode/contracts";
 
 // Server-internal alias surface, backed by contract schemas as the source of truth.
@@ -58,3 +65,10 @@ export const ThreadApprovalResponseRequestedPayload =
 export const ThreadCheckpointRevertRequestedPayload =
   ContractsThreadCheckpointRevertRequestedPayloadSchema;
 export const ThreadSessionStopRequestedPayload = ContractsThreadSessionStopRequestedPayloadSchema;
+export const ThreadFollowUpEnqueuedPayload = ContractsThreadFollowUpEnqueuedPayloadSchema;
+export const ThreadFollowUpUpdatedPayload = ContractsThreadFollowUpUpdatedPayloadSchema;
+export const ThreadFollowUpRemovedPayload = ContractsThreadFollowUpRemovedPayloadSchema;
+export const ThreadFollowUpClearedPayload = ContractsThreadFollowUpClearedPayloadSchema;
+export const ThreadFollowUpDispatchedPayload = ContractsThreadFollowUpDispatchedPayloadSchema;
+export const ThreadFollowUpBlockedPayload = ContractsThreadFollowUpBlockedPayloadSchema;
+export const ThreadFollowUpResumedPayload = ContractsThreadFollowUpResumedPayloadSchema;

@@ -165,6 +165,10 @@ function isProjectedSessionIdleForNativeReap(input: {
   const { binding, thread, expectedProvider, expectedInstanceId, expectedRuntimeId } = input;
   const session = thread?.session;
   const payload = binding.runtimePayload;
+  const canConfirmNativeIdle =
+    session?.status === "ready" ||
+    (String(expectedProvider) !== "codex" &&
+      (session?.status === "interrupted" || session?.status === "error"));
   return !(
     binding.status === "stopped" ||
     binding.provider !== expectedProvider ||
@@ -172,7 +176,7 @@ function isProjectedSessionIdleForNativeReap(input: {
     !thread ||
     !session ||
     session.activeTurnId != null ||
-    session.status !== "ready" ||
+    !canConfirmNativeIdle ||
     session.providerName !== expectedProvider ||
     session.providerInstanceId !== expectedInstanceId ||
     session.subagentRuntimeId !== expectedRuntimeId ||
@@ -303,6 +307,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
         const isCodex = String(binding.provider) === "codex";
         const lookupThreadShellById =
           projectionSnapshotQuery.getThreadShellForIdleReap ??
+          projectionSnapshotQuery.getThreadShellByIdIncludingArchived ??
           projectionSnapshotQuery.getThreadShellById;
         const thread = yield* lookupThreadShellById(binding.threadId).pipe(
           Effect.map(Option.getOrUndefined),

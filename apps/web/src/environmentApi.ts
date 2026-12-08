@@ -60,6 +60,7 @@ export function createEnvironmentApi(rpcClient: WsRpcClient): EnvironmentApi {
       controlTask: rpcClient.orchestration.controlTask,
       getThreadTurnWorkLogPresence: rpcClient.orchestration.getThreadTurnWorkLogPresence,
       hardDeleteThread: rpcClient.orchestration.hardDeleteThread,
+      setFollowUpEditHold: rpcClient.orchestration.setFollowUpEditHold,
       repairAssistantMessageFromProviderJournal:
         rpcClient.orchestration.repairAssistantMessageFromProviderJournal,
       repairThreadAssistantMessages: rpcClient.orchestration.repairThreadAssistantMessages,

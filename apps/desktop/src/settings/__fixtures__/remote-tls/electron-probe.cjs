@@ -19,9 +19,12 @@ const timeout = setTimeout(() => {
   app.exit(1);
 }, 20000);
 (async () => {
-  const { acceptsPinnedRemoteCertificate } = await import(
-    pathToFileURL(path.join(directory, "policy.mjs")).href
-  );
+  const {
+    acceptsPinnedRemoteCertificate,
+    canMigrateRemoteCertificate,
+    describeRemoteCertificate,
+    probeRemoteCertificate,
+  } = await import(pathToFileURL(path.join(directory, "policy.mjs")).href);
   const cert = fs.readFileSync(path.join(directory, "test-only-cert.pem"), "utf8");
   const key = fs.readFileSync(path.join(directory, "test-only-key.pem"), "utf8");
   const pins = new Map();
@@ -73,7 +76,25 @@ const timeout = setTimeout(() => {
       `fetch(${JSON.stringify(url)},{credentials:'omit'}).then(r=>r.json()).catch(()=>null)`,
     );
   assert.equal(await fetchFixture(origin), null);
-  pins.set(origin, new crypto.X509Certificate(cert).fingerprint256);
+  if (process.argv[3] === "authority") {
+    const probe = await probeRemoteCertificate(origin);
+    assert.equal(probe.status, "authority");
+    const chain = cert.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g);
+    const legacy = new crypto.X509Certificate(chain[2]);
+    const previous = { fingerprint256: legacy.fingerprint256 };
+    assert.equal(canMigrateRemoteCertificate(probe, previous, origin), true);
+    assert.equal(
+      canMigrateRemoteCertificate(probe, previous, "https://localhost:" + remotePort),
+      false,
+    );
+    assert.equal(
+      canMigrateRemoteCertificate(probe, previous, origin, legacy.validToDate.getTime()),
+      false,
+    );
+    pins.set(origin, describeRemoteCertificate(probe));
+  } else {
+    pins.set(origin, { fingerprint256: new crypto.X509Certificate(cert).fingerprint256 });
+  }
   assert.deepEqual(await fetchFixture(origin + "/?approved=1"), { fixture: true });
   assert.equal(await fetchFixture("https://127.0.0.1:" + otherPort), null);
   const wsResult = await window.webContents.executeJavaScript(

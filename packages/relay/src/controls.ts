@@ -13,18 +13,24 @@ export const Hello = Schema.Struct({
 });
 export type Hello = typeof Hello.Type;
 export const Priority = Schema.Literals([0, 1]);
+export const HostRttMs = SafeCounter.check(Schema.isLessThanOrEqualTo(60_000));
 export const Register = Schema.Struct({
   locator: Id32,
   admissionPublicKey: Id32,
   capacityToken: Schema.NullOr(Id32),
   priority: Priority,
+  hostRttMs: Schema.optionalKey(HostRttMs),
   reservation: Schema.optionalKey(HostReservationCredential),
   signature: Signature,
 });
 export type Register = typeof Register.Type;
 export const Registered = Schema.Struct({ registrationId: Id16, expiresAt: SafeCounter });
 export type Registered = typeof Registered.Type;
-export const Lease = Schema.Struct({ registrationId: Id16, priority: Priority });
+export const Lease = Schema.Struct({
+  registrationId: Id16,
+  priority: Priority,
+  hostRttMs: Schema.optionalKey(HostRttMs),
+});
 export const Attach = Schema.Struct({
   locator: Id32,
   registrationId: Id16,
@@ -69,6 +75,7 @@ export const DirectoryRecord = Schema.Struct({
   registrationId: Id16,
   expiresAt: SafeCounter,
   priority: Priority,
+  hostRttMs: Schema.optionalKey(HostRttMs),
 });
 export type DirectoryRecord = typeof DirectoryRecord.Type;
 export const DirectorySnapshot = Schema.Struct({
@@ -82,7 +89,12 @@ export type DirectorySnapshot = typeof DirectorySnapshot.Type;
 export const LookupResult = Schema.Struct({
   networkId: Id32,
   candidates: Schema.Array(
-    Schema.Struct({ nodeId: Id32, registrationId: Id16, priority: Priority }),
+    Schema.Struct({
+      nodeId: Id32,
+      registrationId: Id16,
+      priority: Priority,
+      hostRttMs: Schema.optionalKey(HostRttMs),
+    }),
   ).check(Schema.isMaxLength(3)),
 });
 export type LookupResult = typeof LookupResult.Type;
