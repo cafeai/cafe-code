@@ -1,5 +1,7 @@
 // The fixture qualifies actual private connection files and their retirement.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
+import { spawnSync } from "node:child_process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 // Native bridge paths remain structured inputs on the actual host.
@@ -178,5 +180,58 @@ it.layer(TestSqliteClient.layerMemory())("private visualization generations", (i
       yield* sql.withTransaction(requireVisualizationSessionAuthority(sql, current.authority));
       assert.equal((yield* Effect.exit(Effect.tryPromise(fresh.activate)))._tag, "Failure");
     }),
+  );
+  it.effect(
+    "launches a verified native bridge binary without bridge.mjs for visualizations and falls back when tampered",
+    () =>
+      Effect.gen(function* () {
+        if (process.platform !== "linux" && process.platform !== "darwin") return;
+        const { options } = yield* fixture;
+        const { ensureNativeMcpBridge } = (yield* Effect.promise(
+          () => import("../../scripts/build-native-mcp-bridge.mjs"),
+        )) as {
+          ensureNativeMcpBridge: (options?: {
+            outputPath?: string;
+            optional?: boolean;
+          }) => string | undefined;
+        };
+        const nativePath = ensureNativeMcpBridge({
+          outputPath: path.join(path.dirname(options.bridgeSource), "cafe-mcp-bridge"),
+          optional: true,
+        });
+        if (!nativePath) return;
+        const runtime = yield* makeVisualizationSessionRuntime({
+          ...options,
+          nativeBridgeBinary: nativePath,
+        });
+        yield* Effect.addFinalizer(() => Effect.promise(runtime.close));
+        const binding = yield* Effect.promise(() => runtime.bind(identity));
+        if (!binding) throw new Error("Expected native visualization binding.");
+        assert.equal(binding.launch.command, nativePath);
+        assert.equal(binding.launch.args[0], "cafe-visualizations");
+        assert.deepEqual(binding.launch.env, {});
+        const entries = yield* Effect.promise(() =>
+          fs.readdir(path.dirname(binding.launch.args[1]!)),
+        );
+        assert.deepEqual(entries, ["connection.json"]);
+        const runCheck = spawnSync(binding.launch.command, [...binding.launch.args], {
+          input: "",
+          env: { ...binding.launch.env },
+          timeout: 5_000,
+          killSignal: "SIGKILL",
+          shell: false,
+        });
+        assert.equal(runCheck.status, 0);
+        yield* Effect.promise(binding.dispose);
+
+        yield* Effect.promise(async () => {
+          await fs.writeFile(nativePath, "corrupted-binary");
+          await fs.chmod(nativePath, 0o755);
+        });
+        const fallback = yield* Effect.promise(() => runtime.bind(identity));
+        if (!fallback) throw new Error("Expected JS fallback visualization binding.");
+        assert.equal(fallback.launch.env.ELECTRON_RUN_AS_NODE, "1");
+        yield* Effect.promise(fallback.dispose);
+      }),
   );
 });

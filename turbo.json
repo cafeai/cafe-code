@@ -51,6 +51,7 @@
     "@cafeai/cafe-code#build": {
       "cache": false,
       "dependsOn": ["^build"],
+      "passThroughEnv": ["CARGO", "CARGO_HOME", "RUSTC", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
       "outputs": ["dist/**"]
     },
     "@cafecode/desktop#build": {

@@ -60,16 +60,28 @@ describe("source Debug build capability", () => {
   it("binds the dependency pointer and removes builder paths only from a qualified portable copy", () => {
     const { root, entry, chunk } = fixture();
     const pointer = join(root, SOURCE_RUNTIME_DEPENDENCIES);
+    const nativeBridge = join(root, "cafe-mcp-bridge");
+    const bridgeBytes = Uint8Array.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]);
     writeFileSync(pointer, JSON.stringify({ generation: join(root, "builder-private-runtime") }));
-    publishSourceDebugBuildManifest(entry, "desktop", [entry, chunk, pointer]);
+    writeFileSync(nativeBridge, bridgeBytes);
+    publishSourceDebugBuildManifest(entry, "desktop", [entry, chunk, pointer, nativeBridge], {
+      [entry]: readFileSync(entry, "utf8"),
+      [chunk]: readFileSync(chunk, "utf8"),
+      [pointer]: readFileSync(pointer, "utf8"),
+      [nativeBridge]: bridgeBytes,
+    });
     const fingerprint = sourceDebugBuildFingerprint(entry, "desktop");
     expect(sourceDebugBuildFingerprint(entry, "desktop")).toBe(fingerprint);
     publishPortableSourceDebugBuild(entry, "desktop");
     expect(() => lstatSync(pointer)).toThrow();
+    expect(() => lstatSync(nativeBridge)).toThrow();
     expect(() => assertSourceDebugBuild(entry, "desktop")).not.toThrow();
     expect(sourceDebugBuildFingerprint(entry, "desktop")).not.toBe(fingerprint);
     expect(readFileSync(sourceDebugBuildManifestPath(entry), "utf8")).not.toContain(
       "builder-private-runtime",
+    );
+    expect(readFileSync(sourceDebugBuildManifestPath(entry), "utf8")).not.toContain(
+      "cafe-mcp-bridge",
     );
     writeFileSync(chunk, "changed JavaScript closure");
     expect(() => assertSourceDebugBuild(entry, "desktop")).toThrow();

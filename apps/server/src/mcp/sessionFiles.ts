@@ -8,11 +8,14 @@ import { readMcpFile, writeMcpFile } from "./privateFiles.ts";
 /** A server-minted temporary capability directory avoids writing into provider
  * homes or weakening the external installer's deliberately strict ancestor
  * policy. The OS chooses the namespace; no chat/profile text becomes a path. */
-export interface SessionMcpFiles {
-  readonly bridgePath: string;
+export interface SessionMcpConnectionFile {
   readonly connectionPath: string;
   readonly replaceToken: (token: string) => Promise<void>;
   readonly remove: () => Promise<void>;
+}
+
+export interface SessionMcpFiles extends SessionMcpConnectionFile {
+  readonly bridgePath: string;
 }
 
 const sameFile = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino;
@@ -20,22 +23,32 @@ const unavailable = () => new Error("The private MCP session files are unavailab
 const MAX_BRIDGE_BYTES = 4 * 1024 * 1024;
 const MAX_CONNECTION_BYTES = 16 * 1024;
 
-export async function makeSessionMcpFiles(input: {
-  readonly bridgeSource: string;
+async function makePrivateSessionMcpDir(input: {
+  readonly bridgeSource?: string;
+  readonly bridgeName?: string;
+  readonly bridgeMode?: number;
   readonly port: number;
   readonly token: string;
   readonly audience?: "cafe-code" | "cafe-scheduling" | "cafe-visualizations";
-}): Promise<SessionMcpFiles> {
+}): Promise<{
+  readonly bridgePath: string | undefined;
+  readonly connectionPath: string;
+  readonly replaceToken: (token: string) => Promise<void>;
+  readonly remove: () => Promise<void>;
+}> {
   if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535) throw unavailable();
-  // Keep the bundled-asset filesystem semantics used by Electron's ASAR reader
-  // and root-owned application installs. This is not a private-config read.
-  // Refuse a known oversized/non-file source before readFile allocates it, then
-  // recheck the accepted bytes. A trusted asset mutated during that read is not
-  // a hard RSS bound; this guards the published payload and ordinary allocation.
-  const sourceInfo = await fs.stat(input.bridgeSource);
-  if (!sourceInfo.isFile() || sourceInfo.size > MAX_BRIDGE_BYTES) throw unavailable();
-  const source = await fs.readFile(input.bridgeSource);
-  if (source.length > MAX_BRIDGE_BYTES) throw unavailable();
+  let source: Buffer | undefined;
+  if (input.bridgeSource !== undefined) {
+    // Keep the bundled-asset filesystem semantics used by Electron's ASAR reader
+    // and root-owned application installs. This is not a private-config read.
+    // Refuse a known oversized/non-file source before readFile allocates it, then
+    // recheck the accepted bytes. A trusted asset mutated during that read is not
+    // a hard RSS bound; this guards the published payload and ordinary allocation.
+    const sourceInfo = await fs.stat(input.bridgeSource);
+    if (!sourceInfo.isFile() || sourceInfo.size > MAX_BRIDGE_BYTES) throw unavailable();
+    source = await fs.readFile(input.bridgeSource);
+    if (source.length > MAX_BRIDGE_BYTES) throw unavailable();
+  }
   const connection = (token: string) => {
     // The private reader already has this finite connection-file allowance.
     // Bound serialization before admission instead of charging an arbitrarily
@@ -106,13 +119,13 @@ export async function makeSessionMcpFiles(input: {
       });
       return removing;
     };
-    const publish = async (name: string, contents: string | Uint8Array) => {
+    const publish = async (name: string, contents: string | Uint8Array, mode = 0o600) => {
       await assertRoot();
       const filePath = path.join(root, name);
       const file = await fs.open(
         filePath,
         constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0),
-        0o600,
+        mode,
       );
       try {
         const identity = await file.stat({ bigint: true });
@@ -129,7 +142,10 @@ export async function makeSessionMcpFiles(input: {
         await file.close();
       }
     };
-    const bridgePath = await publish("bridge.mjs", source);
+    const bridgePath =
+      source !== undefined
+        ? await publish(input.bridgeName ?? "bridge.mjs", source, input.bridgeMode ?? 0o600)
+        : undefined;
     const connectionPath = await publish("connection.json", initialConnection);
     const replaceToken = async (token: string) => {
       if (removalAdmitted || removed) throw unavailable();
@@ -160,4 +176,45 @@ export async function makeSessionMcpFiles(input: {
     await remove?.().catch(() => undefined);
     throw unavailable();
   }
+}
+
+export async function makeSessionMcpConnectionFile(input: {
+  readonly port: number;
+  readonly token: string;
+  readonly audience?: "cafe-code" | "cafe-scheduling" | "cafe-visualizations";
+}): Promise<SessionMcpConnectionFile> {
+  const { connectionPath, replaceToken, remove } = await makePrivateSessionMcpDir(input);
+  return { connectionPath, replaceToken, remove };
+}
+
+/** Private durable copy of the native bridge binary beside connection.json for
+ * transient AppImage mounts that can disappear when the GUI exits ("Leave Running"). */
+export async function makeSessionMcpNativeFiles(input: {
+  readonly nativeBridgeSource: string;
+  readonly port: number;
+  readonly token: string;
+  readonly audience?: "cafe-code" | "cafe-scheduling" | "cafe-visualizations";
+}): Promise<SessionMcpFiles> {
+  const { bridgePath, connectionPath, replaceToken, remove } = await makePrivateSessionMcpDir({
+    bridgeSource: input.nativeBridgeSource,
+    bridgeName: "cafe-mcp-bridge",
+    bridgeMode: 0o700,
+    port: input.port,
+    token: input.token,
+    ...(input.audience ? { audience: input.audience } : {}),
+  });
+  if (!bridgePath) throw unavailable();
+  return { bridgePath, connectionPath, replaceToken, remove };
+}
+
+export async function makeSessionMcpFiles(input: {
+  readonly bridgeSource: string;
+  readonly port: number;
+  readonly token: string;
+  readonly audience?: "cafe-code" | "cafe-scheduling" | "cafe-visualizations";
+}): Promise<SessionMcpFiles> {
+  const { bridgePath, connectionPath, replaceToken, remove } =
+    await makePrivateSessionMcpDir(input);
+  if (!bridgePath) throw unavailable();
+  return { bridgePath, connectionPath, replaceToken, remove };
 }

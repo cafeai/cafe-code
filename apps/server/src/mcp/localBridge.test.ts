@@ -1,6 +1,10 @@
 // Native fixture retains actual host file/socket identity and exact owned cleanup.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
+import { spawn, type ChildProcess } from "node:child_process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
 import * as fs from "node:fs/promises";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { createServer, type Server } from "node:http";
 import * as os from "node:os";
 // Native fixture retains actual host file/socket identity and exact owned cleanup.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
@@ -12,7 +16,9 @@ import { readBridgeConnection, runLocalBridge } from "./localBridge.ts";
 import { writeMcpFile } from "./privateFiles.ts";
 
 const roots: string[] = [];
+const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
 
@@ -37,6 +43,139 @@ async function fixture() {
 }
 
 describe("local MCP bridge", () => {
+  it("uses a direct loopback peer, refuses redirects, and keeps typed request IDs distinct", async ({
+    signal,
+    onTestFinished,
+  }) => {
+    let child: ChildProcess | undefined;
+    let childClosed: Promise<number | null> | undefined;
+    let proxyRequests = 0;
+    const proxy = createServer((_request, response) => {
+      proxyRequests++;
+      response.writeHead(502).end();
+    });
+    proxy.on("connect", (_request, socket) => {
+      proxyRequests++;
+      socket.on("error", () => undefined);
+      socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    });
+    let redirectPort: number;
+    const backend = createServer((request, response) => {
+      if (request.url !== "/mcp" || request.headers.authorization !== `Bearer ${"a".repeat(64)}`) {
+        response.writeHead(403).end();
+        return;
+      }
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      request.on("end", () => {
+        const { id } = JSON.parse(body) as { id: number | string };
+        if (id === 8) {
+          response.writeHead(302, { Location: `http://127.0.0.1:${redirectPort}/mcp` }).end();
+          return;
+        }
+        response.end(JSON.stringify({ jsonrpc: "2.0", id, result: { id } }));
+      });
+    });
+    const abort = () => {
+      child?.kill();
+      proxy.closeAllConnections();
+      backend.closeAllConnections();
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    let cleanup: Promise<void> | undefined;
+    const join = () =>
+      (cleanup ??= (async () => {
+        signal.removeEventListener("abort", abort);
+        abort();
+        await Promise.all([
+          childClosed,
+          ...[proxy, backend].map(
+            (server) => new Promise<void>((resolve) => server.close(() => resolve())),
+          ),
+        ]);
+      })());
+    onTestFinished(join);
+    cleanups.push(join);
+    const listen = async (server: Server) => {
+      signal.throwIfAborted();
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      signal.throwIfAborted();
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing loopback address");
+      return address.port;
+    };
+    const f = await fixture();
+    signal.throwIfAborted();
+    let port: number;
+    [redirectPort, port] = await Promise.all([listen(proxy), listen(backend)]);
+    await writeMcpFile(
+      f.connectionPath,
+      JSON.stringify({ url: `http://127.0.0.1:${port}/mcp`, token: "a".repeat(64) }),
+      f.connection,
+    );
+    signal.throwIfAborted();
+    const program = `
+      import { PassThrough } from "node:stream";
+      import { runLocalBridge } from ${JSON.stringify(new URL("./localBridge.ts", import.meta.url).href)};
+      const probe = await fetch(${JSON.stringify(`http://127.0.0.1:${port}/mcp`)}, {
+        signal: AbortSignal.timeout(5_000),
+      }).catch(() => undefined);
+      await probe?.body?.cancel();
+      const input = new PassThrough();
+      const output = new PassThrough();
+      let received = 0;
+      output.on("data", (chunk) => {
+        process.stdout.write(chunk);
+        if (++received === 3) input.end();
+      });
+      const running = runLocalBridge({ connectionPath: process.argv[1], input, output });
+      for (const id of [7, "7", 8]) {
+        input.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" }) + "\\n");
+      }
+      await running;
+    `;
+    const proxyUrl = `http://127.0.0.1:${redirectPort}`;
+    child = spawn(process.execPath, ["--input-type=module", "--eval", program, f.connectionPath], {
+      env: {
+        ...process.env,
+        NODE_USE_ENV_PROXY: "1",
+        HTTP_PROXY: proxyUrl,
+        http_proxy: proxyUrl,
+        NO_PROXY: "",
+        no_proxy: "",
+      },
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    childClosed = new Promise((resolve) => child!.once("close", resolve));
+    child.on("error", () => undefined);
+    let stdout = "";
+    child.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    expect(await childClosed).toBe(0);
+    const replies = stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(replies).toEqual(
+      expect.arrayContaining([
+        { jsonrpc: "2.0", id: 7, result: { id: 7 } },
+        { jsonrpc: "2.0", id: "7", result: { id: "7" } },
+        expect.objectContaining({ id: 8, error: expect.any(Object) }),
+      ]),
+    );
+    expect(replies).toHaveLength(3);
+    // The synthetic probe reaches the proxy. Bridge requests and redirects do not.
+    expect(proxyRequests).toBe(1);
+  });
+
   it("bounds forwarded requests and refuses duplicate in-flight IDs", async () => {
     const f = await fixture();
     const entered = Promise.withResolvers<void>();

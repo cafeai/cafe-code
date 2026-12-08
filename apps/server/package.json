@@ -28,6 +28,10 @@
   "files": [
     "dist",
     "!dist/.source-runtime-dependencies.json",
+    "!dist/application-build-version.json",
+    "!dist/bin.mjs.debug-profile.json",
+    "!dist/cafe-mcp-bridge",
+    "!dist/apps/server/dist/cafe-mcp-bridge",
     "README.md"
   ],
   "type": "module",

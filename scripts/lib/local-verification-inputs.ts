@@ -211,6 +211,9 @@ function excludedSource(path: string): boolean {
   // The router generator's default temporary-write namespace is relative to
   // the web workspace. Other .tanstack data is not covered by this role.
   if (/^apps\/web\/\.tanstack\/tmp(?:\/|$)/u.test(path)) return true;
+  // Direct manual `cargo build` inside the native MCP bridge crate writes into
+  // this gitignored target directory; build-native-mcp-bridge uses apps/server/build.
+  if (/^apps\/server\/native\/cafe-mcp-bridge\/target(?:\/|$)/u.test(path)) return true;
   const workspace = sourceWorkspaceRoot(path);
   if (workspace !== undefined) {
     const child = path.slice(workspace.length + 1).split("/", 1)[0];

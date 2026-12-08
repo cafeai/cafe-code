@@ -46,6 +46,7 @@ import {
   APPLICATION_BUILD_VERSION_MANIFEST_FILENAME,
   ApplicationBuildVersionError,
   publishApplicationBuildVersionManifest,
+  rebindServerNativeMcpBridgeInApplicationBuildVersion,
   resolveApplicationBuildVersion,
   verifyApplicationBuildVersionManifest,
 } from "./applicationBuildVersion.ts";
@@ -666,5 +667,79 @@ describe("application build version", () => {
     expect(() => verifyApplicationBuildVersionManifest(fixture.root, "web", "0.2.2")).toThrow(
       ApplicationBuildVersionError,
     );
+  });
+
+  it("binds server cafe-mcp-bridge bytes while refusing tampered bytes or web inclusion", () => {
+    const serverFixture = output({
+      "bin.mjs": 'export const version = "0.2.2";\n',
+      "launcher.mjs": "export const launcher = true;\n",
+    });
+    const bridgeBytes = Uint8Array.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]);
+    writeFileSync(join(serverFixture.root, "cafe-mcp-bridge"), bridgeBytes);
+    publishApplicationBuildVersionManifest(serverFixture.root, "server", "0.2.2", {
+      ...serverFixture.files,
+      "cafe-mcp-bridge": bridgeBytes,
+    });
+    expect(() =>
+      verifyApplicationBuildVersionManifest(serverFixture.root, "server", "0.2.2"),
+    ).not.toThrow();
+
+    // Tampered bridge bytes must fail verification.
+    const tampered = Uint8Array.from(bridgeBytes);
+    tampered[0] = tampered[0]! ^ 1;
+    writeFileSync(join(serverFixture.root, "cafe-mcp-bridge"), tampered);
+    expect(() =>
+      verifyApplicationBuildVersionManifest(serverFixture.root, "server", "0.2.2"),
+    ).toThrow(ApplicationBuildVersionError);
+
+    // Web manifests must still reject non-JS/HTML outputs including cafe-mcp-bridge.
+    const webFixture = web();
+    writeFileSync(join(webFixture.root, "cafe-mcp-bridge"), bridgeBytes);
+    expect(() =>
+      publishApplicationBuildVersionManifest(webFixture.root, "web", "0.2.2", {
+        ...webFixture.files,
+        "cafe-mcp-bridge": bridgeBytes,
+      }),
+    ).toThrow(ApplicationBuildVersionError);
+  });
+
+  it("rebinds or omits only cafe-mcp-bridge in staged server manifests while verifying JS integrity", () => {
+    const serverFixture = output({
+      "bin.mjs": 'export const version = "0.2.2";\n',
+      "launcher.mjs": "export const launcher = true;\n",
+    });
+    const hostBridge = Uint8Array.from([0x7f, 0x45, 0x4c, 0x46, 0x01]);
+    const targetBridge = Uint8Array.from([0xcf, 0xfa, 0xed, 0xfe, 0x02, 0x03]);
+    writeFileSync(join(serverFixture.root, "cafe-mcp-bridge"), hostBridge);
+    publishApplicationBuildVersionManifest(serverFixture.root, "server", "0.2.2", {
+      ...serverFixture.files,
+      "cafe-mcp-bridge": hostBridge,
+    });
+
+    // Replace native binary with target-arch bytes (e.g. macOS universal) and rebind.
+    writeFileSync(join(serverFixture.root, "cafe-mcp-bridge"), targetBridge);
+    expect(() =>
+      verifyApplicationBuildVersionManifest(serverFixture.root, "server", "0.2.2"),
+    ).toThrow(ApplicationBuildVersionError);
+    rebindServerNativeMcpBridgeInApplicationBuildVersion(serverFixture.root, "0.2.2", "rebind");
+    expect(() =>
+      verifyApplicationBuildVersionManifest(serverFixture.root, "server", "0.2.2"),
+    ).not.toThrow();
+
+    // Omit refuses while the binary is still present, then succeeds after removal.
+    expect(() =>
+      rebindServerNativeMcpBridgeInApplicationBuildVersion(serverFixture.root, "0.2.2", "omit"),
+    ).toThrow(ApplicationBuildVersionError);
+    rmSync(join(serverFixture.root, "cafe-mcp-bridge"));
+    rebindServerNativeMcpBridgeInApplicationBuildVersion(serverFixture.root, "0.2.2", "omit");
+    expect(() =>
+      verifyApplicationBuildVersionManifest(serverFixture.root, "server", "0.2.2"),
+    ).not.toThrow();
+
+    // Tampering with JS files must still fail rebind/omit.
+    writeFileSync(join(serverFixture.root, "bin.mjs"), 'export const version = "9.9.9";\n');
+    expect(() =>
+      rebindServerNativeMcpBridgeInApplicationBuildVersion(serverFixture.root, "0.2.2", "omit"),
+    ).toThrow(ApplicationBuildVersionError);
   });
 });
