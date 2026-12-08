@@ -1895,6 +1895,157 @@ describe("Cafe Code MCP server", () => {
     });
   });
 
+  it("prefers Cafe provider settings over a project default when creating MCP threads while preserving thread selections on update", async (context) => {
+    const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+    const claudeDriver = ProviderDriverKind.make("claudeAgent");
+    const dispatched: Array<Parameters<CafeMcpDependencies["orchestrationEngine"]["dispatch"]>[0]> =
+      [];
+    const settingsWithDefaults: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [instanceId]: {
+          driver,
+          enabled: true,
+          defaultModel: "gpt-6.2-sol",
+          defaultModelOptions: [{ id: "reasoningEffort", value: "max" }],
+        },
+        [claudeInstanceId]: {
+          driver: claudeDriver,
+          enabled: true,
+          defaultModel: "claude-opus-5-5",
+          defaultModelOptions: [{ id: "effort", value: "high" }],
+        },
+      },
+    };
+    const providersWithDefaults: ReadonlyArray<ServerProvider> = [
+      {
+        ...provider,
+        models: [
+          { slug: "gpt-6-astra", name: "GPT-6-Astra", isCustom: false, capabilities: null },
+          {
+            slug: "gpt-6.2-sol",
+            name: "GPT-6.2-Sol",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+          { slug: "gpt-6-luna", name: "GPT-6-Luna", isCustom: false, capabilities: null },
+        ],
+      },
+      {
+        ...provider,
+        instanceId: claudeInstanceId,
+        driver: claudeDriver,
+        displayName: "Claude",
+        models: [
+          { slug: "claude-sonnet-5", name: "Claude Sonnet 5", isCustom: false, capabilities: null },
+          { slug: "claude-opus-5-5", name: "Claude Opus 5.5", isCustom: false, capabilities: null },
+        ],
+      },
+    ];
+
+    await withClient(
+      context,
+      makeDependencies({
+        dispatched,
+        settings: settingsWithDefaults,
+        providers: providersWithDefaults,
+      }),
+      async (client) => {
+        expect(
+          (
+            await client.callTool({
+              name: "create_thread",
+              arguments: { projectId, title: "Uses instance default over project default" },
+            })
+          ).isError,
+        ).not.toBe(true);
+        expect(
+          (
+            await client.callTool({
+              name: "create_thread",
+              arguments: {
+                projectId,
+                title: "Explicit different model skips defaultModelOptions",
+                providerInstanceId: "codex",
+                model: "gpt-6-luna",
+              },
+            })
+          ).isError,
+        ).not.toBe(true);
+        expect(
+          (
+            await client.callTool({
+              name: "update_thread",
+              arguments: {
+                threadId,
+                providerOptions: [{ id: "reasoningEffort", value: "low" }],
+              },
+            })
+          ).isError,
+        ).not.toBe(true);
+      },
+    );
+
+    expect(dispatched[0]).toMatchObject({
+      type: "thread.create",
+      projectId,
+      modelSelection: {
+        instanceId,
+        model: "gpt-6.2-sol",
+        options: [{ id: "reasoningEffort", value: "max" }],
+      },
+    });
+    expect(dispatched[1]).toMatchObject({
+      type: "thread.create",
+      projectId,
+      modelSelection: { instanceId, model: "gpt-6-luna" },
+    });
+    expect(
+      dispatched[1]?.type === "thread.create" ? dispatched[1].modelSelection.options : "unexpected",
+    ).toBeUndefined();
+    expect(dispatched[2]).toMatchObject({
+      type: "thread.meta.update",
+      threadId,
+      modelSelection: {
+        instanceId,
+        model: "gpt-5.6-sol",
+        options: [{ id: "reasoningEffort", value: "low" }],
+      },
+    });
+
+    const dispatchedWithGlobalProvider: Array<
+      Parameters<CafeMcpDependencies["orchestrationEngine"]["dispatch"]>[0]
+    > = [];
+    await withClient(
+      context,
+      makeDependencies({
+        dispatched: dispatchedWithGlobalProvider,
+        settings: { ...settingsWithDefaults, defaultProviderInstanceId: claudeInstanceId },
+        providers: providersWithDefaults,
+      }),
+      async (client) => {
+        expect(
+          (
+            await client.callTool({
+              name: "create_thread",
+              arguments: { projectId, title: "Uses global defaultProviderInstanceId" },
+            })
+          ).isError,
+        ).not.toBe(true);
+      },
+    );
+    expect(dispatchedWithGlobalProvider[0]).toMatchObject({
+      type: "thread.create",
+      projectId,
+      modelSelection: {
+        instanceId: claudeInstanceId,
+        model: "claude-opus-5-5",
+        options: [{ id: "effort", value: "high" }],
+      },
+    });
+  });
+
   it.for([undefined, "approval-required", "auto-accept-edits", "full-access"] as const)(
     "creates full-access standalone chats and can detach them without a project lookup (%s)",
     async (runtimeMode, context) => {

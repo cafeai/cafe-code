@@ -1035,9 +1035,9 @@ const KNOWN_CUSTOM_CODEX_MODELS: ReadonlyMap<string, ServerProviderModel> = new 
 // conservative model fallback so a fresh install still has selectable Codex
 // models before the full app-server diagnostic path has ever populated cache.
 const STATIC_CODEX_MODELS: ReadonlyArray<ServerProviderModel> = [
-  ASTRA_CODEX_MODEL,
+  { ...SOL_62_CODEX_MODEL, isDefault: true },
   ASTRA_62_CODEX_MODEL,
-  SOL_62_CODEX_MODEL,
+  ASTRA_CODEX_MODEL,
   SOL_61_CODEX_MODEL,
   TERRA_61_CODEX_MODEL,
   SOL_CODEX_MODEL,
@@ -1125,7 +1125,10 @@ const RETIRED_CHATGPT_FALLBACK_CODEX_MODELS = new Set([
   "gpt-5.3-codex-spark",
 ]);
 const STATIC_CUSTOM_CODEX_MODELS: ReadonlyMap<string, ServerProviderModel> = new Map(
-  STATIC_CODEX_MODELS.map((model) => [model.slug, { ...model, isCustom: true }]),
+  STATIC_CODEX_MODELS.map(({ isDefault: _isDefault, ...model }) => [
+    model.slug,
+    { ...model, isCustom: true },
+  ]),
 );
 
 function ownCodexProbeField(value: unknown, key: string): unknown {
@@ -1154,6 +1157,7 @@ function parseCodexModelListResponse(
     slug: model.model,
     name: toDisplayName(model),
     isCustom: false,
+    ...(model.isDefault ? { isDefault: true } : {}),
     capabilities: mapCodexModelCapabilities(model),
   }));
 }

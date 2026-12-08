@@ -777,15 +777,15 @@ describe("Codex picker model/list refresh", () => {
       ).some((model) => model.slug.includes("daybreak")),
     ).toBe(false);
   });
-  it("offers GPT-6.2 Sol in the cold-start fallback and deduplicates custom entries", () => {
+  it("offers GPT-6.2 Sol first in the cold-start fallback and deduplicates custom entries", () => {
     const models = fallbackCodexModelsFromSettings(
       decodeCodexSettings({ customModels: ["gpt-6.2-sol", "gpt-6-astra"] }),
     );
-    const sol = models.find((model) => model.slug === "gpt-6.2-sol");
-    expect(sol).toMatchObject({
+    expect(models[0]).toMatchObject({
       slug: "gpt-6.2-sol",
       name: "GPT-6.2-Sol",
       isCustom: false,
+      isDefault: true,
       capabilities: {
         optionDescriptors: [
           { id: "reasoningEffort", type: "select" },
@@ -797,9 +797,10 @@ describe("Codex picker model/list refresh", () => {
         ],
       },
     });
-    expect(sol?.capabilities?.optionDescriptors?.[0]?.currentValue).toBeUndefined();
+    expect(models[0]?.capabilities?.optionDescriptors?.[0]?.currentValue).toBeUndefined();
     expect(models.filter((model) => model.slug === "gpt-6.2-sol")).toHaveLength(1);
-    expect(models[0]).toMatchObject({
+    const astra = models.find((model) => model.slug === "gpt-6-astra");
+    expect(astra).toMatchObject({
       slug: "gpt-6-astra",
       name: "GPT-6-Astra",
       isCustom: false,
@@ -810,6 +811,7 @@ describe("Codex picker model/list refresh", () => {
         ],
       },
     });
+    expect(astra?.isDefault).toBeUndefined();
     expect(models.filter((model) => model.slug === "gpt-6-astra")).toHaveLength(1);
   });
 
@@ -922,8 +924,9 @@ describe("Codex picker model/list refresh", () => {
     expect(finalizeCodexModelListRefresh([live], [slug])).toEqual([live]);
     const other = { ...live, slug: "other" };
     expect(finalizeCodexModelListRefresh([other], [])).toEqual([other]);
+    const { isDefault: _isDefault, ...customRow } = row;
     expect(finalizeCodexModelListRefresh([other], [slug])?.[1]).toEqual({
-      ...row,
+      ...customRow,
       isCustom: true,
     });
   });
@@ -1085,6 +1088,23 @@ describe("Codex picker model/list refresh", () => {
         ],
       },
     });
+  });
+
+  it("preserves native isDefault from Codex model/list responses", async () => {
+    const client = makeModelListClient(() =>
+      Effect.succeed({
+        data: [
+          { ...makeModel("gpt-6-astra"), isDefault: false },
+          { ...makeModel("gpt-6.2-sol"), isDefault: true },
+        ],
+      }),
+    );
+
+    const discovered = await Effect.runPromise(requestAllCodexModelsWithClient(client));
+    expect(discovered.map((model) => ({ slug: model.slug, isDefault: model.isDefault }))).toEqual([
+      { slug: "gpt-6-astra", isDefault: undefined },
+      { slug: "gpt-6.2-sol", isDefault: true },
+    ]);
   });
 
   it("keeps legacy Fast support without mistaking another service tier for Fast", async () => {

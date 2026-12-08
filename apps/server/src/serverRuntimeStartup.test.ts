@@ -1,5 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { DEFAULT_MODEL, ProjectId, ProviderInstanceId, ThreadId } from "@cafecode/contracts";
+import {
+  DEFAULT_MODEL,
+  DEFAULT_SERVER_SETTINGS,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+} from "@cafecode/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -14,6 +21,8 @@ import {
   type OrchestrationEngineShape,
 } from "./orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "./orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ProviderRegistry } from "./provider/Services/ProviderRegistry.ts";
+import { ServerSettingsService } from "./serverSettings.ts";
 import {
   getAutoBootstrapDefaultModelSelection,
   makeCommandGate,
@@ -174,71 +183,132 @@ it.effect("resolveAutoBootstrapWelcomeTargets returns existing project and threa
   });
 });
 
-it.effect("resolveAutoBootstrapWelcomeTargets creates a project and thread when missing", () =>
-  Effect.gen(function* () {
-    const dispatchCalls = yield* Ref.make<ReadonlyArray<string>>([]);
-    const targets = yield* resolveAutoBootstrapWelcomeTargets.pipe(
-      Effect.provideService(ServerConfig, {
-        cwd: "/tmp/startup-project",
-        autoBootstrapProjectFromCwd: true,
-      } as never),
-      Effect.provideService(ProjectionSnapshotQuery, {
-        hasActiveDesktopWork: () => Effect.succeed(false),
-        getCommandReadModel: () => Effect.die("unused"),
-        getSnapshot: () => Effect.die("unused"),
-        getShellSnapshot: () => Effect.die("unused"),
-        getArchivedShellSnapshot: () => Effect.die("unused"),
-        getDeletedShellSnapshot: () => Effect.die("unused"),
-        getSnapshotSequence: () => Effect.die("unused"),
-        getThreadForkSourceVersion: () => Effect.die("unused"),
-        hasPendingContextBootstrap: () => Effect.succeed(false),
-        getThreadForkMessageCount: () => Effect.die("unused"),
-        getCounts: () => Effect.die("unused"),
-        getActiveProjectByWorkspaceRoot: () => Effect.succeed(Option.none()),
-        getProjectShellById: () => Effect.die("unused"),
-        getFirstActiveThreadIdByProjectId: () => Effect.succeed(Option.none()),
-        getThreadCheckpointContext: () => Effect.succeed(Option.none()),
-        getThreadShellById: () => Effect.die("unused"),
-        getPostTerminalStaleSteerCandidates: () => Effect.die("unused"),
-        getPostTerminalStaleSteerCandidateThreadIds: () => Effect.die("unused"),
-        getCodexSteerAcceptanceEvidence: () => Effect.die("unused"),
-        getUnsettledCodexSteerIntentEvents: () => Effect.die("unused"),
-        getCodexSteerIntentRecoveryBarriers: () => Effect.die("unused"),
-        getThreadTurnActivityPage: () => Effect.die("unused"),
-        getThreadActivityDiagnostic: () => Effect.die("unused"),
-        getThreadContextWindowActivity: () => Effect.die("unused"),
-        getThreadAsyncQuestionActivitiesPage: () => Effect.die("unused"),
-        getThreadAsyncQuestionActivity: () => Effect.die("unused"),
-        getThreadQuestionContextById: () => Effect.die("unused"),
-        getThreadTurnWorkLogPresence: () => Effect.die("unused"),
-        hasThreadTurnSubagentActivity: () => Effect.die("unused"),
-        getThreadWorkStatusById: () => Effect.die("unused management status read"),
-        getThreadMessageTail: () => Effect.die("unused management message read"),
-        getThreadDetailById: () => Effect.die("unused"),
-        getThreadDetailSnapshotById: () => Effect.die("unused"),
-      }),
-      Effect.provideService(OrchestrationEngineService, {
-        readEvents: () => Stream.empty,
-        dispatch: (command) =>
-          Ref.update(dispatchCalls, (calls) => [...calls, command.type]).pipe(
-            Effect.as({ sequence: 1 }),
-          ),
-        retireThreadForHardDelete: () => Effect.die("unused"),
-        purgeHardDeletedThread: () => Effect.die("unused"),
-        diagnosticsSnapshot: Effect.succeed({
-          commandQueueDepth: 0,
-          acceptedCommandCount: 0,
-          rejectedCommandCount: 0,
-          failedCommandCount: 0,
-          commandReadModelSequence: 0,
+it.effect(
+  "resolveAutoBootstrapWelcomeTargets creates a project without a stamped default and resolves the initial thread from settings",
+  () =>
+    Effect.gen(function* () {
+      const dispatchedCommands = yield* Ref.make<
+        ReadonlyArray<Parameters<OrchestrationEngineShape["dispatch"]>[0]>
+      >([]);
+      const codexId = ProviderInstanceId.make("codex");
+      const targets = yield* resolveAutoBootstrapWelcomeTargets.pipe(
+        Effect.provideService(ServerConfig, {
+          cwd: "/tmp/startup-project",
+          autoBootstrapProjectFromCwd: true,
+        } as never),
+        Effect.provideService(ServerSettingsService, {
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            providerInstances: {
+              [codexId]: {
+                driver: ProviderDriverKind.make("codex"),
+                enabled: true,
+                defaultModel: "gpt-6.2-sol",
+                defaultModelOptions: [{ id: "reasoningEffort", value: "max" }],
+              },
+            },
+          }),
+        } as never),
+        Effect.provideService(ProviderRegistry, {
+          getProviders: Effect.succeed([
+            {
+              instanceId: codexId,
+              driver: ProviderDriverKind.make("codex"),
+              enabled: true,
+              installed: true,
+              availability: "available",
+              version: null,
+              status: "ready",
+              auth: { status: "authenticated" },
+              checkedAt: "2026-12-08T00:00:00.000Z",
+              models: [
+                { slug: "gpt-6-astra", name: "GPT-6-Astra", isCustom: false, capabilities: null },
+                {
+                  slug: "gpt-6.2-sol",
+                  name: "GPT-6.2-Sol",
+                  isCustom: false,
+                  isDefault: true,
+                  capabilities: null,
+                },
+              ],
+              slashCommands: [],
+              skills: [],
+            },
+          ]),
+        } as never),
+        Effect.provideService(ProjectionSnapshotQuery, {
+          hasActiveDesktopWork: () => Effect.succeed(false),
+          getCommandReadModel: () => Effect.die("unused"),
+          getSnapshot: () => Effect.die("unused"),
+          getShellSnapshot: () => Effect.die("unused"),
+          getArchivedShellSnapshot: () => Effect.die("unused"),
+          getDeletedShellSnapshot: () => Effect.die("unused"),
+          getSnapshotSequence: () => Effect.die("unused"),
+          getThreadForkSourceVersion: () => Effect.die("unused"),
+          hasPendingContextBootstrap: () => Effect.succeed(false),
+          getThreadForkMessageCount: () => Effect.die("unused"),
+          getCounts: () => Effect.die("unused"),
+          getActiveProjectByWorkspaceRoot: () => Effect.succeed(Option.none()),
+          getProjectShellById: () => Effect.die("unused"),
+          getFirstActiveThreadIdByProjectId: () => Effect.succeed(Option.none()),
+          getThreadCheckpointContext: () => Effect.succeed(Option.none()),
+          getThreadShellById: () => Effect.die("unused"),
+          getPostTerminalStaleSteerCandidates: () => Effect.die("unused"),
+          getPostTerminalStaleSteerCandidateThreadIds: () => Effect.die("unused"),
+          getCodexSteerAcceptanceEvidence: () => Effect.die("unused"),
+          getUnsettledCodexSteerIntentEvents: () => Effect.die("unused"),
+          getCodexSteerIntentRecoveryBarriers: () => Effect.die("unused"),
+          getThreadTurnActivityPage: () => Effect.die("unused"),
+          getThreadActivityDiagnostic: () => Effect.die("unused"),
+          getThreadContextWindowActivity: () => Effect.die("unused"),
+          getThreadAsyncQuestionActivitiesPage: () => Effect.die("unused"),
+          getThreadAsyncQuestionActivity: () => Effect.die("unused"),
+          getThreadQuestionContextById: () => Effect.die("unused"),
+          getThreadTurnWorkLogPresence: () => Effect.die("unused"),
+          hasThreadTurnSubagentActivity: () => Effect.die("unused"),
+          getThreadWorkStatusById: () => Effect.die("unused management status read"),
+          getThreadMessageTail: () => Effect.die("unused management message read"),
+          getThreadDetailById: () => Effect.die("unused"),
+          getThreadDetailSnapshotById: () => Effect.die("unused"),
         }),
-        streamDomainEvents: Stream.empty,
-      } satisfies OrchestrationEngineShape),
-      Effect.provide(NodeServices.layer),
-    );
+        Effect.provideService(OrchestrationEngineService, {
+          readEvents: () => Stream.empty,
+          dispatch: (command) =>
+            Ref.update(dispatchedCommands, (calls) => [...calls, command]).pipe(
+              Effect.as({ sequence: 1 }),
+            ),
+          retireThreadForHardDelete: () => Effect.die("unused"),
+          purgeHardDeletedThread: () => Effect.die("unused"),
+          diagnosticsSnapshot: Effect.succeed({
+            commandQueueDepth: 0,
+            acceptedCommandCount: 0,
+            rejectedCommandCount: 0,
+            failedCommandCount: 0,
+            commandReadModelSequence: 0,
+          }),
+          streamDomainEvents: Stream.empty,
+        } satisfies OrchestrationEngineShape),
+        Effect.provide(NodeServices.layer),
+      );
 
-    assert.equal(typeof targets.bootstrapProjectId, "string");
-    assert.equal(typeof targets.bootstrapThreadId, "string");
-    assert.deepStrictEqual(yield* Ref.get(dispatchCalls), ["project.create", "thread.create"]);
-  }),
+      assert.equal(typeof targets.bootstrapProjectId, "string");
+      assert.equal(typeof targets.bootstrapThreadId, "string");
+      const commands = yield* Ref.get(dispatchedCommands);
+      assert.deepStrictEqual(
+        commands.map((command) => command.type),
+        ["project.create", "thread.create"],
+      );
+      assert.equal(
+        commands[0]?.type === "project.create" ? commands[0].defaultModelSelection : "unexpected",
+        null,
+      );
+      assert.deepStrictEqual(
+        commands[1]?.type === "thread.create" ? commands[1].modelSelection : undefined,
+        {
+          instanceId: codexId,
+          model: "gpt-6.2-sol",
+          options: [{ id: "reasoningEffort", value: "max" }],
+        },
+      );
+    }),
 );

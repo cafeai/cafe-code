@@ -33,7 +33,9 @@ import { ServerSettingsService } from "./serverSettings.ts";
 import { ServerClientSettingsService } from "./serverClientSettings.ts";
 import { ServerEnvironment } from "./environment/Services/ServerEnvironment.ts";
 import { ServerAuth } from "./auth/Services/ServerAuth.ts";
+import { ProviderRegistry } from "./provider/Services/ProviderRegistry.ts";
 import { ProviderSessionReaper } from "./provider/Services/ProviderSessionReaper.ts";
+import { resolveNewThreadModelSelection } from "./provider/defaultModelSelection.ts";
 import { ScheduledFollowups } from "./scheduledFollowups/service.ts";
 import {
   formatHeadlessServeOutput,
@@ -155,26 +157,25 @@ export const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
         serverConfig.cwd,
       );
       let nextProjectId: ProjectId;
-      let nextProjectDefaultModelSelection: ModelSelection;
+      let existingProjectDefaultModelSelection: ModelSelection | null;
 
       if (Option.isNone(existingProject)) {
         const createdAt = DateTime.formatIso(yield* DateTime.now);
         nextProjectId = ProjectId.make(crypto.randomUUID());
         const bootstrapProjectTitle = path.basename(serverConfig.cwd) || "project";
-        nextProjectDefaultModelSelection = getAutoBootstrapDefaultModelSelection();
+        existingProjectDefaultModelSelection = null;
         yield* orchestrationEngine.dispatch({
           type: "project.create",
           commandId: CommandId.make(crypto.randomUUID()),
           projectId: nextProjectId,
           title: bootstrapProjectTitle,
           workspaceRoot: serverConfig.cwd,
-          defaultModelSelection: nextProjectDefaultModelSelection,
+          defaultModelSelection: null,
           createdAt,
         });
       } else {
         nextProjectId = existingProject.value.id;
-        nextProjectDefaultModelSelection =
-          existingProject.value.defaultModelSelection ?? getAutoBootstrapDefaultModelSelection();
+        existingProjectDefaultModelSelection = existingProject.value.defaultModelSelection;
       }
 
       const existingThreadId =
@@ -182,13 +183,35 @@ export const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
       if (Option.isNone(existingThreadId)) {
         const createdAt = DateTime.formatIso(yield* DateTime.now);
         const createdThreadId = ThreadId.make(crypto.randomUUID());
+        const [serverSettingsOption, providerRegistryOption] = yield* Effect.all([
+          Effect.serviceOption(ServerSettingsService),
+          Effect.serviceOption(ProviderRegistry),
+        ]);
+        const fallbackSelection =
+          existingProjectDefaultModelSelection ?? getAutoBootstrapDefaultModelSelection();
+        const threadModelSelection =
+          Option.isSome(serverSettingsOption) && Option.isSome(providerRegistryOption)
+            ? yield* Effect.all([
+                serverSettingsOption.value.getSettings,
+                providerRegistryOption.value.getProviders,
+              ]).pipe(
+                Effect.flatMap(([settings, providers]) =>
+                  resolveNewThreadModelSelection({
+                    settings,
+                    providers,
+                    projectDefaultModelSelection: existingProjectDefaultModelSelection,
+                  }),
+                ),
+                Effect.catch(() => Effect.succeed(fallbackSelection)),
+              )
+            : fallbackSelection;
         yield* orchestrationEngine.dispatch({
           type: "thread.create",
           commandId: CommandId.make(crypto.randomUUID()),
           threadId: createdThreadId,
           projectId: nextProjectId,
           title: "New chat",
-          modelSelection: nextProjectDefaultModelSelection,
+          modelSelection: threadModelSelection,
           interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
           runtimeMode: "full-access",
           branch: null,

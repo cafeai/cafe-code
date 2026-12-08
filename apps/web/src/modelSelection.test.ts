@@ -60,7 +60,7 @@ describe("model selection before provider hydration", () => {
     ["codex", "gpt-5.6-sol", "gpt-5.6-sol"],
     ["codex", "gpt-5.6", "gpt-5.6-sol"],
     ["claudeAgent", "claude-fable-5-1", "claude-fable-5-1"],
-    ["codex", null, "gpt-6-astra"],
+    ["codex", null, "gpt-6.2-sol"],
   ])("preserves %s selection %s without a catalog", (driver, selected, expected) => {
     expect(
       resolveAppModelSelection(
@@ -129,6 +129,48 @@ describe("instance-scoped model selection", () => {
       "gpt-6-astra",
       "gpt-6-sol",
     ]);
+  });
+
+  it("floats a provider-advertised isDefault model to the top unless user modelOrder overrides it", () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const nativeCatalog = {
+      ...provider({ instanceId, models: ["gpt-6-astra", "gpt-6.2-sol", "gpt-6.3-nova"] }),
+      models: [
+        { slug: "gpt-6-astra", name: "GPT-6-Astra", isCustom: false, capabilities: {} },
+        { slug: "gpt-6.2-sol", name: "GPT-6.2-Sol", isCustom: false, capabilities: {} },
+        {
+          slug: "gpt-6.3-nova",
+          name: "GPT-6.3-Nova",
+          isCustom: false,
+          isDefault: true,
+          capabilities: {},
+        },
+      ],
+    } satisfies ServerProvider;
+    const [entry] = deriveProviderInstanceEntries([nativeCatalog]);
+
+    expect(
+      getAppModelOptionsForInstance(DEFAULT_UNIFIED_SETTINGS, entry!).map((model) => model.slug),
+    ).toEqual(["gpt-6.3-nova", "gpt-6-astra", "gpt-6.2-sol"]);
+    expect(
+      resolveAppModelSelection(
+        ProviderDriverKind.make("codex"),
+        DEFAULT_UNIFIED_SETTINGS,
+        [nativeCatalog],
+        null,
+      ),
+    ).toBe("gpt-6.3-nova");
+    expect(
+      getAppModelOptionsForInstance(
+        {
+          ...DEFAULT_UNIFIED_SETTINGS,
+          providerModelPreferences: {
+            [instanceId]: { hiddenModels: [], modelOrder: ["gpt-6.2-sol"] },
+          },
+        },
+        entry!,
+      ).map((model) => model.slug),
+    ).toEqual(["gpt-6.2-sol", "gpt-6-astra", "gpt-6.3-nova"]);
   });
 
   it("only offers Gemini models advertised by the configured CLI", () => {

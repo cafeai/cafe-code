@@ -2,6 +2,7 @@ import {
   DEFAULT_GIT_TEXT_GENERATION_MODEL,
   DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   DEFAULT_GIT_TEXT_GENERATION_REASONING_EFFORT,
+  DEFAULT_MODEL,
   defaultInstanceIdForDriver,
   type ModelSelection,
   ProviderDriverKind,
@@ -77,6 +78,7 @@ export interface AppModelOption {
   shortName?: string;
   subProvider?: string;
   isCustom: boolean;
+  isDefault?: boolean;
 }
 
 function toAppModelOption(model: ServerProvider["models"][number]): AppModelOption {
@@ -87,6 +89,7 @@ function toAppModelOption(model: ServerProvider["models"][number]): AppModelOpti
   };
   if (model.shortName) option.shortName = model.shortName;
   if (model.subProvider) option.subProvider = model.subProvider;
+  if (model.isDefault) option.isDefault = true;
   return option;
 }
 
@@ -111,15 +114,23 @@ function applyInstanceModelPreferences(
   driver: ProviderDriverKind,
 ): AppModelOption[] {
   const hiddenModels = new Set(preferences.hiddenModels);
-  return sortModelsForProviderInstance(
-    options.filter((option) => option.isCustom || !hiddenModels.has(option.slug)),
-    {
-      modelOrder:
-        driver === "codex" && preferences.modelOrder.length === 0
-          ? ["gpt-6.2-sol"]
-          : preferences.modelOrder,
-    },
-  );
+  const visible = options.filter((option) => option.isCustom || !hiddenModels.has(option.slug));
+  const nativeDefaultOrder =
+    preferences.modelOrder.length === 0
+      ? visible
+          .filter((option) => !option.isCustom && option.isDefault)
+          .map((option) => option.slug)
+      : [];
+  return sortModelsForProviderInstance(visible, {
+    modelOrder:
+      preferences.modelOrder.length > 0
+        ? preferences.modelOrder
+        : nativeDefaultOrder.length > 0
+          ? nativeDefaultOrder
+          : driver === "codex"
+            ? [DEFAULT_MODEL]
+            : [],
+  });
 }
 
 export function normalizeCustomModelSlugs(

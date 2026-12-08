@@ -5,11 +5,9 @@ import { uiText } from "@cafecode/shared/i18n";
 import { UiMessage } from "~/i18n";
 import { scopeProjectRef, scopeThreadRef } from "@cafecode/client-runtime";
 import {
-  DEFAULT_MODEL,
   type EnvironmentId,
   type FilesystemBrowseResult,
   type ProjectId,
-  ProviderInstanceId,
   type SourceControlDiscoveryResult,
   type SourceControlProviderKind,
   type SourceControlRepositoryInfo,
@@ -1097,10 +1095,7 @@ function OpenCommandPaletteDialog() {
           title: inferProjectTitleFromPath(cwd),
           workspaceRoot: cwd,
           createWorkspaceRootIfMissing: true,
-          defaultModelSelection: {
-            instanceId: ProviderInstanceId.make("codex"),
-            model: DEFAULT_MODEL,
-          },
+          defaultModelSelection: null,
           createdAt: new Date().toISOString(),
         });
         if (readWorkspaceEnvironmentId() !== browseEnvironmentId) return;

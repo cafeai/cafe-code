@@ -52,6 +52,11 @@ import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/Pro
 import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/Layers/ProviderInstanceRegistryHydration.ts";
 import {
+  DefaultModelSelectionError,
+  resolveNewThreadModelSelection,
+  resolveUpdatedThreadModelSelection,
+} from "../provider/defaultModelSelection.ts";
+import {
   DEFAULT_PROVIDER_RESTART_RESUME_MESSAGE,
   restartProviderRuntimeWithPolicy,
   type ProviderRuntimeControlDependencies,
@@ -241,79 +246,57 @@ function withNullableField<T extends object, K extends keyof T>(
   return { ...value, [key]: next };
 }
 
-function resolveModelSelection(
+function resolveCreateThreadModelSelection(
   dependencies: CafeMcpDependencies,
   input: {
     readonly instanceId?: string;
     readonly model?: string;
     readonly options?: ReadonlyArray<ProviderOptionSelection>;
   },
-  fallback?: ModelSelection | null,
+  projectDefaultModelSelection?: ModelSelection | null,
 ) {
   return Effect.gen(function* () {
     const [settings, providers] = yield* Effect.all([
       dependencies.serverSettings.getSettings,
       dependencies.providerRegistry.getProviders,
     ]);
-    const firstUsableProvider = providers.find(
-      (provider) =>
-        provider.enabled &&
-        provider.installed &&
-        provider.availability !== "unavailable" &&
-        provider.models.length > 0,
+    return yield* resolveNewThreadModelSelection({
+      settings,
+      providers,
+      input,
+      projectDefaultModelSelection,
+    }).pipe(
+      Effect.mapError(
+        (error: DefaultModelSelectionError) => new CafeMcpSelectionError(error.message),
+      ),
     );
-    const selectedInstanceId = ProviderInstanceId.make(
-      input.instanceId ??
-        fallback?.instanceId ??
-        settings.defaultProviderInstanceId ??
-        firstUsableProvider?.instanceId ??
-        "",
+  });
+}
+
+function resolveUpdateThreadModelSelection(
+  dependencies: CafeMcpDependencies,
+  input: {
+    readonly instanceId?: string;
+    readonly model?: string;
+    readonly options?: ReadonlyArray<ProviderOptionSelection>;
+  },
+  currentSelection: ModelSelection,
+) {
+  return Effect.gen(function* () {
+    const [settings, providers] = yield* Effect.all([
+      dependencies.serverSettings.getSettings,
+      dependencies.providerRegistry.getProviders,
+    ]);
+    return yield* resolveUpdatedThreadModelSelection({
+      settings,
+      providers,
+      input,
+      currentSelection,
+    }).pipe(
+      Effect.mapError(
+        (error: DefaultModelSelectionError) => new CafeMcpSelectionError(error.message),
+      ),
     );
-    if (selectedInstanceId.length === 0) {
-      return yield* Effect.fail(
-        new CafeMcpSelectionError("No usable provider instance is configured."),
-      );
-    }
-    const provider = providers.find((candidate) => candidate.instanceId === selectedInstanceId);
-    if (!provider) {
-      return yield* Effect.fail(
-        new CafeMcpSelectionError(`Provider instance '${selectedInstanceId}' is not configured.`),
-      );
-    }
-    if (!provider.enabled || provider.availability === "unavailable") {
-      return yield* Effect.fail(
-        new CafeMcpSelectionError(
-          `Provider instance '${selectedInstanceId}' is unavailable or disabled.`,
-        ),
-      );
-    }
-
-    const instanceSettings = effectiveProviderSettings(settings, selectedInstanceId);
-    const preservesFallback =
-      fallback?.instanceId === selectedInstanceId &&
-      (input.model === undefined || input.model === fallback.model);
-    const selectedModel =
-      input.model ??
-      (preservesFallback ? fallback.model : undefined) ??
-      instanceSettings?.defaultModel ??
-      provider.models[0]?.slug;
-    if (!selectedModel) {
-      return yield* Effect.fail(
-        new CafeMcpSelectionError(
-          `Provider instance '${selectedInstanceId}' has no selectable model.`,
-        ),
-      );
-    }
-    const options =
-      input.options ??
-      (preservesFallback ? fallback.options : undefined) ??
-      instanceSettings?.defaultModelOptions;
-
-    return {
-      instanceId: selectedInstanceId,
-      model: selectedModel,
-      ...(options !== undefined ? { options } : {}),
-    } satisfies ModelSelection;
   });
 }
 
@@ -1028,7 +1011,7 @@ function registerThreadTools(
         throw new McpToolError("invalid_request", `Active project '${projectId}' does not exist.`);
       const project = Option.getOrUndefined(projectOption);
       const selection = await runEffect(
-        resolveModelSelection(
+        resolveCreateThreadModelSelection(
           dependencies,
           {
             ...(selectedProviderInstanceId ? { instanceId: selectedProviderInstanceId } : {}),
@@ -1152,7 +1135,7 @@ function registerThreadTools(
         providerOptions !== undefined;
       const selection = selectionRequested
         ? await runEffect(
-            resolveModelSelection(
+            resolveUpdateThreadModelSelection(
               dependencies,
               {
                 ...(selectedProviderInstanceId ? { instanceId: selectedProviderInstanceId } : {}),

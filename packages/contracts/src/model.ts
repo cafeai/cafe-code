@@ -137,9 +137,10 @@ const CLAUDE_DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
 const GROK_DRIVER_KIND = ProviderDriverKind.make("grok");
 const OPENCODE_DRIVER_KIND = ProviderDriverKind.make("opencode");
 
-// Codex rust-v0.153.4's bundled catalog defaults to Astra. This is only the
-// missing-selection fallback; explicit project/thread model slugs are retained.
-export const DEFAULT_MODEL = "gpt-6-astra";
+// Cold-start / missing-selection fallback for Codex when neither user settings
+// nor a live provider catalog has supplied a default model. Explicit persisted
+// thread/project model slugs are retained.
+export const DEFAULT_MODEL = "gpt-6.2-sol";
 // Cafe's metadata helpers have their own defaults, independent of a chat's
 // model/effort. Automatic titles and temporary worktree branch names use these
 // when the corresponding helper preference is absent; explicit model and effort

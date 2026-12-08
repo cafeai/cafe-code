@@ -350,9 +350,9 @@ describe("resolveModelSlugForProvider", () => {
     expect(resolveModelSlugForProvider(claude, "haiku")).toBe("claude-haiku-4-5");
     expect(resolveModelSlugForProvider(claude, "haiku-5.5")).toBe("claude-haiku-5-5");
   });
-  it("defaults new Codex selections to Astra while preserving explicit Sol selections", () => {
+  it("defaults new Codex selections to GPT-6.2-Sol while preserving explicit Sol selections", () => {
     const codex = ProviderDriverKind.make("codex");
-    expect(resolveModelSlugForProvider(codex, undefined)).toBe("gpt-6-astra");
+    expect(resolveModelSlugForProvider(codex, undefined)).toBe("gpt-6.2-sol");
     expect(resolveModelSlugForProvider(codex, "gpt-5.6-sol")).toBe("gpt-5.6-sol");
     expect(resolveModelSlugForProvider(codex, "gpt-5.6")).toBe("gpt-5.6-sol");
   });
