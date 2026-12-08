@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 // Native fixture boundary: exercise actual filesystem and host-path identity semantics.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 // Native fixture boundary: exercise actual filesystem and host-path identity semantics.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
@@ -43,6 +43,10 @@ describe("DesktopArtifactAudit", () => {
       );
       await writeFile(join(root, "mac-dictation-target"), "synthetic native helper");
       await writeFile(join(root, "mac-keep-awake"), "synthetic keep-awake helper");
+      await writeFile(
+        join(root, "mac-provider-daemon-control"),
+        "synthetic provider daemon control helper",
+      );
       for (const locale of ["en", "ja", "ko"]) {
         await mkdir(join(root, `${locale}.lproj`));
         await writeFile(
@@ -54,6 +58,26 @@ describe("DesktopArtifactAudit", () => {
       await rm(join(root, "mac-keep-awake"));
       assert.isFalse(await auditPackagedDesktopArtifact(root, "darwin"));
       await writeFile(join(root, "mac-keep-awake"), "synthetic keep-awake helper");
+      await rm(join(root, "mac-provider-daemon-control"));
+      assert.isFalse(await auditPackagedDesktopArtifact(root, "darwin"));
+      let symlinkCreated = false;
+      try {
+        await symlink(join(root, "mac-keep-awake"), join(root, "mac-provider-daemon-control"));
+        symlinkCreated = true;
+      } catch (error) {
+        // Unprivileged Windows hosts may lack file-symlink creation rights.
+        if (!(process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM")) {
+          throw error;
+        }
+      }
+      if (symlinkCreated) {
+        assert.isFalse(await auditPackagedDesktopArtifact(root, "darwin"));
+        await rm(join(root, "mac-provider-daemon-control"));
+      }
+      await writeFile(
+        join(root, "mac-provider-daemon-control"),
+        "synthetic provider daemon control helper",
+      );
       const retiredTray = join(root, "mac-glide-tray");
       await writeFile(retiredTray, "synthetic retired tray");
       assert.isFalse(await auditPackagedDesktopArtifact(root, "darwin"));

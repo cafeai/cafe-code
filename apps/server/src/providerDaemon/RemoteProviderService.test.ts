@@ -1,13 +1,25 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as fs from "node:fs/promises";
+import * as http from "node:http";
+import * as path from "node:path";
+
 import {
   CommandId,
+  PROVIDER_DAEMON_EVENTS_PATH,
+  PROVIDER_DAEMON_HEALTH_PATH,
+  PROVIDER_DAEMON_RPC_PATH,
   ProviderDaemonRpcRequest,
   ProviderInstanceId,
   ProviderDriverKind,
   SubagentRuntimeId,
   ThreadId,
   TurnId,
+  type ProviderDaemonClientConfig,
+  type ProviderDaemonHealth,
+  type ProviderSession,
   type ProviderSessionStartInput,
 } from "@cafecode/contracts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderDaemonHttpStatusError } from "@cafecode/shared/providerDaemonHttp";
 import {
@@ -20,9 +32,16 @@ import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
+import { ServerConfig } from "../config.ts";
+import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
+import { ProviderService } from "../provider/Services/ProviderService.ts";
 import {
+  RemoteProviderServiceLive,
   attachCommandIdToMutatingProviderDaemonRequest,
   providerDaemonCompactionRequest,
   providerDaemonConversationRollbackRequest,
@@ -1396,4 +1415,316 @@ describe("RemoteProviderService", () => {
     assert.equal(error.remoteErrorTag, "ProviderUnsupportedError");
     assert.include(error.detail, "provider instance is not configured");
   });
+
+  it.effect(
+    "multiplexes primary and draining daemons across listSessions, RPC routing, idle start retirement, restart refresh, and clean ENOENT detach",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const outerScope = yield* Effect.scope;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          directory: "/tmp",
+          prefix: "cafe-rps-",
+        });
+        const primaryId = "aaaaaaaaaaaaaaaa";
+        const drainingId = "bbbbbbbbbbbbbbbb";
+        const primarySocket = path.join(baseDir, `d-${primaryId}.sock`);
+        const drainingSocket = path.join(baseDir, `d-${drainingId}.sock`);
+        const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        const threadPrimary = ThreadId.make("thread-rps-primary");
+        const threadDrainBusy = ThreadId.make("thread-rps-drain-busy");
+        const threadDrainIdle = ThreadId.make("thread-rps-drain-idle");
+        const threadDrainOther = ThreadId.make("thread-rps-drain-other");
+        const codexInstance = ProviderInstanceId.make("codex");
+        const claudeInstance = ProviderInstanceId.make("claudeAgent");
+        const claudeRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000d20");
+
+        const primarySessions = new Map<ThreadId, ProviderSession>([
+          [
+            threadPrimary,
+            {
+              provider: ProviderDriverKind.make("codex"),
+              providerInstanceId: codexInstance,
+              status: "ready",
+              runtimeMode: "full-access",
+              threadId: threadPrimary,
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        ]);
+        const drainingSessions = new Map<ThreadId, ProviderSession>([
+          [
+            threadDrainBusy,
+            {
+              provider: ProviderDriverKind.make("codex"),
+              providerInstanceId: codexInstance,
+              status: "running",
+              runtimeMode: "full-access",
+              threadId: threadDrainBusy,
+              activeTurnId: TurnId.make("turn-busy-1"),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+          [
+            threadDrainIdle,
+            {
+              provider: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: claudeInstance,
+              subagentRuntimeId: claudeRuntimeId,
+              status: "ready",
+              runtimeMode: "full-access",
+              threadId: threadDrainIdle,
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+          [
+            threadDrainOther,
+            {
+              provider: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: claudeInstance,
+              subagentRuntimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000d21"),
+              status: "running",
+              runtimeMode: "full-access",
+              threadId: threadDrainOther,
+              activeTurnId: TurnId.make("turn-other-1"),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        ]);
+
+        const primaryCalls: string[] = [];
+        const drainingCalls: string[] = [];
+        const callOrder: string[] = [];
+
+        const makeFakeIpcDaemon = (kind: "primary" | "draining", socketPath: string) => {
+          const sessions = kind === "primary" ? primarySessions : drainingSessions;
+          const calls = kind === "primary" ? primaryCalls : drainingCalls;
+          const server = http.createServer((request, response) => {
+            if (request.headers.authorization !== `Bearer ${token}`) {
+              response.writeHead(401);
+              response.end();
+              return;
+            }
+            const url = new URL(request.url ?? "/", "http://provider-daemon.local");
+            if (url.pathname === PROVIDER_DAEMON_EVENTS_PATH && request.method === "GET") {
+              response.writeHead(200, { "content-type": "application/x-ndjson" });
+              return;
+            }
+            if (url.pathname === PROVIDER_DAEMON_HEALTH_PATH && request.method === "GET") {
+              const health: ProviderDaemonHealth = {
+                ok: true,
+                mode: "provider-daemon",
+                daemonId: kind === "primary" ? primaryId : drainingId,
+                draining: kind === "draining",
+                pid: process.pid,
+                ppid: process.ppid,
+                version: "0.0.0-test",
+                startedAt: "2026-01-01T00:00:00.000Z",
+                activeSessionCount: sessions.size,
+                configuredInstanceCount: 2,
+                eventCursor: 0,
+                transport: "ipc",
+              };
+              response.writeHead(200, { "content-type": "application/json" });
+              response.end(JSON.stringify(health));
+              return;
+            }
+            if (url.pathname === PROVIDER_DAEMON_RPC_PATH && request.method === "POST") {
+              const chunks: Buffer[] = [];
+              request.on("data", (chunk: Buffer) => chunks.push(chunk));
+              request.on("end", () => {
+                const rpcReq = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+                  readonly method: string;
+                  readonly payload: Record<string, unknown>;
+                };
+                calls.push(rpcReq.method);
+                callOrder.push(`${kind}:${rpcReq.method}`);
+                let value: unknown = null;
+                if (rpcReq.method === "listSessions") {
+                  value = Array.from(sessions.values());
+                } else if (rpcReq.method === "startSession") {
+                  const tid = rpcReq.payload.threadId as ThreadId;
+                  const created: ProviderSession = {
+                    provider: rpcReq.payload.provider as ProviderDriverKind,
+                    providerInstanceId: rpcReq.payload.providerInstanceId as ProviderInstanceId,
+                    status: "ready",
+                    runtimeMode: "full-access",
+                    threadId: tid,
+                    createdAt: "2026-01-01T00:00:00.000Z",
+                    updatedAt: "2026-01-01T00:00:00.000Z",
+                  };
+                  sessions.set(tid, created);
+                  value = created;
+                } else if (rpcReq.method === "sendTurn") {
+                  value = {
+                    threadId: rpcReq.payload.threadId,
+                    turnId: TurnId.make(`turn-${kind}`),
+                  };
+                } else if (rpcReq.method === "reapIdleClaudeSession") {
+                  const tid = rpcReq.payload.threadId as ThreadId;
+                  value = sessions.delete(tid);
+                } else if (rpcReq.method === "stopSession") {
+                  const tid = rpcReq.payload.threadId as ThreadId;
+                  sessions.delete(tid);
+                } else if (rpcReq.method === "restartProviderRuntime") {
+                  const inst = rpcReq.payload.instanceId as ProviderInstanceId;
+                  let stopped = 0;
+                  for (const [tid, s] of sessions) {
+                    if (s.providerInstanceId === inst) {
+                      sessions.delete(tid);
+                      stopped += 1;
+                    }
+                  }
+                  value = {
+                    provider: inst === claudeInstance ? "claudeAgent" : "codex",
+                    instanceId: inst,
+                    stoppedSessionCount: stopped,
+                  };
+                }
+                response.writeHead(200, { "content-type": "application/json" });
+                response.end(JSON.stringify({ ok: true, value }));
+              });
+              return;
+            }
+            response.writeHead(404);
+            response.end();
+          });
+          return { server, socketPath };
+        };
+
+        const primaryDaemon = makeFakeIpcDaemon("primary", primarySocket);
+        const drainingDaemon = makeFakeIpcDaemon("draining", drainingSocket);
+        for (const entry of [primaryDaemon, drainingDaemon]) {
+          yield* Scope.addFinalizer(
+            outerScope,
+            Effect.promise(
+              () =>
+                new Promise<void>((resolve) => {
+                  entry.server.closeAllConnections();
+                  entry.server.close(() => resolve());
+                }),
+            ),
+          );
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                entry.server.once("error", reject);
+                entry.server.listen(entry.socketPath, resolve);
+              }),
+          );
+        }
+
+        const primaryConfig: ProviderDaemonClientConfig = {
+          daemonId: primaryId,
+          httpBaseUrl: "http://provider-daemon.local",
+          transport: "ipc",
+          socketPath: primarySocket,
+          token,
+        };
+        const drainingConfig: ProviderDaemonClientConfig = {
+          daemonId: drainingId,
+          httpBaseUrl: "http://provider-daemon.local",
+          transport: "ipc",
+          socketPath: drainingSocket,
+          token,
+        };
+
+        const configLayer = Layer.effect(
+          ServerConfig,
+          Effect.gen(function* () {
+            const base = yield* ServerConfig;
+            return {
+              ...base,
+              providerDaemon: primaryConfig,
+              drainingProviderDaemons: [drainingConfig],
+            };
+          }),
+        ).pipe(
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "cafe-rps-config-" })),
+        );
+
+        const remoteLayer = RemoteProviderServiceLive.pipe(
+          Layer.provide(configLayer),
+          Layer.provide(SqlitePersistenceTest),
+        );
+
+        yield* Effect.gen(function* () {
+          const provider = yield* ProviderService;
+
+          // 1. listSessions merges primary + draining sessions.
+          const initialSessions = yield* provider.listSessions();
+          assert.sameMembers(
+            initialSessions.map((s) => s.threadId),
+            [threadPrimary, threadDrainBusy, threadDrainIdle, threadDrainOther],
+          );
+
+          // 2. Active draining thread routes sendTurn to draining daemon; new start goes to primary.
+          callOrder.length = 0;
+          const busyTurn = yield* provider.sendTurn({
+            threadId: threadDrainBusy,
+            input: "continue draining",
+            attachments: [],
+          });
+          assert.equal(busyTurn.turnId, TurnId.make("turn-draining"));
+          assert.deepEqual(callOrder, ["draining:sendTurn"]);
+
+          const freshThread = ThreadId.make("thread-rps-fresh");
+          callOrder.length = 0;
+          yield* provider.startSession(freshThread, {
+            provider: ProviderDriverKind.make("codex"),
+            providerInstanceId: codexInstance,
+            threadId: freshThread,
+            cwd: "/tmp/project",
+            runtimeMode: "full-access",
+          });
+          assert.deepEqual(callOrder, ["primary:startSession"]);
+
+          // 3. startSession for an idle session on draining reaps draining first, then starts on primary.
+          callOrder.length = 0;
+          yield* provider.startSession(threadDrainIdle, {
+            provider: ProviderDriverKind.make("claudeAgent"),
+            providerInstanceId: claudeInstance,
+            threadId: threadDrainIdle,
+            cwd: "/tmp/project",
+            runtimeMode: "full-access",
+          });
+          assert.equal(callOrder[0], "draining:listSessions");
+          assert.equal(callOrder[1], "draining:reapIdleClaudeSession");
+          assert.equal(callOrder[2], "primary:startSession");
+
+          // 4. restartProviderRuntime(codex) stops codex on both while keeping claude on draining.
+          const restarted = yield* provider.restartProviderRuntime({ instanceId: codexInstance });
+          assert.equal(restarted.stoppedSessionCount, 3);
+          callOrder.length = 0;
+          const otherTurn = yield* provider.sendTurn({
+            threadId: threadDrainOther,
+            input: "still owned by draining claude",
+            attachments: [],
+          });
+          assert.equal(otherTurn.turnId, TurnId.make("turn-draining"));
+          assert.deepEqual(callOrder, ["draining:sendTurn"]);
+
+          // 5. Once draining stops its last session and unlinks its socket, ENOENT detaches cleanly.
+          yield* provider.stopSession({ threadId: threadDrainOther });
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                drainingDaemon.server.closeAllConnections();
+                drainingDaemon.server.close(() => resolve());
+              }),
+          );
+          yield* Effect.promise(() => fs.rm(drainingSocket, { force: true }));
+          const remaining = yield* provider.listSessions();
+          assert.sameMembers(
+            remaining.map((s) => s.threadId),
+            [threadDrainIdle],
+          );
+        }).pipe(Effect.provide(remoteLayer));
+      }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(NodeServices.layer)),
+  );
 });

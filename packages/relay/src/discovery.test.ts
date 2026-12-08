@@ -6,6 +6,8 @@ import { createInvitationUrl, parseInvitationUrl } from "./invitation.ts";
 import { randomOpaque } from "./bytes.ts";
 import { TicketStore } from "./tickets.ts";
 import { RelayDirectory } from "./directory.ts";
+import { lookupHost } from "./discovery.ts";
+import { Lifetime } from "./lifetime.ts";
 
 describe("pinned network discovery and full-strength invitations", () => {
   it("rejects wrong roots, signature tampering, rollbacks, expired and unsafe endpoints", async () => {
@@ -135,7 +137,88 @@ describe("one-use capacity reservations and mesh incarnation ownership", () => {
     expect(directory.lookup(locator, 1001).candidates).toHaveLength(1);
     expect(current.publish(snapshot, 1001)).toBe(false);
     expect(directory.lookup(locator, 121_000).candidates).toHaveLength(0);
+    current.publish(
+      {
+        ...snapshot,
+        sequence: 2,
+        records: [
+          {
+            locator,
+            registrationId: randomOpaque(16),
+            expiresAt: 200_000,
+            priority: 0 as const,
+            hostRttMs: 42,
+          },
+        ],
+      },
+      121_000,
+    );
+    expect(directory.lookup(locator, 121_001).candidates[0]?.hostRttMs).toBe(42);
+    current.clear();
+    expect(directory.lookup(locator, 121_001).candidates).toHaveLength(0);
     current.retire();
     expect(directory.size).toBe(0);
+  });
+
+  it("hedges past a hanging preferred node and ranks candidates by combined host+viewer RTT", async () => {
+    const [root, nodeA, nodeB] = await Promise.all([
+      createIdentity(),
+      createIdentity(),
+      createIdentity(),
+    ]);
+    const idA = deriveIdentityId("node", nodeA.publicKey);
+    const idB = deriveIdentityId("node", nodeB.publicKey);
+    const locator = randomOpaque();
+    const regA = randomOpaque(16);
+    const regB = randomOpaque(16);
+    const network = await signNetwork({
+      root,
+      revision: 1,
+      expiresAt: 9_999_999_999_999,
+      nodes: [
+        { id: idA, publicKey: nodeA.publicKey, url: "wss://a.relay.example/v1/relay" },
+        { id: idB, publicKey: nodeB.publicKey, url: "wss://b.relay.example/v1/relay" },
+      ],
+    });
+    const lifetime = new Lifetime();
+    try {
+      const started = performance.now();
+      const candidates = await lookupHost({
+        network,
+        locator,
+        preferredNodeId: idA,
+        viewerRtts: new Map([
+          [idA, 180],
+          [idB, 20],
+        ]),
+        lifetime,
+        fetcher: (url, init) => {
+          if (url.includes("a.relay.example")) {
+            return new Promise<Response>((_resolve, reject) => {
+              init.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
+                once: true,
+              });
+            });
+          }
+          return Promise.resolve(
+            new Response(
+              canonicalBytes({
+                networkId: network.networkId,
+                candidates: [
+                  { nodeId: idA, registrationId: regA, priority: 0, hostRttMs: 40 },
+                  { nodeId: idB, registrationId: regB, priority: 1, hostRttMs: 70 },
+                ],
+              }).slice(),
+            ),
+          );
+        },
+      });
+      // Hedged lookup resolves via node B right after the 400 ms hedge instead of waiting 4-10 s.
+      expect(performance.now() - started).toBeLessThan(1_500);
+      // Node B (70 + 20 = 90 ms) beats Node A (40 + 180 = 220 ms) despite Node A having priority 0.
+      expect(candidates.map((c) => c.node.id)).toEqual([idB, idA]);
+    } finally {
+      await lifetime.close();
+    }
   });
 });

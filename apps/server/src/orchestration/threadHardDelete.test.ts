@@ -828,6 +828,37 @@ it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
       `;
 
       yield* sql`
+        INSERT INTO projection_thread_follow_ups (
+          thread_id, item_id, sort_order, revision, prompt_text,
+          attachments_json, model_selection_json, delivery_priority,
+          axiom_web_enabled, axiom_command_json, axiom_mcp_revision,
+          runtime_mode, interaction_mode, queued_at, updated_at,
+          blocked_code, blocked_reason
+        )
+        VALUES
+          (
+            ${targetThreadId}, 'queued-hard-delete', 0, 1, 'Erase this follow-up',
+            '[]', '{"instanceId":"codex","model":"gpt-5.4"}', NULL,
+            NULL, NULL, NULL,
+            'full-access', 'default', ${now}, ${now},
+            NULL, NULL
+          ),
+          (
+            ${survivorThreadId}, 'queued-survivor', 0, 1, 'Keep this follow-up',
+            '[]', '{"instanceId":"codex","model":"gpt-5.4"}', NULL,
+            NULL, NULL, NULL,
+            'full-access', 'default', ${now}, ${now},
+            NULL, NULL
+          )
+      `;
+      yield* sql`
+        INSERT INTO projection_thread_follow_up_state (thread_id, paused, updated_at)
+        VALUES
+          (${targetThreadId}, 1, ${now}),
+          (${survivorThreadId}, 0, ${now})
+      `;
+
+      yield* sql`
         INSERT INTO orchestration_command_receipts (
           command_id,
           aggregate_kind,
@@ -871,6 +902,27 @@ it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
           WHERE thread_id = ${survivorThreadId}
         `);
         assert.equal(lateUpdate._tag, "Failure");
+        const lateFollowUpInsert = yield* Effect.result(sql`
+          INSERT INTO projection_thread_follow_ups (
+            thread_id, item_id, sort_order, revision, prompt_text,
+            attachments_json, model_selection_json, delivery_priority,
+            axiom_web_enabled, axiom_command_json, axiom_mcp_revision,
+            runtime_mode, interaction_mode, queued_at, updated_at,
+            blocked_code, blocked_reason
+          )
+          SELECT ${targetThreadId}, item_id, sort_order, revision, prompt_text,
+            attachments_json, model_selection_json, delivery_priority,
+            axiom_web_enabled, axiom_command_json, axiom_mcp_revision,
+            runtime_mode, interaction_mode, queued_at, updated_at,
+            blocked_code, blocked_reason
+          FROM projection_thread_follow_ups WHERE thread_id = ${survivorThreadId}
+        `);
+        assert.equal(lateFollowUpInsert._tag, "Failure");
+        const lateFollowUpStateUpdate = yield* Effect.result(sql`
+          UPDATE projection_thread_follow_up_state SET thread_id = ${targetThreadId}
+          WHERE thread_id = ${survivorThreadId}
+        `);
+        assert.equal(lateFollowUpStateUpdate._tag, "Failure");
         return result;
       }).pipe(Effect.ensuring(sql`PRAGMA foreign_keys = ON`.pipe(Effect.orDie)));
       assert.deepEqual(result, { deleted: true });
@@ -910,6 +962,8 @@ it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
           (SELECT COUNT(*) FROM projection_thread_messages WHERE thread_id = ${targetThreadId}) +
           (SELECT COUNT(*) FROM projection_thread_activities WHERE thread_id = ${targetThreadId}) +
           (SELECT COUNT(*) FROM projection_native_agent_bindings WHERE thread_id = ${targetThreadId}) +
+          (SELECT COUNT(*) FROM projection_thread_follow_ups WHERE thread_id = ${targetThreadId}) +
+          (SELECT COUNT(*) FROM projection_thread_follow_up_state WHERE thread_id = ${targetThreadId}) +
           (SELECT COUNT(*) FROM projection_thread_sessions WHERE thread_id = ${targetThreadId}) +
           (SELECT COUNT(*) FROM provider_session_runtime WHERE thread_id = ${targetThreadId}) +
           (SELECT COUNT(*) FROM provider_supervisor_sessions WHERE thread_id = ${targetThreadId}) +

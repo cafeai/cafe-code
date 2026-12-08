@@ -816,6 +816,9 @@ function resolveWsRpc(body: NormalizedWsRpcRequestBody): unknown {
   if (tag === WS_METHODS.shellOpenInEditor) {
     return null;
   }
+  if (tag === ORCHESTRATION_WS_METHODS.setFollowUpEditHold) {
+    return null;
+  }
   return {};
 }
 

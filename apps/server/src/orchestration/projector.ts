@@ -1,4 +1,9 @@
-import type { OrchestrationEvent, OrchestrationReadModel, ThreadId } from "@cafecode/contracts";
+import type {
+  OrchestrationEvent,
+  OrchestrationQueuedFollowUp,
+  OrchestrationReadModel,
+  ThreadId,
+} from "@cafecode/contracts";
 import {
   DEFAULT_RUNTIME_MODE,
   EventId,
@@ -46,14 +51,59 @@ import {
   ThreadUnarchivedPayload,
   ThreadRevertedPayload,
   ThreadSessionSetPayload,
+  ThreadSessionStopRequestedPayload,
   ThreadGoalSyncedPayload,
   ThreadTurnDiffCompletedPayload,
   ThreadTurnInterruptRequestedPayload,
   ThreadTurnStartRequestedPayload,
+  ThreadFollowUpEnqueuedPayload,
+  ThreadFollowUpUpdatedPayload,
+  ThreadFollowUpRemovedPayload,
+  ThreadFollowUpClearedPayload,
+  ThreadFollowUpDispatchedPayload,
+  ThreadFollowUpBlockedPayload,
+  ThreadFollowUpResumedPayload,
 } from "./Schemas.ts";
 import { isStaleProvisionalSessionReplay } from "./sessionLifecycle.ts";
 import { materializedSubagentLimitFields } from "./sessionSubagentLimits.ts";
 import { threadForkPrefix } from "./threadForkCutoff.ts";
+
+function compareQueuedFollowUps(
+  left: OrchestrationQueuedFollowUp,
+  right: OrchestrationQueuedFollowUp,
+): number {
+  return (
+    left.sortOrder - right.sortOrder ||
+    left.queuedAt.localeCompare(right.queuedAt) ||
+    left.id.localeCompare(right.id)
+  );
+}
+
+function updateThreadWithFollowUpState(
+  threads: ReadonlyArray<OrchestrationThread>,
+  threadId: ThreadId,
+  items: ReadonlyArray<OrchestrationQueuedFollowUp>,
+  paused: boolean,
+  updatedAt: string,
+): OrchestrationThread[] {
+  return threads.map((thread) => {
+    if (thread.id !== threadId) {
+      return thread;
+    }
+    const { queuedFollowUps: _q, followUpQueuePaused: _p, ...rest } = thread;
+    return {
+      ...rest,
+      ...(items.length > 0 ? { queuedFollowUps: [...items] } : {}),
+      ...(paused ? { followUpQueuePaused: true } : {}),
+      updatedAt,
+    };
+  });
+}
+
+function stripEmptyFollowUpFields(thread: OrchestrationThread): OrchestrationThread {
+  const { queuedFollowUps: _q, followUpQueuePaused: _p, ...rest } = thread;
+  return rest;
+}
 
 type ThreadPatch = Partial<Omit<OrchestrationThread, "id">>;
 const MAX_THREAD_MESSAGES = 2_000;
@@ -179,6 +229,20 @@ function cloneThreadContextForDuplicate(input: {
     goal: null,
     updatedAt: duplicatedAt,
   };
+}
+
+function maxIso(left: string | null, right: string): string {
+  return left !== null && left > right ? left : right;
+}
+
+function terminalSessionStatusForCheckpointStatus(status: "ready" | "missing" | "error") {
+  if (status === "ready") {
+    return "ready" as const;
+  }
+  if (status === "error") {
+    return "error" as const;
+  }
+  return "interrupted" as const;
 }
 
 function checkpointStatusToLatestTurnState(status: "ready" | "missing" | "error") {
@@ -479,11 +543,13 @@ export function projectEvent(
         if (!sourceThread || !targetThread) {
           return nextBase;
         }
-        const copiedThread = cloneThreadContextForDuplicate({
-          sourceThread,
-          targetThread,
-          duplicatedAt: payload.duplicatedAt,
-        });
+        const copiedThread = stripEmptyFollowUpFields(
+          cloneThreadContextForDuplicate({
+            sourceThread,
+            targetThread,
+            duplicatedAt: payload.duplicatedAt,
+          }),
+        );
         return {
           ...nextBase,
           threads: nextBase.threads.map((entry) =>
@@ -505,13 +571,15 @@ export function projectEvent(
         if (!sourceThread || !targetThread) {
           return nextBase;
         }
-        const copiedThread = cloneThreadContextForDuplicate({
-          sourceThread: payload.messageCutoff
-            ? threadForkPrefix(sourceThread, payload.messageCutoff, payload.retainedMessageIds)
-            : sourceThread,
-          targetThread,
-          duplicatedAt: payload.forkedAt,
-        });
+        const copiedThread = stripEmptyFollowUpFields(
+          cloneThreadContextForDuplicate({
+            sourceThread: payload.messageCutoff
+              ? threadForkPrefix(sourceThread, payload.messageCutoff, payload.retainedMessageIds)
+              : sourceThread,
+            targetThread,
+            duplicatedAt: payload.forkedAt,
+          }),
+        );
         return {
           ...nextBase,
           threads: nextBase.threads.map((entry) =>
@@ -528,7 +596,9 @@ export function projectEvent(
             deletedAt: payload.deletedAt,
             updatedAt: payload.deletedAt,
             deletionId: payload.deletionId ?? null,
-          }),
+          }).map((entry) =>
+            entry.id === payload.threadId ? stripEmptyFollowUpFields(entry) : entry,
+          ),
         })),
       );
 
@@ -547,14 +617,18 @@ export function projectEvent(
 
     case "thread.archived":
       return decodeForEvent(ThreadArchivedPayload, event.payload, event.type, "payload").pipe(
-        Effect.map((payload) => ({
-          ...nextBase,
-          threads: updateThread(nextBase.threads, payload.threadId, {
-            archivedAt: payload.archivedAt,
-            archiveCascadeId: payload.archiveCascadeId ?? null,
-            updatedAt: payload.updatedAt,
-          }),
-        })),
+        Effect.map((payload) => {
+          const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+          return {
+            ...nextBase,
+            threads: updateThread(nextBase.threads, payload.threadId, {
+              archivedAt: payload.archivedAt,
+              archiveCascadeId: payload.archiveCascadeId ?? null,
+              ...((thread?.queuedFollowUps?.length ?? 0) > 0 ? { followUpQueuePaused: true } : {}),
+              updatedAt: payload.updatedAt,
+            }),
+          };
+        }),
       );
 
     case "thread.unarchived":
@@ -1047,6 +1121,9 @@ export function projectEvent(
         return {
           ...nextBase,
           threads: updateThread(nextBase.threads, payload.threadId, {
+            ...(payload.preserveFollowUpQueue !== true && (thread.queuedFollowUps?.length ?? 0) > 0
+              ? { followUpQueuePaused: true }
+              : {}),
             session: shouldCloseSession
               ? {
                   ...thread.session,
@@ -1154,6 +1231,7 @@ export function projectEvent(
           .slice(-MAX_THREAD_CHECKPOINTS);
 
         const preservesTurnLifecycle = payload.status === "missing";
+        const nextSessionStatus = terminalSessionStatusForCheckpointStatus(payload.status);
 
         return {
           ...nextBase,
@@ -1178,6 +1256,18 @@ export function projectEvent(
                   completedAt: payload.completedAt,
                   assistantMessageId: payload.assistantMessageId,
                 },
+            session:
+              !preservesTurnLifecycle &&
+              thread.session !== null &&
+              thread.session.activeTurnId === payload.turnId
+                ? {
+                    ...thread.session,
+                    status: nextSessionStatus,
+                    activeTurnId: null,
+                    lastError: nextSessionStatus === "ready" ? null : thread.session.lastError,
+                    updatedAt: maxIso(thread.session.updatedAt, payload.completedAt),
+                  }
+                : thread.session,
             updatedAt: event.occurredAt,
           }),
         };
@@ -1228,6 +1318,7 @@ export function projectEvent(
               proposedPlans,
               activities,
               latestTurn,
+              ...((thread.queuedFollowUps?.length ?? 0) > 0 ? { followUpQueuePaused: true } : {}),
               updatedAt: event.occurredAt,
             }),
           };
@@ -1281,6 +1372,260 @@ export function projectEvent(
               activities,
               updatedAt: event.occurredAt,
             }),
+          };
+        }),
+      );
+
+    case "thread.session-stop-requested":
+      return decodeForEvent(
+        ThreadSessionStopRequestedPayload,
+        event.payload,
+        event.type,
+        "payload",
+      ).pipe(
+        Effect.map((payload) => {
+          const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+          if (!thread || (thread.queuedFollowUps?.length ?? 0) === 0) {
+            return nextBase;
+          }
+          return {
+            ...nextBase,
+            threads: updateThread(nextBase.threads, payload.threadId, {
+              followUpQueuePaused: true,
+              updatedAt: event.occurredAt,
+            }),
+          };
+        }),
+      );
+
+    case "thread.follow-up-enqueued":
+      return decodeForEvent(
+        ThreadFollowUpEnqueuedPayload,
+        event.payload,
+        event.type,
+        "payload",
+      ).pipe(
+        Effect.map((payload) => {
+          const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+          if (!thread) {
+            return nextBase;
+          }
+          const queuedFollowUps = [
+            ...(thread.queuedFollowUps ?? []).filter((entry) => entry.id !== payload.item.id),
+            payload.item,
+          ].toSorted(compareQueuedFollowUps);
+          const paused =
+            payload.resumeQueue === true ? false : (thread.followUpQueuePaused ?? false);
+          return {
+            ...nextBase,
+            threads: updateThreadWithFollowUpState(
+              nextBase.threads,
+              payload.threadId,
+              queuedFollowUps,
+              paused,
+              event.occurredAt,
+            ),
+          };
+        }),
+      );
+
+    case "thread.follow-up-updated":
+      return decodeForEvent(
+        ThreadFollowUpUpdatedPayload,
+        event.payload,
+        event.type,
+        "payload",
+      ).pipe(
+        Effect.map((payload) => {
+          const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+          if (!thread) {
+            return nextBase;
+          }
+          const existing = thread.queuedFollowUps ?? [];
+          let queuedFollowUps: ReadonlyArray<OrchestrationQueuedFollowUp>;
+          if (payload.prioritize === true) {
+            const others = existing
+              .filter((entry) => entry.id !== payload.item.id)
+              .toSorted(compareQueuedFollowUps);
+            queuedFollowUps = [payload.item, ...others].map((entry, index) => ({
+              ...entry,
+              sortOrder: index,
+            }));
+          } else {
+            queuedFollowUps = [
+              ...existing.filter((entry) => entry.id !== payload.item.id),
+              payload.item,
+            ].toSorted(compareQueuedFollowUps);
+          }
+          const paused =
+            payload.resumeQueue === true ? false : (thread.followUpQueuePaused ?? false);
+          return {
+            ...nextBase,
+            threads: updateThreadWithFollowUpState(
+              nextBase.threads,
+              payload.threadId,
+              queuedFollowUps,
+              paused,
+              event.occurredAt,
+            ),
+          };
+        }),
+      );
+
+    case "thread.follow-up-removed":
+      return decodeForEvent(
+        ThreadFollowUpRemovedPayload,
+        event.payload,
+        event.type,
+        "payload",
+      ).pipe(
+        Effect.map((payload) => {
+          const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+          if (!thread) {
+            return nextBase;
+          }
+          const queuedFollowUps = (thread.queuedFollowUps ?? []).filter(
+            (entry) => entry.id !== payload.itemId,
+          );
+          const paused =
+            queuedFollowUps.length === 0 ? false : (thread.followUpQueuePaused ?? false);
+          return {
+            ...nextBase,
+            threads: updateThreadWithFollowUpState(
+              nextBase.threads,
+              payload.threadId,
+              queuedFollowUps,
+              paused,
+              event.occurredAt,
+            ),
+          };
+        }),
+      );
+
+    case "thread.follow-up-cleared":
+      return decodeForEvent(
+        ThreadFollowUpClearedPayload,
+        event.payload,
+        event.type,
+        "payload",
+      ).pipe(
+        Effect.map((payload) => {
+          const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+          if (!thread) {
+            return nextBase;
+          }
+          return {
+            ...nextBase,
+            threads: updateThreadWithFollowUpState(
+              nextBase.threads,
+              payload.threadId,
+              [],
+              false,
+              event.occurredAt,
+            ),
+          };
+        }),
+      );
+
+    case "thread.follow-up-dispatched":
+      return decodeForEvent(
+        ThreadFollowUpDispatchedPayload,
+        event.payload,
+        event.type,
+        "payload",
+      ).pipe(
+        Effect.map((payload) => {
+          const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+          if (!thread) {
+            return nextBase;
+          }
+          const queuedFollowUps = (thread.queuedFollowUps ?? []).filter(
+            (entry) => entry.id !== payload.itemId,
+          );
+          const paused =
+            queuedFollowUps.length === 0 ? false : (thread.followUpQueuePaused ?? false);
+          return {
+            ...nextBase,
+            threads: updateThreadWithFollowUpState(
+              nextBase.threads,
+              payload.threadId,
+              queuedFollowUps,
+              paused,
+              event.occurredAt,
+            ),
+          };
+        }),
+      );
+
+    case "thread.follow-up-blocked":
+      return decodeForEvent(
+        ThreadFollowUpBlockedPayload,
+        event.payload,
+        event.type,
+        "payload",
+      ).pipe(
+        Effect.map((payload) => {
+          const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+          if (!thread) {
+            return nextBase;
+          }
+          const queuedFollowUps = (thread.queuedFollowUps ?? []).map((entry) =>
+            entry.id === payload.itemId
+              ? {
+                  ...entry,
+                  revision: payload.revision,
+                  blockedCode: payload.blockedCode,
+                  blockedReason: payload.blockedReason,
+                  updatedAt: payload.updatedAt,
+                }
+              : entry,
+          );
+          return {
+            ...nextBase,
+            threads: updateThreadWithFollowUpState(
+              nextBase.threads,
+              payload.threadId,
+              queuedFollowUps,
+              thread.followUpQueuePaused ?? false,
+              event.occurredAt,
+            ),
+          };
+        }),
+      );
+
+    case "thread.follow-up-resumed":
+      return decodeForEvent(
+        ThreadFollowUpResumedPayload,
+        event.payload,
+        event.type,
+        "payload",
+      ).pipe(
+        Effect.map((payload) => {
+          const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+          if (!thread) {
+            return nextBase;
+          }
+          const queuedFollowUps = (thread.queuedFollowUps ?? []).map((entry) =>
+            payload.itemId === undefined || entry.id === payload.itemId
+              ? entry.blockedCode !== null || entry.blockedReason !== null
+                ? {
+                    ...entry,
+                    blockedCode: null,
+                    blockedReason: null,
+                    updatedAt: payload.resumedAt,
+                  }
+                : entry
+              : entry,
+          );
+          return {
+            ...nextBase,
+            threads: updateThreadWithFollowUpState(
+              nextBase.threads,
+              payload.threadId,
+              queuedFollowUps,
+              false,
+              event.occurredAt,
+            ),
           };
         }),
       );

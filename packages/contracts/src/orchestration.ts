@@ -22,6 +22,7 @@ import {
   CheckpointRef,
   CommandId,
   EventId,
+  FollowUpQueueItemId,
   IsoDateTime,
   MessageId,
   NonNegativeInt,
@@ -63,6 +64,7 @@ export const ORCHESTRATION_WS_METHODS = {
   getThreadTurnSubagentDetail: "orchestration.getThreadTurnSubagentDetail",
   controlTask: "orchestration.controlTask",
   hardDeleteThread: "orchestration.hardDeleteThread",
+  setFollowUpEditHold: "orchestration.setFollowUpEditHold",
   repairAssistantMessageFromProviderJournal:
     "orchestration.repairAssistantMessageFromProviderJournal",
   repairThreadAssistantMessages: "orchestration.repairThreadAssistantMessages",
@@ -255,6 +257,60 @@ export const ChatAttachment = Schema.Union([ChatImageAttachment, ChatFileAttachm
 export type ChatAttachment = typeof ChatAttachment.Type;
 const UploadChatAttachment = Schema.Union([UploadChatImageAttachment, ChatFileAttachment]);
 export type UploadChatAttachment = typeof UploadChatAttachment.Type;
+export const UploadOrPersistedChatAttachment = Schema.Union([
+  UploadChatAttachment,
+  ChatImageAttachment,
+]);
+export type UploadOrPersistedChatAttachment = typeof UploadOrPersistedChatAttachment.Type;
+
+export const MAX_SERVER_FOLLOW_UPS_PER_THREAD = 64;
+
+export const FollowUpQueueBlockedCode = Schema.Literals([
+  "stopped-before-send",
+  "review-before-send",
+  "delivery-failed",
+  "secrets-unavailable",
+  "provider-unavailable",
+  "attachments-unavailable",
+]);
+export type FollowUpQueueBlockedCode = typeof FollowUpQueueBlockedCode.Type;
+
+export const FollowUpQueueSendMode = Schema.Literals(["auto", "steer", "interrupt-and-send"]);
+export type FollowUpQueueSendMode = typeof FollowUpQueueSendMode.Type;
+
+const AxiomMcpRevision = Schema.Number.check(
+  Schema.isInt(),
+  Schema.isGreaterThanOrEqualTo(0),
+  Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
+);
+
+export const OrchestrationQueuedFollowUp = Schema.Struct({
+  id: FollowUpQueueItemId,
+  sortOrder: NonNegativeInt,
+  revision: PositiveInt,
+  promptText: Schema.String.check(Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_INPUT_CHARS)),
+  attachments: Schema.Array(ChatAttachment).check(
+    Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+  ),
+  modelSelection: ModelSelection,
+  deliveryPriority: Schema.optional(ProviderDeliveryPriority),
+  axiomWebEnabled: Schema.optional(Schema.Boolean),
+  axiomCommand: Schema.optional(AxiomCommand),
+  axiomMcpRevision: Schema.optional(AxiomMcpRevision),
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+  queuedAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  blockedCode: Schema.NullOr(FollowUpQueueBlockedCode),
+  blockedReason: Schema.NullOr(Schema.String),
+});
+export type OrchestrationQueuedFollowUp = typeof OrchestrationQueuedFollowUp.Type;
+
+export const FollowUpEditHoldInput = Schema.Struct({
+  threadId: ThreadId,
+  itemId: Schema.NullOr(FollowUpQueueItemId),
+});
+export type FollowUpEditHoldInput = typeof FollowUpEditHoldInput.Type;
 
 export const ProjectScriptIcon = Schema.Literals([
   "play",
@@ -476,6 +532,8 @@ export const OrchestrationThread = Schema.Struct({
   // match these within a subtree; they never reach across sibling groups.
   deletionId: Schema.optional(Schema.NullOr(CommandId)),
   archiveCascadeId: Schema.optional(Schema.NullOr(CommandId)),
+  queuedFollowUps: Schema.optional(Schema.Array(OrchestrationQueuedFollowUp)),
+  followUpQueuePaused: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationThread = typeof OrchestrationThread.Type;
 
@@ -1359,17 +1417,17 @@ export const ThreadTurnScheduledFollowUp = Schema.Struct({
 });
 export type ThreadTurnScheduledFollowUp = typeof ThreadTurnScheduledFollowUp.Type;
 
+export const ThreadTurnQueuedFollowUp = Schema.Struct({
+  itemId: FollowUpQueueItemId,
+  revision: PositiveInt,
+});
+export type ThreadTurnQueuedFollowUp = typeof ThreadTurnQueuedFollowUp.Type;
+
 export const ThreadTurnStartCommand = Schema.Struct({
   type: Schema.Literal("thread.turn.start"),
   axiomCommand: Schema.optional(AxiomCommand),
   axiomWebEnabled: Schema.optional(Schema.Boolean),
-  axiomMcpRevision: Schema.optional(
-    Schema.Number.check(
-      Schema.isInt(),
-      Schema.isGreaterThanOrEqualTo(0),
-      Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
-    ),
-  ),
+  axiomMcpRevision: Schema.optional(AxiomMcpRevision),
   codexReview: Schema.optional(CodexReviewTarget),
   deliveryPriority: Schema.optional(ProviderDeliveryPriority),
   commandId: CommandId,
@@ -1392,6 +1450,7 @@ export const ThreadTurnStartCommand = Schema.Struct({
   sourceProposedPlan: Schema.optional(SourceProposedPlanReference),
   runtimeRecovery: Schema.optional(ThreadTurnRuntimeRecovery),
   scheduledFollowUp: Schema.optional(ThreadTurnScheduledFollowUp),
+  queuedFollowUp: Schema.optional(ThreadTurnQueuedFollowUp),
   createdAt: IsoDateTime,
 });
 
@@ -1632,6 +1691,98 @@ const ThreadGoalClearCommand = Schema.Struct({
   createdAt: IsoDateTime,
 });
 
+const ThreadFollowUpCommandCommonFields = {
+  commandId: CommandId,
+  threadId: ThreadId,
+  itemId: FollowUpQueueItemId,
+  promptText: Schema.String.check(Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_INPUT_CHARS)),
+  modelSelection: ModelSelection,
+  deliveryPriority: Schema.optional(ProviderDeliveryPriority),
+  axiomWebEnabled: Schema.optional(Schema.Boolean),
+  axiomCommand: Schema.optional(AxiomCommand),
+  axiomMcpRevision: Schema.optional(AxiomMcpRevision),
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+} as const;
+
+export const ClientThreadFollowUpEnqueueCommand = Schema.Struct({
+  type: Schema.Literal("thread.follow-up.enqueue"),
+  ...ThreadFollowUpCommandCommonFields,
+  attachments: Schema.Array(UploadChatAttachment).check(
+    Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+  ),
+  blockedCode: Schema.optional(Schema.NullOr(FollowUpQueueBlockedCode)),
+  blockedReason: Schema.optional(Schema.NullOr(Schema.String)),
+  resumeQueue: Schema.optional(Schema.Boolean),
+  createdAt: IsoDateTime,
+});
+
+export const ThreadFollowUpEnqueueCommand = Schema.Struct({
+  type: Schema.Literal("thread.follow-up.enqueue"),
+  ...ThreadFollowUpCommandCommonFields,
+  attachments: Schema.Array(ChatAttachment).check(
+    Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+  ),
+  blockedCode: Schema.optional(Schema.NullOr(FollowUpQueueBlockedCode)),
+  blockedReason: Schema.optional(Schema.NullOr(Schema.String)),
+  resumeQueue: Schema.optional(Schema.Boolean),
+  createdAt: IsoDateTime,
+});
+
+export const ClientThreadFollowUpUpdateCommand = Schema.Struct({
+  type: Schema.Literal("thread.follow-up.update"),
+  ...ThreadFollowUpCommandCommonFields,
+  expectedRevision: PositiveInt,
+  attachments: Schema.Array(UploadOrPersistedChatAttachment).check(
+    Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+  ),
+  updatedAt: IsoDateTime,
+});
+
+export const ThreadFollowUpUpdateCommand = Schema.Struct({
+  type: Schema.Literal("thread.follow-up.update"),
+  ...ThreadFollowUpCommandCommonFields,
+  expectedRevision: PositiveInt,
+  attachments: Schema.Array(ChatAttachment).check(
+    Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+  ),
+  updatedAt: IsoDateTime,
+});
+
+export const ThreadFollowUpRemoveCommand = Schema.Struct({
+  type: Schema.Literal("thread.follow-up.remove"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  itemId: FollowUpQueueItemId,
+  removedAt: IsoDateTime,
+});
+
+export const ThreadFollowUpClearCommand = Schema.Struct({
+  type: Schema.Literal("thread.follow-up.clear"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  clearedAt: IsoDateTime,
+});
+
+export const ThreadFollowUpSendNowCommand = Schema.Struct({
+  type: Schema.Literal("thread.follow-up.send-now"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  itemId: FollowUpQueueItemId,
+  expectedRevision: Schema.optional(PositiveInt),
+  mode: FollowUpQueueSendMode,
+  expectedPrioritySession: Schema.optional(ProviderPrioritySessionBinding),
+  createdAt: IsoDateTime,
+});
+
+export const ThreadFollowUpResumeCommand = Schema.Struct({
+  type: Schema.Literal("thread.follow-up.resume"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  itemId: Schema.optional(FollowUpQueueItemId),
+  resumedAt: IsoDateTime,
+});
+
 const DispatchableClientOrchestrationCommand = Schema.Union([
   ProjectCreateCommand,
   ProjectMetaUpdateCommand,
@@ -1662,6 +1813,12 @@ const DispatchableClientOrchestrationCommand = Schema.Union([
   ThreadGoalSetCommand,
   ThreadGoalClearCommand,
   ThreadCompactCommand,
+  ThreadFollowUpEnqueueCommand,
+  ThreadFollowUpUpdateCommand,
+  ThreadFollowUpRemoveCommand,
+  ThreadFollowUpClearCommand,
+  ThreadFollowUpSendNowCommand,
+  ThreadFollowUpResumeCommand,
 ]);
 export type DispatchableClientOrchestrationCommand =
   typeof DispatchableClientOrchestrationCommand.Type;
@@ -1696,6 +1853,12 @@ export const ClientOrchestrationCommand = Schema.Union([
   ThreadGoalSetCommand,
   ThreadGoalClearCommand,
   ThreadCompactCommand,
+  ClientThreadFollowUpEnqueueCommand,
+  ClientThreadFollowUpUpdateCommand,
+  ThreadFollowUpRemoveCommand,
+  ThreadFollowUpClearCommand,
+  ThreadFollowUpSendNowCommand,
+  ThreadFollowUpResumeCommand,
 ]).pipe(
   Schema.check(
     Schema.makeFilter((command) =>
@@ -1785,6 +1948,8 @@ const ThreadSessionSetCommand = Schema.Struct({
       intentSequence: NonNegativeInt,
     }),
   ),
+  // Server-only user-message attribution when promoting a persisted steer to a new turn.
+  pendingMessageId: Schema.optional(MessageId),
   createdAt: IsoDateTime,
 });
 
@@ -1894,6 +2059,27 @@ const ThreadGoalSyncCommand = Schema.Struct({
   createdAt: IsoDateTime,
 });
 
+export const ThreadFollowUpDispatchCommand = Schema.Struct({
+  type: Schema.Literal("thread.follow-up.dispatch"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  itemId: FollowUpQueueItemId,
+  expectedRevision: PositiveInt,
+  expectedControlSequence: NonNegativeInt,
+  createdAt: IsoDateTime,
+});
+
+export const ThreadFollowUpBlockCommand = Schema.Struct({
+  type: Schema.Literal("thread.follow-up.block"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  itemId: FollowUpQueueItemId,
+  expectedRevision: PositiveInt,
+  blockedCode: FollowUpQueueBlockedCode,
+  blockedReason: Schema.String,
+  updatedAt: IsoDateTime,
+});
+
 const InternalOrchestrationCommand = Schema.Union([
   ThreadGroupCreateCommand,
   ThreadMcpUserInputRespondCommand,
@@ -1909,6 +2095,8 @@ const InternalOrchestrationCommand = Schema.Union([
   ThreadActivityAppendCommand,
   ThreadRevertCompleteCommand,
   ThreadGoalSyncCommand,
+  ThreadFollowUpDispatchCommand,
+  ThreadFollowUpBlockCommand,
 ]);
 export type InternalOrchestrationCommand = typeof InternalOrchestrationCommand.Type;
 
@@ -1956,6 +2144,13 @@ export const OrchestrationEventType = Schema.Literals([
   "thread.proposed-plan-upserted",
   "thread.turn-diff-completed",
   "thread.activity-appended",
+  "thread.follow-up-enqueued",
+  "thread.follow-up-updated",
+  "thread.follow-up-removed",
+  "thread.follow-up-cleared",
+  "thread.follow-up-dispatched",
+  "thread.follow-up-blocked",
+  "thread.follow-up-resumed",
 ]);
 export type OrchestrationEventType = typeof OrchestrationEventType.Type;
 
@@ -2170,6 +2365,7 @@ export const ThreadTurnStartRequestedPayload = Schema.Struct({
   sourceProposedPlan: Schema.optional(SourceProposedPlanReference),
   runtimeRecovery: Schema.optional(ThreadTurnRuntimeRecovery),
   scheduledFollowUp: Schema.optional(ThreadTurnScheduledFollowUp),
+  queuedFollowUp: Schema.optional(ThreadTurnQueuedFollowUp),
   terminalSteerRecovery: Schema.optional(
     Schema.Struct({
       staleTurnId: TurnId,
@@ -2182,6 +2378,7 @@ export const ThreadTurnStartRequestedPayload = Schema.Struct({
 export const ThreadTurnInterruptRequestedPayload = Schema.Struct({
   threadId: ThreadId,
   turnId: Schema.optional(TurnId),
+  preserveFollowUpQueue: Schema.optional(Schema.Boolean),
   createdAt: IsoDateTime,
 });
 
@@ -2280,6 +2477,7 @@ export const ThreadSessionSetPayload = Schema.Struct({
   session: OrchestrationSession,
   terminalTurnRecovery: Schema.optional(TerminalTurnRecoveryReason),
   codexFailedRoot: Schema.optional(CodexFailedRootAssociation),
+  pendingMessageId: Schema.optional(MessageId),
 });
 
 export const ThreadGoalSetRequestedPayload = Schema.Struct({
@@ -2325,6 +2523,53 @@ export const ThreadTurnDiffCompletedPayload = Schema.Struct({
 export const ThreadActivityAppendedPayload = Schema.Struct({
   threadId: ThreadId,
   activity: OrchestrationThreadActivity,
+});
+
+export const ThreadFollowUpEnqueuedPayload = Schema.Struct({
+  threadId: ThreadId,
+  item: OrchestrationQueuedFollowUp,
+  resumeQueue: Schema.optional(Schema.Boolean),
+});
+
+export const ThreadFollowUpUpdatedPayload = Schema.Struct({
+  threadId: ThreadId,
+  item: OrchestrationQueuedFollowUp,
+  prioritize: Schema.optional(Schema.Boolean),
+  resumeQueue: Schema.optional(Schema.Boolean),
+});
+
+export const ThreadFollowUpRemovedPayload = Schema.Struct({
+  threadId: ThreadId,
+  itemId: FollowUpQueueItemId,
+  removedAt: IsoDateTime,
+});
+
+export const ThreadFollowUpClearedPayload = Schema.Struct({
+  threadId: ThreadId,
+  clearedAt: IsoDateTime,
+});
+
+export const ThreadFollowUpDispatchedPayload = Schema.Struct({
+  threadId: ThreadId,
+  itemId: FollowUpQueueItemId,
+  revision: PositiveInt,
+  messageId: MessageId,
+  dispatchedAt: IsoDateTime,
+});
+
+export const ThreadFollowUpBlockedPayload = Schema.Struct({
+  threadId: ThreadId,
+  itemId: FollowUpQueueItemId,
+  revision: PositiveInt,
+  blockedCode: FollowUpQueueBlockedCode,
+  blockedReason: Schema.String,
+  updatedAt: IsoDateTime,
+});
+
+export const ThreadFollowUpResumedPayload = Schema.Struct({
+  threadId: ThreadId,
+  itemId: Schema.optional(FollowUpQueueItemId),
+  resumedAt: IsoDateTime,
 });
 
 export const OrchestrationEventMetadata = Schema.Struct({
@@ -2536,6 +2781,41 @@ export const OrchestrationEvent = Schema.Union([
     type: Schema.Literal("thread.activity-appended"),
     payload: ThreadActivityAppendedPayload,
   }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.follow-up-enqueued"),
+    payload: ThreadFollowUpEnqueuedPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.follow-up-updated"),
+    payload: ThreadFollowUpUpdatedPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.follow-up-removed"),
+    payload: ThreadFollowUpRemovedPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.follow-up-cleared"),
+    payload: ThreadFollowUpClearedPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.follow-up-dispatched"),
+    payload: ThreadFollowUpDispatchedPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.follow-up-blocked"),
+    payload: ThreadFollowUpBlockedPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.follow-up-resumed"),
+    payload: ThreadFollowUpResumedPayload,
+  }),
 ]);
 export type OrchestrationEvent = typeof OrchestrationEvent.Type;
 
@@ -2708,6 +2988,10 @@ export const OrchestrationRpcSchemas = {
   hardDeleteThread: {
     input: ThreadHardDeleteInput,
     output: ThreadHardDeleteResult,
+  },
+  setFollowUpEditHold: {
+    input: FollowUpEditHoldInput,
+    output: Schema.Void,
   },
   repairAssistantMessageFromProviderJournal: {
     input: ProviderJournalMessageRepairInput,

@@ -6,7 +6,9 @@ import {
   DEFAULT_MODEL,
   defaultInstanceIdForDriver,
   type EnvironmentId,
+  FollowUpQueueItemId,
   type DesktopRendererDebugSnapshot,
+  isProviderDriverKind,
   MessageId,
   CommandId,
   EventId,
@@ -315,10 +317,19 @@ import {
 } from "../chatPaneContext";
 import {
   useServerAvailableEditors,
+  getServerConfig,
   useServerConfig,
   useServerKeybindings,
   useServerTerminal,
 } from "~/rpc/serverState";
+import {
+  buildServerFollowUpEnqueueAttachments,
+  buildServerFollowUpUpdateAttachments,
+  composerImagesFromQueuedFollowUp,
+  filesFromQueuedFollowUp,
+  formatServerFollowUpBlockedReason,
+  supportsServerFollowUpQueue,
+} from "../lib/serverFollowUpQueue";
 import {
   describeSendFailureMessage,
   LocalChatActionError,
@@ -2169,6 +2180,22 @@ export default function ChatView(props: ChatViewProps) {
   });
   const primaryServerConfig = useServerConfig(environmentId);
   const serverConfig = primaryServerConfig;
+  const isServerFollowUpQueue =
+    isServerThread &&
+    supportsServerFollowUpQueue(
+      primaryServerConfig?.environment.capabilities ??
+        readWorkspaceEnvironmentDescriptor(environmentId)?.capabilities,
+    );
+  const [expandedServerFollowUpIds, setExpandedServerFollowUpIds] = useState<
+    Record<string, boolean>
+  >({});
+  const editingServerFollowUpRef = useRef<{
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly itemId: FollowUpQueueItemId;
+    readonly revision: number;
+  } | null>(null);
+  const migratedLegacyQueueKeysRef = useRef(new Set<string>());
   const versionMismatch = uiPresentation.resolveServerConfigVersionMismatch(serverConfig);
   const versionMismatchDismissKey =
     versionMismatch && activeThread
@@ -2972,15 +2999,95 @@ export default function ChatView(props: ChatViewProps) {
       getSavedEnvironmentRuntimeState(thread.environmentId)?.connectionState !== "connected",
     [primaryEnvironmentId],
   );
-  const activeFollowUpQueue = useMemo(
-    () =>
-      activeThreadId !== null
-        ? (followUpQueueByThreadId[activeThreadId] ?? EMPTY_FOLLOW_UP_QUEUE).filter(
-            (item) => item.environmentId === environmentId,
-          )
-        : EMPTY_FOLLOW_UP_QUEUE,
-    [activeThreadId, environmentId, followUpQueueByThreadId],
+  const serverFollowUpItems = useMemo(
+    () => (isServerFollowUpQueue ? (activeThread?.queuedFollowUps ?? []) : []),
+    [isServerFollowUpQueue, activeThread?.queuedFollowUps],
   );
+  const serverFollowUpItemById = useMemo(
+    () =>
+      new Map<string, (typeof serverFollowUpItems)[number]>(
+        serverFollowUpItems.map((item) => [item.id, item] as const),
+      ),
+    [serverFollowUpItems],
+  );
+  const serverFollowUpQueuePaused =
+    isServerFollowUpQueue && activeThread?.followUpQueuePaused === true;
+  const mappedServerFollowUpItems = useMemo<FollowUpQueueItem[]>(() => {
+    if (!isServerFollowUpQueue || !activeThread || serverFollowUpItems.length === 0) {
+      return EMPTY_FOLLOW_UP_QUEUE;
+    }
+    return serverFollowUpItems.map((item) => {
+      const matchedProvider = providerStatuses.find(
+        (status) => status.instanceId === item.modelSelection.instanceId,
+      );
+      const driverKind =
+        matchedProvider?.driver ??
+        (isProviderDriverKind(item.modelSelection.instanceId)
+          ? item.modelSelection.instanceId
+          : ProviderDriverKind.make("codex"));
+      return {
+        id: item.id,
+        environmentId: activeThread.environmentId,
+        threadId: activeThread.id,
+        queuedAt: item.queuedAt,
+        expanded: expandedServerFollowUpIds[item.id] === true,
+        blockedReason: formatServerFollowUpBlockedReason(
+          item.blockedCode,
+          item.blockedReason,
+          uiLocale,
+        ),
+        promptText: item.promptText,
+        images: composerImagesFromQueuedFollowUp(activeThread.environmentId, item.attachments),
+        files: filesFromQueuedFollowUp(item.attachments),
+        provider: driverKind,
+        model: item.modelSelection.model,
+        providerModels: matchedProvider?.models ?? [],
+        promptEffort: null,
+        modelSelection: item.modelSelection,
+        runtimeMode: item.runtimeMode,
+        interactionMode: item.interactionMode,
+        ...(item.deliveryPriority !== undefined ? { deliveryPriority: item.deliveryPriority } : {}),
+        ...(item.axiomWebEnabled !== undefined ? { axiomWebEnabled: item.axiomWebEnabled } : {}),
+        ...(item.axiomCommand !== undefined ? { axiomCommand: item.axiomCommand } : {}),
+        ...(item.axiomMcpRevision !== undefined ? { axiomMcpRevision: item.axiomMcpRevision } : {}),
+      };
+    });
+  }, [
+    isServerFollowUpQueue,
+    activeThread,
+    serverFollowUpItems,
+    providerStatuses,
+    expandedServerFollowUpIds,
+    uiLocale,
+  ]);
+  const activeFollowUpQueue = useMemo(() => {
+    if (activeThreadId === null) {
+      return EMPTY_FOLLOW_UP_QUEUE;
+    }
+    const legacyItems = (followUpQueueByThreadId[activeThreadId] ?? EMPTY_FOLLOW_UP_QUEUE).filter(
+      (item) => item.environmentId === environmentId,
+    );
+    if (!isServerFollowUpQueue) {
+      return legacyItems;
+    }
+    if (legacyItems.length === 0) {
+      return mappedServerFollowUpItems;
+    }
+    if (mappedServerFollowUpItems.length === 0) {
+      return legacyItems;
+    }
+    const serverIds = new Set(mappedServerFollowUpItems.map((item) => item.id));
+    return [
+      ...mappedServerFollowUpItems,
+      ...legacyItems.filter((item) => Boolean(item.automaticSteerRetry) || !serverIds.has(item.id)),
+    ];
+  }, [
+    activeThreadId,
+    environmentId,
+    followUpQueueByThreadId,
+    isServerFollowUpQueue,
+    mappedServerFollowUpItems,
+  ]);
   const retainedFollowUpThreadRefs = useMemo(() => {
     const refs: ScopedThreadRef[] = [];
     const seen = new Set<string>();
@@ -3148,15 +3255,14 @@ export default function ChatView(props: ChatViewProps) {
         uiPresentation.canExpandQueuedFollowUpText(item.promptText) ||
         item.images.length > 0 ||
         item.files.length > 0,
-      blockedReason: formatQueuedFollowUpFeedback(
-        item.blockedReason,
-        item.blockedFeedback,
-        uiLocale,
-      ),
+      blockedReason: serverFollowUpItemById.has(item.id)
+        ? item.blockedReason
+        : formatQueuedFollowUpFeedback(item.blockedReason, item.blockedFeedback, uiLocale),
       automaticSteerRetry: item.automaticSteerRetry === undefined ? null : item.automaticSteerRetry,
     }));
   }, [
     activeFollowUpQueue,
+    serverFollowUpItemById,
     queueEditingItemId,
     canRetryAutomaticSteerItem,
     dispatchGateRevision,
@@ -4880,6 +4986,129 @@ export default function ChatView(props: ChatViewProps) {
       );
       return false;
     }
+    if (isServerFollowUpQueue && isServerThread) {
+      const api = readEnvironmentApi(activeThread.environmentId);
+      if (!api) {
+        setThreadError(activeThread.id, "Cafe Code is not connected.");
+        return false;
+      }
+      if (options.id) {
+        const committed = activeThread.messages.find((message) => message.id === options.id);
+        if (committed) return committed.text === outgoingTextForSnapshot(snapshot);
+        const existingServer = activeThread.queuedFollowUps?.find((item) => item.id === options.id);
+        if (existingServer) {
+          if (existingServer.promptText !== snapshot.promptText) return false;
+          if (options.activate) {
+            const mode =
+              phase === "running"
+                ? existingServer.axiomCommand === undefined && activeProviderLiveSteerAvailable
+                  ? "steer"
+                  : "interrupt-and-send"
+                : "auto";
+            try {
+              await api.orchestration.dispatchCommand({
+                type: "thread.follow-up.send-now",
+                commandId: newCommandId(),
+                threadId: activeThread.id,
+                itemId: existingServer.id,
+                expectedRevision: existingServer.revision,
+                mode,
+                createdAt: new Date().toISOString(),
+              });
+            } catch (error) {
+              const msg = error instanceof Error ? error.message : String(error);
+              if (!msg.includes("was not found")) {
+                setThreadError(
+                  activeThread.id,
+                  describeSendFailureMessage(
+                    error,
+                    uiText("Failed to send queued follow-up.", undefined, undefined, uiLocale),
+                  ),
+                );
+                return false;
+              }
+            }
+          }
+          return true;
+        }
+      }
+      const itemId = FollowUpQueueItemId.make(options.id ?? newMessageId());
+      const nowIso = new Date().toISOString();
+      setSendInFlight(true);
+      try {
+        const attachments = await buildServerFollowUpEnqueueAttachments(
+          snapshot.images,
+          snapshot.files,
+        );
+        await api.orchestration.dispatchCommand({
+          type: "thread.follow-up.enqueue",
+          commandId: newCommandId(),
+          threadId: activeThread.id,
+          itemId,
+          promptText: snapshot.promptText,
+          attachments,
+          modelSelection: snapshot.modelSelection,
+          ...(snapshot.deliveryPriority !== undefined
+            ? { deliveryPriority: snapshot.deliveryPriority }
+            : {}),
+          ...(snapshot.axiomWebEnabled !== undefined
+            ? { axiomWebEnabled: snapshot.axiomWebEnabled }
+            : {}),
+          ...(snapshot.axiomCommand !== undefined ? { axiomCommand: snapshot.axiomCommand } : {}),
+          ...(snapshot.axiomMcpRevision !== undefined
+            ? { axiomMcpRevision: snapshot.axiomMcpRevision }
+            : {}),
+          runtimeMode: snapshot.runtimeMode,
+          interactionMode: snapshot.interactionMode,
+          createdAt: nowIso,
+        });
+        const stoppedDuringEnqueue =
+          options.activate &&
+          (manualStopGenerationByThreadIdRef.current[activeThread.id] ?? 0) !==
+            stopGenerationAtAdmission;
+        if (currentRouteThreadKeyRef.current === routeThreadKey) {
+          setThreadError(activeThread.id, null);
+          if (!options.preserveComposer) clearActiveComposerContent(composerContentAtAdmission);
+        }
+        if (options.activate && !stoppedDuringEnqueue) {
+          updateManualStopBarrier(activeThread.id, null);
+          const mode =
+            phase === "running"
+              ? snapshot.axiomCommand === undefined && activeProviderLiveSteerAvailable
+                ? "steer"
+                : "interrupt-and-send"
+              : "auto";
+          try {
+            await api.orchestration.dispatchCommand({
+              type: "thread.follow-up.send-now",
+              commandId: newCommandId(),
+              threadId: activeThread.id,
+              itemId,
+              expectedRevision: 1,
+              mode,
+              createdAt: new Date().toISOString(),
+            });
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            if (!msg.includes("was not found")) {
+              throw error;
+            }
+          }
+        }
+        return true;
+      } catch (error) {
+        setThreadError(
+          activeThread.id,
+          describeSendFailureMessage(
+            error,
+            uiText("Failed to queue follow-up message.", undefined, undefined, uiLocale),
+          ),
+        );
+        return false;
+      } finally {
+        setSendInFlight(false);
+      }
+    }
     // Async answers use a stable, scoped question identity as the durable queue
     // and eventual command/message id. A lost local ACK therefore cannot turn
     // an explicit answer into two provider submissions after reload.
@@ -5104,26 +5333,29 @@ export default function ChatView(props: ChatViewProps) {
     }
   };
 
-  const removeFollowUpQueueItem = (targetThreadId: ThreadId, itemId: string, revoke: boolean) => {
-    const removed = followUpQueueByThreadIdRef.current[targetThreadId]?.find(
-      (item) => item.id === itemId,
-    );
-    if (removed && revoke) {
-      revokeQueuedFollowUpPreviewUrls(removed);
-    }
-    setFollowUpQueueByThreadId((existing) => {
-      const current = existing[targetThreadId] ?? EMPTY_FOLLOW_UP_QUEUE;
-      const nextItems = current.filter((item) => item.id !== itemId);
-      if (nextItems.length === current.length) return existing;
-      const next = { ...existing };
-      if (nextItems.length === 0) {
-        delete next[targetThreadId];
-      } else {
-        next[targetThreadId] = nextItems;
+  const removeFollowUpQueueItem = useCallback(
+    (targetThreadId: ThreadId, itemId: string, revoke: boolean) => {
+      const removed = followUpQueueByThreadIdRef.current[targetThreadId]?.find(
+        (item) => item.id === itemId,
+      );
+      if (removed && revoke) {
+        revokeQueuedFollowUpPreviewUrls(removed);
       }
-      return next;
-    });
-  };
+      setFollowUpQueueByThreadId((existing) => {
+        const current = existing[targetThreadId] ?? EMPTY_FOLLOW_UP_QUEUE;
+        const nextItems = current.filter((item) => item.id !== itemId);
+        if (nextItems.length === current.length) return existing;
+        const next = { ...existing };
+        if (nextItems.length === 0) {
+          delete next[targetThreadId];
+        } else {
+          next[targetThreadId] = nextItems;
+        }
+        return next;
+      });
+    },
+    [followUpQueueByThreadIdRef, setFollowUpQueueByThreadId],
+  );
 
   const blockFollowUpQueueItem = (targetThreadId: ThreadId, itemId: string, reason: string) => {
     setFollowUpQueueByThreadId((existing) => {
@@ -6836,6 +7068,17 @@ export default function ChatView(props: ChatViewProps) {
 
   const onToggleFollowUpQueueItem = (itemId: string) => {
     if (!activeThreadId) return;
+    if (isServerFollowUpQueue && serverFollowUpItemById.has(itemId)) {
+      const serverItem = serverFollowUpItemById.get(itemId)!;
+      const canExpand =
+        uiPresentation.canExpandQueuedFollowUpText(serverItem.promptText) ||
+        serverItem.attachments.length > 0;
+      setExpandedServerFollowUpIds((existing) => ({
+        ...existing,
+        [itemId]: canExpand ? !existing[itemId] : false,
+      }));
+      return;
+    }
     setFollowUpQueueByThreadId((existing) => {
       const current = existing[activeThreadId] ?? EMPTY_FOLLOW_UP_QUEUE;
       if (current.length === 0) return existing;
@@ -6965,6 +7208,61 @@ export default function ChatView(props: ChatViewProps) {
 
   const onActivateFollowUpQueueItem = (itemId: string) => {
     if (!activeThreadId) return;
+    if (isServerFollowUpQueue && activeThread) {
+      const serverItem = serverFollowUpItemById.get(itemId);
+      if (serverItem) {
+        if (queueEditingItemId || sendInFlightRef.current || queueDispatchInFlightRef.current) {
+          return;
+        }
+        const api = readEnvironmentApi(activeThread.environmentId);
+        if (!api) return;
+        updateManualStopBarrier(activeThread.id, null);
+        const action = decideQueuedFollowUpAction({
+          phase: followUpQueuePhase,
+          liveSteerSupported:
+            serverItem.axiomCommand === undefined && activeProviderLiveSteerAvailable,
+          canDispatchNow: true,
+        });
+        const mode =
+          action === "steer"
+            ? ("steer" as const)
+            : action === "interrupt"
+              ? ("interrupt-and-send" as const)
+              : ("auto" as const);
+        if (mode === "interrupt-and-send") {
+          armPendingSteerInterruptRecovery(activeThread);
+        }
+        setQueueDispatchInFlight(true);
+        void api.orchestration
+          .dispatchCommand({
+            type: "thread.follow-up.send-now",
+            commandId: newCommandId(),
+            threadId: activeThread.id,
+            itemId: serverItem.id,
+            expectedRevision: serverItem.revision,
+            mode,
+            createdAt: new Date().toISOString(),
+          })
+          .then(
+            () => {
+              setThreadError(activeThread.id, null);
+            },
+            (error) => {
+              setThreadError(
+                activeThread.id,
+                describeSendFailureMessage(
+                  error,
+                  uiText("Failed to send queued follow-up.", undefined, undefined, uiLocale),
+                ),
+              );
+            },
+          )
+          .finally(() => {
+            setQueueDispatchInFlight(false);
+          });
+        return;
+      }
+    }
     const item = followUpQueueByThreadIdRef.current[activeThreadId]?.find(
       (entry) => entry.id === itemId,
     );
@@ -7075,6 +7373,40 @@ export default function ChatView(props: ChatViewProps) {
   const onRemoveFollowUpQueueItem = (itemId: string) => {
     if (!activeThreadId) return;
     if (queueEditingItemId || sendInFlightRef.current || queueDispatchInFlightRef.current) return;
+    if (isServerFollowUpQueue && activeThread) {
+      const serverItem = serverFollowUpItemById.get(itemId);
+      if (serverItem) {
+        const api = readEnvironmentApi(activeThread.environmentId);
+        if (!api) return;
+        setQueueDispatchInFlight(true);
+        void api.orchestration
+          .dispatchCommand({
+            type: "thread.follow-up.remove",
+            commandId: newCommandId(),
+            threadId: activeThread.id,
+            itemId: serverItem.id,
+            removedAt: new Date().toISOString(),
+          })
+          .then(
+            () => {
+              setThreadError(activeThread.id, null);
+            },
+            (error) => {
+              setThreadError(
+                activeThread.id,
+                describeSendFailureMessage(
+                  error,
+                  uiText("Failed to remove queued follow-up.", undefined, undefined, uiLocale),
+                ),
+              );
+            },
+          )
+          .finally(() => {
+            setQueueDispatchInFlight(false);
+          });
+        return;
+      }
+    }
     const item = followUpQueueByThreadIdRef.current[activeThreadId]?.find(
       (entry) => entry.id === itemId,
     );
@@ -7100,6 +7432,149 @@ export default function ChatView(props: ChatViewProps) {
       queueEditingItemId
     )
       return;
+    const serverItem = isServerFollowUpQueue ? serverFollowUpItemById.get(itemId) : undefined;
+    if (serverItem) {
+      if (activeThread.messages.some((message) => message.id === MessageId.make(serverItem.id))) {
+        setThreadError(
+          activeThread.id,
+          uiText(
+            "This queued message is no longer safely editable. Reload to check its delivery status.",
+            undefined,
+            undefined,
+            uiLocale,
+          ),
+        );
+        return;
+      }
+      const api = readEnvironmentApi(activeThread.environmentId);
+      if (!api) return;
+      const store = useComposerDraftStore.getState();
+      const draft = store.getComposerDraft(composerDraftTarget);
+      const heldTarget = {
+        environmentId: activeThread.environmentId,
+        threadId: activeThread.id,
+        itemId: serverItem.id,
+        revision: serverItem.revision,
+      };
+      setSendInFlight(true);
+      setQueueDispatchInFlight(true);
+      let holdAcquired = false;
+      let stage: "hold" | "verify" | "draft" = "hold";
+      try {
+        if (api.orchestration.setFollowUpEditHold) {
+          await api.orchestration.setFollowUpEditHold({
+            threadId: activeThread.id,
+            itemId: serverItem.id,
+          });
+          holdAcquired = true;
+        }
+        stage = "verify";
+        const latestThread = selectThreadByRef(
+          useStore.getState(),
+          scopeThreadRef(activeThread.environmentId, activeThread.id),
+        );
+        const stillPending = latestThread?.queuedFollowUps?.find(
+          (entry) => entry.id === serverItem.id && entry.revision === serverItem.revision,
+        );
+        if (!stillPending) {
+          throw new Error("queued item changed");
+        }
+        stage = "draft";
+        if (draft && draft.images.length > 0) {
+          const persistableImages = draft.images.filter((image) => !image.persistedAttachmentId);
+          const persisted = await Promise.all(
+            persistableImages.map(async (image) => ({
+              id: image.id,
+              name: image.name,
+              mimeType: image.mimeType,
+              sizeBytes: image.sizeBytes,
+              dataUrl: await readFileAsDataUrl(image.file),
+            })),
+          );
+          store.syncPersistedAttachments(composerDraftTarget, persisted);
+        }
+        if (!flushComposerDraftPersistence()) {
+          throw new Error("draft persistence failed");
+        }
+        if (
+          !store.beginQueueEdit(composerDraftTarget, serverItem.id, {
+            prompt: serverItem.promptText,
+            ...(serverItem.axiomCommand !== undefined
+              ? { axiomCommand: serverItem.axiomCommand }
+              : {}),
+            ...(serverItem.axiomWebEnabled !== undefined
+              ? { axiomWebEnabled: serverItem.axiomWebEnabled }
+              : {}),
+            ...(serverItem.axiomMcpRevision !== undefined
+              ? { axiomMcpRevision: serverItem.axiomMcpRevision }
+              : {}),
+            images: composerImagesFromQueuedFollowUp(
+              activeThread.environmentId,
+              serverItem.attachments,
+            ),
+            files: filesFromQueuedFollowUp(serverItem.attachments).map((attachment) =>
+              composerFileFromAttachment(activeThread.environmentId, activeThread.id, attachment),
+            ),
+            modelSelection: serverItem.modelSelection,
+          })
+        ) {
+          throw new Error("beginQueueEdit failed");
+        }
+        if (!flushComposerDraftPersistence()) {
+          store.finishQueueEdit(composerDraftTarget);
+          throw new Error("edit persistence failed");
+        }
+        editingServerFollowUpRef.current = heldTarget;
+        if (currentRouteThreadKeyRef.current !== routeThreadKey) {
+          editingServerFollowUpRef.current = null;
+          if (holdAcquired && api.orchestration.setFollowUpEditHold) {
+            void api.orchestration
+              .setFollowUpEditHold({ threadId: activeThread.id, itemId: null })
+              .catch(() => undefined);
+          }
+          return;
+        }
+        promptRef.current = serverItem.promptText;
+        composerImagesRef.current = store.getComposerDraft(composerDraftTarget)?.images ?? [];
+        composerRef.current?.resetCursorState({ prompt: serverItem.promptText });
+        scheduleComposerFocus();
+      } catch (error) {
+        if (holdAcquired && api.orchestration.setFollowUpEditHold) {
+          void api.orchestration
+            .setFollowUpEditHold({ threadId: activeThread.id, itemId: null })
+            .catch(() => undefined);
+        }
+        const message =
+          stage === "hold"
+            ? describeSendFailureMessage(
+                error,
+                uiText(
+                  "Failed to lock queued message for editing.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                ),
+              )
+            : stage === "verify"
+              ? uiText(
+                  "This queued message is no longer safely editable. Reload to check its delivery status.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )
+              : uiText(
+                  "The current draft could not be saved. Keep it open and retry editing the queue after freeing browser storage.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                );
+        setThreadError(activeThread.id, message);
+      } finally {
+        setSendInFlight(false);
+        setQueueDispatchInFlight(false);
+      }
+      return;
+    }
     const item = followUpQueueByThreadIdRef.current[activeThread.id]?.find(
       (entry) => entry.id === itemId,
     );
@@ -7198,8 +7673,23 @@ export default function ChatView(props: ChatViewProps) {
     scheduleComposerFocus();
   };
 
+  const releaseServerEditHold = useCallback(
+    (target: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null) => {
+      if (!target) return;
+      const api = readEnvironmentApi(target.environmentId);
+      if (!api?.orchestration.setFollowUpEditHold) return;
+      void api.orchestration
+        .setFollowUpEditHold({ threadId: target.threadId, itemId: null })
+        .catch(() => undefined);
+    },
+    [],
+  );
+
   const finishQueueEditing = (retainImages: boolean) => {
     if (sendInFlightRef.current || queueDispatchInFlightRef.current) return;
+    const held = editingServerFollowUpRef.current;
+    editingServerFollowUpRef.current = null;
+    releaseServerEditHold(held);
     const store = useComposerDraftStore.getState();
     store.finishQueueEdit(composerDraftTarget, retainImages);
     if (!flushComposerDraftPersistence())
@@ -7248,6 +7738,67 @@ export default function ChatView(props: ChatViewProps) {
           uiLocale,
         ),
       );
+      return;
+    }
+    const editingServerTarget =
+      isServerFollowUpQueue &&
+      (serverFollowUpItemById.has(queueEditingItemId) ||
+        editingServerFollowUpRef.current?.itemId === queueEditingItemId)
+        ? (serverFollowUpItemById.get(queueEditingItemId) ?? null)
+        : null;
+    if (isServerFollowUpQueue && editingServerTarget) {
+      const api = readEnvironmentApi(activeThread.environmentId);
+      if (!api) return;
+      const expectedRevision =
+        editingServerFollowUpRef.current?.itemId === queueEditingItemId
+          ? editingServerFollowUpRef.current.revision
+          : editingServerTarget.revision;
+      setSendInFlight(true);
+      let updated = false;
+      try {
+        const attachments = await buildServerFollowUpUpdateAttachments(
+          snapshot.images,
+          snapshot.files,
+        );
+        await api.orchestration.dispatchCommand({
+          type: "thread.follow-up.update",
+          commandId: newCommandId(),
+          threadId: activeThread.id,
+          itemId: editingServerTarget.id,
+          expectedRevision,
+          promptText: snapshot.promptText,
+          attachments,
+          modelSelection: snapshot.modelSelection,
+          ...(snapshot.deliveryPriority !== undefined
+            ? { deliveryPriority: snapshot.deliveryPriority }
+            : {}),
+          ...(snapshot.axiomWebEnabled !== undefined
+            ? { axiomWebEnabled: snapshot.axiomWebEnabled }
+            : {}),
+          ...(snapshot.axiomCommand !== undefined ? { axiomCommand: snapshot.axiomCommand } : {}),
+          ...(snapshot.axiomMcpRevision !== undefined
+            ? { axiomMcpRevision: snapshot.axiomMcpRevision }
+            : {}),
+          runtimeMode: snapshot.runtimeMode,
+          interactionMode: snapshot.interactionMode,
+          updatedAt: new Date().toISOString(),
+        });
+        setThreadError(activeThread.id, null);
+        updated = true;
+      } catch (error) {
+        setThreadError(
+          activeThread.id,
+          describeSendFailureMessage(
+            error,
+            uiText("Failed to save queued message.", undefined, undefined, uiLocale),
+          ),
+        );
+      } finally {
+        setSendInFlight(false);
+      }
+      if (updated) {
+        finishQueueEditing(true);
+      }
       return;
     }
     const current = followUpQueueByThreadIdRef.current[activeThread.id] ?? [];
@@ -7304,8 +7855,278 @@ export default function ChatView(props: ChatViewProps) {
     if (!activeThreadId) return;
     if (queueEditingItemId || sendInFlightRef.current || queueDispatchInFlightRef.current) return;
     const current = followUpQueueByThreadIdRef.current[activeThreadId] ?? EMPTY_FOLLOW_UP_QUEUE;
-    for (const item of current) onRemoveFollowUpQueueItem(item.id);
+    for (const item of current) {
+      if (!item.automaticSteerRetry) {
+        const scope = {
+          environmentId: item.environmentId,
+          threadId: item.threadId,
+          itemId: item.id,
+        };
+        const removed = item.claimedDispatch
+          ? queuePersistence.settleClaim({ ...scope, ...item.claimedDispatch })
+          : queuePersistence.removePending(scope);
+        if (!removed.ok) {
+          setThreadError(activeThreadId, removed.error);
+          continue;
+        }
+      }
+      removeFollowUpQueueItem(activeThreadId, item.id, true);
+    }
+    if (isServerFollowUpQueue && activeThread && serverFollowUpItems.length > 0) {
+      const api = readEnvironmentApi(activeThread.environmentId);
+      if (!api) return;
+      setQueueDispatchInFlight(true);
+      void api.orchestration
+        .dispatchCommand({
+          type: "thread.follow-up.clear",
+          commandId: newCommandId(),
+          threadId: activeThread.id,
+          clearedAt: new Date().toISOString(),
+        })
+        .then(
+          () => {
+            setThreadError(activeThread.id, null);
+          },
+          (error) => {
+            setThreadError(
+              activeThread.id,
+              describeSendFailureMessage(
+                error,
+                uiText("Failed to clear follow-up queue.", undefined, undefined, uiLocale),
+              ),
+            );
+          },
+        )
+        .finally(() => {
+          setQueueDispatchInFlight(false);
+        });
+    }
   };
+
+  const onResumeFollowUpQueue = () => {
+    if (!activeThread || !isServerFollowUpQueue || sendInFlightRef.current) return;
+    const api = readEnvironmentApi(activeThread.environmentId);
+    if (!api) return;
+    updateManualStopBarrier(activeThread.id, null);
+    void api.orchestration
+      .dispatchCommand({
+        type: "thread.follow-up.resume",
+        commandId: newCommandId(),
+        threadId: activeThread.id,
+        resumedAt: new Date().toISOString(),
+      })
+      .then(
+        () => {
+          setThreadError(activeThread.id, null);
+        },
+        (error) => {
+          setThreadError(
+            activeThread.id,
+            describeSendFailureMessage(
+              error,
+              uiText("Failed to resume follow-up queue.", undefined, undefined, uiLocale),
+            ),
+          );
+        },
+      );
+  };
+
+  useEffect(() => {
+    if (
+      !isServerFollowUpQueue ||
+      !serverThreadDetailHydrated ||
+      !activeThreadId ||
+      !queueEditingItemId
+    ) {
+      return;
+    }
+    const api = readEnvironmentApi(environmentId);
+    if (!api?.orchestration.setFollowUpEditHold) {
+      return;
+    }
+    const itemId = FollowUpQueueItemId.make(queueEditingItemId);
+    const alreadyHeld =
+      editingServerFollowUpRef.current?.environmentId === environmentId &&
+      editingServerFollowUpRef.current.threadId === activeThreadId &&
+      editingServerFollowUpRef.current.itemId === itemId;
+    if (!alreadyHeld) {
+      const currentThread = selectThreadByRef(
+        useStore.getState(),
+        scopeThreadRef(environmentId, activeThreadId),
+      );
+      const serverItem = currentThread?.queuedFollowUps?.find((entry) => entry.id === itemId);
+      if (serverItem) {
+        editingServerFollowUpRef.current = {
+          environmentId,
+          threadId: activeThreadId,
+          itemId,
+          revision: serverItem.revision,
+        };
+        void api.orchestration
+          .setFollowUpEditHold({ threadId: activeThreadId, itemId })
+          .catch(() => undefined);
+      }
+    }
+    return () => {
+      const held = editingServerFollowUpRef.current;
+      if (
+        held &&
+        held.environmentId === environmentId &&
+        held.threadId === activeThreadId &&
+        held.itemId === itemId
+      ) {
+        editingServerFollowUpRef.current = null;
+        releaseServerEditHold(held);
+      }
+    };
+  }, [
+    isServerFollowUpQueue,
+    serverThreadDetailHydrated,
+    environmentId,
+    activeThreadId,
+    queueEditingItemId,
+    releaseServerEditHold,
+  ]);
+
+  useEffect(() => {
+    if (
+      !isServerFollowUpQueue ||
+      !serverThreadDetailHydrated ||
+      !activeThreadId ||
+      migratedLegacyQueueKeysRef.current.has(routeThreadKey)
+    ) {
+      return;
+    }
+    const targetEnvironmentId = environmentId;
+    const targetThreadId = activeThreadId;
+    const targetRouteKey = routeThreadKey;
+    const loaded = queuePersistence.load(targetEnvironmentId);
+    if (!loaded.ok) return;
+    const pendingForThread = loaded.value.pending.filter(
+      (item) =>
+        item.threadId === targetThreadId &&
+        !followUpQueueByThreadIdRef.current[targetThreadId]?.some(
+          (entry) => entry.id === item.id && entry.automaticSteerRetry,
+        ),
+    );
+    if (pendingForThread.length === 0) {
+      migratedLegacyQueueKeysRef.current.add(targetRouteKey);
+      return;
+    }
+
+    const api = readEnvironmentApi(targetEnvironmentId);
+    if (!api) return;
+    migratedLegacyQueueKeysRef.current.add(targetRouteKey);
+    let cancelled = false;
+
+    void (async () => {
+      let completedAll = true;
+      for (const item of pendingForThread) {
+        if (cancelled) {
+          completedAll = false;
+          break;
+        }
+        const latestThread = selectThreadByRef(
+          useStore.getState(),
+          scopeThreadRef(targetEnvironmentId, targetThreadId),
+        );
+        if (!latestThread) {
+          completedAll = false;
+          break;
+        }
+        const alreadyOnServer =
+          latestThread.messages.some((message) => message.id === MessageId.make(item.id)) ||
+          latestThread.queuedFollowUps?.some((queued) => queued.id === item.id);
+        if (alreadyOnServer) {
+          queuePersistence.removePending({
+            environmentId: targetEnvironmentId,
+            threadId: targetThreadId,
+            itemId: item.id,
+          });
+          removeFollowUpQueueItem(targetThreadId, item.id, false);
+          continue;
+        }
+        if (parseComposerCompactionCommand(item.provider, item.promptText) !== null) {
+          queuePersistence.removePending({
+            environmentId: targetEnvironmentId,
+            threadId: targetThreadId,
+            itemId: item.id,
+          });
+          removeFollowUpQueueItem(targetThreadId, item.id, false);
+          continue;
+        }
+        try {
+          const images = item.images.map(cloneComposerImageForRetry);
+          const attachments = await buildServerFollowUpEnqueueAttachments(images, item.files);
+          if (cancelled) {
+            completedAll = false;
+            break;
+          }
+          await api.orchestration.dispatchCommand({
+            type: "thread.follow-up.enqueue",
+            commandId: CommandId.make(
+              `migrate-follow-up:${targetEnvironmentId}:${targetThreadId}:${item.id}`,
+            ),
+            threadId: targetThreadId,
+            itemId: FollowUpQueueItemId.make(item.id),
+            promptText: item.promptText,
+            attachments,
+            modelSelection: item.modelSelection,
+            ...(item.deliveryPriority !== undefined
+              ? { deliveryPriority: item.deliveryPriority }
+              : {}),
+            ...(item.axiomWebEnabled !== undefined
+              ? { axiomWebEnabled: item.axiomWebEnabled }
+              : {}),
+            ...(item.axiomCommand !== undefined ? { axiomCommand: item.axiomCommand } : {}),
+            ...(item.axiomMcpRevision !== undefined
+              ? { axiomMcpRevision: item.axiomMcpRevision }
+              : {}),
+            runtimeMode: item.runtimeMode,
+            interactionMode: item.interactionMode,
+            ...(item.blockedReason !== null
+              ? { blockedCode: "review-before-send" as const, blockedReason: item.blockedReason }
+              : {}),
+            createdAt: item.queuedAt,
+          });
+          queuePersistence.removePending({
+            environmentId: targetEnvironmentId,
+            threadId: targetThreadId,
+            itemId: item.id,
+          });
+          removeFollowUpQueueItem(targetThreadId, item.id, false);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (msg.includes("already exists")) {
+            queuePersistence.removePending({
+              environmentId: targetEnvironmentId,
+              threadId: targetThreadId,
+              itemId: item.id,
+            });
+            removeFollowUpQueueItem(targetThreadId, item.id, false);
+          } else {
+            completedAll = false;
+          }
+        }
+      }
+      if (!completedAll) {
+        migratedLegacyQueueKeysRef.current.delete(targetRouteKey);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isServerFollowUpQueue,
+    serverThreadDetailHydrated,
+    environmentId,
+    activeThreadId,
+    routeThreadKey,
+    queuePersistence,
+    followUpQueueByThreadIdRef,
+    removeFollowUpQueueItem,
+  ]);
 
   const tryDispatchNextQueuedFollowUp = useCallback(
     (source = "state-change") => {
@@ -7323,6 +8144,14 @@ export default function ChatView(props: ChatViewProps) {
         queuesByThreadId,
         preferredThreadId: activeThreadId,
         canStart: ({ item, queueLength }) => {
+          const primaryConfig = getServerConfig();
+          const itemCapabilities =
+            primaryConfig?.environment.environmentId === item.environmentId
+              ? primaryConfig.environment.capabilities
+              : readWorkspaceEnvironmentDescriptor(item.environmentId)?.capabilities;
+          if (!item.automaticSteerRetry && supportsServerFollowUpQueue(itemCapabilities)) {
+            return false;
+          }
           if (!ownsQueuedThread(item.environmentId, item.threadId)) return false;
           if (sendInFlightByThread.get(item.threadId)?.current) return false;
           if (item.dispatchState === "claimed") return false;
@@ -8823,6 +9652,7 @@ export default function ChatView(props: ChatViewProps) {
                   skillsProjectId={gitCwd === activeProject?.cwd ? activeProject.id : null}
                   followUpQueueItems={followUpQueueViewItems}
                   steeringFollowUpItems={steeringFollowUpViewItems}
+                  followUpQueuePaused={serverFollowUpQueuePaused}
                   followUpQueueActionLabel={followUpQueueActionLabel}
                   followUpQueueActionTitle={followUpQueueActionTitle}
                   promptRef={promptRef}
@@ -8838,6 +9668,7 @@ export default function ChatView(props: ChatViewProps) {
                   queueEditing={Boolean(queueEditingItemId)}
                   onSaveQueueEdit={onSaveQueueEdit}
                   onCancelQueueEdit={() => finishQueueEditing(false)}
+                  onResumeFollowUpQueue={isServerFollowUpQueue ? onResumeFollowUpQueue : undefined}
                   onClearFollowUpQueue={onClearFollowUpQueue}
                   onInterrupt={onInterrupt}
                   onRespondToApproval={onRespondToApproval}

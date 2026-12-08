@@ -23,6 +23,7 @@ import {
   ProviderInstanceId,
   RuntimeItemId,
   RuntimeRequestId,
+  SubagentRuntimeId,
   type ThreadId,
   TurnId,
 } from "@cafecode/contracts";
@@ -639,8 +640,17 @@ export function grokPromptSettlementBelongsToContext(input: {
   );
 }
 
+function isAcpTerminalTransportError(error: EffectAcpErrors.AcpError): boolean {
+  return (
+    error._tag === "AcpProcessExitedError" ||
+    error._tag === "AcpInputStreamEndedError" ||
+    error._tag === "AcpTransportError"
+  );
+}
+
 export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapterLiveOptions) {
   return Effect.gen(function* () {
+    const instanceScope = yield* Scope.Scope;
     const boundInstanceId = options?.instanceId ?? ProviderInstanceId.make("grok");
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -1365,6 +1375,9 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         readonly replaced?: boolean;
         readonly suppressExitEvent?: boolean;
         readonly deferScopeClose?: boolean;
+        readonly exitKind?: "graceful" | "error";
+        readonly reason?: string;
+        readonly activeTurnErrorMessage?: string;
       },
     ) =>
       Effect.gen(function* () {
@@ -1384,7 +1397,14 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           // have survived long enough to reach the adapter.
           ctx.interruptedTurnIds.add(activeTurnId);
           yield* settlePromptInFlight(ctx.threadId, activeTurnId, ctx.acpSessionId, {
-            completedStopReason: "cancelled",
+            ...(options?.exitKind === "error"
+              ? {
+                  errorMessage:
+                    options.activeTurnErrorMessage ??
+                    options.reason ??
+                    "The owned Grok ACP process exited.",
+                }
+              : { completedStopReason: "cancelled" }),
             settleAllPrompts: true,
           });
         }
@@ -1411,776 +1431,849 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           ...(yield* makeEventStamp()),
           provider: PROVIDER,
           threadId: ctx.threadId,
-          payload: { exitKind: "graceful" },
+          payload:
+            options?.exitKind === "error"
+              ? {
+                  exitKind: "error",
+                  recoverable: true,
+                  reason: options.reason ?? "The owned Grok ACP process exited.",
+                }
+              : { exitKind: "graceful" },
         });
       });
 
     const startSession: GrokAdapterShape["startSession"] = (input) =>
-      withThreadLock(
-        input.threadId,
-        Effect.gen(function* () {
-          if (input.provider !== undefined && input.provider !== PROVIDER) {
-            return yield* new ProviderAdapterValidationError({
-              provider: PROVIDER,
-              operation: "startSession",
-              issue: `Expected provider '${PROVIDER}' but received '${input.provider}'.`,
-            });
-          }
-          if (!input.cwd?.trim()) {
-            return yield* new ProviderAdapterValidationError({
-              provider: PROVIDER,
-              operation: "startSession",
-              issue: "cwd is required and must be non-empty.",
-            });
-          }
-
-          const cwd = path.resolve(input.cwd.trim());
-          const additionalDirectories = (input.additionalDirectories ?? [])
-            .map((dir) => dir.trim())
-            .filter((dir) => dir.length > 0)
-            .map((dir) => path.resolve(dir));
-          const interactionMode = input.interactionMode ?? "default";
-          if (interactionMode === "gemini-bypass") {
-            return yield* new ProviderAdapterValidationError({
-              provider: PROVIDER,
-              operation: "startSession",
-              issue: "Gemini Bypass permissions require a Gemini provider.",
-            });
-          }
-          const sandboxProfile = grokSandboxProfileForRuntimeMode(
-            input.runtimeMode,
-            interactionMode,
-          );
-          const permissionMode = grokPermissionModeForRuntimeMode(
-            input.runtimeMode,
-            interactionMode,
-          );
-          const resumeCursor = parseGrokResume(input.resumeCursor);
-          const grokModelSelection =
-            input.modelSelection?.instanceId === boundInstanceId ? input.modelSelection : undefined;
-          const selectedReasoningEffort = getModelSelectionStringOptionValue(
-            grokModelSelection,
-            "reasoningEffort",
-          )?.trim();
-          const requestedReasoningEffort = selectedReasoningEffort || resumeCursor?.reasoningEffort;
-          const existing = sessions.get(input.threadId);
-          if (existing && !existing.stopped) {
-            if (
-              existing.promptsInFlight > 0 ||
-              existing.activeTurnId !== undefined ||
-              existing.pendingApprovals.size > 0 ||
-              existing.pendingUserInputs.size > 0
-            ) {
+      Effect.gen(function* () {
+        let retiredExisting: GrokSessionContext | undefined;
+        return yield* withThreadLock(
+          input.threadId,
+          Effect.gen(function* () {
+            if (input.provider !== undefined && input.provider !== PROVIDER) {
               return yield* new ProviderAdapterValidationError({
                 provider: PROVIDER,
                 operation: "startSession",
-                issue:
-                  "Grok model and reasoning changes can only restart an idle session after its active turn finishes.",
+                issue: `Expected provider '${PROVIDER}' but received '${input.provider}'.`,
               });
             }
-          }
+            if (!input.cwd?.trim()) {
+              return yield* new ProviderAdapterValidationError({
+                provider: PROVIDER,
+                operation: "startSession",
+                issue: "cwd is required and must be non-empty.",
+              });
+            }
 
-          const pendingApprovals = new Map<ApprovalRequestId, PendingApproval>();
-          const pendingUserInputs = new Map<ApprovalRequestId, PendingUserInput>();
-          const sessionScope = yield* Scope.make("sequential");
-          let sessionScopeTransferred = false;
-          let candidateContext: GrokSessionContext | undefined;
-          yield* Effect.addFinalizer(() =>
-            sessionScopeTransferred
-              ? Effect.void
-              : candidateContext
-                ? stopSessionInternal(candidateContext, { suppressExitEvent: true })
-                : Scope.close(sessionScope, Exit.void),
-          );
+            const cwd = path.resolve(input.cwd.trim());
+            const additionalDirectories = (input.additionalDirectories ?? [])
+              .map((dir) => dir.trim())
+              .filter((dir) => dir.length > 0)
+              .map((dir) => path.resolve(dir));
+            const interactionMode = input.interactionMode ?? "default";
+            if (interactionMode === "gemini-bypass") {
+              return yield* new ProviderAdapterValidationError({
+                provider: PROVIDER,
+                operation: "startSession",
+                issue: "Gemini Bypass permissions require a Gemini provider.",
+              });
+            }
+            const sandboxProfile = grokSandboxProfileForRuntimeMode(
+              input.runtimeMode,
+              interactionMode,
+            );
+            const permissionMode = grokPermissionModeForRuntimeMode(
+              input.runtimeMode,
+              interactionMode,
+            );
+            const resumeCursor = parseGrokResume(input.resumeCursor);
+            const grokModelSelection =
+              input.modelSelection?.instanceId === boundInstanceId
+                ? input.modelSelection
+                : undefined;
+            const selectedReasoningEffort = getModelSelectionStringOptionValue(
+              grokModelSelection,
+              "reasoningEffort",
+            )?.trim();
+            const requestedReasoningEffort =
+              selectedReasoningEffort || resumeCursor?.reasoningEffort;
+            const existing = sessions.get(input.threadId);
+            if (existing && !existing.stopped) {
+              if (
+                existing.promptsInFlight > 0 ||
+                existing.activeTurnId !== undefined ||
+                existing.pendingApprovals.size > 0 ||
+                existing.pendingUserInputs.size > 0
+              ) {
+                return yield* new ProviderAdapterValidationError({
+                  provider: PROVIDER,
+                  operation: "startSession",
+                  issue:
+                    "Grok model and reasoning changes can only restart an idle session after its active turn finishes.",
+                });
+              }
+            }
 
-          const resumeSessionId = resumeCursor?.sessionId;
-          const acpNativeLoggers = makeAcpNativeLoggers({
-            nativeEventLogger,
-            provider: PROVIDER,
-            threadId: input.threadId,
-          });
+            const pendingApprovals = new Map<ApprovalRequestId, PendingApproval>();
+            const pendingUserInputs = new Map<ApprovalRequestId, PendingUserInput>();
+            const sessionScope = yield* Scope.make("sequential");
+            let sessionScopeTransferred = false;
+            let candidateContext: GrokSessionContext | undefined;
+            yield* Effect.addFinalizer(() =>
+              sessionScopeTransferred
+                ? Effect.void
+                : candidateContext
+                  ? stopSessionInternal(candidateContext, { suppressExitEvent: true })
+                  : Scope.close(sessionScope, Exit.void),
+            );
 
-          const credentialIssuer = options?.sessionCredentials ?? readProviderMcpCredentialIssuer();
-          if (!credentialIssuer) {
-            return yield* new ProviderAdapterProcessError({
+            const resumeSessionId = resumeCursor?.sessionId;
+            const acpNativeLoggers = makeAcpNativeLoggers({
+              nativeEventLogger,
               provider: PROVIDER,
               threadId: input.threadId,
-              detail: "Cafe MCP credential service is unavailable for this Grok session.",
             });
-          }
-          const managementLaunchContext = makeManagementLaunchContext({
-            threadId: input.threadId,
-            providerInstanceId: boundInstanceId,
-            launchNonce: yield* randomUUIDv4,
-          });
-          const mcpCredential = yield* credentialIssuer
-            .issue({
-              ttl: Duration.hours(24),
-              subject: `provider:grok:${boundInstanceId}`,
-              method: "bearer-session-token",
-              role: "owner",
-              ...(managementLaunchContext ? { managementLaunchContext } : {}),
-              client: {
-                label: "Grok ACP",
-                deviceType: "bot",
-                userAgent: "cafe-code-grok-acp",
-              },
-            })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapterProcessError({
-                    provider: PROVIDER,
-                    threadId: input.threadId,
-                    detail: "Failed to create the scoped Cafe MCP credential for Grok.",
-                    cause,
-                  }),
-              ),
-            );
-          yield* Scope.addFinalizer(
-            sessionScope,
-            credentialIssuer.revoke(mcpCredential.sessionId).pipe(Effect.ignore),
-          );
-          const schedulingBroker = readSchedulingSessionBroker();
-          const schedulingBinding = schedulingBroker
-            ? yield* Effect.acquireRelease(
-                Effect.tryPromise({
-                  try: () =>
-                    schedulingBroker.bind({
-                      threadId: input.threadId,
-                      providerInstanceId: boundInstanceId,
-                      provider: "grok",
-                    }),
-                  catch: () =>
+
+            const credentialIssuer =
+              options?.sessionCredentials ?? readProviderMcpCredentialIssuer();
+            if (!credentialIssuer) {
+              return yield* new ProviderAdapterProcessError({
+                provider: PROVIDER,
+                threadId: input.threadId,
+                detail: "Cafe MCP credential service is unavailable for this Grok session.",
+              });
+            }
+            const managementLaunchContext = makeManagementLaunchContext({
+              threadId: input.threadId,
+              providerInstanceId: boundInstanceId,
+              launchNonce: yield* randomUUIDv4,
+            });
+            const mcpCredential = yield* credentialIssuer
+              .issue({
+                ttl: Duration.hours(24),
+                subject: `provider:grok:${boundInstanceId}`,
+                method: "bearer-session-token",
+                role: "owner",
+                ...(managementLaunchContext ? { managementLaunchContext } : {}),
+                client: {
+                  label: "Grok ACP",
+                  deviceType: "bot",
+                  userAgent: "cafe-code-grok-acp",
+                },
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
                     new ProviderAdapterProcessError({
                       provider: PROVIDER,
                       threadId: input.threadId,
-                      detail: "Failed to prepare this session's scheduling tools.",
+                      detail: "Failed to create the scoped Cafe MCP credential for Grok.",
+                      cause,
                     }),
-                }),
-                (binding) =>
-                  Effect.promise(() => binding.dispose()).pipe(
-                    Effect.catchCause(() =>
-                      Effect.logWarning("Grok scheduling cleanup remains pending."),
+                ),
+              );
+            yield* Scope.addFinalizer(
+              sessionScope,
+              credentialIssuer.revoke(mcpCredential.sessionId).pipe(Effect.ignore),
+            );
+            const schedulingBroker = readSchedulingSessionBroker();
+            const schedulingBinding = schedulingBroker
+              ? yield* Effect.acquireRelease(
+                  Effect.tryPromise({
+                    try: () =>
+                      schedulingBroker.bind({
+                        threadId: input.threadId,
+                        providerInstanceId: boundInstanceId,
+                        provider: "grok",
+                      }),
+                    catch: () =>
+                      new ProviderAdapterProcessError({
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        detail: "Failed to prepare this session's scheduling tools.",
+                      }),
+                  }),
+                  (binding) =>
+                    Effect.promise(() => binding.dispose()).pipe(
+                      Effect.catchCause(() =>
+                        Effect.logWarning("Grok scheduling cleanup remains pending."),
+                      ),
                     ),
-                  ),
-              ).pipe(Effect.provideService(Scope.Scope, sessionScope))
-            : undefined;
-          const acp = yield* (options?.makeRuntime ?? makeGrokAcpRuntime)({
-            grokSettings,
-            ...(options?.environment ? { environment: options.environment } : {}),
-            childProcessSpawner,
-            cwd,
-            sandboxProfile,
-            permissionMode,
-            ...(requestedReasoningEffort ? { reasoningEffort: requestedReasoningEffort } : {}),
-            ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
-            ...(resumeSessionId ? { resumeSessionId } : {}),
-            clientInfo: { name: "cafe-code", version: "0.0.0" },
-            mcpServers: [
-              {
-                type: "http" as const,
-                name: "cafe-code",
-                // Desktop adapters live in the detached provider daemon. Its
-                // own transport is not the Cafe MCP listener, so desktop
-                // bootstrap supplies the main backend port explicitly.
-                url: resolveGrokCafeMcpUrl(serverConfig),
-                headers: [
-                  {
-                    name: "Authorization",
-                    value: `Bearer ${mcpCredential.token}`,
-                  },
-                ],
-              },
-              // ACP 0.11.3 supplies stdio servers on both session/new and
-              // session/load. Append the independent scheduling catalog while
-              // preserving the existing management MCP and native permissions.
-              // A staged replacement can discover tools but cannot invoke
-              // them until activation transfers the exact generation below.
-              ...(schedulingBinding
-                ? [
+                ).pipe(Effect.provideService(Scope.Scope, sessionScope))
+              : undefined;
+            const acp = yield* (options?.makeRuntime ?? makeGrokAcpRuntime)({
+              grokSettings,
+              ...(options?.environment ? { environment: options.environment } : {}),
+              childProcessSpawner,
+              cwd,
+              sandboxProfile,
+              permissionMode,
+              ...(requestedReasoningEffort ? { reasoningEffort: requestedReasoningEffort } : {}),
+              ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
+              ...(resumeSessionId ? { resumeSessionId } : {}),
+              clientInfo: { name: "cafe-code", version: "0.0.0" },
+              mcpServers: [
+                {
+                  type: "http" as const,
+                  name: "cafe-code",
+                  // Desktop adapters live in the detached provider daemon. Its
+                  // own transport is not the Cafe MCP listener, so desktop
+                  // bootstrap supplies the main backend port explicitly.
+                  url: resolveGrokCafeMcpUrl(serverConfig),
+                  headers: [
                     {
-                      name: schedulingBinding.name,
-                      command: schedulingBinding.launch.command,
-                      args: [...schedulingBinding.launch.args],
-                      env: Object.entries(schedulingBinding.launch.env).map(([name, value]) => ({
-                        name,
-                        value,
-                      })),
+                      name: "Authorization",
+                      value: `Bearer ${mcpCredential.token}`,
                     },
-                  ]
-                : []),
-            ],
-            ...acpNativeLoggers,
-          }).pipe(
-            Effect.provideService(Scope.Scope, sessionScope),
-            Effect.mapError((cause) => {
-              // Preserve nominal local error classification here; structural wire lookalikes must not acquire this control/recovery outcome.
-              // @effect-diagnostics-next-line instanceOfSchema:off
-              if (cause instanceof GrokSandboxStartupError) {
+                  ],
+                },
+                // ACP 0.11.3 supplies stdio servers on both session/new and
+                // session/load. Append the independent scheduling catalog while
+                // preserving the existing management MCP and native permissions.
+                // A staged replacement can discover tools but cannot invoke
+                // them until activation transfers the exact generation below.
+                ...(schedulingBinding
+                  ? [
+                      {
+                        name: schedulingBinding.name,
+                        command: schedulingBinding.launch.command,
+                        args: [...schedulingBinding.launch.args],
+                        env: Object.entries(schedulingBinding.launch.env).map(([name, value]) => ({
+                          name,
+                          value,
+                        })),
+                      },
+                    ]
+                  : []),
+              ],
+              ...acpNativeLoggers,
+            }).pipe(
+              Effect.provideService(Scope.Scope, sessionScope),
+              Effect.mapError((cause) => {
+                // Preserve nominal local error classification here; structural wire lookalikes must not acquire this control/recovery outcome.
+                // @effect-diagnostics-next-line instanceOfSchema:off
+                if (cause instanceof GrokSandboxStartupError) {
+                  return new ProviderAdapterProcessError({
+                    provider: PROVIDER,
+                    threadId: input.threadId,
+                    detail: cause.message,
+                    cause: { _tag: cause._tag, reason: cause.reason },
+                  });
+                }
                 return new ProviderAdapterProcessError({
                   provider: PROVIDER,
                   threadId: input.threadId,
-                  detail: cause.message,
-                  cause: { _tag: cause._tag, reason: cause.reason },
+                  detail: "Failed to start the Grok ACP runtime.",
+                  cause: { _tag: cause._tag },
                 });
-              }
-              return new ProviderAdapterProcessError({
-                provider: PROVIDER,
-                threadId: input.threadId,
-                detail: "Failed to start the Grok ACP runtime.",
-                cause: { _tag: cause._tag },
-              });
-            }),
-          );
-          const started = yield* Effect.gen(function* () {
-            yield* Effect.forEach(
-              ["x.ai/ask_user_question", "_x.ai/ask_user_question"] as const,
-              (method) =>
-                acp.handleExtRequest(method, XAiAskUserQuestionRequest, (params) =>
-                  mapAcpCallbackFailure(
-                    Effect.gen(function* () {
-                      yield* logNative(input.threadId, method, params);
-                      const requestId = ApprovalRequestId.make(yield* randomUUIDv4);
-                      const runtimeRequestId = RuntimeRequestId.make(requestId);
-                      const resolution = yield* Deferred.make<PendingUserInputResolution>();
-                      const turnId = resolveSessionCallbackTurnId(sessions, input.threadId);
-                      pendingUserInputs.set(requestId, { resolution });
-                      yield* offerRuntimeEvent({
-                        type: "user-input.requested",
-                        ...(yield* makeEventStamp()),
-                        provider: PROVIDER,
-                        threadId: input.threadId,
-                        turnId,
-                        requestId: runtimeRequestId,
-                        payload: { questions: extractXAiAskUserQuestions(params) },
-                        raw: {
-                          source: "acp.grok.extension",
-                          method,
-                          payload: summarizeNativePayload(params),
-                        },
-                      });
-                      const resolved = yield* Deferred.await(resolution);
-                      pendingUserInputs.delete(requestId);
-                      const resolvedAnswers = resolved._tag === "answered" ? resolved.answers : {};
-                      yield* offerRuntimeEvent({
-                        type: "user-input.resolved",
-                        ...(yield* makeEventStamp()),
-                        provider: PROVIDER,
-                        threadId: input.threadId,
-                        turnId,
-                        requestId: runtimeRequestId,
-                        payload: { answers: resolvedAnswers },
-                        raw: {
-                          source: "acp.grok.extension",
-                          method,
-                          payload: summarizeNativePayload(params),
-                        },
-                      });
-                      switch (resolved._tag) {
-                        case "answered":
-                          return makeXAiAskUserQuestionResponse(params, resolved.answers);
-                        case "cancelled":
-                          return makeXAiAskUserQuestionCancelledResponse();
-                      }
-                    }),
-                  ),
-                ),
-              { discard: true },
+              }),
             );
-            yield* Effect.forEach(
-              ["x.ai/exit_plan_mode", "_x.ai/exit_plan_mode"] as const,
-              (method) =>
-                acp.handleExtRequest(method, XAiExitPlanModeRequest, (request) =>
-                  mapAcpCallbackFailure(
-                    Effect.gen(function* () {
-                      yield* logNative(input.threadId, method, request);
-                      const params = extractXAiExitPlanModeParams(request);
-                      const requestId = ApprovalRequestId.make(yield* randomUUIDv4);
-                      const runtimeRequestId = RuntimeRequestId.make(requestId);
-                      const decision = yield* Deferred.make<ProviderApprovalDecision>();
-                      const turnId = resolveSessionCallbackTurnId(sessions, input.threadId);
-                      pendingApprovals.set(requestId, { decision });
-                      const planMarkdown = params.planContent?.trim();
-                      if (planMarkdown) {
+            const started = yield* Effect.gen(function* () {
+              yield* Effect.forEach(
+                ["x.ai/ask_user_question", "_x.ai/ask_user_question"] as const,
+                (method) =>
+                  acp.handleExtRequest(method, XAiAskUserQuestionRequest, (params) =>
+                    mapAcpCallbackFailure(
+                      Effect.gen(function* () {
+                        yield* logNative(input.threadId, method, params);
+                        const requestId = ApprovalRequestId.make(yield* randomUUIDv4);
+                        const runtimeRequestId = RuntimeRequestId.make(requestId);
+                        const resolution = yield* Deferred.make<PendingUserInputResolution>();
+                        const turnId = resolveSessionCallbackTurnId(sessions, input.threadId);
+                        pendingUserInputs.set(requestId, { resolution });
                         yield* offerRuntimeEvent({
-                          type: "turn.proposed.completed",
+                          type: "user-input.requested",
                           ...(yield* makeEventStamp()),
                           provider: PROVIDER,
                           threadId: input.threadId,
                           turnId,
-                          payload: { planMarkdown },
+                          requestId: runtimeRequestId,
+                          payload: { questions: extractXAiAskUserQuestions(params) },
+                          raw: {
+                            source: "acp.grok.extension",
+                            method,
+                            payload: summarizeNativePayload(params),
+                          },
+                        });
+                        const resolved = yield* Deferred.await(resolution);
+                        pendingUserInputs.delete(requestId);
+                        const resolvedAnswers =
+                          resolved._tag === "answered" ? resolved.answers : {};
+                        yield* offerRuntimeEvent({
+                          type: "user-input.resolved",
+                          ...(yield* makeEventStamp()),
+                          provider: PROVIDER,
+                          threadId: input.threadId,
+                          turnId,
+                          requestId: runtimeRequestId,
+                          payload: { answers: resolvedAnswers },
+                          raw: {
+                            source: "acp.grok.extension",
+                            method,
+                            payload: summarizeNativePayload(params),
+                          },
+                        });
+                        switch (resolved._tag) {
+                          case "answered":
+                            return makeXAiAskUserQuestionResponse(params, resolved.answers);
+                          case "cancelled":
+                            return makeXAiAskUserQuestionCancelledResponse();
+                        }
+                      }),
+                    ),
+                  ),
+                { discard: true },
+              );
+              yield* Effect.forEach(
+                ["x.ai/exit_plan_mode", "_x.ai/exit_plan_mode"] as const,
+                (method) =>
+                  acp.handleExtRequest(method, XAiExitPlanModeRequest, (request) =>
+                    mapAcpCallbackFailure(
+                      Effect.gen(function* () {
+                        yield* logNative(input.threadId, method, request);
+                        const params = extractXAiExitPlanModeParams(request);
+                        const requestId = ApprovalRequestId.make(yield* randomUUIDv4);
+                        const runtimeRequestId = RuntimeRequestId.make(requestId);
+                        const decision = yield* Deferred.make<ProviderApprovalDecision>();
+                        const turnId = resolveSessionCallbackTurnId(sessions, input.threadId);
+                        pendingApprovals.set(requestId, { decision });
+                        const planMarkdown = params.planContent?.trim();
+                        if (planMarkdown) {
+                          yield* offerRuntimeEvent({
+                            type: "turn.proposed.completed",
+                            ...(yield* makeEventStamp()),
+                            provider: PROVIDER,
+                            threadId: input.threadId,
+                            turnId,
+                            payload: { planMarkdown },
+                          });
+                        }
+                        yield* offerRuntimeEvent({
+                          type: "request.opened",
+                          ...(yield* makeEventStamp()),
+                          provider: PROVIDER,
+                          threadId: input.threadId,
+                          turnId,
+                          requestId: runtimeRequestId,
+                          payload: {
+                            requestType: "dynamic_tool_call",
+                            detail: "Grok is ready to leave plan mode and begin implementation.",
+                          },
+                          raw: {
+                            source: "acp.grok.extension",
+                            method,
+                            payload: summarizeNativePayload(request),
+                          },
+                        });
+                        const resolved = yield* Deferred.await(decision);
+                        pendingApprovals.delete(requestId);
+                        yield* offerRuntimeEvent({
+                          type: "request.resolved",
+                          ...(yield* makeEventStamp()),
+                          provider: PROVIDER,
+                          threadId: input.threadId,
+                          turnId,
+                          requestId: runtimeRequestId,
+                          payload: {
+                            requestType: "dynamic_tool_call",
+                            decision: resolved,
+                          },
+                        });
+                        return {
+                          outcome:
+                            resolved === "accept" || resolved === "acceptForSession"
+                              ? "approved"
+                              : resolved === "decline"
+                                ? "abandoned"
+                                : "cancelled",
+                        } satisfies typeof XAiExitPlanModeResponse.Type;
+                      }),
+                    ),
+                  ),
+                { discard: true },
+              );
+              yield* acp.handleRequestPermission((params) =>
+                mapAcpCallbackFailure(
+                  Effect.gen(function* () {
+                    yield* logNative(input.threadId, "session/request_permission", params);
+                    const permissionRequest = parsePermissionRequest(params);
+                    if (
+                      shouldAutoApproveGrokPermission(
+                        input.runtimeMode,
+                        permissionRequest.kind,
+                        interactionMode,
+                      )
+                    ) {
+                      const autoApprovedOptionId = selectAutoApprovedPermissionOption(params);
+                      if (autoApprovedOptionId !== undefined) {
+                        return {
+                          outcome: {
+                            outcome: "selected" as const,
+                            optionId: autoApprovedOptionId,
+                          },
+                        };
+                      }
+                    }
+                    const requestId = ApprovalRequestId.make(yield* randomUUIDv4);
+                    const runtimeRequestId = RuntimeRequestId.make(requestId);
+                    const decision = yield* Deferred.make<ProviderApprovalDecision>();
+                    const turnId = resolveSessionCallbackTurnId(sessions, input.threadId);
+                    pendingApprovals.set(requestId, { decision });
+                    yield* offerRuntimeEvent(
+                      makeAcpRequestOpenedEvent({
+                        stamp: yield* makeEventStamp(),
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        turnId,
+                        requestId: runtimeRequestId,
+                        permissionRequest,
+                        detail:
+                          permissionRequest.detail ??
+                          permissionRequest.toolCall?.title ??
+                          "Grok requested permission to use a tool.",
+                        args: {
+                          kind: permissionRequest.kind,
+                          ...(permissionRequest.toolCall?.toolCallId
+                            ? { toolCallId: permissionRequest.toolCall.toolCallId }
+                            : {}),
+                        },
+                        source: "acp.jsonrpc",
+                        method: "session/request_permission",
+                        rawPayload: params,
+                      }),
+                    );
+                    const resolved = yield* Deferred.await(decision);
+                    pendingApprovals.delete(requestId);
+                    yield* offerRuntimeEvent(
+                      makeAcpRequestResolvedEvent({
+                        stamp: yield* makeEventStamp(),
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        turnId,
+                        requestId: runtimeRequestId,
+                        permissionRequest,
+                        decision: resolved,
+                      }),
+                    );
+                    const selectedOptionId =
+                      resolved === "cancel"
+                        ? undefined
+                        : selectPermissionOptionId(params, resolved);
+                    return {
+                      outcome: selectedOptionId
+                        ? {
+                            outcome: "selected" as const,
+                            optionId: selectedOptionId,
+                          }
+                        : ({ outcome: "cancelled" } as const),
+                    };
+                  }),
+                ),
+              );
+              return yield* acp.start();
+            }).pipe(
+              Effect.mapError((error) =>
+                mapAcpToAdapterError(PROVIDER, input.threadId, "session/start", error),
+              ),
+            );
+
+            const availableModels = started.sessionSetupResult.models?.availableModels ?? [];
+            const requestedStartModelId = grokModelSelection?.model
+              ? resolveGrokAcpBaseModelId(grokModelSelection.model)
+              : undefined;
+            const boundModelId = yield* applyGrokAcpModelSelection({
+              runtime: acp,
+              currentModelId: currentGrokModelIdFromSessionSetup(started.sessionSetupResult),
+              requestedModelId: requestedStartModelId,
+              availableModelIds: availableModels.map((model) => model.modelId),
+              mapError: (cause) =>
+                mapAcpToAdapterError(PROVIDER, input.threadId, "session/set_model", cause),
+            });
+            const modelMetadata = readGrokAcpSessionModelMetadata(
+              started.sessionSetupResult,
+              boundModelId,
+            );
+            if (
+              requestedReasoningEffort &&
+              modelMetadata.reasoningEfforts.length > 0 &&
+              !modelMetadata.reasoningEfforts.some(
+                (candidate) => candidate.value === requestedReasoningEffort,
+              )
+            ) {
+              return yield* new ProviderAdapterValidationError({
+                provider: PROVIDER,
+                operation: "startSession",
+                issue: `Grok model '${boundModelId ?? "default"}' does not advertise reasoning level '${requestedReasoningEffort}'.`,
+              });
+            }
+            const boundReasoningEffort = requestedReasoningEffort ?? modelMetadata.reasoningEffort;
+            const displayModelId = boundModelId
+              ? resolveGrokAcpBaseModelId(boundModelId)
+              : undefined;
+
+            const now = yield* nowIso;
+            const resumedUsage = resumeCursor?.usage ?? EMPTY_GROK_USAGE;
+            const grokHome =
+              grokSettings.homePath?.trim() ||
+              options?.environment?.GROK_HOME?.trim() ||
+              process.env.GROK_HOME?.trim() ||
+              path.join(NodeOS.homedir(), ".grok");
+            const goalStatePath = path.join(
+              grokHome,
+              "sessions",
+              encodeURIComponent(cwd),
+              encodeURIComponent(started.sessionId),
+              "goal",
+              "state.json",
+            );
+            const unifiedLogPath = path.join(grokHome, "logs", "unified.jsonl");
+            const subagentRuntimeId = SubagentRuntimeId.make(yield* randomUUIDv4);
+            const session: ProviderSession = {
+              provider: PROVIDER,
+              providerInstanceId: boundInstanceId,
+              subagentRuntimeId,
+              status: "ready",
+              runtimeMode: input.runtimeMode,
+              interactionMode,
+              cwd,
+              ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
+              ...(displayModelId
+                ? {
+                    model: displayModelId,
+                    modelSelection: makeGrokEffectiveModelSelection({
+                      instanceId: boundInstanceId,
+                      model: displayModelId,
+                      ...(boundReasoningEffort ? { reasoningEffort: boundReasoningEffort } : {}),
+                    }),
+                  }
+                : {}),
+              threadId: input.threadId,
+              resumeCursor: {
+                schemaVersion: GROK_RESUME_VERSION,
+                sessionId: started.sessionId,
+                sandboxProfile,
+                ...(boundModelId ? { model: boundModelId } : {}),
+                ...(boundReasoningEffort ? { reasoningEffort: boundReasoningEffort } : {}),
+                usage: resumedUsage,
+                ...(resumeCursor?.lastContextTokens
+                  ? { lastContextTokens: resumeCursor.lastContextTokens }
+                  : {}),
+              },
+              createdAt: now,
+              updatedAt: now,
+            };
+
+            const ctx: GrokSessionContext = {
+              threadId: input.threadId,
+              acpSessionId: started.sessionId,
+              session,
+              scope: sessionScope,
+              acp,
+              sandboxProfile,
+              mcpAuthSessionId: mcpCredential?.sessionId,
+              schedulingBinding,
+              notificationFiber: undefined,
+              pendingApprovals,
+              pendingUserInputs,
+              turns: [],
+              lastPlanFingerprint: undefined,
+              activeTurnId: undefined,
+              interruptedTurnIds: new Set(),
+              promptsInFlight: 0,
+              currentModelId: boundModelId,
+              reasoningEffort: boundReasoningEffort,
+              maxTokens: modelMetadata.totalContextTokens,
+              availableModels,
+              publicThought: undefined,
+              publicThoughtCount: 0,
+              goalStatePath,
+              unifiedLogPath,
+              usageOffset: resumedUsage,
+              lastUsage: resumedUsage,
+              lastContextTokens: resumeCursor?.lastContextTokens,
+              stopped: false,
+            };
+            candidateContext = ctx;
+
+            const nf = yield* Stream.runDrain(
+              Stream.mapEffect(acp.getEvents(), (event) =>
+                Effect.gen(function* () {
+                  const liveContext = sessions.get(ctx.threadId);
+                  if ((liveContext !== undefined && liveContext !== ctx) || ctx.stopped) {
+                    if (event._tag === "EventStreamBarrier") {
+                      yield* Deferred.succeed(event.acknowledge, undefined);
+                    }
+                    return;
+                  }
+                  if (event._tag === "EventStreamBarrier") {
+                    yield* Deferred.succeed(event.acknowledge, undefined);
+                    return;
+                  }
+                  if (
+                    event._tag === "PlanUpdated" ||
+                    event._tag === "ToolCallUpdated" ||
+                    event._tag === "AvailableCommandsChanged" ||
+                    event._tag === "ContentDelta"
+                  ) {
+                    yield* logNative(ctx.threadId, "session/update", event.rawPayload);
+                  }
+
+                  if (
+                    event._tag === "ModeChanged" ||
+                    event._tag === "SessionConfigurationChanged"
+                  ) {
+                    return;
+                  }
+
+                  const notificationTurnId = resolveNotificationTurnId(ctx);
+                  if (
+                    notificationTurnId === undefined ||
+                    ctx.interruptedTurnIds.has(notificationTurnId)
+                  ) {
+                    return;
+                  }
+                  const stamp = yield* makeEventStamp();
+
+                  switch (event._tag) {
+                    case "ContextUsageUpdated": {
+                      const usedTokens = Math.floor(event.usedTokens);
+                      const maxTokens = Math.floor(event.maxTokens);
+                      if (maxTokens > 0) {
+                        ctx.maxTokens = maxTokens;
+                      }
+                      const previousContextTokens = ctx.lastContextTokens;
+                      const contextCompacted = didGrokContextCompact({
+                        previousContextTokens,
+                        currentContextTokens: usedTokens,
+                        previousProcessedTokens: ctx.lastUsage.totalTokens,
+                        currentProcessedTokens: ctx.lastUsage.totalTokens + usedTokens,
+                      });
+                      ctx.lastContextTokens = usedTokens;
+                      if (contextCompacted) {
+                        yield* offerRuntimeEvent({
+                          type: "thread.state.changed",
+                          ...(yield* makeEventStamp()),
+                          provider: PROVIDER,
+                          threadId: ctx.threadId,
+                          turnId: notificationTurnId,
+                          payload: {
+                            state: "compacted",
+                            detail: {
+                              detection: "provider-context-token-drop",
+                              previousUsedTokens: Math.floor(previousContextTokens ?? 0),
+                              usedTokens,
+                            },
+                          },
                         });
                       }
                       yield* offerRuntimeEvent({
-                        type: "request.opened",
-                        ...(yield* makeEventStamp()),
-                        provider: PROVIDER,
-                        threadId: input.threadId,
-                        turnId,
-                        requestId: runtimeRequestId,
-                        payload: {
-                          requestType: "dynamic_tool_call",
-                          detail: "Grok is ready to leave plan mode and begin implementation.",
-                        },
-                        raw: {
-                          source: "acp.grok.extension",
-                          method,
-                          payload: summarizeNativePayload(request),
-                        },
-                      });
-                      const resolved = yield* Deferred.await(decision);
-                      pendingApprovals.delete(requestId);
-                      yield* offerRuntimeEvent({
-                        type: "request.resolved",
-                        ...(yield* makeEventStamp()),
-                        provider: PROVIDER,
-                        threadId: input.threadId,
-                        turnId,
-                        requestId: runtimeRequestId,
-                        payload: {
-                          requestType: "dynamic_tool_call",
-                          decision: resolved,
-                        },
-                      });
-                      return {
-                        outcome:
-                          resolved === "accept" || resolved === "acceptForSession"
-                            ? "approved"
-                            : resolved === "decline"
-                              ? "abandoned"
-                              : "cancelled",
-                      } satisfies typeof XAiExitPlanModeResponse.Type;
-                    }),
-                  ),
-                ),
-              { discard: true },
-            );
-            yield* acp.handleRequestPermission((params) =>
-              mapAcpCallbackFailure(
-                Effect.gen(function* () {
-                  yield* logNative(input.threadId, "session/request_permission", params);
-                  const permissionRequest = parsePermissionRequest(params);
-                  if (
-                    shouldAutoApproveGrokPermission(
-                      input.runtimeMode,
-                      permissionRequest.kind,
-                      interactionMode,
-                    )
-                  ) {
-                    const autoApprovedOptionId = selectAutoApprovedPermissionOption(params);
-                    if (autoApprovedOptionId !== undefined) {
-                      return {
-                        outcome: {
-                          outcome: "selected" as const,
-                          optionId: autoApprovedOptionId,
-                        },
-                      };
-                    }
-                  }
-                  const requestId = ApprovalRequestId.make(yield* randomUUIDv4);
-                  const runtimeRequestId = RuntimeRequestId.make(requestId);
-                  const decision = yield* Deferred.make<ProviderApprovalDecision>();
-                  const turnId = resolveSessionCallbackTurnId(sessions, input.threadId);
-                  pendingApprovals.set(requestId, { decision });
-                  yield* offerRuntimeEvent(
-                    makeAcpRequestOpenedEvent({
-                      stamp: yield* makeEventStamp(),
-                      provider: PROVIDER,
-                      threadId: input.threadId,
-                      turnId,
-                      requestId: runtimeRequestId,
-                      permissionRequest,
-                      detail:
-                        permissionRequest.detail ??
-                        permissionRequest.toolCall?.title ??
-                        "Grok requested permission to use a tool.",
-                      args: {
-                        kind: permissionRequest.kind,
-                        ...(permissionRequest.toolCall?.toolCallId
-                          ? { toolCallId: permissionRequest.toolCall.toolCallId }
-                          : {}),
-                      },
-                      source: "acp.jsonrpc",
-                      method: "session/request_permission",
-                      rawPayload: params,
-                    }),
-                  );
-                  const resolved = yield* Deferred.await(decision);
-                  pendingApprovals.delete(requestId);
-                  yield* offerRuntimeEvent(
-                    makeAcpRequestResolvedEvent({
-                      stamp: yield* makeEventStamp(),
-                      provider: PROVIDER,
-                      threadId: input.threadId,
-                      turnId,
-                      requestId: runtimeRequestId,
-                      permissionRequest,
-                      decision: resolved,
-                    }),
-                  );
-                  const selectedOptionId =
-                    resolved === "cancel" ? undefined : selectPermissionOptionId(params, resolved);
-                  return {
-                    outcome: selectedOptionId
-                      ? {
-                          outcome: "selected" as const,
-                          optionId: selectedOptionId,
-                        }
-                      : ({ outcome: "cancelled" } as const),
-                  };
-                }),
-              ),
-            );
-            return yield* acp.start();
-          }).pipe(
-            Effect.mapError((error) =>
-              mapAcpToAdapterError(PROVIDER, input.threadId, "session/start", error),
-            ),
-          );
-
-          const availableModels = started.sessionSetupResult.models?.availableModels ?? [];
-          const requestedStartModelId = grokModelSelection?.model
-            ? resolveGrokAcpBaseModelId(grokModelSelection.model)
-            : undefined;
-          const boundModelId = yield* applyGrokAcpModelSelection({
-            runtime: acp,
-            currentModelId: currentGrokModelIdFromSessionSetup(started.sessionSetupResult),
-            requestedModelId: requestedStartModelId,
-            availableModelIds: availableModels.map((model) => model.modelId),
-            mapError: (cause) =>
-              mapAcpToAdapterError(PROVIDER, input.threadId, "session/set_model", cause),
-          });
-          const modelMetadata = readGrokAcpSessionModelMetadata(
-            started.sessionSetupResult,
-            boundModelId,
-          );
-          if (
-            requestedReasoningEffort &&
-            modelMetadata.reasoningEfforts.length > 0 &&
-            !modelMetadata.reasoningEfforts.some(
-              (candidate) => candidate.value === requestedReasoningEffort,
-            )
-          ) {
-            return yield* new ProviderAdapterValidationError({
-              provider: PROVIDER,
-              operation: "startSession",
-              issue: `Grok model '${boundModelId ?? "default"}' does not advertise reasoning level '${requestedReasoningEffort}'.`,
-            });
-          }
-          const boundReasoningEffort = requestedReasoningEffort ?? modelMetadata.reasoningEffort;
-          const displayModelId = boundModelId ? resolveGrokAcpBaseModelId(boundModelId) : undefined;
-
-          const now = yield* nowIso;
-          const resumedUsage = resumeCursor?.usage ?? EMPTY_GROK_USAGE;
-          const grokHome =
-            grokSettings.homePath?.trim() ||
-            options?.environment?.GROK_HOME?.trim() ||
-            process.env.GROK_HOME?.trim() ||
-            path.join(NodeOS.homedir(), ".grok");
-          const goalStatePath = path.join(
-            grokHome,
-            "sessions",
-            encodeURIComponent(cwd),
-            encodeURIComponent(started.sessionId),
-            "goal",
-            "state.json",
-          );
-          const unifiedLogPath = path.join(grokHome, "logs", "unified.jsonl");
-          const session: ProviderSession = {
-            provider: PROVIDER,
-            providerInstanceId: boundInstanceId,
-            status: "ready",
-            runtimeMode: input.runtimeMode,
-            interactionMode,
-            cwd,
-            ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
-            ...(displayModelId
-              ? {
-                  model: displayModelId,
-                  modelSelection: makeGrokEffectiveModelSelection({
-                    instanceId: boundInstanceId,
-                    model: displayModelId,
-                    ...(boundReasoningEffort ? { reasoningEffort: boundReasoningEffort } : {}),
-                  }),
-                }
-              : {}),
-            threadId: input.threadId,
-            resumeCursor: {
-              schemaVersion: GROK_RESUME_VERSION,
-              sessionId: started.sessionId,
-              sandboxProfile,
-              ...(boundModelId ? { model: boundModelId } : {}),
-              ...(boundReasoningEffort ? { reasoningEffort: boundReasoningEffort } : {}),
-              usage: resumedUsage,
-              ...(resumeCursor?.lastContextTokens
-                ? { lastContextTokens: resumeCursor.lastContextTokens }
-                : {}),
-            },
-            createdAt: now,
-            updatedAt: now,
-          };
-
-          const ctx: GrokSessionContext = {
-            threadId: input.threadId,
-            acpSessionId: started.sessionId,
-            session,
-            scope: sessionScope,
-            acp,
-            sandboxProfile,
-            mcpAuthSessionId: mcpCredential?.sessionId,
-            schedulingBinding,
-            notificationFiber: undefined,
-            pendingApprovals,
-            pendingUserInputs,
-            turns: [],
-            lastPlanFingerprint: undefined,
-            activeTurnId: undefined,
-            interruptedTurnIds: new Set(),
-            promptsInFlight: 0,
-            currentModelId: boundModelId,
-            reasoningEffort: boundReasoningEffort,
-            maxTokens: modelMetadata.totalContextTokens,
-            availableModels,
-            publicThought: undefined,
-            publicThoughtCount: 0,
-            goalStatePath,
-            unifiedLogPath,
-            usageOffset: resumedUsage,
-            lastUsage: resumedUsage,
-            lastContextTokens: resumeCursor?.lastContextTokens,
-            stopped: false,
-          };
-          candidateContext = ctx;
-
-          const nf = yield* Stream.runDrain(
-            Stream.mapEffect(acp.getEvents(), (event) =>
-              Effect.gen(function* () {
-                const liveContext = sessions.get(ctx.threadId);
-                if ((liveContext !== undefined && liveContext !== ctx) || ctx.stopped) {
-                  if (event._tag === "EventStreamBarrier") {
-                    yield* Deferred.succeed(event.acknowledge, undefined);
-                  }
-                  return;
-                }
-                if (event._tag === "EventStreamBarrier") {
-                  yield* Deferred.succeed(event.acknowledge, undefined);
-                  return;
-                }
-                if (
-                  event._tag === "PlanUpdated" ||
-                  event._tag === "ToolCallUpdated" ||
-                  event._tag === "AvailableCommandsChanged" ||
-                  event._tag === "ContentDelta"
-                ) {
-                  yield* logNative(ctx.threadId, "session/update", event.rawPayload);
-                }
-
-                if (event._tag === "ModeChanged" || event._tag === "SessionConfigurationChanged") {
-                  return;
-                }
-
-                const notificationTurnId = resolveNotificationTurnId(ctx);
-                if (
-                  notificationTurnId === undefined ||
-                  ctx.interruptedTurnIds.has(notificationTurnId)
-                ) {
-                  return;
-                }
-                const stamp = yield* makeEventStamp();
-
-                switch (event._tag) {
-                  case "ContextUsageUpdated": {
-                    const usedTokens = Math.floor(event.usedTokens);
-                    const maxTokens = Math.floor(event.maxTokens);
-                    if (maxTokens > 0) {
-                      ctx.maxTokens = maxTokens;
-                    }
-                    const previousContextTokens = ctx.lastContextTokens;
-                    const contextCompacted = didGrokContextCompact({
-                      previousContextTokens,
-                      currentContextTokens: usedTokens,
-                      previousProcessedTokens: ctx.lastUsage.totalTokens,
-                      currentProcessedTokens: ctx.lastUsage.totalTokens + usedTokens,
-                    });
-                    ctx.lastContextTokens = usedTokens;
-                    if (contextCompacted) {
-                      yield* offerRuntimeEvent({
-                        type: "thread.state.changed",
-                        ...(yield* makeEventStamp()),
+                        type: "thread.token-usage.updated",
+                        ...stamp,
                         provider: PROVIDER,
                         threadId: ctx.threadId,
                         turnId: notificationTurnId,
                         payload: {
-                          state: "compacted",
-                          detail: {
-                            detection: "provider-context-token-drop",
-                            previousUsedTokens: Math.floor(previousContextTokens ?? 0),
+                          usage: {
                             usedTokens,
+                            ...(maxTokens > 0
+                              ? { maxTokens }
+                              : ctx.maxTokens
+                                ? { maxTokens: Math.floor(ctx.maxTokens) }
+                                : {}),
+                            lastUsedTokens: usedTokens,
                           },
                         },
                       });
+                      return;
                     }
-                    yield* offerRuntimeEvent({
-                      type: "thread.token-usage.updated",
-                      ...stamp,
-                      provider: PROVIDER,
-                      threadId: ctx.threadId,
-                      turnId: notificationTurnId,
-                      payload: {
-                        usage: {
-                          usedTokens,
-                          ...(maxTokens > 0
-                            ? { maxTokens }
-                            : ctx.maxTokens
-                              ? { maxTokens: Math.floor(ctx.maxTokens) }
-                              : {}),
-                          lastUsedTokens: usedTokens,
-                        },
-                      },
-                    });
-                    return;
-                  }
-                  case "AssistantItemStarted":
-                    yield* finishThought(ctx, notificationTurnId, "completed");
-                    yield* offerRuntimeEvent(
-                      makeAcpAssistantItemEvent({
-                        stamp,
-                        provider: PROVIDER,
-                        threadId: ctx.threadId,
-                        turnId: notificationTurnId,
-                        itemId: event.itemId,
-                        lifecycle: "item.started",
-                      }),
-                    );
-                    return;
-                  case "AssistantItemCompleted":
-                    yield* offerRuntimeEvent(
-                      makeAcpAssistantItemEvent({
-                        stamp,
-                        provider: PROVIDER,
-                        threadId: ctx.threadId,
-                        turnId: notificationTurnId,
-                        itemId: event.itemId,
-                        lifecycle: "item.completed",
-                      }),
-                    );
-                    return;
-                  case "PlanUpdated":
-                    yield* emitPlanUpdate(
-                      ctx,
-                      notificationTurnId,
-                      stamp,
-                      event.payload,
-                      event.rawPayload,
-                      "session/update",
-                    );
-                    return;
-                  case "ToolCallUpdated":
-                    yield* finishThought(ctx, notificationTurnId, "completed");
-                    yield* offerRuntimeEvent(
-                      makeAcpToolCallEvent({
-                        stamp,
-                        provider: PROVIDER,
-                        threadId: ctx.threadId,
-                        turnId: notificationTurnId,
-                        toolCall: event.toolCall,
-                        rawPayload: event.rawPayload,
-                        ...(event.started ? { started: true } : {}),
-                      }),
-                    );
-                    return;
-                  case "AvailableCommandsChanged":
-                    // Provider discovery consumes the same ACP notification to
-                    // populate Cafe's existing slash-command surface. A live
-                    // chat does not mutate the provider catalog per session.
-                    return;
-                  case "ContentDelta":
-                    if (event.streamKind === "reasoning_text") {
-                      yield* observeThought(
+                    case "AssistantItemStarted":
+                      yield* finishThought(ctx, notificationTurnId, "completed");
+                      yield* offerRuntimeEvent(
+                        makeAcpAssistantItemEvent({
+                          stamp,
+                          provider: PROVIDER,
+                          threadId: ctx.threadId,
+                          turnId: notificationTurnId,
+                          itemId: event.itemId,
+                          lifecycle: "item.started",
+                        }),
+                      );
+                      return;
+                    case "AssistantItemCompleted":
+                      yield* offerRuntimeEvent(
+                        makeAcpAssistantItemEvent({
+                          stamp,
+                          provider: PROVIDER,
+                          threadId: ctx.threadId,
+                          turnId: notificationTurnId,
+                          itemId: event.itemId,
+                          lifecycle: "item.completed",
+                        }),
+                      );
+                      return;
+                    case "PlanUpdated":
+                      yield* emitPlanUpdate(
                         ctx,
                         notificationTurnId,
-                        event.itemId ?? String(notificationTurnId),
-                        event.text,
-                        stamp.createdAt,
-                      );
-                    } else {
-                      yield* finishThought(ctx, notificationTurnId, "completed");
-                    }
-                    yield* offerRuntimeEvent(
-                      makeAcpContentDeltaEvent({
                         stamp,
-                        provider: PROVIDER,
-                        threadId: ctx.threadId,
-                        turnId: notificationTurnId,
-                        ...(event.itemId ? { itemId: event.itemId } : {}),
-                        streamKind: event.streamKind,
-                        text: event.text,
-                        rawPayload: event.rawPayload,
+                        event.payload,
+                        event.rawPayload,
+                        "session/update",
+                      );
+                      return;
+                    case "ToolCallUpdated":
+                      yield* finishThought(ctx, notificationTurnId, "completed");
+                      yield* offerRuntimeEvent(
+                        makeAcpToolCallEvent({
+                          stamp,
+                          provider: PROVIDER,
+                          threadId: ctx.threadId,
+                          turnId: notificationTurnId,
+                          toolCall: event.toolCall,
+                          rawPayload: event.rawPayload,
+                          ...(event.started ? { started: true } : {}),
+                        }),
+                      );
+                      return;
+                    case "AvailableCommandsChanged":
+                      // Provider discovery consumes the same ACP notification to
+                      // populate Cafe's existing slash-command surface. A live
+                      // chat does not mutate the provider catalog per session.
+                      return;
+                    case "ContentDelta":
+                      if (event.streamKind === "reasoning_text") {
+                        yield* observeThought(
+                          ctx,
+                          notificationTurnId,
+                          event.itemId ?? String(notificationTurnId),
+                          event.text,
+                          stamp.createdAt,
+                        );
+                      } else {
+                        yield* finishThought(ctx, notificationTurnId, "completed");
+                      }
+                      yield* offerRuntimeEvent(
+                        makeAcpContentDeltaEvent({
+                          stamp,
+                          provider: PROVIDER,
+                          threadId: ctx.threadId,
+                          turnId: notificationTurnId,
+                          ...(event.itemId ? { itemId: event.itemId } : {}),
+                          streamKind: event.streamKind,
+                          text: event.text,
+                          rawPayload: event.rawPayload,
+                        }),
+                      );
+                      return;
+                  }
+                }),
+              ),
+            ).pipe(
+              // Fork into the session scope, not the calling fiber. `forkChild`
+              // makes this a child of `startSession`, and Effect interrupts a
+              // fiber's children when it completes, so the consumer died as soon
+              // as `startSession` returned and every later notification was
+              // dropped. The scope is created, stored on the context and closed
+              // on teardown already; only the fork target was wrong.
+              Effect.forkIn(ctx.scope),
+            );
+
+            ctx.notificationFiber = nf;
+            if (existing && !existing.stopped) {
+              yield* stopSessionInternal(existing, {
+                replaced: true,
+                deferScopeClose: true,
+              });
+              retiredExisting = existing;
+            }
+            if (schedulingBinding) {
+              yield* Effect.tryPromise({
+                try: () => schedulingBinding.activate(),
+                catch: () =>
+                  new ProviderAdapterProcessError({
+                    provider: PROVIDER,
+                    threadId: input.threadId,
+                    detail: "Failed to activate this session's scheduling tools.",
+                  }),
+              });
+            }
+            sessions.set(input.threadId, ctx);
+
+            yield* offerRuntimeEvent({
+              type: "session.started",
+              ...(yield* makeEventStamp()),
+              provider: PROVIDER,
+              threadId: input.threadId,
+              payload: {
+                resume: {
+                  protocolVersion: started.initializeResult.protocolVersion,
+                  resumed: resumeSessionId !== undefined,
+                },
+              },
+            });
+            yield* offerRuntimeEvent({
+              type: "session.state.changed",
+              ...(yield* makeEventStamp()),
+              provider: PROVIDER,
+              threadId: input.threadId,
+              payload: { state: "ready", reason: "Grok ACP session ready" },
+            });
+            yield* offerRuntimeEvent({
+              type: "thread.started",
+              ...(yield* makeEventStamp()),
+              provider: PROVIDER,
+              threadId: input.threadId,
+              payload: { providerThreadId: started.sessionId },
+            });
+
+            sessionScopeTransferred = true;
+            if (acp.awaitExit) {
+              yield* acp.awaitExit.pipe(
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(-1),
+                ),
+                Effect.flatMap((exitCode) =>
+                  Effect.gen(function* () {
+                    const retired = yield* withThreadLock(
+                      input.threadId,
+                      Effect.gen(function* () {
+                        if (ctx.stopped || sessions.get(input.threadId) !== ctx) {
+                          return undefined;
+                        }
+                        const reason =
+                          exitCode >= 0
+                            ? `The owned Grok ACP process exited with code ${exitCode}.`
+                            : "The owned Grok ACP process exited.";
+                        yield* stopSessionInternal(ctx, {
+                          deferScopeClose: true,
+                          exitKind: "error",
+                          reason,
+                          activeTurnErrorMessage: reason,
+                        });
+                        return ctx;
                       }),
                     );
-                    return;
-                }
-              }),
+                    if (retired !== undefined) {
+                      yield* Effect.ignore(Scope.close(retired.scope, Exit.void));
+                    }
+                  }),
+                ),
+                // Retirement closes ctx.scope, so its exit observer must live in
+                // instanceScope rather than inside ctx.scope.
+                Effect.interruptible,
+                Effect.forkIn(instanceScope),
+              );
+            }
+            return session;
+          }).pipe(Effect.scoped),
+        ).pipe(
+          Effect.ensuring(
+            Effect.suspend(() =>
+              retiredExisting !== undefined
+                ? Effect.ignore(Scope.close(retiredExisting.scope, Exit.void))
+                : Effect.void,
             ),
-          ).pipe(
-            // Fork into the session scope, not the calling fiber. `forkChild`
-            // makes this a child of `startSession`, and Effect interrupts a
-            // fiber's children when it completes, so the consumer died as soon
-            // as `startSession` returned and every later notification was
-            // dropped. The scope is created, stored on the context and closed
-            // on teardown already; only the fork target was wrong.
-            Effect.forkIn(ctx.scope),
-          );
-
-          ctx.notificationFiber = nf;
-          if (existing && !existing.stopped) {
-            yield* stopSessionInternal(existing, { replaced: true });
-          }
-          if (schedulingBinding) {
-            yield* Effect.tryPromise({
-              try: () => schedulingBinding.activate(),
-              catch: () =>
-                new ProviderAdapterProcessError({
-                  provider: PROVIDER,
-                  threadId: input.threadId,
-                  detail: "Failed to activate this session's scheduling tools.",
-                }),
-            });
-          }
-          sessions.set(input.threadId, ctx);
-
-          yield* offerRuntimeEvent({
-            type: "session.started",
-            ...(yield* makeEventStamp()),
-            provider: PROVIDER,
-            threadId: input.threadId,
-            payload: {
-              resume: {
-                protocolVersion: started.initializeResult.protocolVersion,
-                resumed: resumeSessionId !== undefined,
-              },
-            },
-          });
-          yield* offerRuntimeEvent({
-            type: "session.state.changed",
-            ...(yield* makeEventStamp()),
-            provider: PROVIDER,
-            threadId: input.threadId,
-            payload: { state: "ready", reason: "Grok ACP session ready" },
-          });
-          yield* offerRuntimeEvent({
-            type: "thread.started",
-            ...(yield* makeEventStamp()),
-            provider: PROVIDER,
-            threadId: input.threadId,
-            payload: { providerThreadId: started.sessionId },
-          });
-
-          sessionScopeTransferred = true;
-          return session;
-        }).pipe(Effect.scoped),
-      );
+          ),
+        );
+      });
 
     const sendTurn: GrokAdapterShape["sendTurn"] = (input) =>
       Effect.gen(function* () {
@@ -2456,6 +2549,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         );
 
         const promptFailureMessageRef = yield* Ref.make<string | undefined>(undefined);
+        const promptTransportFailedRef = yield* Ref.make(false);
 
         const settlePromptAfterExit = Effect.gen(function* () {
           if (yield* Ref.get(promptSettled)) {
@@ -2508,12 +2602,36 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           }
 
           const errorMessage = yield* Ref.get(promptFailureMessageRef);
-          yield* withThreadLock(
+          const transportFailed = yield* Ref.get(promptTransportFailedRef);
+          const retired = yield* withThreadLock(
             input.threadId,
-            settlePromptInFlight(input.threadId, prepared.turnId, prepared.acpSessionId, {
-              errorMessage: errorMessage ?? "Grok prompt request failed.",
+            Effect.gen(function* () {
+              const liveCtx = sessions.get(input.threadId);
+              if (
+                transportFailed &&
+                liveCtx &&
+                !liveCtx.stopped &&
+                liveCtx.acpSessionId === prepared.acpSessionId
+              ) {
+                yield* stopSessionInternal(liveCtx, {
+                  deferScopeClose: true,
+                  exitKind: "error",
+                  reason: errorMessage ?? "The owned Grok ACP process exited.",
+                  activeTurnErrorMessage: errorMessage ?? "Grok prompt request failed.",
+                });
+                return liveCtx;
+              }
+              yield* settlePromptInFlight(input.threadId, prepared.turnId, prepared.acpSessionId, {
+                errorMessage: errorMessage ?? "Grok prompt request failed.",
+              });
+              return undefined;
             }),
           );
+          if (retired !== undefined) {
+            yield* Effect.ignore(Scope.close(retired.scope, Exit.void)).pipe(
+              Effect.forkIn(instanceScope),
+            );
+          }
         }).pipe(Effect.catch(() => Effect.void));
 
         const runPrompt = Effect.gen(function* () {
@@ -2529,10 +2647,15 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 ]),
               ),
               Effect.tapError((error) =>
-                Ref.set(
-                  promptFailureMessageRef,
-                  mapAcpToAdapterError(PROVIDER, input.threadId, "session/prompt", error).message,
-                ).pipe(Effect.andThen(prepared.acp.finishPromptEvents)),
+                Effect.all([
+                  Ref.set(
+                    promptFailureMessageRef,
+                    mapAcpToAdapterError(PROVIDER, input.threadId, "session/prompt", error).message,
+                  ),
+                  isAcpTerminalTransportError(error)
+                    ? Ref.set(promptTransportFailedRef, true)
+                    : Effect.void,
+                ]).pipe(Effect.andThen(prepared.acp.finishPromptEvents)),
               ),
               Effect.mapError((error) =>
                 mapAcpToAdapterError(PROVIDER, input.threadId, "session/prompt", error),
@@ -3200,13 +3323,47 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
       );
 
     const stopSession: GrokAdapterShape["stopSession"] = (threadId) =>
-      withThreadLock(
-        threadId,
-        Effect.gen(function* () {
-          const ctx = yield* requireSession(threadId);
-          yield* stopSessionInternal(ctx);
-        }),
-      );
+      Effect.gen(function* () {
+        const retired = yield* withThreadLock(
+          threadId,
+          Effect.gen(function* () {
+            const ctx = yield* requireSession(threadId);
+            yield* stopSessionInternal(ctx, { deferScopeClose: true });
+            return ctx;
+          }),
+        );
+        yield* Effect.ignore(Scope.close(retired.scope, Exit.void));
+      });
+
+    const reapIdleSession: NonNullable<GrokAdapterShape["reapIdleSession"]> = (
+      threadId,
+      expectedRuntimeId,
+    ) =>
+      Effect.gen(function* () {
+        const retired = yield* withThreadLock(
+          threadId,
+          Effect.gen(function* () {
+            const ctx = sessions.get(threadId);
+            if (
+              !ctx ||
+              ctx.stopped ||
+              ctx.session.subagentRuntimeId !== expectedRuntimeId ||
+              ctx.session.status === "running" ||
+              ctx.promptsInFlight > 0 ||
+              ctx.activeTurnId !== undefined ||
+              ctx.pendingApprovals.size > 0 ||
+              ctx.pendingUserInputs.size > 0
+            ) {
+              return undefined;
+            }
+            yield* stopSessionInternal(ctx, { deferScopeClose: true });
+            return ctx;
+          }),
+        );
+        if (!retired) return false;
+        yield* Effect.ignore(Scope.close(retired.scope, Exit.void));
+        return true;
+      });
 
     const listSessions: GrokAdapterShape["listSessions"] = () =>
       Effect.sync(() => Array.from(sessions.values(), (c) => ({ ...c.session })));
@@ -3218,8 +3375,23 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
       });
 
     const stopAll: GrokAdapterShape["stopAll"] = () =>
-      Effect.forEach(Array.from(sessions.values()), (ctx) => stopSessionInternal(ctx), {
-        discard: true,
+      Effect.gen(function* () {
+        for (const threadId of Array.from(sessions.keys())) {
+          const retired = yield* withThreadLock(
+            threadId,
+            Effect.gen(function* () {
+              const ctx = sessions.get(threadId);
+              if (!ctx || ctx.stopped) {
+                return undefined;
+              }
+              yield* stopSessionInternal(ctx, { deferScopeClose: true });
+              return ctx;
+            }),
+          );
+          if (retired !== undefined) {
+            yield* Effect.ignore(Scope.close(retired.scope, Exit.void));
+          }
+        }
       });
 
     yield* Effect.addFinalizer(() =>
@@ -3250,6 +3422,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
       respondToRequest,
       respondToUserInput,
       stopSession,
+      reapIdleSession,
       listSessions,
       hasSession,
       stopAll,

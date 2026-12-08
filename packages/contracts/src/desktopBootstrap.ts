@@ -29,6 +29,9 @@ export const DesktopBackendBootstrap = Schema.Struct({
   otlpTracesUrl: Schema.optional(Schema.String),
   otlpMetricsUrl: Schema.optional(Schema.String),
   providerDaemon: Schema.optional(ProviderDaemonClientConfig),
+  drainingProviderDaemons: Schema.optional(
+    Schema.Array(ProviderDaemonClientConfig).check(Schema.isMaxLength(16)),
+  ),
 });
 
 export type DesktopBackendBootstrap = typeof DesktopBackendBootstrap.Type;

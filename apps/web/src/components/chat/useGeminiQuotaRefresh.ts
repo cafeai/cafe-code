@@ -51,7 +51,8 @@ export function useGeminiQuotaRefresh(
         // The environment can retire between the render and observation.
       }
     };
-    const observer = new IntersectionObserver(([entry]) => {
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries.at(-1);
       intersecting = entry?.isIntersecting === true && entry.intersectionRatio > 0;
       reconcile();
     });

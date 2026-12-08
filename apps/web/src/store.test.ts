@@ -2,8 +2,10 @@ import { scopeThreadRef } from "@cafecode/client-runtime";
 import {
   CheckpointRef,
   DEFAULT_MODEL,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   EnvironmentId,
   EventId,
+  FollowUpQueueItemId,
   CommandId,
   MessageId,
   MAX_RUNTIME_SUBAGENT_IDENTITIES_PER_TURN,
@@ -15,6 +17,8 @@ import {
   ThreadGroupId,
   TurnId,
   type OrchestrationEvent,
+  type OrchestrationQueuedFollowUp,
+  type OrchestrationShellSnapshot,
   type OrchestrationShellStreamEvent,
 } from "@cafecode/contracts";
 import { describe, expect, it } from "vitest";
@@ -33,6 +37,7 @@ import {
   setThreadBranch,
   setError,
   selectThreadsAcrossEnvironments,
+  syncServerShellSnapshot,
   syncServerThreadDetail,
   type AppState,
   type EnvironmentState,
@@ -105,6 +110,95 @@ describe("thread organization updates", () => {
       expect(after.activityByThreadId).toBe(before.activityByThreadId);
       expect(after.threadShellById).toBe(before.threadShellById);
     }
+  });
+
+  it("prunes stale threadOrganizationById entries on shell snapshot sync while retaining live and newer omitted threads", () => {
+    const retained = makeThread({ id: ThreadId.make("org-retained") });
+    const deleted = makeThread({ id: ThreadId.make("org-deleted") });
+    const newerOmitted = makeThread({ id: ThreadId.make("org-newer-omitted") });
+    const retainedOrg = {
+      groupId: null,
+      origin: null,
+      description: "Retained purpose",
+      provenance: { creationPath: "cafe-ui" as const, recordedAt: retained.createdAt },
+    };
+    const deletedOrg = {
+      groupId: null,
+      origin: null,
+      description: "Deleted purpose",
+      provenance: { creationPath: "cafe-ui" as const, recordedAt: deleted.createdAt },
+    };
+    const newerOmittedOrg = {
+      groupId: null,
+      origin: null,
+      description: "Newer omitted purpose",
+      provenance: { creationPath: "cafe-ui" as const, recordedAt: newerOmitted.createdAt },
+    };
+
+    const base = makeState(retained);
+    const initialEnv = localEnvironmentStateOf(base);
+    const populatedState = withActiveEnvironmentState({
+      ...initialEnv,
+      threadShellById: {
+        ...initialEnv.threadShellById,
+        [deleted.id]: { ...initialEnv.threadShellById[retained.id]!, id: deleted.id },
+        [newerOmitted.id]: { ...initialEnv.threadShellById[retained.id]!, id: newerOmitted.id },
+      },
+      subagentPolicySequenceByThreadId: {
+        [newerOmitted.id]: 10,
+      },
+      threadOrganizationById: {
+        [retained.id]: retainedOrg,
+        [deleted.id]: deletedOrg,
+        [newerOmitted.id]: newerOmittedOrg,
+      },
+    });
+
+    const snapshot: OrchestrationShellSnapshot = {
+      snapshotSequence: 5,
+      projects: [
+        {
+          id: retained.projectId!,
+          title: "Project",
+          workspaceRoot: "/tmp/project",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: retained.createdAt,
+          updatedAt: retained.createdAt,
+        },
+      ],
+      threads: [
+        {
+          id: retained.id,
+          projectId: retained.projectId!,
+          title: retained.title,
+          modelSelection: retained.modelSelection,
+          runtimeMode: retained.runtimeMode,
+          interactionMode: retained.interactionMode,
+          branch: retained.branch,
+          worktreePath: retained.worktreePath,
+          latestTurn: retained.latestTurn,
+          createdAt: retained.createdAt,
+          updatedAt: retained.createdAt,
+          archivedAt: null,
+          deletedAt: null,
+          session: null,
+          latestUserMessageAt: null,
+          hasPendingApprovals: false,
+          hasPendingUserInput: false,
+          hasActionableProposedPlan: false,
+        },
+      ],
+      updatedAt: retained.createdAt,
+    };
+
+    const after = localEnvironmentStateOf(
+      syncServerShellSnapshot(populatedState, snapshot, localEnvironmentId),
+    );
+    expect(after.threadOrganizationById).toEqual({
+      [retained.id]: retainedOrg,
+      [newerOmitted.id]: newerOmittedOrg,
+    });
   });
 });
 
@@ -4043,5 +4137,266 @@ describe("incremental orchestration updates", () => {
       streaming: false,
       completedAt: "2026-02-27T00:00:06.000Z",
     });
+  });
+
+  it("projects all 7 follow-up queue events, pause/resume transitions, and snapshot hydration", () => {
+    const baseThread = makeThread();
+    const makeItem = (
+      id: string,
+      sortOrder: number,
+      overrides: Partial<OrchestrationQueuedFollowUp> = {},
+    ): OrchestrationQueuedFollowUp => ({
+      id: FollowUpQueueItemId.make(id),
+      sortOrder,
+      revision: 1,
+      promptText: `Prompt ${id}`,
+      attachments: [],
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5-codex",
+      },
+      runtimeMode: "full-access",
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      queuedAt: "2026-11-10T00:00:00.000Z",
+      updatedAt: "2026-11-10T00:00:00.000Z",
+      blockedCode: null,
+      blockedReason: null,
+      ...overrides,
+    });
+
+    const itemA = makeItem("fu-a", 0);
+    const itemB = makeItem("fu-b", 1);
+
+    // 1. Enqueue both items.
+    let state = applyOrchestrationEvents(
+      makeState(baseThread),
+      [
+        makeEvent(
+          "thread.follow-up-enqueued",
+          { threadId: baseThread.id, item: itemA },
+          { sequence: 2 },
+        ),
+        makeEvent(
+          "thread.follow-up-enqueued",
+          { threadId: baseThread.id, item: itemB },
+          { sequence: 3 },
+        ),
+      ],
+      localEnvironmentId,
+    );
+    expect(threadsOf(state)[0]?.queuedFollowUps?.map((item) => item.id)).toEqual([
+      itemA.id,
+      itemB.id,
+    ]);
+
+    // 2. Manual turn interrupt without preserveFollowUpQueue pauses the queue.
+    state = applyOrchestrationEvent(
+      state,
+      makeEvent(
+        "thread.turn-interrupt-requested",
+        { threadId: baseThread.id, createdAt: "2026-11-10T00:00:01.000Z" },
+        { sequence: 4 },
+      ),
+      localEnvironmentId,
+    );
+    expect(threadsOf(state)[0]?.followUpQueuePaused).toBe(true);
+
+    // 3. Prioritize itemB + resumeQueue moves itemB to front and clears pause.
+    state = applyOrchestrationEvent(
+      state,
+      makeEvent(
+        "thread.follow-up-updated",
+        {
+          threadId: baseThread.id,
+          item: { ...itemB, sortOrder: 0, revision: 2, promptText: "Edited B" },
+          prioritize: true,
+          resumeQueue: true,
+        },
+        { sequence: 5 },
+      ),
+      localEnvironmentId,
+    );
+    expect(threadsOf(state)[0]?.queuedFollowUps?.map((item) => [item.id, item.sortOrder])).toEqual([
+      [itemB.id, 0],
+      [itemA.id, 1],
+    ]);
+    expect(threadsOf(state)[0]?.followUpQueuePaused).toBeUndefined();
+
+    // 4. preserveFollowUpQueue: true keeps queue unpaused on interrupt.
+    state = applyOrchestrationEvent(
+      state,
+      makeEvent(
+        "thread.turn-interrupt-requested",
+        {
+          threadId: baseThread.id,
+          preserveFollowUpQueue: true,
+          createdAt: "2026-11-10T00:00:02.000Z",
+        },
+        { sequence: 6 },
+      ),
+      localEnvironmentId,
+    );
+    expect(threadsOf(state)[0]?.followUpQueuePaused).toBeUndefined();
+
+    // 5. Block, session-stop pause, resume, dispatch, archived/reverted pauses, remove & clear.
+    state = applyOrchestrationEvents(
+      state,
+      [
+        makeEvent(
+          "thread.follow-up-blocked",
+          {
+            threadId: baseThread.id,
+            itemId: itemB.id,
+            revision: 3,
+            blockedCode: "provider-unavailable",
+            blockedReason: "Disabled",
+            updatedAt: "2026-11-10T00:00:03.000Z",
+          },
+          { sequence: 7 },
+        ),
+        makeEvent(
+          "thread.session-stop-requested",
+          { threadId: baseThread.id, createdAt: "2026-11-10T00:00:04.000Z" },
+          { sequence: 8 },
+        ),
+      ],
+      localEnvironmentId,
+    );
+    expect(threadsOf(state)[0]?.followUpQueuePaused).toBe(true);
+    expect(threadsOf(state)[0]?.queuedFollowUps?.[0]?.blockedCode).toBe("provider-unavailable");
+
+    state = applyOrchestrationEvents(
+      state,
+      [
+        makeEvent(
+          "thread.follow-up-resumed",
+          { threadId: baseThread.id, resumedAt: "2026-11-10T00:00:05.000Z" },
+          { sequence: 9 },
+        ),
+        makeEvent(
+          "thread.follow-up-dispatched",
+          {
+            threadId: baseThread.id,
+            itemId: itemB.id,
+            revision: 3,
+            messageId: MessageId.make(itemB.id),
+            dispatchedAt: "2026-11-10T00:00:06.000Z",
+          },
+          { sequence: 10 },
+        ),
+        makeEvent(
+          "thread.archived",
+          {
+            threadId: baseThread.id,
+            updatedAt: "2026-11-10T00:00:07.000Z",
+            archivedAt: "2026-11-10T00:00:07.000Z",
+          },
+          { sequence: 11 },
+        ),
+      ],
+      localEnvironmentId,
+    );
+    expect(threadsOf(state)[0]?.queuedFollowUps?.map((item) => item.id)).toEqual([itemA.id]);
+    expect(threadsOf(state)[0]?.followUpQueuePaused).toBe(true);
+
+    // Enqueue itemC, revert pauses, remove itemA, clear remaining -> both fields omitted.
+    const itemC = makeItem("fu-c", 2);
+    state = applyOrchestrationEvents(
+      state,
+      [
+        makeEvent(
+          "thread.follow-up-enqueued",
+          { threadId: baseThread.id, item: itemC, resumeQueue: true },
+          { sequence: 12 },
+        ),
+        makeEvent("thread.reverted", { threadId: baseThread.id, turnCount: 1 }, { sequence: 13 }),
+      ],
+      localEnvironmentId,
+    );
+    expect(threadsOf(state)[0]?.followUpQueuePaused).toBe(true);
+    state = applyOrchestrationEvent(
+      state,
+      makeEvent(
+        "thread.follow-up-removed",
+        {
+          threadId: baseThread.id,
+          itemId: itemA.id,
+          removedAt: "2026-11-10T00:00:08.000Z",
+        },
+        { sequence: 14 },
+      ),
+      localEnvironmentId,
+    );
+    expect(threadsOf(state)[0]?.queuedFollowUps?.map((item) => item.id)).toEqual([itemC.id]);
+    state = applyOrchestrationEvent(
+      state,
+      makeEvent(
+        "thread.follow-up-cleared",
+        { threadId: baseThread.id, clearedAt: "2026-11-10T00:00:09.000Z" },
+        { sequence: 15 },
+      ),
+      localEnvironmentId,
+    );
+    expect(threadsOf(state)[0]?.queuedFollowUps).toBeUndefined();
+    expect(threadsOf(state)[0]?.followUpQueuePaused).toBeUndefined();
+
+    // 6. syncServerThreadDetail hydrates queuedFollowUps & followUpQueuePaused cleanly and strips empty/false.
+    const hydrated = syncServerThreadDetail(
+      makeState(baseThread),
+      {
+        id: baseThread.id,
+        projectId: baseThread.projectId,
+        title: baseThread.title,
+        modelSelection: baseThread.modelSelection,
+        runtimeMode: baseThread.runtimeMode,
+        interactionMode: baseThread.interactionMode,
+        branch: null,
+        worktreePath: null,
+        latestTurn: null,
+        createdAt: baseThread.createdAt,
+        updatedAt: baseThread.createdAt,
+        archivedAt: null,
+        deletedAt: null,
+        messages: [],
+        proposedPlans: [],
+        activities: [],
+        checkpoints: [],
+        session: null,
+        queuedFollowUps: [itemA],
+        followUpQueuePaused: true,
+      },
+      localEnvironmentId,
+      20,
+    );
+    expect(threadsOf(hydrated)[0]?.queuedFollowUps).toEqual([itemA]);
+    expect(threadsOf(hydrated)[0]?.followUpQueuePaused).toBe(true);
+
+    const clearedHydrated = syncServerThreadDetail(
+      hydrated,
+      {
+        id: baseThread.id,
+        projectId: baseThread.projectId,
+        title: baseThread.title,
+        modelSelection: baseThread.modelSelection,
+        runtimeMode: baseThread.runtimeMode,
+        interactionMode: baseThread.interactionMode,
+        branch: null,
+        worktreePath: null,
+        latestTurn: null,
+        createdAt: baseThread.createdAt,
+        updatedAt: baseThread.createdAt,
+        archivedAt: null,
+        deletedAt: null,
+        messages: [],
+        proposedPlans: [],
+        activities: [],
+        checkpoints: [],
+        session: null,
+      },
+      localEnvironmentId,
+      21,
+    );
+    expect(threadsOf(clearedHydrated)[0]?.queuedFollowUps).toBeUndefined();
+    expect(threadsOf(clearedHydrated)[0]?.followUpQueuePaused).toBeUndefined();
   });
 });

@@ -24,6 +24,7 @@ import { performance } from "node:perf_hooks";
 import { types as utilTypes } from "node:util";
 
 import {
+  PROVIDER_DAEMON_DRAIN_PATH,
   PROVIDER_DAEMON_EVENTS_PATH,
   PROVIDER_DAEMON_HEALTH_PATH,
   PROVIDER_DAEMON_LEASES_PATH,
@@ -31,10 +32,12 @@ import {
   PROVIDER_DAEMON_STARTUP_READINESS_PATH,
   PROVIDER_DAEMON_RETIRE_PATH,
   PROVIDER_DAEMON_RPC_PATH,
+  ProviderDaemonDrainRequest,
   ProviderDaemonEventRecord,
   ProviderDaemonLeaseRequest,
   ProviderDaemonRetirementRequest,
   ProviderDaemonSubagentDetail,
+  type ProviderDaemonId,
   type ProviderDaemonProcessDiagnostic,
   type ProviderDaemonStartupReadiness,
   ProviderDaemonRpcRequest,
@@ -69,6 +72,7 @@ import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -141,6 +145,7 @@ const PROVIDER_SUPERVISOR_BRIDGE_CURSOR_PERSIST_INTERVAL = 100;
 const decodeRpcRequest = Schema.decodeUnknownEffect(ProviderDaemonRpcRequest);
 const decodeLeaseRequest = Schema.decodeUnknownEffect(ProviderDaemonLeaseRequest);
 const decodeRetirementRequest = Schema.decodeUnknownSync(ProviderDaemonRetirementRequest);
+const decodeDrainRequest = Schema.decodeUnknownSync(ProviderDaemonDrainRequest);
 const decodeRetirementJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
 const MAX_RETIREMENT_BODY_BYTES = 2 * 1024;
 const decodeProviderDaemonSubagentDetail = Schema.decodeUnknownEffect(ProviderDaemonSubagentDetail);
@@ -203,6 +208,8 @@ class ProviderDaemonListenError extends Data.TaggedError("ProviderDaemonListenEr
 
 export interface ProviderDaemonServerOptions {
   readonly mode?: ProviderRuntimeProcessMode;
+  readonly daemonId?: ProviderDaemonId;
+  readonly drainingDaemonIds?: ReadonlyArray<ProviderDaemonId>;
   readonly transport?: ProviderDaemonTransport;
   readonly host?: string;
   readonly port?: number;
@@ -213,6 +220,10 @@ export interface ProviderDaemonServerOptions {
   readonly windowsOwnershipId?: string;
   readonly protocolVersion?: number;
   readonly supervisorProcess?: ProviderDaemonSupervisorProcess;
+  readonly drainPollIntervalMs?: number;
+  readonly drainIdleSessionGraceMs?: number;
+  readonly drainExitGraceMs?: number;
+  readonly drainNoClientExitMs?: number;
   /** Optional in-process observability hook used after an event is durably journaled. */
   readonly onRuntimeEventJournaled?: ((event: ProviderRuntimeEventValue) => void) | undefined;
 }
@@ -1312,6 +1323,7 @@ export async function handleProviderDaemonEventStream(
   afterCursor: number,
   runJournalEffect: <A>(effect: Effect.Effect<A>) => Promise<A>,
   onCleanup: () => void,
+  onCursorSynced?: (cursor: number) => void,
 ): Promise<void> {
   response.writeHead(200, {
     "content-type": "application/x-ndjson; charset=utf-8",
@@ -1511,6 +1523,9 @@ export async function handleProviderDaemonEventStream(
     // Each pass has a fixed boundary. A busy provider cannot extend an active
     // read or require accumulating every newer frame while that read finishes.
     await replayThrough(replaySubscription.replayBoundaryCursor);
+    if (active) {
+      onCursorSynced?.(Math.max(cursor, replaySubscription.replayBoundaryCursor));
+    }
 
     for (;;) {
       if (!active) break;
@@ -1522,10 +1537,14 @@ export async function handleProviderDaemonEventStream(
         if (queued.record.cursor <= cursor) continue;
         await writeQueued(queued);
         cursor = queued.record.cursor;
+        onCursorSynced?.(cursor);
         await accountWork(queued.bytes);
       }
       if (active && readLiveFromJournal && liveHighWaterCursor > cursor) {
         await replayThrough(liveHighWaterCursor);
+        if (active) {
+          onCursorSynced?.(Math.max(cursor, liveHighWaterCursor));
+        }
         continue;
       }
       await waitForLive(cursor);
@@ -1611,13 +1630,24 @@ const runProviderDaemonServerInternal = (
       /^[a-f0-9]{64}$/.test(runtimeBuildId) &&
       options.supervisorProcess === undefined &&
       (Option.isNone(config) || config.value.providerSupervisor === undefined);
+    const drainIdentityAvailable = retirementIdentityAvailable && options.daemonId !== undefined;
+    const storageOwnerKey =
+      mode === "provider-daemon" && options.daemonId !== undefined
+        ? `${mode}:${options.daemonId}`
+        : mode;
     let retirementReserved = false;
     let retirementAcknowledged = false;
+    let drainingReserved = false;
+    let runningRpcCount = 0;
+    let drainStartedAtMs: number | undefined;
+    let hasSyncedEventStreamSinceDrain = false;
+    let highestDeliveredCursorSinceDrain = 0;
+    const drainRequested = yield* Deferred.make<void>();
     const journal = yield* makePersistentProviderDaemonEventJournal({
       capacity: PROVIDER_DAEMON_EVENT_JOURNAL_CAPACITY,
-      ownerKey: mode,
+      ownerKey: storageOwnerKey,
     });
-    const commandLedger = yield* makeProviderDaemonCommandLedger({ ownerKey: mode });
+    const commandLedger = yield* makeProviderDaemonCommandLedger({ ownerKey: storageOwnerKey });
     const purgeThread = (threadId: ThreadId): Effect.Effect<void, ProviderServiceError> =>
       journal.startupMaintenance.pipe(
         // Hard delete is an explicit post-readiness operation. Waiting for the
@@ -1744,7 +1774,7 @@ const runProviderDaemonServerInternal = (
       bootstrap: true,
     });
 
-    yield* serverSettings.start.pipe(
+    const settingsFiber = yield* serverSettings.start.pipe(
       Effect.catch((error) =>
         Effect.logWarning("provider daemon settings runtime failed to start", {
           detail: error.detail,
@@ -1845,10 +1875,181 @@ const runProviderDaemonServerInternal = (
       capability: ProviderDaemonCapability,
     ): boolean => findLease(request)?.capabilities.has(capability) ?? false;
 
+    const drainPollIntervalMs = Math.max(10, options.drainPollIntervalMs ?? 1_000);
+    const drainIdleSessionGraceMs = Math.max(0, options.drainIdleSessionGraceMs ?? 2_000);
+    const drainExitGraceMs = Math.max(0, options.drainExitGraceMs ?? 3_000);
+    const drainNoClientExitMs = Math.max(0, options.drainNoClientExitMs ?? 60_000);
+    const sessionIdleSinceMs = new Map<string, number>();
+
+    const drainMonitorLoop = Effect.gen(function* () {
+      let drainedQuietSinceMs: number | undefined;
+      let lastQuietJournalCursor = -1;
+      while (!retirementReserved) {
+        const nowMs = performance.now();
+        const sessions = yield* providerService.listSessions();
+        const liveSessionKeys = new Set<string>();
+        const reapTargets: Array<{
+          readonly threadId: ThreadId;
+          readonly providerInstanceId: NonNullable<(typeof sessions)[number]["providerInstanceId"]>;
+          readonly runtimeId: NonNullable<(typeof sessions)[number]["subagentRuntimeId"]>;
+        }> = [];
+        for (const session of sessions) {
+          const runtimeId = session.subagentRuntimeId;
+          const instanceId = session.providerInstanceId;
+          if (runtimeId === undefined || instanceId === undefined) {
+            continue;
+          }
+          const sessionKey = `${session.threadId}:${runtimeId}`;
+          liveSessionKeys.add(sessionKey);
+          if (session.status !== "running" && session.activeTurnId === undefined) {
+            const idleSince = sessionIdleSinceMs.get(sessionKey) ?? nowMs;
+            sessionIdleSinceMs.set(sessionKey, idleSince);
+            if (nowMs - idleSince >= drainIdleSessionGraceMs) {
+              reapTargets.push({
+                threadId: session.threadId,
+                providerInstanceId: instanceId,
+                runtimeId,
+              });
+            }
+          } else {
+            sessionIdleSinceMs.delete(sessionKey);
+          }
+        }
+        for (const existingKey of sessionIdleSinceMs.keys()) {
+          if (!liveSessionKeys.has(existingKey)) {
+            sessionIdleSinceMs.delete(existingKey);
+          }
+        }
+        for (const target of reapTargets) {
+          if (retirementReserved) return;
+          if (providerService.reapIdleSessionForDrain !== undefined) {
+            yield* providerService.reapIdleSessionForDrain(target).pipe(Effect.ignore);
+          } else if (
+            providerService.reapIdleClaudeSession !== undefined ||
+            providerService.reapIdleGeminiSession !== undefined
+          ) {
+            // Legacy/test fixtures without reapIdleSessionForDrain leave sessions until stopped.
+          }
+        }
+
+        const remainingSessions =
+          reapTargets.length > 0 ? yield* providerService.listSessions() : sessions;
+        if (
+          remainingSessions.length === 0 &&
+          runningRpcCount === 0 &&
+          journalWriteState === "ready"
+        ) {
+          const latestJournalCursor = (yield* journal.snapshot).eventCursor;
+          const postReapNowMs = performance.now();
+          if (
+            hasSyncedEventStreamSinceDrain &&
+            highestDeliveredCursorSinceDrain >= latestJournalCursor
+          ) {
+            if (
+              drainedQuietSinceMs === undefined ||
+              lastQuietJournalCursor !== latestJournalCursor
+            ) {
+              drainedQuietSinceMs = postReapNowMs;
+              lastQuietJournalCursor = latestJournalCursor;
+            }
+            if (postReapNowMs - drainedQuietSinceMs >= drainExitGraceMs) {
+              if (!retirementReserved) {
+                retirementReserved = true;
+                retirementAcknowledged = true;
+                yield* Effect.logInfo("provider daemon finished draining and is exiting", {
+                  ...(options.daemonId !== undefined ? { daemonId: options.daemonId } : {}),
+                  eventCursor: latestJournalCursor,
+                });
+                requestRetirement?.();
+              }
+              return;
+            }
+          } else if (postReapNowMs - (drainStartedAtMs ?? postReapNowMs) >= drainNoClientExitMs) {
+            if (!retirementReserved) {
+              retirementReserved = true;
+              retirementAcknowledged = true;
+              yield* Effect.logInfo(
+                "provider daemon finished draining without active stream and is exiting",
+                {
+                  ...(options.daemonId !== undefined ? { daemonId: options.daemonId } : {}),
+                  eventCursor: latestJournalCursor,
+                },
+              );
+              requestRetirement?.();
+            }
+            return;
+          }
+        } else {
+          drainedQuietSinceMs = undefined;
+          lastQuietJournalCursor = -1;
+        }
+        yield* Effect.sleep(Duration.millis(drainPollIntervalMs));
+      }
+    });
+
+    yield* Deferred.await(drainRequested).pipe(
+      Effect.andThen(Fiber.interrupt(settingsFiber).pipe(Effect.ignore)),
+      Effect.andThen(drainMonitorLoop),
+      Effect.forkScoped,
+    );
+
     const server = http.createServer((request, response) => {
       const method = request.method ?? "GET";
       const url = new URL(request.url ?? "/", `http://${host}:${port}`);
       void (async () => {
+        if (url.pathname === PROVIDER_DAEMON_DRAIN_PATH) {
+          const refuse = () => {
+            response.setHeader("connection", "close");
+            response.once("finish", () => request.destroy());
+            writeJson(response, 403, { error: "Provider daemon drain refused." });
+          };
+          if (
+            method !== "POST" ||
+            findLease(request)?.bootstrap !== true ||
+            !drainIdentityAvailable ||
+            retirementReserved
+          ) {
+            refuse();
+            return;
+          }
+          try {
+            const input = decodeDrainRequest(await readRetirementBody(request));
+            const inventory = await runProviderEffect(runtimeInventory.snapshot);
+            if (
+              retirementReserved ||
+              inventory.upstreamSupervisor !== undefined ||
+              input.pid !== process.pid ||
+              input.startedAt !== startedAt ||
+              input.runtimeBuildId !== runtimeBuildId ||
+              input.daemonId !== options.daemonId ||
+              input.dataProfile !== profileIdentity.dataProfile ||
+              input.dataProfileId !== profileIdentity.dataProfileId
+            ) {
+              refuse();
+              return;
+            }
+            const alreadyDraining = drainingReserved;
+            drainingReserved = true;
+            if (!alreadyDraining) {
+              drainStartedAtMs = performance.now();
+            }
+            response.setHeader("connection", "close");
+            response.once("finish", () => {
+              request.destroy();
+              if (!alreadyDraining) {
+                Deferred.doneUnsafe(drainRequested, Effect.void);
+              }
+            });
+            writeJson(response, 200, {
+              accepted: true,
+              ...input,
+              ...(alreadyDraining ? { alreadyDraining: true } : {}),
+            });
+          } catch {
+            refuse();
+          }
+          return;
+        }
         if (url.pathname === PROVIDER_DAEMON_RETIRE_PATH) {
           const refuse = () => {
             // Do not echo credentials, input, decoder causes, or identity
@@ -1996,6 +2197,8 @@ const runProviderDaemonServerInternal = (
           writeJson(response, 200, {
             ok: true,
             mode,
+            ...(options.daemonId !== undefined ? { daemonId: options.daemonId } : {}),
+            ...(drainIdentityAvailable || drainingReserved ? { draining: drainingReserved } : {}),
             ...profileIdentity,
             protocolVersion: options.protocolVersion,
             pid: process.pid,
@@ -2014,7 +2217,7 @@ const runProviderDaemonServerInternal = (
             writeJson(response, 401, { error: "unauthorized" });
             return;
           }
-          if (retirementReserved) {
+          if (retirementReserved || drainingReserved) {
             writeJson(response, 503, { error: "Provider daemon is retiring." });
             return;
           }
@@ -2036,6 +2239,7 @@ const runProviderDaemonServerInternal = (
             ok: true,
             journalState: "ready",
             mode,
+            ...(options.daemonId !== undefined ? { daemonId: options.daemonId } : {}),
             ...profileIdentity,
             ...(options.protocolVersion === undefined
               ? {}
@@ -2081,6 +2285,10 @@ const runProviderDaemonServerInternal = (
               return {
                 ok: true,
                 mode,
+                ...(options.daemonId !== undefined ? { daemonId: options.daemonId } : {}),
+                ...(drainIdentityAvailable || drainingReserved
+                  ? { draining: drainingReserved }
+                  : {}),
                 ...profileIdentity,
                 protocolVersion: options.protocolVersion,
                 pid: process.pid,
@@ -2091,6 +2299,11 @@ const runProviderDaemonServerInternal = (
                 !retirementReserved &&
                 inventorySnapshot.upstreamSupervisor === undefined
                   ? { retirementProtocol: 1 }
+                  : {}),
+                ...(drainIdentityAvailable &&
+                !retirementReserved &&
+                inventorySnapshot.upstreamSupervisor === undefined
+                  ? { drainProtocol: 1 }
                   : {}),
                 startedAt,
                 ...processIdentity,
@@ -2231,6 +2444,15 @@ const runProviderDaemonServerInternal = (
               activeStreamCount = Math.max(0, activeStreamCount - 1);
               setProviderDaemonStreamDiagnostics({ activeStreamCount });
             },
+            (syncedCursor) => {
+              if (drainingReserved) {
+                hasSyncedEventStreamSinceDrain = true;
+                highestDeliveredCursorSinceDrain = Math.max(
+                  highestDeliveredCursorSinceDrain,
+                  syncedCursor,
+                );
+              }
+            },
           );
           return;
         }
@@ -2351,30 +2573,75 @@ const runProviderDaemonServerInternal = (
                       )
                     )
                       return privateRecoveryError;
-                    return yield* commandLedger.runOnce(
-                      rpcRequest,
-                      Effect.suspend(() =>
-                        retirementReserved
-                          ? Effect.fail(
-                              new ProviderValidationError({
-                                operation: "providerDaemonRpc",
-                                issue: "Provider daemon is retiring.",
-                              }),
-                            )
-                          : executeRpcRequest(providerService, rpcRequest, purgeThread),
-                      ).pipe(
-                        Effect.map((value): ProviderDaemonRpcEnvelope => ({
-                          ok: true,
-                          value: value === undefined ? null : value,
-                        })),
-                        Effect.catch((error) =>
-                          Effect.succeed(
-                            privateRecoveryRequest
-                              ? privateRecoveryError
-                              : toRpcError(error, rpcRequest),
+                    return yield* Effect.acquireUseRelease(
+                      Effect.sync(() => {
+                        runningRpcCount += 1;
+                      }),
+                      () =>
+                        commandLedger.runOnce(
+                          rpcRequest,
+                          Effect.gen(function* () {
+                            if (retirementReserved) {
+                              return yield* Effect.fail(
+                                new ProviderValidationError({
+                                  operation: "providerDaemonRpc",
+                                  issue: "Provider daemon is retiring.",
+                                }),
+                              );
+                            }
+                            if (drainingReserved) {
+                              if (
+                                rpcRequest.method === "forkSession" ||
+                                rpcRequest.method === "loginProvider"
+                              ) {
+                                return yield* Effect.fail(
+                                  new ProviderValidationError({
+                                    operation: "providerDaemonRpc",
+                                    issue:
+                                      "Provider daemon is draining; start new sessions on the primary daemon.",
+                                  }),
+                                );
+                              }
+                              if (rpcRequest.method === "startSession") {
+                                const activeSessions = yield* providerService.listSessions();
+                                if (
+                                  !activeSessions.some(
+                                    (session) => session.threadId === rpcRequest.payload.threadId,
+                                  )
+                                ) {
+                                  return yield* Effect.fail(
+                                    new ProviderValidationError({
+                                      operation: "providerDaemonRpc",
+                                      issue:
+                                        "Provider daemon is draining; start new sessions on the primary daemon.",
+                                    }),
+                                  );
+                                }
+                              }
+                            }
+                            return yield* executeRpcRequest(
+                              providerService,
+                              rpcRequest,
+                              purgeThread,
+                            );
+                          }).pipe(
+                            Effect.map((value): ProviderDaemonRpcEnvelope => ({
+                              ok: true,
+                              value: value === undefined ? null : value,
+                            })),
+                            Effect.catch((error) =>
+                              Effect.succeed(
+                                privateRecoveryRequest
+                                  ? privateRecoveryError
+                                  : toRpcError(error, rpcRequest),
+                              ),
+                            ),
                           ),
                         ),
-                      ),
+                      () =>
+                        Effect.sync(() => {
+                          runningRpcCount = Math.max(0, runningRpcCount - 1);
+                        }),
                     );
                   }),
                 ),

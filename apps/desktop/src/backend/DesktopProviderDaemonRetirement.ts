@@ -50,7 +50,7 @@ const decodeResponse = Schema.decodeUnknownSync(
   Schema.fromJsonString(ProviderDaemonRetirementResponse),
 );
 
-interface FileEvidence {
+export interface FileEvidence {
   readonly dev: bigint;
   readonly ino: bigint;
   readonly uid: bigint;
@@ -62,7 +62,7 @@ interface FileEvidence {
   readonly digest: string;
 }
 
-async function readPrivateFile(filePath: string, maximum: number, held?: fs.FileHandle) {
+export async function readPrivateFile(filePath: string, maximum: number, held?: fs.FileHandle) {
   const handle =
     held ??
     (await fs.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK));

@@ -8,7 +8,7 @@ import {
   type RelayNode,
 } from "./descriptor.ts";
 import { parseRelayUrl, RelayError, requireRelay } from "./errors.ts";
-import { epochNow, Lifetime } from "./lifetime.ts";
+import { epochNow, Lifetime, monotonicMillis } from "./lifetime.ts";
 import { RELAY_LIMITS } from "./limits.ts";
 import { canonicalBytes, readCanonical } from "./protocol.ts";
 
@@ -53,8 +53,9 @@ export async function fetchCanonical<A>(
   schema: Schema.Decoder<A>,
   maximum: number,
   request?: unknown,
+  timeoutMs: number = RELAY_LIMITS.handshakeMs,
 ): Promise<A> {
-  const deadline = lifetime.deadline(RELAY_LIMITS.handshakeMs);
+  const deadline = lifetime.deadline(timeoutMs);
   try {
     const response = await fetcher(url, {
       method: request === undefined ? "GET" : "POST",
@@ -141,50 +142,135 @@ export async function discoverNetwork(input: {
   }
 }
 
+export interface HostCandidate {
+  readonly node: RelayNode;
+  readonly registrationId: string;
+  readonly priority: 0 | 1;
+  readonly hostRttMs?: number;
+}
+
 export async function lookupHost(input: {
   readonly network: NetworkDescriptor;
   readonly locator: string;
   readonly lifetime: Lifetime;
   readonly fetcher?: RelayFetch;
   readonly preferredNodeId?: string;
+  readonly viewerRtts?: ReadonlyMap<string, number>;
+  readonly onNodeRtt?: (nodeId: string, rttMs: number) => void;
   readonly allowLoopbackTest?: boolean;
-}): Promise<readonly { readonly node: RelayNode; readonly registrationId: string }[]> {
+}): Promise<readonly HostCandidate[]> {
   const nodes = [...input.network.nodes]
     .sort((a, b) => Number(b.id === input.preferredNodeId) - Number(a.id === input.preferredNodeId))
     .slice(0, 3);
-  for (const node of nodes) {
-    try {
-      const result = await fetchCanonical(
-        input.fetcher ?? fetch,
-        input.lifetime,
-        relayHttpEndpoint(node, "/v1/lookup", input.allowLoopbackTest),
-        LookupResult,
-        RELAY_LIMITS.lookupResponseBytes,
-        { networkId: input.network.networkId, locator: input.locator },
+  if (!nodes.length) throw new RelayError("NOT_FOUND");
+  const fetcher = input.fetcher ?? fetch;
+  const owners = nodes.map(() => new Lifetime());
+  const retireAll = () => {
+    for (const owner of owners) owner.retire();
+  };
+  input.lifetime.signal.addEventListener("abort", retireAll, { once: true });
+  if (!input.lifetime.active) retireAll();
+  const query = async (node: RelayNode, owner: Lifetime): Promise<readonly HostCandidate[]> => {
+    requireRelay(owner.active, "UNAVAILABLE");
+    const started = monotonicMillis();
+    const result = await fetchCanonical(
+      fetcher,
+      owner,
+      relayHttpEndpoint(node, "/v1/lookup", input.allowLoopbackTest),
+      LookupResult,
+      RELAY_LIMITS.lookupResponseBytes,
+      { networkId: input.network.networkId, locator: input.locator },
+      RELAY_LIMITS.lookupMs,
+    );
+    input.onNodeRtt?.(node.id, Math.max(0, monotonicMillis() - started));
+    requireRelay(result.networkId === input.network.networkId, "NETWORK_MISMATCH");
+    const candidates: HostCandidate[] = result.candidates.map((candidate) => {
+      const approved = input.network.nodes.find((member) => member.id === candidate.nodeId);
+      requireRelay(approved, "NETWORK_MISMATCH");
+      return {
+        node: approved,
+        registrationId: candidate.registrationId,
+        priority: candidate.priority,
+        ...(candidate.hostRttMs !== undefined ? { hostRttMs: candidate.hostRttMs } : {}),
+      };
+    });
+    requireRelay(
+      new Set(candidates.map((candidate) => candidate.node.id)).size === candidates.length,
+    );
+    requireRelay(candidates.length > 0, "NOT_FOUND");
+    return candidates.sort((a, b) => {
+      const viewerA = input.viewerRtts?.get(a.node.id);
+      const viewerB = input.viewerRtts?.get(b.node.id);
+      if (
+        a.hostRttMs !== undefined &&
+        b.hostRttMs !== undefined &&
+        viewerA !== undefined &&
+        viewerB !== undefined
+      ) {
+        const totalA = a.hostRttMs + viewerA;
+        const totalB = b.hostRttMs + viewerB;
+        if (Math.abs(totalA - totalB) >= 15) return totalA - totalB;
+      }
+      return (
+        a.priority - b.priority ||
+        Number(b.node.id === input.preferredNodeId) - Number(a.node.id === input.preferredNodeId)
       );
-      requireRelay(result.networkId === input.network.networkId, "NETWORK_MISMATCH");
-      const candidates = result.candidates.map((candidate) => {
-        const approved = input.network.nodes.find((member) => member.id === candidate.nodeId);
-        requireRelay(approved, "NETWORK_MISMATCH");
-        return {
-          node: approved,
-          registrationId: candidate.registrationId,
-          priority: candidate.priority,
-        };
-      });
-      requireRelay(
-        new Set(candidates.map((candidate) => candidate.node.id)).size === candidates.length,
-      );
-      if (candidates.length)
-        return candidates.sort(
-          (a, b) =>
-            a.priority - b.priority ||
-            Number(b.node.id === input.preferredNodeId) -
-              Number(a.node.id === input.preferredNodeId),
+    });
+  };
+  const pending: Promise<readonly HostCandidate[]>[] = [];
+  let cancelHedge: (() => void) | undefined;
+  try {
+    // Query the preferred node immediately; hedge the remaining nodes in
+    // parallel after 400 ms (or immediately if the first attempt fails).
+    const winner = new Promise<readonly HostCandidate[]>((resolve, reject) => {
+      let settled = false;
+      let started = 0;
+      let remaining = nodes.length;
+      const launch = (index: number) => {
+        if (settled || !owners[index]!.active) return;
+        const job = query(nodes[index]!, owners[index]!);
+        pending.push(job);
+        void job.then(
+          (candidates) => {
+            if (settled) return;
+            settled = true;
+            cancelHedge?.();
+            cancelHedge = undefined;
+            resolve(candidates);
+          },
+          () => {
+            remaining--;
+            if (settled) return;
+            if (index === 0 && started < nodes.length) launchRest();
+            if (remaining === 0) {
+              settled = true;
+              cancelHedge?.();
+              cancelHedge = undefined;
+              reject(new RelayError(input.lifetime.active ? "NOT_FOUND" : "UNAVAILABLE"));
+            }
+          },
         );
-    } catch {
-      if (!input.lifetime.active) throw new RelayError("UNAVAILABLE");
-    }
+      };
+      const launchRest = () => {
+        cancelHedge?.();
+        cancelHedge = undefined;
+        while (started < nodes.length) launch(started++);
+      };
+      started = 1;
+      launch(0);
+      if (nodes.length > 1 && input.lifetime.active) {
+        cancelHedge = input.lifetime.later(400, launchRest);
+      }
+    });
+    return await winner;
+  } catch (error) {
+    if (!input.lifetime.active) throw new RelayError("UNAVAILABLE");
+    throw error instanceof RelayError ? error : new RelayError("NOT_FOUND");
+  } finally {
+    cancelHedge?.();
+    retireAll();
+    input.lifetime.signal.removeEventListener("abort", retireAll);
+    await Promise.allSettled(pending);
+    await Promise.all(owners.map((owner) => owner.close()));
   }
-  throw new RelayError("NOT_FOUND");
 }

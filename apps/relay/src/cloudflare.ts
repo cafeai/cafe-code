@@ -22,6 +22,9 @@ export interface RelayEdgeEnvironment {
   RELAY_FORWARD_UK_KEY?: string;
   RELAY_FORWARD_CA_KEY?: string;
   RELAY_FORWARD_US_WEST_KEY?: string;
+  RELAY_ORIGIN_UK?: string;
+  RELAY_ORIGIN_CA?: string;
+  RELAY_ORIGIN_US_WEST?: string;
 }
 
 const security = {
@@ -34,6 +37,7 @@ const cors = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, OPTIONS",
   "access-control-allow-headers": "content-type",
+  "access-control-max-age": "86400",
 };
 function refusal(status = 404) {
   return new Response(null, { status, headers: { ...security, ...cors } });
@@ -136,15 +140,26 @@ async function isolatedViewer(request: Request, env: RelayEdgeEnvironment, url: 
           ? url.pathname
           : undefined;
   if (!file || url.search) return refusal();
+  const assetHeaders = new Headers();
+  for (const name of ["accept", "accept-encoding", "if-none-match"]) {
+    const value = request.headers.get(name);
+    if (value !== null) assetHeaders.set(name, value);
+  }
   const response = await env.ASSETS.fetch(
     new Request(new URL(file, VIEWER_ORIGIN), {
       method: request.method,
+      headers: assetHeaders,
     }),
   );
   const headers = new Headers(response.headers);
   headers.delete("set-cookie");
   headers.delete("x-frame-options");
-  headers.set("cache-control", "no-store");
+  headers.set(
+    "cache-control",
+    response.status === 200 && file.startsWith("/assets/")
+      ? "public, max-age=31536000, immutable"
+      : "no-store",
+  );
   headers.set("referrer-policy", "no-referrer");
   headers.set("x-content-type-options", "nosniff");
   headers.set("origin-agent-cluster", "?1");
@@ -162,10 +177,35 @@ export async function relayEdgeFetch(
   if (url.protocol !== "https:") return refusal(400);
   if (url.hostname === VIEWER) return viewer(request, env, url);
   if (relayViewerLauncherOrigin(url) === VIEWER_ORIGIN) return isolatedViewer(request, env, url);
-  const origin = ORIGINS[url.hostname];
+  const origin =
+    (
+      {
+        "relay-uk.cafecode.sh": env.RELAY_ORIGIN_UK,
+        "relay-ca.cafecode.sh": env.RELAY_ORIGIN_CA,
+        "relay-us-west.cafecode.sh": env.RELAY_ORIGIN_US_WEST,
+      } as Readonly<Record<string, string | undefined>>
+    )[url.hostname] ?? ORIGINS[url.hostname];
   if (!origin || url.search || url.hash) return refusal();
   if (url.pathname === "/v1/lookup" && request.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: { ...security, ...cors } });
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "referrer-policy": security["referrer-policy"],
+        "x-content-type-options": security["x-content-type-options"],
+        "x-frame-options": security["x-frame-options"],
+        ...cors,
+      },
+    });
+  }
+  const networkDescriptor = request.method === "GET" && url.pathname === "/v1/network";
+  const edgeCache =
+    networkDescriptor && typeof caches !== "undefined"
+      ? (caches as CacheStorage & { default?: Cache }).default
+      : undefined;
+  const cacheKey = edgeCache ? new Request(url.href, { method: "GET" }) : undefined;
+  if (edgeCache && cacheKey) {
+    const cached = await edgeCache.match(cacheKey);
+    if (cached) return cached;
   }
   const websocket =
     url.pathname === "/v1/relay" &&
@@ -250,10 +290,19 @@ export async function relayEdgeFetch(
     }
     const bytes = await bounded(upstream.body, 65_536, controller.signal);
     if (upstream.status !== 200) return refusal(upstream.status === 429 ? 429 : 502);
-    return new Response(bytes, {
+    const result = new Response(bytes, {
       status: 200,
-      headers: { ...security, ...cors, "content-type": "application/json" },
+      headers: {
+        ...security,
+        ...cors,
+        "cache-control": networkDescriptor ? "public, max-age=60" : "no-store",
+        "content-type": "application/json",
+      },
     });
+    if (edgeCache && cacheKey) {
+      await edgeCache.put(cacheKey, result.clone()).catch(() => {});
+    }
+    return result;
   } catch {
     return refusal(502);
   } finally {

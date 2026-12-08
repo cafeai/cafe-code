@@ -7281,3 +7281,160 @@ it.effect(
       }).pipe(Effect.provide(providerLayer));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "preserves foreign runtimeOwnerId session bindings during restartProviderRuntime and runStopAll",
+  () =>
+    Effect.gen(function* () {
+      const sqlLayer = SqlitePersistenceTest;
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(sqlLayer),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provideMerge(runtimeRepositoryLayer),
+      );
+      const ownInstanceId = ProviderInstanceId.make("codex");
+      const codex = makeFakeCodexAdapter(CODEX_DRIVER);
+      const registry = makeAdapterRegistryMock({
+        [CODEX_DRIVER]: codex.adapter,
+      });
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provide(directoryLayer),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      const ownThread = asThreadId("thread-own-daemon");
+      const foreignThread = asThreadId("thread-foreign-daemon");
+
+      // Scope 1: own daemon creates ownThread while a foreign daemon also owns foreignThread in SQLite.
+      const sharedRuntime = yield* Effect.gen(function* () {
+        const directory = yield* ProviderSessionDirectory;
+        yield* directory.upsert({
+          threadId: foreignThread,
+          provider: CODEX_DRIVER,
+          providerInstanceId: ownInstanceId,
+          status: "running",
+          runtimePayload: {
+            cwd: "/tmp/project",
+            runtimeOwnerId: "foreign-daemon-owner-id",
+            runtimeOwnerPid: 999_999,
+            runtimeOwnerStartedAt: "2026-01-01T00:00:00.000Z",
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const provider = yield* ProviderService;
+          yield* provider.startSession(ownThread, {
+            provider: CODEX_DRIVER,
+            providerInstanceId: ownInstanceId,
+            threadId: ownThread,
+            cwd: "/tmp/project",
+            runtimeMode: "full-access",
+          });
+
+          const restarted = yield* provider.restartProviderRuntime({
+            instanceId: ownInstanceId,
+          });
+          assert.equal(restarted.stoppedSessionCount, 1);
+
+          const foreignAfterRestart = Option.getOrThrow(yield* directory.getBinding(foreignThread));
+          assert.equal(foreignAfterRestart.status, "running");
+
+          // Start a second session owned by this ProviderService, then let Scope 2 close (runStopAll).
+          yield* provider.startSession(ownThread, {
+            provider: CODEX_DRIVER,
+            providerInstanceId: ownInstanceId,
+            threadId: ownThread,
+            cwd: "/tmp/project",
+            runtimeMode: "full-access",
+          });
+        }).pipe(Effect.provide(providerLayer));
+
+        const ownAfterClose = Option.getOrThrow(yield* directory.getBinding(ownThread));
+        const foreignAfterClose = Option.getOrThrow(yield* directory.getBinding(foreignThread));
+        return {
+          ownStatusAfterClose: ownAfterClose.status,
+          foreignStatusAfterClose: foreignAfterClose.status,
+        };
+      }).pipe(Effect.provide(directoryLayer));
+
+      assert.equal(sharedRuntime.ownStatusAfterClose, "stopped");
+      assert.equal(sharedRuntime.foreignStatusAfterClose, "running");
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "reapIdleSessionForDrain delegates exact runtimeId and expires the binding only when reaped",
+  () =>
+    Effect.gen(function* () {
+      const runtimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-0000000000c1");
+      const wrongRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-0000000000c2");
+      const ownInstanceId = ProviderInstanceId.make("claudeAgent");
+      const claude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
+      const reapIdleSession = vi.fn((threadId: ThreadId, expectedRuntimeId: SubagentRuntimeId) =>
+        Effect.gen(function* () {
+          if (expectedRuntimeId !== runtimeId) {
+            return false;
+          }
+          yield* claude.adapter.stopSession(threadId);
+          return true;
+        }),
+      );
+      const registry = makeAdapterRegistryMock({
+        [CLAUDE_AGENT_DRIVER]: {
+          ...claude.adapter,
+          reapIdleSession,
+        },
+      });
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provide(runtimeRepositoryLayer),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provideMerge(directoryLayer),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-reap-for-drain");
+        yield* provider.startSession(threadId, {
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: ownInstanceId,
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+
+        assert.equal(
+          yield* provider.reapIdleSessionForDrain!({
+            threadId,
+            providerInstanceId: ownInstanceId,
+            runtimeId: wrongRuntimeId,
+          }),
+          false,
+        );
+        const stillLive = Option.getOrThrow(yield* directory.getBinding(threadId));
+        assert.equal(stillLive.status, "running");
+
+        assert.equal(
+          yield* provider.reapIdleSessionForDrain!({
+            threadId,
+            providerInstanceId: ownInstanceId,
+            runtimeId,
+          }),
+          true,
+        );
+        assert.equal(reapIdleSession.mock.calls.length, 2);
+        const stoppedBinding = Option.getOrThrow(yield* directory.getBinding(threadId));
+        assert.equal(stoppedBinding.status, "stopped");
+      }).pipe(Effect.provide(providerLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

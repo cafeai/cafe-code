@@ -36,8 +36,12 @@ export const INNER = Object.freeze({
   PING: 12,
   PONG: 13,
   GOAWAY: 14,
+  TICKETS: 15,
 } as const);
 export type InnerKind = (typeof INNER)[keyof typeof INNER];
+export const INNER_FLAG = Object.freeze({
+  FIN: 1,
+} as const);
 export const ZERO_CIRCUIT = opaque(new Uint8Array(16));
 const outerCodes = new Set<number>(Object.values(OUTER));
 const innerCodes = new Set<number>(Object.values(INNER));
@@ -149,14 +153,30 @@ export function decodeOuter(bytes: Uint8Array): OuterFrame {
 
 export interface InnerFrame {
   readonly kind: InnerKind;
+  readonly flags: number;
+  readonly fin: boolean;
   readonly streamId: number;
   readonly payload: Uint8Array;
   readonly encodedBytes: number;
 }
 
-export function encodeInner(kind: InnerKind, streamId: number, payload: Uint8Array): Uint8Array {
+function validInnerFlags(kind: InnerKind, flags: number): boolean {
+  if (flags === 0) return true;
+  return (
+    flags === INNER_FLAG.FIN &&
+    (kind === INNER.OPEN || kind === INNER.OPEN_OK || kind === INNER.DATA)
+  );
+}
+
+export function encodeInner(
+  kind: InnerKind,
+  streamId: number,
+  payload: Uint8Array,
+  flags = 0,
+): Uint8Array {
   requireRelay(
     innerCodes.has(kind) &&
+      validInnerFlags(kind, flags) &&
       Number.isSafeInteger(streamId) &&
       streamId >= 0 &&
       streamId <= 0xffff_ffff,
@@ -174,6 +194,7 @@ export function encodeInner(kind: InnerKind, streamId: number, payload: Uint8Arr
   view.setUint32(0, padded);
   output[4] = 1;
   output[5] = kind;
+  view.setUint16(6, flags);
   view.setUint32(8, streamId);
   view.setUint32(12, payload.byteLength);
   output.set(payload, RELAY_LIMITS.innerHeaderBytes);
@@ -202,8 +223,11 @@ export class InnerDecoder {
       requireRelay(PADDING_BUCKETS.includes(padded));
       if (bytes.byteLength - offset < padded) break;
       const kind = view.getUint8(5);
+      const flags = view.getUint16(6);
       const length = view.getUint32(12);
-      requireRelay(view.getUint8(4) === 1 && view.getUint16(6) === 0 && innerCodes.has(kind));
+      requireRelay(
+        view.getUint8(4) === 1 && innerCodes.has(kind) && validInnerFlags(kind as InnerKind, flags),
+      );
       requireRelay(length <= padded - RELAY_LIMITS.innerHeaderBytes);
       requireRelay(
         length <= (kind === INNER.DATA ? RELAY_LIMITS.dataBytes : RELAY_LIMITS.metadataBytes),
@@ -216,6 +240,8 @@ export class InnerDecoder {
         requireRelay(bytes[index] === 0);
       frames.push({
         kind: kind as InnerKind,
+        flags,
+        fin: (flags & INNER_FLAG.FIN) !== 0,
         streamId: view.getUint32(8),
         payload: bytes.slice(offset + RELAY_LIMITS.innerHeaderBytes, payloadEnd),
         encodedBytes: padded,

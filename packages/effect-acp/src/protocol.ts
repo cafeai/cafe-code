@@ -182,6 +182,9 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   );
   const nextRequestId = yield* Ref.make(1);
   const terminationHandled = yield* Ref.make(false);
+  const terminalFailure = yield* Deferred.make<never, AcpError.AcpError>();
+  let terminatedError: AcpError.AcpError | undefined;
+  const getTerminatedError = (): AcpError.AcpError | undefined => terminatedError;
   const extPending = yield* Ref.make(new Map<string, AcpPendingRequest>());
   const inputRemainder = yield* Ref.make("");
 
@@ -204,6 +207,11 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     message: RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded,
     admission?: AcpRequestQueueAdmission,
   ) {
+    const preSendError = getTerminatedError();
+    if (preSendError !== undefined) {
+      return yield* preSendError;
+    }
+
     yield* logProtocol({
       direction: "outgoing",
       stage: "decoded",
@@ -230,6 +238,11 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         payload: typeof encoded === "string" ? encoded : new TextDecoder().decode(encoded),
       });
 
+      const currentError = getTerminatedError();
+      if (currentError !== undefined) {
+        return yield* currentError;
+      }
+
       if (admission) {
         // The owner check, non-waiting offer and callback are one admission
         // point. Stop cannot race a blocked producer into a later write.
@@ -239,7 +252,10 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
           return yield* AcpError.AcpRequestError.overloaded("The ACP send queue is full.");
         yield* admission.onQueued();
       } else {
-        yield* Queue.offer(outgoing, encoded).pipe(Effect.asVoid);
+        const offered = yield* Queue.offer(outgoing, encoded);
+        if (!offered) {
+          return yield* getTerminatedError() ?? new AcpError.AcpInputStreamEndedError({});
+        }
       }
     }
   });
@@ -318,8 +334,11 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
           if (!error) {
             return;
           }
+          terminatedError = error;
+          yield* Deferred.fail(terminalFailure, error);
           yield* failAllExtPending(error);
           yield* emitClientProtocolError(error);
+          yield* Queue.end(outgoing);
           if (options.onTermination) {
             yield* options.onTermination(error);
           }
@@ -635,7 +654,27 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     Effect.forkScoped,
   );
 
-  yield* Stream.fromQueue(outgoing).pipe(Stream.run(options.stdio.stdout()), Effect.forkScoped);
+  yield* Stream.fromQueue(outgoing).pipe(
+    Stream.run(options.stdio.stdout()),
+    Effect.catchCause((cause) => {
+      if (Cause.hasInterruptsOnly(cause)) {
+        return Effect.void;
+      }
+      const failure = Cause.squash(cause);
+      return handleTermination(() =>
+        isAcpError(failure)
+          ? Effect.succeed(failure)
+          : (options.terminationError ??
+            Effect.succeed(
+              new AcpError.AcpTransportError({
+                detail: "Failed to write ACP output stream.",
+                cause: failure,
+              }),
+            )),
+      );
+    }),
+    Effect.forkScoped,
+  );
 
   const clientProtocol = RpcClient.Protocol.of({
     run: (_clientId, f) =>
@@ -644,17 +683,29 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         Effect.forever,
       ),
     send: (_clientId, request) =>
-      offerOutgoing(request).pipe(
-        Effect.mapError(
-          (error) =>
-            new RpcClientError.RpcClientError({
-              reason: new RpcClientError.RpcClientDefect({
-                message: "Failed to send ACP protocol message.",
-                cause: error,
+      Effect.suspend(() => {
+        const currentError = getTerminatedError();
+        return currentError !== undefined
+          ? Effect.fail(
+              new RpcClientError.RpcClientError({
+                reason: new RpcClientError.RpcClientDefect({
+                  message: "ACP protocol terminated.",
+                  cause: currentError,
+                }),
               }),
-            }),
-        ),
-      ),
+            )
+          : offerOutgoing(request).pipe(
+              Effect.mapError(
+                (error) =>
+                  new RpcClientError.RpcClientError({
+                    reason: new RpcClientError.RpcClientDefect({
+                      message: "Failed to send ACP protocol message.",
+                      cause: error,
+                    }),
+                  }),
+              ),
+            );
+      }),
     supportsAck: true,
     supportsTransferables: false,
   });
@@ -709,7 +760,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         AcpError.AcpRequestError.overloaded("Too many pending ACP extension requests."),
       );
     }
-    return yield* offerOutgoing(
+    const sendAndWait = offerOutgoing(
       {
         _tag: "Request",
         id: String(requestId),
@@ -718,7 +769,19 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         headers: [],
       },
       admission,
-    ).pipe(Effect.andThen(Deferred.await(deferred)), Effect.ensuring(removeExtPending(requestId)));
+    ).pipe(Effect.andThen(Deferred.await(deferred)));
+    return yield* Deferred.await(terminalFailure).pipe(
+      // A response that already completed remains authoritative even if
+      // stdout closes in the same pulled batch. Otherwise the terminal error
+      // wins immediately, including before send-side work begins.
+      Effect.catch((error) =>
+        Deferred.isDone(deferred).pipe(
+          Effect.flatMap((done) => (done ? Deferred.await(deferred) : Effect.fail(error))),
+        ),
+      ),
+      Effect.raceFirst(sendAndWait),
+      Effect.ensuring(removeExtPending(requestId)),
+    );
   });
 
   return {

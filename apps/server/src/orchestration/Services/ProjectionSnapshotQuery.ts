@@ -363,6 +363,14 @@ export interface ProjectionSnapshotQueryShape {
   ) => Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError>;
 
   /**
+   * Read a single non-deleted thread shell row by id, including archived threads.
+   * Optional so narrow test doubles need not implement it.
+   */
+  readonly getThreadShellByIdIncludingArchived?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError>;
+
+  /**
    * Thread organization read for management discovery: every retained group
    * record (live and soft-deleted) plus per-thread metadata, either for the
    * given threads or all threads. Organisation only, never authority.

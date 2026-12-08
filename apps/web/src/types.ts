@@ -3,6 +3,7 @@ import type {
   ModelSelection,
   OrchestrationLatestTurn,
   OrchestrationLiveWork,
+  OrchestrationQueuedFollowUp,
   OrchestrationThreadGroupSummary,
   ThreadGroupId,
   ThreadOrigin,
@@ -130,6 +131,10 @@ export interface Thread {
   /** Display-only bounded-detail omission; never native request authority. */
   pendingRequestRetentionTruncated?: boolean | undefined;
   goal?: ProviderThreadGoal | null;
+  /** Durable server-owned per-thread follow-up queue items (absent when empty or legacy server). */
+  queuedFollowUps?: readonly OrchestrationQueuedFollowUp[] | undefined;
+  /** Durable server-owned follow-up pause state (absent when unpaused). */
+  followUpQueuePaused?: boolean | undefined;
   /** Detail-only organization metadata; absence is legacy/unrecorded. */
   organization?: ThreadOrganizationDetail | undefined;
 }

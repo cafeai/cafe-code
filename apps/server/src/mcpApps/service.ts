@@ -114,26 +114,54 @@ export const makeMcpAppsService = Effect.gen(function* () {
           requestJson,
           ...(consentDeadline === undefined ? {} : { consentExpiresAtMs: consentDeadline }),
         };
-        const endpoint = config.providerDaemon ?? config.providerSupervisor;
-        if (!endpoint) return dispatchMcpAppOwnerOperation(input);
+        const primaryEndpoint = config.providerDaemon ?? config.providerSupervisor;
+        if (!primaryEndpoint) return dispatchMcpAppOwnerOperation(input);
+        const endpoints = config.providerDaemon
+          ? [config.providerDaemon, ...(config.drainingProviderDaemons ?? [])]
+          : [primaryEndpoint];
         // The private relay wraps an already bounded App JSON string. Count
         // that escaped outer envelope independently; the larger wire allowance
         // never grants a larger native App message or parser-work budget.
         const body = encodeBoundedMcpAppTransportJson(input);
         if (!body) throw visualizationDenied();
-        const reply = await requestProviderDaemonJson(endpoint, MCP_APP_OWNER_PATH, {
-          method: "POST",
-          body,
-          timeoutMs: 10_000,
-          maxResponseBytes: MCP_APP_JSON_MAX_TRANSPORT_BYTES,
-          signal,
-        });
-        if (reply.statusCode !== 200) throw visualizationDenied();
-        const envelope = readBoundedMcpAppTransportJson(reply.body);
-        const json = envelope.ok ? ownRecord(envelope.value)?.json : undefined;
-        if (typeof json !== "string" || !readBoundedMcpAppJson(json).ok)
+        for (const endpoint of endpoints) {
+          if (signal.aborted) throw visualizationDenied();
+          if (
+            consentDeadline !== undefined &&
+            DateTime.toEpochMillis(DateTime.nowUnsafe()) >= consentDeadline
+          )
+            throw visualizationDenied();
+          let reply;
+          try {
+            reply = await requestProviderDaemonJson(endpoint, MCP_APP_OWNER_PATH, {
+              method: "POST",
+              body,
+              timeoutMs: 10_000,
+              maxResponseBytes: MCP_APP_JSON_MAX_TRANSPORT_BYTES,
+              signal,
+            });
+          } catch (cause) {
+            if (
+              endpoint.transport === "ipc" &&
+              cause !== null &&
+              typeof cause === "object" &&
+              "code" in cause &&
+              cause.code === "ENOENT"
+            )
+              continue;
+            throw visualizationDenied();
+          }
+          if (reply.statusCode === 200) {
+            const envelope = readBoundedMcpAppTransportJson(reply.body);
+            const json = envelope.ok ? ownRecord(envelope.value)?.json : undefined;
+            if (typeof json !== "string" || !readBoundedMcpAppJson(json).ok)
+              throw visualizationDenied();
+            return json;
+          }
+          if (reply.statusCode === 403) continue;
           throw visualizationDenied();
-        return json;
+        }
+        throw visualizationDenied();
       },
       catch: () => visualizationDenied(),
     });

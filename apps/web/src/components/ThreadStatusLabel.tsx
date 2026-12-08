@@ -1,4 +1,5 @@
-import { useUiLocale, useUiPresentation } from "~/i18n";
+import { useUiPresentation } from "~/i18n";
+import { memo } from "react";
 import type { ThreadStatusPill } from "./Sidebar.logic";
 import { threadStatusDisplayLabel } from "./Sidebar.logic";
 import { cn } from "~/lib/utils";
@@ -112,6 +113,59 @@ export function ThreadStatusDot({
   );
 }
 
+const IDLE_STATUS_SHELL_CLASS_NAME =
+  "thread-status-dot-shell inline-flex shrink-0 items-center justify-center";
+const IDLE_STATUS_DOT_CLASS_NAME = "thread-status-dot rounded-full";
+
+/**
+ * Pure presentation variant of {@link ThreadStatusLabel} for high-volume
+ * sidebar row lists where the parent already resolved locale presentation.
+ * Keeping the outer `<span>` stable preserves the CSS opacity transition.
+ */
+export const ThreadStatusLabelView = memo(function ThreadStatusLabelView({
+  status,
+  displayLabel,
+  compact = false,
+}: {
+  status: ThreadStatusPill | null;
+  displayLabel?: string | undefined;
+  /** Reserves a wider slot for chevron-sized columns. */
+  compact?: boolean;
+}) {
+  if (status === null) {
+    return (
+      <span
+        data-visible="false"
+        data-compact={compact ? "true" : "false"}
+        aria-hidden="true"
+        className={IDLE_STATUS_SHELL_CLASS_NAME}
+      >
+        <span
+          aria-hidden="true"
+          data-slot="thread-status-dot"
+          className={IDLE_STATUS_DOT_CLASS_NAME}
+        />
+      </span>
+    );
+  }
+
+  const labelText = displayLabel ?? status.label;
+
+  return (
+    <span
+      title={labelText}
+      data-visible="true"
+      data-compact={compact ? "true" : "false"}
+      data-status={status.label}
+      aria-hidden="false"
+      className={cn(IDLE_STATUS_SHELL_CLASS_NAME, status.colorClass)}
+    >
+      <ThreadStatusDot status={status} />
+      <span className="sr-only">{labelText}</span>
+    </span>
+  );
+});
+
 export function ThreadStatusLabel({
   status,
   compact = false,
@@ -121,28 +175,8 @@ export function ThreadStatusLabel({
   compact?: boolean;
 }) {
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
-
-  const visible = status !== null;
-
-  return (
-    <span
-      title={status ? uiPresentation.threadStatusDisplayLabel(status.label) : undefined}
-      data-visible={visible ? "true" : "false"}
-      data-compact={compact ? "true" : "false"}
-      data-status={status?.label}
-      aria-hidden={!visible}
-      className={cn(
-        "thread-status-dot-shell inline-flex shrink-0 items-center justify-center",
-        status?.colorClass,
-      )}
-    >
-      {/* Keep the dot mounted while hidden so the shell can fade it out. */}
-      <ThreadStatusDot status={status ?? { dotClass: "", pulse: false }} />
-      {status ? (
-        <span className="sr-only">{uiPresentation.threadStatusDisplayLabel(status.label)}</span>
-      ) : null}
-    </span>
-  );
+  const displayLabel = status ? uiPresentation.threadStatusDisplayLabel(status.label) : undefined;
+  return <ThreadStatusLabelView status={status} displayLabel={displayLabel} compact={compact} />;
 }
 
 // Finite source-owned labels/helpers only; no received or user data.

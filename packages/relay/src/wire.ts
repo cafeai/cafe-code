@@ -132,6 +132,16 @@ export class PacketConnection {
     return () => this.drainListeners.delete(observer);
   }
 
+  raiseMaxPending(maximum: number): void {
+    this.local.raiseMaximum(maximum);
+  }
+
+  canSend(amount: number, control = false): boolean {
+    if (!this.lifetime.active || !this.isOpen || amount > RELAY_LIMITS.outerBytes) return false;
+    if (!control && amount > this.local.available - RELAY_LIMITS.controlReserveBytes) return false;
+    return amount <= this.local.available && amount <= this.resources.pending.available;
+  }
+
   private charge(amount: number, control: boolean): (() => void) | undefined {
     if (!control && amount > this.local.available - RELAY_LIMITS.controlReserveBytes)
       return undefined;

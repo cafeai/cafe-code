@@ -42,6 +42,8 @@ const unsupported = () => Effect.die(new Error("Unsupported provider call in tes
 function makeReadModel(
   threads: ReadonlyArray<{
     readonly id: ThreadId;
+    readonly archivedAt?: string | null;
+    readonly deletedAt?: string | null;
     readonly liveWork?: OrchestrationLiveWork;
     readonly hasPendingApprovals?: boolean;
     readonly hasPendingUserInput?: boolean;
@@ -87,7 +89,7 @@ function makeReadModel(
       worktreePath: null,
       createdAt: now,
       updatedAt: now,
-      archivedAt: null,
+      archivedAt: thread.archivedAt ?? null,
       latestUserMessageAt: null,
       hasPendingApprovals: thread.hasPendingApprovals ?? false,
       hasPendingUserInput: thread.hasPendingUserInput ?? false,
@@ -99,7 +101,7 @@ function makeReadModel(
       activities: [],
       proposedPlans: [],
       checkpoints: [],
-      deletedAt: null,
+      deletedAt: thread.deletedAt ?? null,
     })),
   };
 }
@@ -220,12 +222,19 @@ describe("ProviderSessionReaper", () => {
           getProjectShellById: () => Effect.die("unused"),
           getFirstActiveThreadIdByProjectId: () => Effect.die("unused"),
           getThreadCheckpointContext: () => Effect.die("unused"),
-          getThreadShellById: (threadId) =>
-            Effect.succeed(
-              input.readModel.threads.find((thread) => thread.id === threadId)
-                ? Option.some(input.readModel.threads.find((thread) => thread.id === threadId)!)
-                : Option.none(),
-            ),
+          getThreadShellById: (threadId) => {
+            const found = input.readModel.threads.find(
+              (thread) =>
+                thread.id === threadId && thread.archivedAt === null && thread.deletedAt === null,
+            );
+            return Effect.succeed(found ? Option.some(found) : Option.none());
+          },
+          getThreadShellByIdIncludingArchived: (threadId) => {
+            const found = input.readModel.threads.find(
+              (thread) => thread.id === threadId && thread.deletedAt === null,
+            );
+            return Effect.succeed(found ? Option.some(found) : Option.none());
+          },
           getPostTerminalStaleSteerCandidates: () => Effect.die("unused"),
           getPostTerminalStaleSteerCandidateThreadIds: () => Effect.die("unused"),
           getCodexSteerAcceptanceEvidence: () => Effect.die("unused"),
@@ -829,4 +838,151 @@ describe("ProviderSessionReaper", () => {
       reapedThreadId,
     ]);
   });
+
+  it.each(["gemini", "claudeAgent"] as const)(
+    "reaps idle %s sessions after interrupt, error, or archive unless background work or attention remains",
+    async (provider) => {
+      const now = "2026-01-01T00:00:00.000Z";
+      const providerInstanceId = ProviderInstanceId.make(`${provider}-reaper-states`);
+      const runtimeId = SubagentRuntimeId.make("be87bfb6-1802-48d4-898a-f0d4fe976a00");
+      const liveWork = { runtimeId, taskCount: 1, agentCount: 0 };
+
+      const interruptedIdle = ThreadId.make(`thread-${provider}-interrupted-idle`);
+      const errorIdle = ThreadId.make(`thread-${provider}-error-idle`);
+      const archivedIdle = ThreadId.make(`thread-${provider}-archived-idle`);
+      const interruptedWithWork = ThreadId.make(`thread-${provider}-interrupted-work`);
+      const errorWithApproval = ThreadId.make(`thread-${provider}-error-approval`);
+      const archivedWithQuestion = ThreadId.make(`thread-${provider}-archived-question`);
+
+      const readModel = makeReadModel([
+        {
+          id: interruptedIdle,
+          session: {
+            threadId: interruptedIdle,
+            status: "interrupted",
+            providerName: provider,
+            providerInstanceId,
+            subagentRuntimeId: runtimeId,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: now,
+          },
+        },
+        {
+          id: errorIdle,
+          session: {
+            threadId: errorIdle,
+            status: "error",
+            providerName: provider,
+            providerInstanceId,
+            subagentRuntimeId: runtimeId,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: "Previous turn failed",
+            updatedAt: now,
+          },
+        },
+        {
+          id: archivedIdle,
+          archivedAt: "2026-04-14T00:00:00.000Z",
+          session: {
+            threadId: archivedIdle,
+            status: "ready",
+            providerName: provider,
+            providerInstanceId,
+            subagentRuntimeId: runtimeId,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: now,
+          },
+        },
+        {
+          id: interruptedWithWork,
+          liveWork,
+          session: {
+            threadId: interruptedWithWork,
+            status: "interrupted",
+            providerName: provider,
+            providerInstanceId,
+            subagentRuntimeId: runtimeId,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: now,
+          },
+        },
+        {
+          id: errorWithApproval,
+          hasPendingApprovals: true,
+          session: {
+            threadId: errorWithApproval,
+            status: "error",
+            providerName: provider,
+            providerInstanceId,
+            subagentRuntimeId: runtimeId,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: "Previous turn failed",
+            updatedAt: now,
+          },
+        },
+        {
+          id: archivedWithQuestion,
+          archivedAt: "2026-04-14T00:00:00.000Z",
+          hasPendingUserInput: true,
+          session: {
+            threadId: archivedWithQuestion,
+            status: "ready",
+            providerName: provider,
+            providerInstanceId,
+            subagentRuntimeId: runtimeId,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: now,
+          },
+        },
+      ]);
+
+      const retired = new Set<ThreadId>();
+      const method = provider === "gemini" ? "reapIdleGeminiSession" : "reapIdleClaudeSession";
+      const harness = await createHarness({
+        readModel,
+        idleSessionImplementations: {
+          [method]: (request: ProviderReapIdleSessionInput) =>
+            Effect.sync(() => {
+              expect(request.providerInstanceId).toBe(providerInstanceId);
+              expect(request.runtimeId).toBe(runtimeId);
+              retired.add(request.threadId);
+              return true;
+            }),
+        },
+      });
+      const repository = await runtime!.runPromise(
+        Effect.service(ProviderSessionRuntimeRepository),
+      );
+      await runtime!.runPromise(
+        Effect.forEach(readModel.threads, ({ id }) =>
+          repository.upsert({
+            threadId: id,
+            providerName: provider,
+            providerInstanceId,
+            adapterKey: provider,
+            runtimeMode: "full-access",
+            status: "running",
+            lastSeenAt: "2026-04-14T00:00:00.000Z",
+            resumeCursor: null,
+            runtimePayload: { subagentRuntimeId: runtimeId },
+          }),
+        ),
+      );
+      const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
+      await runtime!.runPromise(reaper.runSweepOnce);
+
+      expect(retired).toEqual(new Set([interruptedIdle, errorIdle, archivedIdle]));
+      expect(harness.stoppedThreadIds.size).toBe(0);
+    },
+  );
 });

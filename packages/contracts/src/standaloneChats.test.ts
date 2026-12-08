@@ -177,6 +177,15 @@ describe("standalone conversation contracts", () => {
       decode({ ...descriptor, capabilities: { standaloneChats: false } }).capabilities
         .standaloneChats,
     ).toBe(false);
+    expect(decode(descriptor).capabilities.serverFollowUpQueue).toBeUndefined();
+    expect(
+      decode({ ...descriptor, capabilities: { serverFollowUpQueue: true } }).capabilities
+        .serverFollowUpQueue,
+    ).toBe(true);
+    expect(
+      decode({ ...descriptor, capabilities: { serverFollowUpQueue: false } }).capabilities
+        .serverFollowUpQueue,
+    ).toBe(false);
   });
 
   it("retains opt-in absence on legacy catalog and thread requests", () => {

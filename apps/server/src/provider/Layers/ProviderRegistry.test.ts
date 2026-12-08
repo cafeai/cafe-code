@@ -721,8 +721,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             const changes = yield* PubSub.unbounded<void>();
             const instanceRegistry = Layer.succeed(ProviderInstanceRegistry, {
               getInstance: (id) =>
-                Effect.succeed(instances.find((instance) => instance.instanceId === id)),
-              listInstances: Effect.succeed(instances),
+                Effect.sync(() => instances.find((instance) => instance.instanceId === id)),
+              listInstances: Effect.sync(() => instances),
               listUnavailable: Effect.succeed([]),
               streamChanges: Stream.fromPubSub(changes),
               subscribeChanges: PubSub.subscribe(changes),
@@ -750,6 +750,125 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
             yield* registry.refreshInstanceAccountUsage(work.instanceId, gemini);
             yield* registry.refreshInstanceAccountUsage(personal.instanceId, gemini);
             assert.deepEqual(reads, [work.instanceId, work.instanceId, personal.instanceId]);
+          }).pipe(Effect.scoped),
+      );
+
+      it.effect(
+        "forwards account-quota update wakeups only for the exact live provider instance",
+        () =>
+          Effect.gen(function* () {
+            const claudeDriver = ProviderDriverKind.make("claudeAgent");
+            const claudeA = ProviderInstanceId.make("claude-a");
+            const claudeB = ProviderInstanceId.make("claude-b");
+            const makeClaudeInstance = (
+              id: ProviderInstanceId,
+              updates: PubSub.PubSub<void>,
+              onRefresh?: Effect.Effect<void>,
+            ): ProviderInstance => {
+              const snapshot: ServerProvider = {
+                instanceId: id,
+                driver: claudeDriver,
+                status: "ready",
+                enabled: true,
+                installed: true,
+                version: "2.1.301",
+                auth: { status: "authenticated" },
+                checkedAt: "2026-10-15T10:00:00.000Z",
+                models: [],
+                slashCommands: [],
+                skills: [],
+              };
+              return {
+                instanceId: id,
+                driverKind: claudeDriver,
+                continuationIdentity: { driverKind: claudeDriver, continuationKey: id },
+                displayName: id,
+                enabled: true,
+                snapshot: {
+                  maintenanceCapabilities: makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: claudeDriver,
+                    packageName: null,
+                  }),
+                  getSnapshot: Effect.succeed(snapshot),
+                  refresh: (onRefresh ?? Effect.void).pipe(Effect.as(snapshot)),
+                  streamChanges: Stream.empty,
+                },
+                adapter: {} as ProviderInstance["adapter"],
+                textGeneration: {} as ProviderInstance["textGeneration"],
+                streamAccountQuotaUpdates: Stream.fromPubSub(updates),
+              };
+            };
+
+            const pubA1 = yield* PubSub.unbounded<void>();
+            const pubB = yield* PubSub.unbounded<void>();
+            const pubA2 = yield* PubSub.unbounded<void>();
+            const a2Refreshed = yield* Deferred.make<void>();
+            let instances: ProviderInstance[] = [
+              makeClaudeInstance(claudeA, pubA1),
+              makeClaudeInstance(claudeB, pubB),
+            ];
+            const changes = yield* PubSub.unbounded<void>();
+            const instanceRegistry = Layer.succeed(ProviderInstanceRegistry, {
+              getInstance: (id) =>
+                Effect.sync(() => instances.find((instance) => instance.instanceId === id)),
+              listInstances: Effect.sync(() => instances),
+              listUnavailable: Effect.succeed([]),
+              streamChanges: Stream.fromPubSub(changes),
+              subscribeChanges: PubSub.subscribe(changes),
+            });
+            const services = yield* Layer.build(
+              makeProviderRegistryLive({ statusCache: "disabled" }).pipe(
+                Layer.provideMerge(instanceRegistry),
+                Layer.provideMerge(
+                  ServerConfig.layerTest(process.cwd(), {
+                    prefix: "cafe-quota-stream-",
+                  }),
+                ),
+                Layer.provideMerge(NodeServices.layer),
+              ),
+            );
+            const registry = Context.get(services, ProviderRegistry);
+            const received = yield* Ref.make(0);
+            const firstWakeup = yield* Deferred.make<void>();
+            const secondWakeup = yield* Deferred.make<void>();
+            yield* registry.streamInstanceAccountQuotaUpdates!(claudeA).pipe(
+              Stream.runForEach(() =>
+                Ref.updateAndGet(received, (count) => count + 1).pipe(
+                  Effect.tap((count) => {
+                    if (count === 1) return Deferred.succeed(firstWakeup, undefined);
+                    if (count === 2) return Deferred.succeed(secondWakeup, undefined);
+                    return Effect.void;
+                  }),
+                ),
+              ),
+              Effect.forkScoped({ startImmediately: true }),
+            );
+            yield* Effect.yieldNow;
+
+            yield* PubSub.publish(pubB, undefined);
+            yield* Effect.yieldNow;
+            assert.equal(yield* Ref.get(received), 0);
+
+            yield* PubSub.publish(pubA1, undefined);
+            yield* Deferred.await(firstWakeup);
+            assert.equal(yield* Ref.get(received), 1);
+
+            instances = [
+              makeClaudeInstance(claudeA, pubA2, Deferred.succeed(a2Refreshed, undefined)),
+              instances[1]!,
+            ];
+            yield* PubSub.publish(changes, undefined);
+            yield* Deferred.await(a2Refreshed);
+            yield* registry.awaitInstanceInitialRefresh!(claudeA);
+            yield* Effect.yieldNow;
+
+            yield* PubSub.publish(pubA1, undefined);
+            yield* Effect.yieldNow;
+            assert.equal(yield* Ref.get(received), 1);
+
+            yield* PubSub.publish(pubA2, undefined);
+            yield* Deferred.await(secondWakeup);
+            assert.equal(yield* Ref.get(received), 2);
           }).pipe(Effect.scoped),
       );
 
@@ -1783,6 +1902,71 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           }),
         ).pipe(Effect.provide(NodeServices.layer)),
       );
+
+      it("preserves newer Codex account rate limits when an older full probe lands for the same account", () => {
+        const codexDriver = ProviderDriverKind.make("codex");
+        const codexInstanceId = ProviderInstanceId.make("codex");
+        const base: ServerProvider = {
+          instanceId: codexInstanceId,
+          driver: codexDriver,
+          status: "ready",
+          enabled: true,
+          installed: true,
+          version: "0.118.0",
+          auth: { status: "authenticated", type: "chatgpt", email: "one@example.test" },
+          checkedAt: "2026-10-15T10:05:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+          accountRateLimits: {
+            checkedAt: "2026-10-15T10:05:00.000Z",
+            rateLimits: {
+              limitId: "codex",
+              primary: { usedPercent: 45, windowDurationMins: 300 },
+            },
+          },
+        };
+        const olderProbe: ServerProvider = {
+          ...base,
+          checkedAt: "2026-10-15T10:06:00.000Z",
+          accountRateLimits: {
+            checkedAt: "2026-10-15T10:04:00.000Z",
+            rateLimits: {
+              limitId: "codex",
+              primary: { usedPercent: 10, windowDurationMins: 300 },
+            },
+          },
+        };
+        assert.deepStrictEqual(
+          mergeProviderSnapshot(base, olderProbe).accountRateLimits,
+          base.accountRateLimits,
+        );
+
+        const newerProbe: ServerProvider = {
+          ...base,
+          checkedAt: "2026-10-15T10:06:00.000Z",
+          accountRateLimits: {
+            checkedAt: "2026-10-15T10:06:00.000Z",
+            rateLimits: {
+              limitId: "codex",
+              primary: { usedPercent: 52, windowDurationMins: 300 },
+            },
+          },
+        };
+        assert.deepStrictEqual(
+          mergeProviderSnapshot(base, newerProbe).accountRateLimits,
+          newerProbe.accountRateLimits,
+        );
+
+        const switchedAccount: ServerProvider = {
+          ...olderProbe,
+          auth: { status: "authenticated", type: "chatgpt", email: "two@example.test" },
+        };
+        assert.deepStrictEqual(
+          mergeProviderSnapshot(base, switchedAccount).accountRateLimits,
+          olderProbe.accountRateLimits,
+        );
+      });
 
       it("treats equal provider snapshots as unchanged", () => {
         const providers = [

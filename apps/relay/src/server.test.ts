@@ -1,4 +1,5 @@
 import { deepStrictEqual } from "node:assert";
+import * as net from "node:net";
 import { describe, expect, it, type TestContext } from "vitest";
 import { startRelayServer, peerPrefix } from "./server.ts";
 import { createIdentity, deriveIdentityId, sha256, signBytes } from "@cafecode/relay/crypto";
@@ -8,6 +9,7 @@ import { connectNative } from "@cafecode/relay/nativeWire";
 import { RelayLeg, type EndpointCircuit } from "@cafecode/relay/leg";
 import { relayResources, type PacketConnection } from "@cafecode/relay/wire";
 import { admissionProof } from "@cafecode/relay/broker";
+import { RELAY_LIMITS } from "@cafecode/relay/limits";
 import { OUTER, ZERO_CIRCUIT } from "@cafecode/relay/protocol";
 import { epochNow, Lifetime } from "@cafecode/relay/lifetime";
 import { NativeHostWorkClient } from "@cafecode/relay/nativeHostWork";
@@ -630,7 +632,8 @@ describe("native single-hop relay", () => {
     phase = "complete";
   });
 
-  it("queues a third HTTP request while two admitted requests remain held", async (test) => {
+  it("queues an extra HTTP request while bulk-stream slots remain held", async (test) => {
+    const bulkLimit = RELAY_LIMITS.bulkStreams;
     const release = Promise.withResolvers<void>();
     const admitted = Promise.withResolvers<void>();
     let active = 0,
@@ -650,7 +653,7 @@ describe("native single-hop relay", () => {
             calls++;
             active++;
             maximum = Math.max(maximum, active);
-            if (calls === 2) admitted.resolve();
+            if (calls === bulkLimit) admitted.resolve();
             try {
               await release.promise;
               return new Response("queued-response");
@@ -668,18 +671,18 @@ describe("native single-hop relay", () => {
       credential: randomOpaque(),
     });
     const pending = Promise.all(
-      Array.from({ length: 3 }, (_, index) =>
+      Array.from({ length: bulkLimit + 1 }, (_, index) =>
         fetchRelayed(f.viewer, `/queued-${index}`).then((response) => response.text()),
       ),
     );
     void pending.catch(() => {});
     try {
       await admitted.promise;
-      expect(calls).toBe(2);
+      expect(calls).toBe(bulkLimit);
       release.resolve();
-      expect(await pending).toEqual(["queued-response", "queued-response", "queued-response"]);
-      expect(maximum).toBe(2);
-      expect(calls).toBe(3);
+      expect(await pending).toEqual(Array.from({ length: bulkLimit + 1 }, () => "queued-response"));
+      expect(maximum).toBe(bulkLimit);
+      expect(calls).toBe(bulkLimit + 1);
       expect(f.viewer.active).toBe(true);
     } finally {
       release.resolve();
@@ -715,6 +718,8 @@ describe("native single-hop relay", () => {
   });
 
   it("bounds queued HTTP opens and withdraws cancelled requests before native admission", async (test) => {
+    const bulkLimit = RELAY_LIMITS.bulkStreams;
+    const queueLimit = RELAY_LIMITS.streams * 4;
     const gate = Promise.withResolvers<void>(),
       entered = Promise.withResolvers<void>();
     let calls = 0;
@@ -728,7 +733,7 @@ describe("native single-hop relay", () => {
           expiresAt: epochNow() + 60_000,
         }),
         open: async () => {
-          if (++calls === 2) entered.resolve();
+          if (++calls === bulkLimit) entered.resolve();
           await gate.promise;
         },
       },
@@ -740,23 +745,23 @@ describe("native single-hop relay", () => {
       operation: "pair",
       credential: randomOpaque(),
     });
-    await Promise.all([f.viewer.open("http", {}), f.viewer.open("http", {})]);
+    await Promise.all(Array.from({ length: bulkLimit }, () => f.viewer.open("http", {})));
     await entered.promise;
     const cancellation = new AbortController();
     const cancelled = f.viewer.open("http", { path: "/cancelled" }, cancellation.signal);
     const cancelledCheck = expect(cancelled).rejects.toMatchObject({ code: "INCOMPLETE" });
     cancellation.abort();
     await cancelledCheck;
-    const queued = Array.from({ length: 64 }, () =>
+    const queued = Array.from({ length: queueLimit }, () =>
       f.viewer.open("http", {}).catch((error: unknown) => error),
     );
     await expect(f.viewer.open("http", {})).rejects.toMatchObject({ code: "BUSY" });
-    expect(calls).toBe(2);
+    expect(calls).toBe(bulkLimit);
     f.viewer.retire();
     const results = await Promise.all(queued);
-    expect(results).toHaveLength(64);
+    expect(results).toHaveLength(queueLimit);
     for (const result of results) expect(result).toMatchObject({ code: "INCOMPLETE" });
-    expect(calls).toBe(2);
+    expect(calls).toBe(bulkLimit);
     gate.resolve();
   });
 
@@ -905,14 +910,15 @@ describe("native single-hop relay", () => {
     });
     const good = await f.viewer.open("rpc", "healthy");
     await good.metadata;
-    for (let i = 0; i < 15; i++) {
+    const heldLimit = RELAY_LIMITS.streams - 1;
+    for (let i = 0; i < heldLimit; i++) {
       const stream = await f.viewer.open("rpc", "held");
       await stream.metadata;
       stream.retire();
     }
     const excess = await f.viewer.open("rpc", "held");
     await expect(excess.metadata).rejects.toMatchObject({ code: "INCOMPLETE" });
-    expect(held).toBe(15);
+    expect(held).toBe(heldLimit);
     await good.write(utf8.encode("healthy-admitted-canary"));
     expect(await good.read()).toEqual(utf8.encode("healthy-admitted-canary"));
     expect(f.host.active).toBe(true);
@@ -957,14 +963,14 @@ describe("native single-hop relay", () => {
     });
     const good = await f.viewer.open("rpc", {});
     await good.metadata;
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < RELAY_LIMITS.bulkStreams; i++) {
       const stream = await f.viewer.open("http", {});
       await stream.metadata;
       stream.retire();
     }
     const excess = await f.viewer.open("http", {});
     await expect(excess.metadata).rejects.toMatchObject({ code: "INCOMPLETE" });
-    expect(bulk).toBe(2);
+    expect(bulk).toBe(RELAY_LIMITS.bulkStreams);
     await good.write(utf8.encode("healthy-rpc-canary"));
     expect(await good.read()).toEqual(utf8.encode("healthy-rpc-canary"));
     expect(f.host.active).toBe(true);
@@ -1051,5 +1057,109 @@ describe("native single-hop relay", () => {
     await f.host.closed;
     expect(f.host.active).toBe(false);
     expect(f.server.stats().registrations).toBe(1);
+  });
+
+  it("releases handshake slots after upgrade so >8 live connections and cached HTTP metadata succeed", async (test) => {
+    const key = randomOpaque();
+    const f = await fixture(test, undefined, () => {}, [key], false);
+    const sockets: WebSocket[] = [];
+    test.onTestFinished(async () => {
+      for (const socket of sockets) socket.terminate();
+    });
+    for (let i = 0; i < 12; i++) {
+      const opened = await new Promise<WebSocket>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${f.server.port}/v1/relay`, "cafe-relay.v1", {
+          perMessageDeflate: false,
+          headers: {
+            "cf-connecting-ip": `198.51.100.${i + 1}`,
+            "x-cafe-relay-forward-key": key,
+          },
+        });
+        ws.on("error", reject);
+        ws.once("open", () => resolve(ws));
+      });
+      sockets.push(opened);
+    }
+    expect(f.server.stats().nativeSockets).toBe(12);
+    const networkRes = await fetch(`http://127.0.0.1:${f.server.port}/v1/network`, {
+      headers: { "cf-connecting-ip": "198.51.100.200", "x-cafe-relay-forward-key": key },
+    });
+    expect(networkRes.status).toBe(200);
+    expect(networkRes.headers.get("cache-control")).toBe("public, max-age=60");
+    const preflight = await fetch(`http://127.0.0.1:${f.server.port}/v1/lookup`, {
+      method: "OPTIONS",
+      headers: { "cf-connecting-ip": "198.51.100.201", "x-cafe-relay-forward-key": key },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-max-age")).toBe("86400");
+    for (const socket of sockets) socket.terminate();
+    await f.close();
+    expect(f.server.stats()).toMatchObject({ owners: 0, nativeSockets: 0 });
+  });
+
+  it("delivers pushed resume tickets asynchronously after AUTH_OK and supports probeLiveness", async (test) => {
+    const ticketGate = Promise.withResolvers<void>();
+    const f = await sessions(
+      test,
+      {
+        authenticate: async (input) => ({
+          environmentId: input.environmentId,
+          bearerToken: "synthetic-async-ticket-bearer",
+          role: "client",
+          expiresAt: epochNow() + 60_000,
+          viewerBuildDigest: "a".repeat(64),
+        }),
+        tickets: async () => {
+          await ticketGate.promise;
+          return [
+            {
+              nodeId: f.nodeId,
+              registrationId: randomOpaque(16),
+              admissionPublicKey: f.viewerAdmission.publicKey,
+              token: randomOpaque(),
+              expiresAt: epochNow() + 60_000,
+            },
+          ];
+        },
+      },
+      undefined,
+      () => ticketGate.resolve(),
+    );
+    const receivedTickets = Promise.withResolvers<number>();
+    f.viewer.onTickets((tickets) => receivedTickets.resolve(tickets.length));
+    // AUTH_OK resolves immediately even while ticket minting is still pending!
+    const auth = await f.viewer.authenticate({
+      environmentId: "synthetic-environment",
+      operation: "pair",
+      credential: randomOpaque(),
+    });
+    expect(auth.viewerBuildDigest).toBe("a".repeat(64));
+    ticketGate.resolve();
+    expect(await receivedTickets.promise).toBe(1);
+    // probeLiveness succeeds on a healthy connection and keeps the session alive.
+    f.viewer.probeLiveness(1_000);
+    await Effect.runPromise(Effect.sleep(100));
+    expect(f.viewer.active).toBe(true);
+  });
+
+  it("never leaks owner or pendingTls budgets across >32 abrupt TCP resets", async (test) => {
+    const f = await fixture(test);
+    // Exceed RELAY_LIMITS.pendingTls (32) with immediate RSTs (like internet scanners
+    // where remoteAddress can be undefined by the time Node fires "connection").
+    for (let i = 0; i < 40; i++) {
+      await new Promise<void>((resolve) => {
+        const client = net.createConnection({ host: "127.0.0.1", port: f.server.port }, () => {
+          client.resetAndDestroy();
+        });
+        client.on("error", () => {});
+        client.once("close", () => resolve());
+      });
+    }
+    // Wait briefly for server-side close callbacks to settle.
+    await Effect.runPromise(Effect.sleep(100));
+    expect(f.server.stats().pendingTls).toBe(0);
+    expect(f.server.stats().owners).toBe(0);
+    const res = await fetch(`http://127.0.0.1:${f.server.port}/v1/network`);
+    expect(res.status).toBe(200);
   });
 });

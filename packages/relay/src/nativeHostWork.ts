@@ -206,6 +206,7 @@ async function post(
   body: Uint8Array,
   lifetime: Lifetime,
   tls: HostWorkTls,
+  agents: { readonly http: http.Agent; readonly https: https.Agent },
   timeoutMs = 10_000,
 ) {
   requireRelay(lifetime.active && body.byteLength <= 4096);
@@ -215,7 +216,7 @@ async function post(
   const request = (address.protocol === "https:" ? https : http).request(address, {
     ...tls,
     method: "POST",
-    agent: false,
+    agent: address.protocol === "https:" ? agents.https : agents.http,
     maxHeaderSize: 8192,
     headers: {
       "content-type": "application/json",
@@ -224,7 +225,9 @@ async function post(
     },
   });
   const requestClosed = new Promise<void>((resolve) => request.once("close", resolve));
-  let response: http.IncomingMessage | undefined, responseClosed: Promise<void> | undefined;
+  let response: http.IncomingMessage | undefined,
+    responseClosed: Promise<void> | undefined,
+    completed = false;
   const fail = () => result.reject(new RelayError("UNAVAILABLE"));
   const retire = () => {
     fail();
@@ -281,6 +284,7 @@ async function post(
         bytes.set(part, offset);
         offset += part.byteLength;
       }
+      completed = true;
       result.resolve(bytes);
     });
   });
@@ -290,8 +294,10 @@ async function post(
   try {
     return await result.promise;
   } finally {
-    request.destroy();
-    response?.destroy();
+    if (!completed) {
+      request.destroy();
+      response?.destroy();
+    }
     await requestClosed;
     await responseClosed;
     deadline.signal.removeEventListener("abort", retire);
@@ -307,8 +313,24 @@ export class NativeHostWorkClient implements HostWorkClient {
   private readonly failures = new Map<string, { count: number; retryAt: number }>();
   private readonly lastWork = new Map<string, number>();
   private readonly tls: HostWorkTls;
+  private readonly agents: { readonly http: http.Agent; readonly https: https.Agent };
   constructor(tls: HostWorkTls = {}) {
     this.tls = tls;
+    this.agents = {
+      http: new http.Agent({
+        keepAlive: true,
+        maxSockets: 8,
+        maxFreeSockets: 4,
+        keepAliveMsecs: 5_000,
+      }),
+      https: new https.Agent({
+        keepAlive: true,
+        maxSockets: 8,
+        maxFreeSockets: 4,
+        keepAliveMsecs: 5_000,
+        ...tls,
+      }),
+    };
   }
   private run<A>(
     parent: Lifetime | undefined,
@@ -373,7 +395,13 @@ export class NativeHostWorkClient implements HostWorkClient {
           relayHttpEndpoint(scope.node, path, scope.allowLoopbackTest);
         const challenge = readCanonical(
           HostWorkChallenge,
-          await post(endpoint("/v1/host/challenge"), canonicalBytes(request), lifetime, this.tls),
+          await post(
+            endpoint("/v1/host/challenge"),
+            canonicalBytes(request),
+            lifetime,
+            this.tls,
+            this.agents,
+          ),
         );
         validateHostWorkScope(challenge, scope);
         requireRelay(
@@ -412,11 +440,11 @@ export class NativeHostWorkClient implements HostWorkClient {
         // response. The relay reconciles its receipt instead of allocating again.
         let response: Uint8Array;
         try {
-          response = await post(endpoint("/v1/host/claim"), bytes, lifetime, this.tls);
+          response = await post(endpoint("/v1/host/claim"), bytes, lifetime, this.tls, this.agents);
         } catch (error) {
           requireRelay(lifetime.active, "UNAVAILABLE");
           if (!(error instanceof RelayError) || error.code !== "UNAVAILABLE") throw error;
-          response = await post(endpoint("/v1/host/claim"), bytes, lifetime, this.tls);
+          response = await post(endpoint("/v1/host/claim"), bytes, lifetime, this.tls, this.agents);
         }
         const reservation = readCanonical(HostReservation, response);
         validateHostWorkScope(reservation, scope);
@@ -469,12 +497,15 @@ export class NativeHostWorkClient implements HostWorkClient {
         bytes,
         lifetime,
         this.tls,
+        this.agents,
         3000,
       );
     });
   }
   async close(): Promise<void> {
     this.lifetime.retire();
+    this.agents.http.destroy();
+    this.agents.https.destroy();
     await Promise.allSettled(this.jobs);
     await this.lifetime.close();
     this.failures.clear();

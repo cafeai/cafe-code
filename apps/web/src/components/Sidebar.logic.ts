@@ -476,37 +476,45 @@ export function isContextMenuPointerDown(input: {
   return input.isMac && input.button === 0 && input.ctrlKey;
 }
 
+const THREAD_ROW_BASE_CLASS_NAME =
+  "h-7 w-full translate-x-0 cursor-pointer justify-start px-2 text-left select-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring";
+
+const THREAD_ROW_CLASS_NAME_SELECTED_ACTIVE = cn(
+  THREAD_ROW_BASE_CLASS_NAME,
+  "bg-primary/22 text-foreground font-medium hover:bg-primary/26 hover:text-foreground dark:bg-primary/30 dark:hover:bg-primary/36",
+);
+const THREAD_ROW_CLASS_NAME_SELECTED = cn(
+  THREAD_ROW_BASE_CLASS_NAME,
+  "bg-primary/15 text-foreground hover:bg-primary/19 hover:text-foreground dark:bg-primary/22 dark:hover:bg-primary/28",
+);
+const THREAD_ROW_CLASS_NAME_ACTIVE = cn(
+  THREAD_ROW_BASE_CLASS_NAME,
+  // The sidebar stylesheet adds the shared accent wash for the open chat in
+  // both themes (index.css, `.cafe-thread-sidebar ... [data-active]`).
+  "bg-sidebar-accent text-foreground font-medium hover:bg-sidebar-accent hover:text-foreground",
+);
+const THREAD_ROW_CLASS_NAME_DEFAULT = cn(
+  THREAD_ROW_BASE_CLASS_NAME,
+  "text-muted-foreground hover:bg-accent hover:text-foreground",
+);
+
 export function resolveThreadRowClassName(input: {
   isActive: boolean;
   isSelected: boolean;
 }): string {
-  const baseClassName =
-    "h-7 w-full translate-x-0 cursor-pointer justify-start px-2 text-left select-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring";
-
   if (input.isSelected && input.isActive) {
-    return cn(
-      baseClassName,
-      "bg-primary/22 text-foreground font-medium hover:bg-primary/26 hover:text-foreground dark:bg-primary/30 dark:hover:bg-primary/36",
-    );
+    return THREAD_ROW_CLASS_NAME_SELECTED_ACTIVE;
   }
 
   if (input.isSelected) {
-    return cn(
-      baseClassName,
-      "bg-primary/15 text-foreground hover:bg-primary/19 hover:text-foreground dark:bg-primary/22 dark:hover:bg-primary/28",
-    );
+    return THREAD_ROW_CLASS_NAME_SELECTED;
   }
 
   if (input.isActive) {
-    // The sidebar stylesheet adds the shared accent wash for the open chat in
-    // both themes (index.css, `.cafe-thread-sidebar ... [data-active]`).
-    return cn(
-      baseClassName,
-      "bg-sidebar-accent text-foreground font-medium hover:bg-sidebar-accent hover:text-foreground",
-    );
+    return THREAD_ROW_CLASS_NAME_ACTIVE;
   }
 
-  return cn(baseClassName, "text-muted-foreground hover:bg-accent hover:text-foreground");
+  return THREAD_ROW_CLASS_NAME_DEFAULT;
 }
 
 export function resolveThreadStatusPill(input: {

@@ -69,6 +69,7 @@ export const PROVIDER_DAEMON_RPC_PATH = "/api/provider-daemon/rpc";
 export const PROVIDER_DAEMON_EVENTS_PATH = "/api/provider-daemon/events";
 export const PROVIDER_DAEMON_LEASES_PATH = "/api/provider-daemon/leases";
 export const PROVIDER_DAEMON_RETIRE_PATH = "/api/provider-daemon/retire";
+export const PROVIDER_DAEMON_DRAIN_PATH = "/api/provider-daemon/drain";
 
 /**
  * Private bootstrap-owner cooperative retirement, deliberately absent from the
@@ -113,6 +114,26 @@ export const ProviderDaemonRetirementResponse = Schema.Struct({
   ...ProviderDaemonRetirementFields,
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ProviderDaemonRetirementResponse = typeof ProviderDaemonRetirementResponse.Type;
+
+export const ProviderDaemonId = Schema.String.check(
+  Schema.isMinLength(16),
+  Schema.isMaxLength(16),
+  Schema.isPattern(/^[a-f0-9]{16}$/),
+);
+export type ProviderDaemonId = typeof ProviderDaemonId.Type;
+
+export const ProviderDaemonDrainRequest = Schema.Struct({
+  ...ProviderDaemonRetirementFields,
+  daemonId: ProviderDaemonId,
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ProviderDaemonDrainRequest = typeof ProviderDaemonDrainRequest.Type;
+export const ProviderDaemonDrainResponse = Schema.Struct({
+  accepted: Schema.Literal(true),
+  ...ProviderDaemonRetirementFields,
+  daemonId: ProviderDaemonId,
+  alreadyDraining: Schema.optional(Schema.Boolean),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ProviderDaemonDrainResponse = typeof ProviderDaemonDrainResponse.Type;
 
 const ProviderDaemonToken = Schema.String.check(Schema.isMinLength(32));
 const ProviderDaemonCommandId = Schema.String.check(Schema.isMinLength(16));
@@ -198,6 +219,7 @@ export const ProviderDaemonPersistenceHealth = Schema.Struct({
 export type ProviderDaemonPersistenceHealth = typeof ProviderDaemonPersistenceHealth.Type;
 
 export const ProviderDaemonClientConfig = Schema.Struct({
+  daemonId: Schema.optional(ProviderDaemonId),
   httpBaseUrl: Schema.String,
   transport: Schema.optional(ProviderDaemonTransport),
   socketPath: Schema.optional(Schema.String),
@@ -211,6 +233,8 @@ export const ProviderDaemonBootstrap = Schema.Struct({
   // roles/launches must never infer descriptor ownership from ambient state.
   startupProgressFd: Schema.optional(Schema.Literal(4)),
   mode: ProviderRuntimeProcessMode,
+  daemonId: Schema.optional(ProviderDaemonId),
+  drainingDaemonIds: Schema.optional(Schema.Array(ProviderDaemonId).check(Schema.isMaxLength(16))),
   transport: Schema.optional(ProviderDaemonTransport),
   port: Schema.optional(PortSchema),
   host: Schema.optional(Schema.String),
@@ -234,6 +258,8 @@ export type ProviderDaemonBootstrap = typeof ProviderDaemonBootstrap.Type;
 export const ProviderDaemonMarker = Schema.Struct({
   version: Schema.Literals([1, 2]),
   mode: Schema.optional(ProviderRuntimeProcessMode),
+  daemonId: Schema.optional(ProviderDaemonId),
+  draining: Schema.optional(Schema.Boolean),
   // Missing is legacy unknown, not evidence of the reader's current profile.
   dataProfile: Schema.optional(Schema.Literals(["production", "debug"])),
   dataProfileId: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
@@ -469,6 +495,8 @@ export type ProviderDaemonQualificationSummary = typeof ProviderDaemonQualificat
 export const ProviderDaemonHealth = Schema.Struct({
   ok: Schema.Literal(true),
   mode: ProviderRuntimeProcessMode,
+  daemonId: Schema.optional(ProviderDaemonId),
+  draining: Schema.optional(Schema.Boolean),
   dataProfile: Schema.optional(Schema.Literals(["production", "debug"])),
   dataProfileId: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
   protocolVersion: Schema.optional(NonNegativeInt),
@@ -478,6 +506,7 @@ export const ProviderDaemonHealth = Schema.Struct({
   runtimeBuildId: Schema.optional(Schema.String),
   // Omission on legacy/directly hosted servers is unknown, never a Stop grant.
   retirementProtocol: Schema.optional(Schema.Literal(1)),
+  drainProtocol: Schema.optional(Schema.Literal(1)),
   windowsProcessIdentity: Schema.optional(WindowsProcessIdentity),
   windowsOwnershipId: Schema.optional(WindowsOwnershipId),
   startedAt: IsoDateTime,
@@ -520,6 +549,8 @@ export type ProviderDaemonHealth = typeof ProviderDaemonHealth.Type;
 export const ProviderDaemonLiveness = Schema.Struct({
   ok: Schema.Literal(true),
   mode: ProviderRuntimeProcessMode,
+  daemonId: Schema.optional(ProviderDaemonId),
+  draining: Schema.optional(Schema.Boolean),
   dataProfile: Schema.optional(Schema.Literals(["production", "debug"])),
   dataProfileId: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
   protocolVersion: Schema.optional(NonNegativeInt),
@@ -545,6 +576,7 @@ export const ProviderDaemonStartupReadiness = Schema.Struct({
   ok: Schema.Literal(true),
   journalState: Schema.Literal("ready"),
   mode: ProviderRuntimeProcessMode,
+  daemonId: Schema.optional(ProviderDaemonId),
   dataProfile: Schema.optional(Schema.Literals(["production", "debug"])),
   dataProfileId: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
   protocolVersion: Schema.optional(NonNegativeInt),

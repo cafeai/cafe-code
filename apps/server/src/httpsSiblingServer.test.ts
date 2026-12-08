@@ -10,7 +10,7 @@ import * as Data from "effect/Data";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { isHttpsProxyRequest } from "./httpTransport.ts";
+import { isHttpsProxyRequest, trustedProxyHost } from "./httpTransport.ts";
 import { HttpServer } from "effect/unstable/http";
 
 import { deriveServerPaths, ServerConfig, type ServerConfigShape } from "./config.ts";
@@ -341,8 +341,9 @@ it.layer(NodeServices.layer)("HTTPS sibling WebSocket proxy", (it) => {
 
         const certificate = yield* readHttpsTrustCertificate(config);
         const payload = `wss-payload-${"0123456789abcdef".repeat(512)}`;
+        const siblingPort = listenPort(sibling);
         const socket = yield* openWebSocket(
-          `wss://127.0.0.1:${listenPort(sibling)}/ws?transport=test`,
+          `wss://127.0.0.1:${siblingPort}/ws?transport=test`,
           certificate,
         );
 
@@ -353,6 +354,20 @@ it.layer(NodeServices.layer)("HTTPS sibling WebSocket proxy", (it) => {
         const headers = backend.upgradeHeaders[0];
         assert.isDefined(headers);
         assert.equal(headers?.host, `127.0.0.1:${backend.port}`);
+        assert.equal(headers?.["x-cafe-code-proxy-host"], `127.0.0.1:${siblingPort}`);
+        assert.equal(
+          trustedProxyHost({
+            headers: headers as Record<string, string | undefined>,
+            remoteAddress: Option.some("127.0.0.1"),
+          }),
+          `127.0.0.1:${siblingPort}`,
+        );
+        assert.isUndefined(
+          trustedProxyHost({
+            headers: { "x-cafe-code-proxy-host": `127.0.0.1:${siblingPort}` },
+            remoteAddress: Option.some("127.0.0.1"),
+          }),
+        );
         assert.equal(headers?.["x-forwarded-proto"], "https");
         assert.equal(headers?.["x-cafe-code-https-proxy"], "1");
         assert.equal(headers?.cookie, "cafe_session=test-session");

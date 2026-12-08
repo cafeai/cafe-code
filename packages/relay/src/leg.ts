@@ -44,12 +44,12 @@ export class RelayLeg {
   private offerHandler: ((id: string, offer: C.Offer) => void) | undefined;
   private readonly failHello: (error: RelayError) => void;
   private readonly failRegistered: (error: RelayError) => void;
-  private readonly controlRate = new TokenBucket(32, 30, epochNow());
-  private readonly dataRate = new TokenBucket(64, 60, epochNow());
-  private readonly receivedHostDataRate = new TokenBucket(1024, 512, epochNow());
-  private readonly receivedHostControlRate = new TokenBucket(512, 256, epochNow());
-  private readonly receivedDataRate = new TokenBucket(128, 64, epochNow());
-  private readonly receivedControlRate = new TokenBucket(64, 32, epochNow());
+  private readonly controlRate = new TokenBucket(128, 120, epochNow());
+  private readonly dataRate = new TokenBucket(512, 512, epochNow());
+  private readonly receivedHostDataRate = new TokenBucket(4096, 2048, epochNow());
+  private readonly receivedHostControlRate = new TokenBucket(1024, 512, epochNow());
+  private readonly receivedDataRate = new TokenBucket(1024, 600, epochNow());
+  private readonly receivedControlRate = new TokenBucket(256, 128, epochNow());
   private readonly controlPending = new Budget(RELAY_LIMITS.controlReserveBytes);
   private readonly controls: Array<{
     readonly opcode: OuterOpcode;
@@ -60,6 +60,7 @@ export class RelayLeg {
   private scheduledDrain = false;
   private circuitCursor = 0;
   private priority: 0 | 1 = 0;
+  private hostRttMs: number | undefined;
   private registration: C.Registered | undefined;
 
   constructor(
@@ -195,6 +196,14 @@ export class RelayLeg {
     });
     this.drain();
   }
+  canSendData(): boolean {
+    return (
+      this.connection.active &&
+      this.controls.length === 0 &&
+      this.dataRate.hasToken(epochNow()) &&
+      this.connection.canSend(RELAY_LIMITS.dataBytes + RELAY_LIMITS.outerHeaderBytes + 18)
+    );
+  }
   sendCiphertext(bytes: Uint8Array): boolean {
     if (!this.connection.active) return false;
     if (!this.dataRate.take(epochNow())) {
@@ -253,15 +262,21 @@ export class RelayLeg {
     identity: RelayIdentity,
     priority: 0 | 1 = 0,
     reservation?: HostReservationCredential,
+    hostRttMs?: number,
   ): Promise<C.Registered> {
     await this.connection.opened;
     const hello = await this.hello;
     this.priority = priority;
+    this.hostRttMs =
+      hostRttMs !== undefined && Number.isFinite(hostRttMs)
+        ? Math.min(60_000, Math.max(0, Math.round(hostRttMs)))
+        : undefined;
     const unsigned = {
       locator,
       admissionPublicKey: identity.publicKey,
       capacityToken,
       priority,
+      ...(this.hostRttMs !== undefined ? { hostRttMs: this.hostRttMs } : {}),
       ...(reservation ? { reservation } : {}),
     };
     const signature = await signBytes(identity, admissionProof(hello, unsigned));
@@ -276,19 +291,29 @@ export class RelayLeg {
       this.send(OUTER.LEASE, ZERO_CIRCUIT, {
         registrationId: registration.registrationId,
         priority: this.priority,
+        ...(this.hostRttMs !== undefined ? { hostRttMs: this.hostRttMs } : {}),
       });
       this.connection.lifetime.later(RELAY_LIMITS.renewMs, renew);
     };
     this.connection.lifetime.later(RELAY_LIMITS.renewMs, renew);
     return registration;
   }
-  setPriority(priority: 0 | 1): void {
-    if (this.priority === priority) return;
+  setPriority(priority: 0 | 1, hostRttMs?: number): void {
+    const normalizedRtt =
+      hostRttMs !== undefined && Number.isFinite(hostRttMs)
+        ? Math.min(60_000, Math.max(0, Math.round(hostRttMs)))
+        : this.hostRttMs;
+    const rttChanged =
+      normalizedRtt !== undefined &&
+      (this.hostRttMs === undefined || Math.abs(normalizedRtt - this.hostRttMs) >= 5);
+    if (this.priority === priority && !rttChanged) return;
     this.priority = priority;
+    this.hostRttMs = normalizedRtt;
     if (this.registration && this.connection.active)
       this.send(OUTER.LEASE, ZERO_CIRCUIT, {
         registrationId: this.registration.registrationId,
         priority,
+        ...(this.hostRttMs !== undefined ? { hostRttMs: this.hostRttMs } : {}),
       });
   }
   async mintTickets(
@@ -338,11 +363,10 @@ export class EndpointCircuit {
   private readonly leg: RelayLeg;
   private readonly resources: RelayResources;
   private readonly direction: "viewer" | "host";
-  private readonly credit = new CreditWindow(RELAY_LIMITS.channelWindowBytes);
+  private readonly credit = new CreditWindow(RELAY_LIMITS.outerChannelWindowBytes);
   private readonly resolveAccepted: () => void;
   private readonly rejectAccepted: (error: RelayError) => void;
   private readonly release: () => void;
-  private readonly removeDrain: () => void;
   private readonly incoming: Array<{ remaining: number; header: number }> = [];
   private received = 0;
   private consumed = 0;
@@ -382,7 +406,7 @@ export class EndpointCircuit {
       bytes();
       removed();
     };
-    this.credit.update(RELAY_LIMITS.channelWindowBytes);
+    this.credit.update(RELAY_LIMITS.outerChannelWindowBytes);
     const accepted = deferred<void>();
     this.accepted = accepted.promise;
     this.resolveAccepted = () => accepted.resolve();
@@ -402,7 +426,13 @@ export class EndpointCircuit {
           const encoded = encodeOuter(OUTER.DATA, id, data.subarray(0, size));
           if (!leg.sendCiphertext(encoded)) return { sentBytes: 0, canSendMore: false };
           requireRelay(this.credit.take(encoded.byteLength));
-          return { sentBytes: size, canSendMore: false };
+          return {
+            sentBytes: size,
+            canSendMore:
+              size === data.byteLength &&
+              this.credit.available > RELAY_LIMITS.outerHeaderBytes &&
+              leg.canSendData(),
+          };
         },
         reset: () => this.retire(),
         // Credit follows consumed authenticated plaintext, not raw relay delivery.
@@ -418,9 +448,6 @@ export class EndpointCircuit {
         if (handshake) this.handshakeBytes += length;
       },
     );
-    this.removeDrain = leg.connection.onDrain(() => {
-      if (this.active) this.raw.onMuxerDrain();
-    });
   }
 
   receive(opcode: OuterOpcode, payload: Uint8Array, encodedBytes: number): void {
@@ -448,8 +475,8 @@ export class EndpointCircuit {
       }
       requireRelay(opcode === OUTER.DATA && this.accepting && payload.byteLength > 0);
       requireRelay(
-        this.received + encodedBytes <= this.consumed + RELAY_LIMITS.channelWindowBytes &&
-          this.incoming.length < 128,
+        this.received + encodedBytes <= this.consumed + RELAY_LIMITS.outerChannelWindowBytes &&
+          this.incoming.length < 4096,
         "BUSY",
       );
       this.received += encodedBytes;
@@ -523,10 +550,14 @@ export class EndpointCircuit {
         this.incoming.shift();
       }
     }
-    requireRelay(Number.isSafeInteger(this.consumed + RELAY_LIMITS.channelWindowBytes));
-    if (this.consumed - this.publishedWindow >= 16_384) this.publishWindow();
+    requireRelay(Number.isSafeInteger(this.consumed + RELAY_LIMITS.outerChannelWindowBytes));
+    if (
+      this.consumed - this.publishedWindow >=
+      Math.floor(RELAY_LIMITS.outerChannelWindowBytes / 4)
+    )
+      this.publishWindow();
     else if (!this.cancelWindow)
-      this.cancelWindow = this.leg.connection.lifetime.later(250, () => {
+      this.cancelWindow = this.leg.connection.lifetime.later(50, () => {
         this.cancelWindow = undefined;
         this.publishWindow();
       });
@@ -537,7 +568,7 @@ export class EndpointCircuit {
     this.cancelWindow = undefined;
     this.publishedWindow = this.consumed;
     this.leg.send(OUTER.WINDOW, this.id, {
-      ceiling: this.consumed + RELAY_LIMITS.channelWindowBytes,
+      ceiling: this.consumed + RELAY_LIMITS.outerChannelWindowBytes,
     });
   }
 
@@ -557,7 +588,6 @@ export class EndpointCircuit {
     this.cancelPartial?.();
     this.cancelPartial = undefined;
     this.rejectAccepted(new RelayError("UNAVAILABLE"));
-    this.removeDrain();
     this.incoming.length = 0;
     this.raw.onTransportClosed(new RelayError("UNAVAILABLE"));
     if (notify && this.leg.connection.active) {

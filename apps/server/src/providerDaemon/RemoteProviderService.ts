@@ -15,6 +15,7 @@ import {
   type ThreadId,
   type ProviderInstanceId,
   type ProviderRuntimeEvent,
+  type ProviderSession,
   type ProviderDaemonClientConfig,
   type ProviderCompactThreadInput,
   type ProviderSessionStartInput,
@@ -31,6 +32,7 @@ import {
   setProviderBackendBridgeDiagnostics,
 } from "@cafecode/shared/providerPipelineDiagnostics";
 import * as crypto from "node:crypto";
+import * as fs from "node:fs/promises";
 import { types as utilTypes } from "node:util";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
@@ -60,6 +62,7 @@ import {
   attachProviderDaemonRuntimeEventCursor,
   PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR,
   PROVIDER_SUPERVISOR_RUNTIME_CURSOR_PROJECTOR,
+  providerDaemonCursorProjector,
   rewindProviderDaemonCursorForReplay,
 } from "./ProviderDaemonRuntimeCursor.ts";
 import { providerDaemonRequestThreadIds } from "./ProviderDaemonThreadIdentity.ts";
@@ -791,12 +794,48 @@ function isProviderDaemonQuarantineGap(event: ProviderRuntimeEvent): boolean {
   );
 }
 
+function hasEnoentCode(cause: unknown, depth = 0): boolean {
+  if (depth > 4 || cause === null || typeof cause !== "object" || utilTypes.isProxy(cause)) {
+    return false;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(cause, "code");
+  if (descriptor !== undefined && "value" in descriptor && descriptor.value === "ENOENT") {
+    return true;
+  }
+  const causeDescriptor = Object.getOwnPropertyDescriptor(cause, "cause");
+  return causeDescriptor !== undefined && "value" in causeDescriptor
+    ? hasEnoentCode(causeDescriptor.value, depth + 1)
+    : false;
+}
+
+async function isIpcSocketMissing(config: ProviderDaemonClientConfig): Promise<boolean> {
+  if (config.transport !== "ipc" || config.socketPath === undefined) {
+    return false;
+  }
+  try {
+    await fs.lstat(config.socketPath);
+    return false;
+  } catch (error) {
+    return hasEnoentCode(error);
+  }
+}
+
+async function isCleanDrainSocketGone(
+  cause: unknown,
+  config: ProviderDaemonClientConfig,
+): Promise<boolean> {
+  if (!hasEnoentCode(cause)) {
+    return false;
+  }
+  return isIpcSocketMissing(config);
+}
+
 export function remoteProviderCursorProjectorForConfig(config: {
-  readonly providerDaemon?: unknown;
+  readonly providerDaemon?: { readonly daemonId?: string | undefined } | undefined;
   readonly providerSupervisor?: unknown;
 }): string {
   return config.providerDaemon !== undefined
-    ? PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR
+    ? providerDaemonCursorProjector(config.providerDaemon.daemonId)
     : PROVIDER_SUPERVISOR_RUNTIME_CURSOR_PROJECTOR;
 }
 
@@ -875,6 +914,105 @@ const makeRemoteProviderService = Effect.gen(function* () {
   }
   const remoteCursorProjector = remoteProviderCursorProjectorForConfig(config);
 
+  const drainingConfigs =
+    config.providerDaemon === undefined
+      ? []
+      : (config.drainingProviderDaemons ?? []).filter((candidate) => {
+          if (
+            candidate.daemonId !== undefined &&
+            daemonConfig.daemonId !== undefined &&
+            candidate.daemonId === daemonConfig.daemonId
+          ) {
+            return false;
+          }
+          if (
+            candidate.transport === "ipc" &&
+            daemonConfig.transport === "ipc" &&
+            candidate.socketPath !== undefined &&
+            candidate.socketPath === daemonConfig.socketPath
+          ) {
+            return false;
+          }
+          if (
+            candidate.transport !== "ipc" &&
+            daemonConfig.transport !== "ipc" &&
+            candidate.httpBaseUrl === daemonConfig.httpBaseUrl
+          ) {
+            return false;
+          }
+          return true;
+        });
+
+  interface DrainingDaemonHandle {
+    readonly config: ProviderDaemonClientConfig;
+    readonly projector: string;
+    eventCursor: number;
+    readonly ownedThreadIds: Set<string>;
+    retired: boolean;
+  }
+
+  const drainingHandles: Array<DrainingDaemonHandle> = drainingConfigs.map((entry, index) => ({
+    config: entry,
+    projector:
+      entry.daemonId !== undefined
+        ? providerDaemonCursorProjector(entry.daemonId)
+        : `${PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR}:draining-${index}`,
+    eventCursor: 0,
+    ownedThreadIds: new Set<string>(),
+    retired: false,
+  }));
+  const drainingThreadOwner = new Map<string, DrainingDaemonHandle>();
+
+  const retireDrainingHandle = (handle: DrainingDaemonHandle): void => {
+    handle.retired = true;
+    for (const threadId of handle.ownedThreadIds) {
+      if (drainingThreadOwner.get(threadId) === handle) {
+        drainingThreadOwner.delete(threadId);
+      }
+    }
+    handle.ownedThreadIds.clear();
+  };
+
+  const replaceDrainingHandleSessions = (
+    handle: DrainingDaemonHandle,
+    sessions: ReadonlyArray<ProviderSession>,
+  ): void => {
+    const nextOwned = new Set<string>();
+    for (const session of sessions) {
+      const tid = String(session.threadId);
+      nextOwned.add(tid);
+      drainingThreadOwner.set(tid, handle);
+    }
+    for (const previous of handle.ownedThreadIds) {
+      if (!nextOwned.has(previous) && drainingThreadOwner.get(previous) === handle) {
+        drainingThreadOwner.delete(previous);
+      }
+    }
+    handle.ownedThreadIds.clear();
+    for (const tid of nextOwned) {
+      handle.ownedThreadIds.add(tid);
+    }
+  };
+
+  const clearDrainingThreadOwnership = (
+    threadId: ThreadId,
+    handle?: DrainingDaemonHandle,
+  ): void => {
+    const tid = String(threadId);
+    const owner = handle ?? drainingThreadOwner.get(tid);
+    if (owner !== undefined) {
+      owner.ownedThreadIds.delete(tid);
+    }
+    if (handle === undefined || drainingThreadOwner.get(tid) === handle) {
+      drainingThreadOwner.delete(tid);
+    }
+  };
+
+  const targetHandleForThread = (threadId: ThreadId): DrainingDaemonHandle | undefined => {
+    const handle = drainingThreadOwner.get(String(threadId));
+    return handle !== undefined && !handle.retired ? handle : undefined;
+  };
+
   // Canonical events are bounded to 256 KiB before this bridge. Capping by the
   // stricter of count and byte-derived capacity gives the daemon HTTP reader a
   // real backpressure point without relying on average event size.
@@ -894,17 +1032,39 @@ const makeRemoteProviderService = Effect.gen(function* () {
   // a journal record already in flight cannot arrive after the backend has
   // drained ingestion and committed permanent deletion.
   const hardDeleteRetiredThreadIds = new Set<string>();
-  const guardedRpc = <M extends ProviderDaemonRpcRequest["method"]>(
+  const guardedRpcOn = <M extends ProviderDaemonRpcRequest["method"]>(
+    targetConfig: ProviderDaemonClientConfig,
     request: Extract<ProviderDaemonRpcRequest, { readonly method: M }>,
   ) =>
     guardRemoteProviderThreadOperation({
       retiredThreadIds: hardDeleteRetiredThreadIds,
       operation: `ProviderDaemonRemoteProviderService.${request.method}`,
       threadIds: providerDaemonRequestThreadIds(request),
-      effect: rpc(daemonConfig, request),
+      effect: rpc(targetConfig, request),
     });
+  const guardedRpc = <M extends ProviderDaemonRpcRequest["method"]>(
+    request: Extract<ProviderDaemonRpcRequest, { readonly method: M }>,
+  ) => guardedRpcOn(daemonConfig, request);
   const publishContext = yield* Effect.context<never>();
   const publishRuntimeEvent = Effect.runPromiseWith(publishContext);
+
+  for (const handle of drainingHandles) {
+    const hydrated = yield* rpc(handle.config, { method: "listSessions", payload: {} }).pipe(
+      Effect.timeout(Duration.seconds(5)),
+      Effect.result,
+    );
+    if (hydrated._tag === "Success") {
+      replaceDrainingHandleSessions(handle, hydrated.success);
+    } else {
+      const gone = yield* Effect.promise(() =>
+        isCleanDrainSocketGone(hydrated.failure, handle.config),
+      );
+      if (gone) {
+        retireDrainingHandle(handle);
+      }
+    }
+  }
+
   const initialProjectionState = yield* projectionStateRepository
     .getByProjector({ projector: remoteCursorProjector })
     .pipe(
@@ -1007,7 +1167,11 @@ const makeRemoteProviderService = Effect.gen(function* () {
           await publishRuntimeEvent(
             PubSub.publish(
               runtimeEventPubSub,
-              attachProviderDaemonRuntimeEventCursor(record.event, record.cursor),
+              attachProviderDaemonRuntimeEventCursor(
+                record.event,
+                record.cursor,
+                remoteCursorProjector,
+              ),
             ),
           );
           addProviderBackendBridgeDiagnostics({ acceptedRecordCount: 1 });
@@ -1019,80 +1183,505 @@ const makeRemoteProviderService = Effect.gen(function* () {
     }),
   }).pipe(Effect.forkScoped);
 
+  for (const handle of drainingHandles) {
+    if (handle.retired) {
+      continue;
+    }
+    const drainingState = yield* projectionStateRepository
+      .getByProjector({ projector: handle.projector })
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    if (Option.isSome(drainingState)) {
+      const persistedCursor = drainingState.value.lastAppliedSequence;
+      handle.eventCursor = yield* resolveProviderDaemonReplayCursor({
+        persistedCursor,
+        projector: handle.projector,
+        health: Effect.tryPromise({
+          try: () => readRemoteHealth(handle.config),
+          catch: (cause) => toRemoteRequestError("health", cause),
+        }),
+      });
+    }
+    yield* Effect.gen(function* () {
+      while (!handle.retired) {
+        const result = yield* Effect.tryPromise({
+          try: () =>
+            readEventStream(handle.config, handle.eventCursor, async (record) => {
+              if (isProviderDaemonQuarantineGap(record.event)) {
+                await publishRuntimeEvent(
+                  rpc(handle.config, { method: "listSessions", payload: {} }).pipe(
+                    Effect.tap((sessions) =>
+                      Effect.sync(() => {
+                        replaceDrainingHandleSessions(handle, sessions);
+                      }),
+                    ),
+                    Effect.catch(() => Effect.void),
+                  ),
+                );
+                handle.eventCursor = Math.max(handle.eventCursor, record.cursor);
+                return;
+              }
+              const tid = String(record.event.threadId);
+              if (record.event.type === "session.started") {
+                handle.ownedThreadIds.add(tid);
+                drainingThreadOwner.set(tid, handle);
+              } else if (record.event.type === "session.exited") {
+                clearDrainingThreadOwnership(record.event.threadId, handle);
+              }
+              if (hardDeleteRetiredThreadIds.has(tid)) {
+                handle.eventCursor = Math.max(handle.eventCursor, record.cursor);
+                return;
+              }
+              await publishRuntimeEvent(
+                PubSub.publish(
+                  runtimeEventPubSub,
+                  attachProviderDaemonRuntimeEventCursor(
+                    record.event,
+                    record.cursor,
+                    handle.projector,
+                  ),
+                ),
+              );
+              handle.eventCursor = Math.max(handle.eventCursor, record.cursor);
+            }),
+          catch: (cause) => toRemoteRequestError("streamEvents", cause),
+        }).pipe(Effect.result);
+
+        if (result._tag === "Failure") {
+          const cleanGone =
+            handle.ownedThreadIds.size === 0 &&
+            (yield* Effect.promise(() => isCleanDrainSocketGone(result.failure, handle.config)));
+          if (cleanGone) {
+            retireDrainingHandle(handle);
+            yield* Effect.logInfo("draining provider daemon event stream completed", {
+              projector: handle.projector,
+            });
+            return;
+          }
+          const retryDelayMs =
+            remoteAuthenticationStatus(result.failure) !== undefined
+              ? PROVIDER_DAEMON_AUTHENTICATION_RETRY_MS
+              : PROVIDER_DAEMON_STREAM_RETRY_MS;
+          yield* Effect.logWarning("draining provider daemon event stream disconnected", {
+            projector: handle.projector,
+            cursor: handle.eventCursor,
+          });
+          yield* Effect.sleep(Duration.millis(retryDelayMs));
+          continue;
+        }
+
+        // Stream closed cleanly; wait briefly then check whether socket unlinked.
+        yield* Effect.sleep(Duration.millis(PROVIDER_DAEMON_STREAM_RETRY_MS));
+        if (
+          handle.ownedThreadIds.size === 0 &&
+          (yield* Effect.promise(() => isIpcSocketMissing(handle.config)))
+        ) {
+          retireDrainingHandle(handle);
+          yield* Effect.logInfo("draining provider daemon event stream completed", {
+            projector: handle.projector,
+          });
+          return;
+        }
+      }
+    }).pipe(Effect.forkScoped);
+  }
+
+  const retireIdleSessionOnDrainingHandleForStart = (
+    handle: DrainingDaemonHandle,
+    threadId: ThreadId,
+    input: ProviderSessionStartInput,
+  ): Effect.Effect<void, ProviderServiceError> =>
+    Effect.gen(function* () {
+      const sessionsResult = yield* rpc(handle.config, {
+        method: "listSessions",
+        payload: {},
+      }).pipe(Effect.result);
+      if (sessionsResult._tag === "Failure") {
+        const cleanGone =
+          handle.ownedThreadIds.size === 0 &&
+          (yield* Effect.promise(() =>
+            isCleanDrainSocketGone(sessionsResult.failure, handle.config),
+          ));
+        if (cleanGone) {
+          retireDrainingHandle(handle);
+          return;
+        }
+        return yield* Effect.fail(sessionsResult.failure);
+      }
+      replaceDrainingHandleSessions(handle, sessionsResult.success);
+      const existing = sessionsResult.success.find((session) => session.threadId === threadId);
+      if (existing === undefined) {
+        clearDrainingThreadOwnership(threadId, handle);
+        return;
+      }
+      if (existing.status === "running" || existing.activeTurnId !== undefined) {
+        if (input.requireIdleForCodexContextWindowChange === true) {
+          return yield* Effect.fail(
+            toRemoteRequestError(
+              "startSession",
+              new ProviderDaemonRpcResponseError(
+                "ProviderAdapterRequestError",
+                "Codex context window cannot change while a turn is active on the draining runtime.",
+                "codex-context-window-active",
+              ),
+              { method: "startSession", payload: input },
+            ),
+          );
+        }
+        if (input.requireIdleForSubagentLimitChange === true) {
+          return yield* Effect.fail(
+            toRemoteRequestError(
+              "startSession",
+              new ProviderDaemonRpcResponseError(
+                "ProviderAdapterRequestError",
+                "Subagent concurrency cannot change while a turn is active on the draining runtime.",
+                "subagent-concurrency-active",
+              ),
+              { method: "startSession", payload: input },
+            ),
+          );
+        }
+        return yield* Effect.fail(
+          new ProviderValidationError({
+            operation: "ProviderDaemonRemoteProviderService.startSession",
+            issue: `Thread '${threadId}' still has an active session on a draining provider daemon.`,
+          }),
+        );
+      }
+      if (
+        existing.provider === "claudeAgent" &&
+        existing.providerInstanceId !== undefined &&
+        existing.subagentRuntimeId !== undefined
+      ) {
+        const reaped = yield* rpc(handle.config, {
+          method: "reapIdleClaudeSession",
+          payload: {
+            threadId,
+            providerInstanceId: existing.providerInstanceId,
+            runtimeId: existing.subagentRuntimeId,
+          },
+        });
+        if (!reaped) {
+          if (input.requireIdleForSubagentLimitChange === true) {
+            return yield* Effect.fail(
+              toRemoteRequestError(
+                "startSession",
+                new ProviderDaemonRpcResponseError(
+                  "ProviderAdapterRequestError",
+                  "Subagent concurrency cannot change while provider work is pending on the draining runtime.",
+                  "subagent-concurrency-active",
+                ),
+                { method: "startSession", payload: input },
+              ),
+            );
+          }
+          return yield* Effect.fail(
+            new ProviderValidationError({
+              operation: "ProviderDaemonRemoteProviderService.startSession",
+              issue: `Thread '${threadId}' has pending work on a draining provider daemon.`,
+            }),
+          );
+        }
+      } else if (
+        existing.provider === "gemini" &&
+        existing.providerInstanceId !== undefined &&
+        existing.subagentRuntimeId !== undefined
+      ) {
+        const reaped = yield* rpc(handle.config, {
+          method: "reapIdleGeminiSession",
+          payload: {
+            threadId,
+            providerInstanceId: existing.providerInstanceId,
+            runtimeId: existing.subagentRuntimeId,
+          },
+        });
+        if (!reaped) {
+          return yield* Effect.fail(
+            new ProviderValidationError({
+              operation: "ProviderDaemonRemoteProviderService.startSession",
+              issue: `Thread '${threadId}' has pending work on a draining provider daemon.`,
+            }),
+          );
+        }
+      } else {
+        yield* rpc(handle.config, {
+          method: "stopSession",
+          payload: { threadId },
+        });
+      }
+      clearDrainingThreadOwnership(threadId, handle);
+    });
+
   const service: ProviderServiceShape = {
     startSession: (threadId, input) =>
       guardRemoteProviderThreadOperation({
         retiredThreadIds: hardDeleteRetiredThreadIds,
         operation: "ProviderDaemonRemoteProviderService.startSession",
         threadIds: [threadId],
-        effect: guardRemoteCodexContextWindowStart({
-          request: input,
-          readCapabilities: (instanceId) =>
-            requestProviderDaemonCapabilities(daemonConfig, instanceId),
-          // Recheck retirement after the asynchronous capability read as well.
-          effect: guardedRpc({ method: "startSession", payload: { ...input, threadId } }),
-        }),
-      }),
-    forkSession: (input) => guardedRpc({ method: "forkSession", payload: input }),
-    discardSessionFork: (input) => guardedRpc({ method: "discardSessionFork", payload: input }),
-    sendTurn: (input) =>
-      input.preparedFailedRootRecovery !== undefined
-        ? guardRemoteCodexPhasedRecovery({
+        effect: Effect.gen(function* () {
+          const drainingOwner = targetHandleForThread(threadId);
+          if (drainingOwner !== undefined) {
+            yield* retireIdleSessionOnDrainingHandleForStart(drainingOwner, threadId, input);
+          }
+          return yield* guardRemoteCodexContextWindowStart({
             request: input,
             readCapabilities: (instanceId) =>
               requestProviderDaemonCapabilities(daemonConfig, instanceId),
-            effect: guardedRpc({ method: "sendTurn", payload: input }),
+            // Recheck retirement after the asynchronous capability read as well.
+            effect: guardedRpc({ method: "startSession", payload: { ...input, threadId } }),
+          });
+        }),
+      }),
+    forkSession: (input) => guardedRpc({ method: "forkSession", payload: input }),
+    discardSessionFork: (input) =>
+      guardedRpcOn(targetHandleForThread(input.fork.targetThreadId)?.config ?? daemonConfig, {
+        method: "discardSessionFork",
+        payload: input,
+      }),
+    sendTurn: (input) => {
+      const targetConfig = targetHandleForThread(input.threadId)?.config ?? daemonConfig;
+      return input.preparedFailedRootRecovery !== undefined
+        ? guardRemoteCodexPhasedRecovery({
+            request: input,
+            readCapabilities: (instanceId) =>
+              requestProviderDaemonCapabilities(targetConfig, instanceId),
+            effect: guardedRpcOn(targetConfig, { method: "sendTurn", payload: input }),
           })
         : guardRemoteCodexFailedRootRestart({
             request: input,
             readCapabilities: (instanceId) =>
-              requestProviderDaemonCapabilities(daemonConfig, instanceId),
-            effect: guardedRpc({ method: "sendTurn", payload: input }),
-          }),
-    prepareFailedRootRecovery: (input) =>
-      guardRemoteCodexPhasedRecovery({
+              requestProviderDaemonCapabilities(targetConfig, instanceId),
+            effect: guardedRpcOn(targetConfig, { method: "sendTurn", payload: input }),
+          });
+    },
+    prepareFailedRootRecovery: (input) => {
+      const targetConfig = targetHandleForThread(input.request.threadId)?.config ?? daemonConfig;
+      return guardRemoteCodexPhasedRecovery({
         request: input.request,
         readCapabilities: (instanceId) =>
-          requestProviderDaemonCapabilities(daemonConfig, instanceId),
-        effect: guardedRpc({ method: "prepareFailedRootRecovery", payload: input }),
-      }),
+          requestProviderDaemonCapabilities(targetConfig, instanceId),
+        effect: guardedRpcOn(targetConfig, {
+          method: "prepareFailedRootRecovery",
+          payload: input,
+        }),
+      });
+    },
     readFailedRootRecovery: (input) =>
-      guardedRpc({ method: "readFailedRootRecovery", payload: input }),
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "readFailedRootRecovery",
+        payload: input,
+      }),
     cancelFailedRootRecovery: (input) =>
-      guardedRpc({ method: "cancelFailedRootRecovery", payload: input }),
-    steerTurn: (input) => guardedRpc({ method: "steerTurn", payload: input }),
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "cancelFailedRootRecovery",
+        payload: input,
+      }),
+    steerTurn: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "steerTurn",
+        payload: input,
+      }),
     loginProvider: (input) => guardedRpc({ method: "loginProvider", payload: input }),
-    manageMcp: (input) => guardedRpc({ method: "manageMcp", payload: input }),
-    readSecurity: (input) => guardedRpc({ method: "readSecurity", payload: input }),
-    refreshSecurity: (input) => guardedRpc({ method: "refreshSecurity", payload: input }),
-    controlTask: (input) => guardedRpc({ method: "controlTask", payload: input }),
-    interruptTurn: (input) => guardedRpc({ method: "interruptTurn", payload: input }),
-    respondToRequest: (input) => guardedRpc({ method: "respondToRequest", payload: input }),
-    respondToUserInput: (input) => guardedRpc({ method: "respondToUserInput", payload: input }),
-    respondToInteraction: (input) => guardedRpc({ method: "respondToInteraction", payload: input }),
+    manageMcp: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "manageMcp",
+        payload: input,
+      }),
+    readSecurity: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "readSecurity",
+        payload: input,
+      }),
+    refreshSecurity: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "refreshSecurity",
+        payload: input,
+      }),
+    controlTask: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "controlTask",
+        payload: input,
+      }),
+    interruptTurn: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "interruptTurn",
+        payload: input,
+      }),
+    respondToRequest: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "respondToRequest",
+        payload: input,
+      }),
+    respondToUserInput: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "respondToUserInput",
+        payload: input,
+      }),
+    respondToInteraction: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "respondToInteraction",
+        payload: input,
+      }),
     resolveInteractionUrl: (input) =>
-      guardedRpc({ method: "resolveInteractionUrl", payload: input }),
-    snoozeUserInput: (input) => guardedRpc({ method: "snoozeUserInput", payload: input }),
-    stopSession: (input) => guardedRpc({ method: "stopSession", payload: input }),
-    reapIdleGeminiSession: (input) =>
-      guardedRpc({ method: "reapIdleGeminiSession", payload: input }),
-    reapIdleClaudeSession: (input) =>
-      guardedRpc({ method: "reapIdleClaudeSession", payload: input }),
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "resolveInteractionUrl",
+        payload: input,
+      }),
+    snoozeUserInput: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "snoozeUserInput",
+        payload: input,
+      }),
+    stopSession: (input) => {
+      const owner = targetHandleForThread(input.threadId);
+      const targetConfig = owner?.config ?? daemonConfig;
+      return guardedRpcOn(targetConfig, { method: "stopSession", payload: input }).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            if (owner !== undefined) {
+              clearDrainingThreadOwnership(input.threadId, owner);
+            }
+          }),
+        ),
+      );
+    },
+    reapIdleGeminiSession: (input) => {
+      const owner = targetHandleForThread(input.threadId);
+      const targetConfig = owner?.config ?? daemonConfig;
+      return guardedRpcOn(targetConfig, {
+        method: "reapIdleGeminiSession",
+        payload: input,
+      }).pipe(
+        Effect.tap((reaped) =>
+          Effect.sync(() => {
+            if (reaped && owner !== undefined) {
+              clearDrainingThreadOwnership(input.threadId, owner);
+            }
+          }),
+        ),
+      );
+    },
+    reapIdleClaudeSession: (input) => {
+      const owner = targetHandleForThread(input.threadId);
+      const targetConfig = owner?.config ?? daemonConfig;
+      return guardedRpcOn(targetConfig, {
+        method: "reapIdleClaudeSession",
+        payload: input,
+      }).pipe(
+        Effect.tap((reaped) =>
+          Effect.sync(() => {
+            if (reaped && owner !== undefined) {
+              clearDrainingThreadOwnership(input.threadId, owner);
+            }
+          }),
+        ),
+      );
+    },
     quiesceThreadForHardDelete: (input) =>
       Effect.sync(() => {
         hardDeleteRetiredThreadIds.add(String(input.threadId));
       }).pipe(
-        Effect.andThen(rpc(daemonConfig, { method: "quiesceThreadForHardDelete", payload: input })),
+        Effect.andThen(
+          Effect.gen(function* () {
+            yield* rpc(daemonConfig, { method: "quiesceThreadForHardDelete", payload: input });
+            for (const handle of drainingHandles) {
+              if (handle.retired) continue;
+              const result = yield* rpc(handle.config, {
+                method: "quiesceThreadForHardDelete",
+                payload: input,
+              }).pipe(Effect.result);
+              if (result._tag === "Failure") {
+                const cleanGone =
+                  handle.ownedThreadIds.size === 0 &&
+                  (yield* Effect.promise(() =>
+                    isCleanDrainSocketGone(result.failure, handle.config),
+                  ));
+                if (cleanGone) {
+                  retireDrainingHandle(handle);
+                  continue;
+                }
+                return yield* Effect.fail(result.failure);
+              }
+              clearDrainingThreadOwnership(input.threadId, handle);
+            }
+          }),
+        ),
       ),
     restartProviderRuntime: (input) =>
-      guardedRpc({ method: "restartProviderRuntime", payload: input }),
+      Effect.gen(function* () {
+        const primaryResult = yield* guardedRpc({
+          method: "restartProviderRuntime",
+          payload: input,
+        });
+        let stoppedSessionCount = primaryResult.stoppedSessionCount;
+        for (const handle of drainingHandles) {
+          if (handle.retired) continue;
+          const result = yield* guardedRpcOn(handle.config, {
+            method: "restartProviderRuntime",
+            payload: input,
+          }).pipe(Effect.result);
+          if (result._tag === "Failure") {
+            const cleanGone =
+              handle.ownedThreadIds.size === 0 &&
+              (yield* Effect.promise(() => isCleanDrainSocketGone(result.failure, handle.config)));
+            if (cleanGone) {
+              retireDrainingHandle(handle);
+              continue;
+            }
+            return yield* Effect.fail(result.failure);
+          }
+          stoppedSessionCount += result.success.stoppedSessionCount;
+          const refreshedResult = yield* rpc(handle.config, {
+            method: "listSessions",
+            payload: {},
+          }).pipe(Effect.result);
+          if (refreshedResult._tag === "Success") {
+            replaceDrainingHandleSessions(handle, refreshedResult.success);
+          } else {
+            const cleanGone = yield* Effect.promise(() =>
+              isCleanDrainSocketGone(refreshedResult.failure, handle.config),
+            );
+            if (cleanGone) {
+              retireDrainingHandle(handle);
+            }
+          }
+        }
+        return {
+          ...primaryResult,
+          stoppedSessionCount,
+        };
+      }),
     listSessions: () =>
-      guardedRpc({ method: "listSessions", payload: {} }).pipe(
-        Effect.map((sessions) =>
-          sessions.filter((session) => !hardDeleteRetiredThreadIds.has(String(session.threadId))),
-        ),
-        recoverRemoteSessionInventory,
-      ),
+      Effect.gen(function* () {
+        const mergedByThreadId = new Map<string, ProviderSession>();
+        for (const handle of drainingHandles) {
+          if (handle.retired) continue;
+          const result = yield* guardedRpcOn(handle.config, {
+            method: "listSessions",
+            payload: {},
+          }).pipe(Effect.result);
+          if (result._tag === "Failure") {
+            const cleanGone =
+              handle.ownedThreadIds.size === 0 &&
+              (yield* Effect.promise(() => isCleanDrainSocketGone(result.failure, handle.config)));
+            if (cleanGone) {
+              retireDrainingHandle(handle);
+              continue;
+            }
+            return yield* Effect.fail(result.failure);
+          }
+          replaceDrainingHandleSessions(handle, result.success);
+          for (const session of result.success) {
+            mergedByThreadId.set(String(session.threadId), session);
+          }
+        }
+        const primarySessions = yield* guardedRpc({ method: "listSessions", payload: {} });
+        for (const session of primarySessions) {
+          mergedByThreadId.set(String(session.threadId), session);
+        }
+        return Array.from(mergedByThreadId.values()).filter(
+          (session) => !hardDeleteRetiredThreadIds.has(String(session.threadId)),
+        );
+      }).pipe(recoverRemoteSessionInventory),
     getCapabilities: (instanceId) =>
       guardRemoteProviderThreadOperation({
         retiredThreadIds: hardDeleteRetiredThreadIds,
@@ -1107,18 +1696,51 @@ const makeRemoteProviderService = Effect.gen(function* () {
       guardedRpc({ method: "getInstanceInfo", payload: { instanceId } }).pipe(
         Effect.map((info) => decodeInstanceRoutingInfo(info) as ProviderInstanceRoutingInfo),
       ),
-    compactThread: (input) => guardedRpc(providerDaemonCompactionRequest(input)),
-    getGoal: (input) => guardedRpc({ method: "getGoal", payload: input }),
-    setGoal: (input) => guardedRpc({ method: "setGoal", payload: input }),
-    clearGoal: (input) => guardedRpc({ method: "clearGoal", payload: input }),
-    rollbackConversation: (input) => guardedRpc({ method: "rollbackConversation", payload: input }),
+    compactThread: (input) =>
+      guardedRpcOn(
+        targetHandleForThread(input.threadId)?.config ?? daemonConfig,
+        providerDaemonCompactionRequest(input),
+      ),
+    getGoal: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "getGoal",
+        payload: input,
+      }),
+    setGoal: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "setGoal",
+        payload: input,
+      }),
+    clearGoal: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "clearGoal",
+        payload: input,
+      }),
+    rollbackConversation: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "rollbackConversation",
+        payload: input,
+      }),
     prepareConversationRollback: (input) =>
-      guardedRpc({ method: "prepareConversationRollback", payload: input }),
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "prepareConversationRollback",
+        payload: input,
+      }),
     commitConversationRollback: (input) =>
-      guardedRpc({ method: "commitConversationRollback", payload: input }),
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "commitConversationRollback",
+        payload: input,
+      }),
     finishConversationRollback: (input) =>
-      guardedRpc({ method: "finishConversationRollback", payload: input }),
-    readSubagentDetail: (input) => guardedRpc({ method: "readSubagentDetail", payload: input }),
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "finishConversationRollback",
+        payload: input,
+      }),
+    readSubagentDetail: (input) =>
+      guardedRpcOn(targetHandleForThread(input.threadId)?.config ?? daemonConfig, {
+        method: "readSubagentDetail",
+        payload: input,
+      }),
     get streamEvents(): ProviderServiceShape["streamEvents"] {
       return Stream.fromPubSub(runtimeEventPubSub);
     },

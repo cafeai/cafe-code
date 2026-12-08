@@ -8,6 +8,7 @@ import {
   type ProviderSession,
   RuntimeItemId,
   RuntimeRequestId,
+  SubagentRuntimeId,
   ThreadId,
   type ToolLifecycleItemType,
   TurnId,
@@ -1699,9 +1700,11 @@ export function makeOpenCodeAdapter(
         );
 
         const createdAt = yield* nowIso;
+        const subagentRuntimeId = SubagentRuntimeId.make(yield* Random.nextUUIDv4);
         const session: ProviderSession = {
           provider: PROVIDER,
           providerInstanceId: boundInstanceId,
+          subagentRuntimeId,
           status: "ready",
           runtimeMode: input.runtimeMode,
           cwd: directory,
@@ -2194,6 +2197,42 @@ export function makeOpenCodeAdapter(
       },
     );
 
+    const reapIdleSession: NonNullable<OpenCodeAdapterShape["reapIdleSession"]> = Effect.fn(
+      "reapIdleSession",
+    )(function* (threadId, expectedRuntimeId) {
+      const context = sessions.get(threadId);
+      if (
+        !context ||
+        startingSessions.has(threadId) ||
+        context.session.subagentRuntimeId !== expectedRuntimeId ||
+        context.session.status !== "ready" ||
+        context.activeTurnId !== undefined ||
+        context.manualCompaction !== undefined ||
+        context.interruption !== undefined ||
+        context.pendingPermissions.size > 0 ||
+        context.pendingQuestions.size > 0 ||
+        context.claimedQuestionResponses.size > 0
+      ) {
+        return false;
+      }
+      const stoppedHere = yield* stopOpenCodeContext(
+        context,
+        Effect.gen(function* () {
+          yield* emit({
+            ...(yield* buildEventBase({ threadId })),
+            type: "session.exited",
+            payload: {
+              reason: "Session reaped while draining.",
+              recoverable: false,
+              exitKind: "graceful",
+            },
+          });
+        }),
+      );
+      if (sessions.get(threadId) === context) sessions.delete(threadId);
+      return stoppedHere;
+    });
+
     const listSessions: OpenCodeAdapterShape["listSessions"] = () =>
       Effect.sync(() => [...sessions.values()].map((context) => context.session));
 
@@ -2281,6 +2320,7 @@ export function makeOpenCodeAdapter(
       respondToRequest,
       respondToUserInput,
       stopSession,
+      reapIdleSession,
       listSessions,
       hasSession,
       readThread,

@@ -8,6 +8,7 @@ import {
   type ProviderDaemonClientConfig,
 } from "@cafecode/contracts";
 import { requestProviderDaemonJson } from "@cafecode/shared/providerDaemonHttp";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -66,6 +67,10 @@ export function installSchedulingSessionBroker(value: SchedulingSessionBroker) {
   };
 }
 
+function isSocketNotFoundError(cause: unknown): boolean {
+  return cause !== null && typeof cause === "object" && "code" in cause && cause.code === "ENOENT";
+}
+
 /** Call INSIDE the same SQL transaction as the proposed read/write. A no-op
  * UPDATE obtains SQLite's write reservation before checking the exact active
  * generation, so retirement/account replacement cannot race past admission.
@@ -79,7 +84,17 @@ export function requireSchedulingSessionAuthority(
       SET active = active
       WHERE thread_id = ${authority.threadId} AND provider_instance_id = ${authority.providerInstanceId}
         AND session_generation = ${authority.sessionGeneration} AND token_digest = ${authority.tokenDigest}
-        AND active = 1 AND runtime_generation = (SELECT generation FROM scheduling_session_runtime WHERE singleton = 1)
+        AND active = 1
+        AND (
+          EXISTS (
+            SELECT 1 FROM scheduling_session_active_runtimes active
+            WHERE active.generation = scheduling_session_capabilities.runtime_generation
+          )
+          OR (
+            NOT EXISTS (SELECT 1 FROM scheduling_session_active_runtimes)
+            AND runtime_generation = (SELECT generation FROM scheduling_session_runtime WHERE singleton = 1)
+          )
+        )
         AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${authority.threadId})
       RETURNING session_generation`;
     if (rows.length !== 1) return yield* denied();
@@ -106,30 +121,67 @@ export const makeSchedulingSessionRuntime = (options: {
   readonly bridgeSource: string;
   readonly mcpPort: number;
   readonly executable?: string;
+  readonly daemonId?: string;
+  readonly preserveDaemonIds?: ReadonlyArray<string>;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const runtimeGeneration = randomUUID();
+    const daemonId = options.daemonId ?? null;
+    const preservedDaemonIds = new Set(
+      (options.preserveDaemonIds ?? []).filter((entry) => entry.length > 0),
+    );
     const lock = yield* Semaphore.make(1);
     const context = yield* Effect.context<never>();
     const run = Effect.runPromiseWith(context);
     const bindings = new Map<string, RuntimeBinding>();
     let closed = false;
     let closeComplete = false;
-    // Only the actual provider owner installs this layer. Restart invalidates all
-    // older durable grants, even if a crash left private connection files behind.
+    const createdAt = DateTime.formatIso(yield* DateTime.now);
+    // Only actual provider owners install this layer. Preserve only explicitly
+    // authenticated live draining daemon generations while invalidating dead
+    // prior runs so stale credentials from crashed processes cannot survive.
     yield* sql.withTransaction(
       Effect.gen(function* () {
-        yield* sql`INSERT INTO scheduling_session_runtime (singleton,generation) VALUES (1,${runtimeGeneration})
-      ON CONFLICT(singleton) DO UPDATE SET generation = excluded.generation`;
-        yield* sql`DELETE FROM scheduling_session_capabilities`;
+        yield* sql`
+          INSERT INTO scheduling_session_active_runtimes (generation, daemon_id, created_at)
+          VALUES (${runtimeGeneration}, ${daemonId}, ${createdAt})
+        `;
+        const existingRows = (yield* sql<{
+          readonly generation: string;
+          readonly daemon_id: string | null;
+        }>`
+          SELECT generation, daemon_id
+          FROM scheduling_session_active_runtimes
+          WHERE generation != ${runtimeGeneration}
+        `) as ReadonlyArray<{ readonly generation: string; readonly daemon_id: string | null }>;
+        for (const row of existingRows) {
+          if (row.daemon_id === null || !preservedDaemonIds.has(row.daemon_id)) {
+            yield* sql`
+              DELETE FROM scheduling_session_active_runtimes
+              WHERE generation = ${row.generation}
+            `;
+          }
+        }
+        yield* sql`
+          DELETE FROM scheduling_session_capabilities
+          WHERE NOT EXISTS (
+            SELECT 1 FROM scheduling_session_active_runtimes active
+            WHERE active.generation = scheduling_session_capabilities.runtime_generation
+          )
+        `;
+        yield* sql`
+          INSERT INTO scheduling_session_runtime (singleton, generation)
+          VALUES (1, ${runtimeGeneration})
+          ON CONFLICT(singleton) DO UPDATE SET generation = excluded.generation
+        `;
       }),
     );
     const requireOwner = Effect.gen(function* () {
       const rows = yield* sql<{
         generation: string;
-      }>`UPDATE scheduling_session_runtime SET generation = generation
-      WHERE singleton = 1 AND generation = ${runtimeGeneration} RETURNING generation`;
+      }>`UPDATE scheduling_session_active_runtimes SET generation = generation
+      WHERE generation = ${runtimeGeneration} RETURNING generation`;
       if (closed || rows.length !== 1) return yield* denied();
     });
     const serialized = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -292,6 +344,7 @@ export const makeSchedulingSessionRuntime = (options: {
             yield* sql.withTransaction(
               Effect.gen(function* () {
                 yield* sql`DELETE FROM scheduling_session_capabilities WHERE runtime_generation = ${runtimeGeneration}`;
+                yield* sql`DELETE FROM scheduling_session_active_runtimes WHERE generation = ${runtimeGeneration}`;
                 yield* sql`DELETE FROM scheduling_session_runtime WHERE singleton = 1 AND generation = ${runtimeGeneration}`;
               }),
             );
@@ -353,17 +406,54 @@ async function remoteAuthorize(
   if (response.statusCode !== 200) throw denied();
   return decodeAuthority(JSON.parse(response.body));
 }
+async function remoteAuthorizeFromEndpoints(
+  endpoints: ReadonlyArray<ProviderDaemonClientConfig>,
+  token: string,
+  signal?: AbortSignal,
+): Promise<SchedulingSessionAuthority> {
+  if (!tokenPattern.test(token)) throw denied();
+  for (const endpoint of endpoints) {
+    if (signal?.aborted) throw denied();
+    let response;
+    try {
+      response = await requestProviderDaemonJson(endpoint, SCHEDULING_SESSION_DAEMON_PATH, {
+        method: "POST",
+        body: JSON.stringify({ token }),
+        timeoutMs: 10_000,
+        maxResponseBytes: 16 * 1024,
+        ...(signal ? { signal } : {}),
+      });
+    } catch (cause) {
+      if (endpoint.transport === "ipc" && isSocketNotFoundError(cause)) {
+        continue;
+      }
+      throw denied();
+    }
+    if (response.statusCode === 200) {
+      return decodeAuthority(JSON.parse(response.body));
+    }
+    if (response.statusCode === 403) {
+      continue;
+    }
+    throw denied();
+  }
+  throw denied();
+}
 /** Dedicated authenticated RPC, outside the durable command ledger. Capabilities
  * are neither logged as provider events nor replayed after interrupted requests. */
 export const makeSchedulingSessionService = Effect.gen(function* () {
   const config = yield* ServerConfig;
-  const endpoint = config.providerDaemon ?? config.providerSupervisor;
+  const endpoints = config.providerDaemon
+    ? [config.providerDaemon, ...(config.drainingProviderDaemons ?? [])]
+    : config.providerSupervisor
+      ? [config.providerSupervisor]
+      : undefined;
   return {
     authorize: (token: string) =>
       Effect.tryPromise({
         try: (signal) =>
-          endpoint
-            ? remoteAuthorize(endpoint, token, signal)
+          endpoints
+            ? remoteAuthorizeFromEndpoints(endpoints, token, signal)
             : dispatchSchedulingSessionAuthorization(token),
         catch: () => denied(),
       }),
@@ -389,6 +479,10 @@ export const SchedulingSessionRuntimeLive = Layer.effectDiscard(
     }
     const runtime = yield* makeSchedulingSessionRuntime({
       mcpPort: config.cafeMcpPort ?? config.port,
+      ...(config.providerDaemonId !== undefined ? { daemonId: config.providerDaemonId } : {}),
+      ...(config.drainingDaemonIds !== undefined
+        ? { preserveDaemonIds: config.drainingDaemonIds }
+        : {}),
       executable:
         process.platform === "linux" && process.env.APPIMAGE
           ? process.env.APPIMAGE

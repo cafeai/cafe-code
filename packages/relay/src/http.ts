@@ -22,6 +22,7 @@ const requestHeaders = new Set([
   "content-type",
   "content-length",
   "accept",
+  "accept-encoding",
   "range",
   "if-none-match",
   "if-modified-since",
@@ -31,6 +32,7 @@ const requestHeaders = new Set([
 ]);
 const responseHeaders = new Set([
   "content-type",
+  "content-encoding",
   "content-length",
   "content-disposition",
   "content-range",
@@ -215,7 +217,8 @@ export async function fetchRelayed(
       headers: filteredHeaders(outgoingHeaders, "request"),
     }),
   );
-  const stream = await session.open("http", metadata, init.signal ?? undefined),
+  const hasBody = init.body !== undefined && init.body !== null;
+  const stream = await session.open("http", metadata, init.signal ?? undefined, !hasBody),
     lifetime = new Lifetime(() => stream.retire());
   const retire = () => {
     stream.retire();
@@ -230,16 +233,20 @@ export async function fetchRelayed(
     lifetime.retire();
     init.signal?.removeEventListener("abort", abort);
   };
-  const upload = writeBody(
-    stream,
-    init.body instanceof Blob ? slicedBlob(init.body) : request.body,
-    outgoingHeaders.get("content-length"),
-  );
+  const upload = hasBody
+    ? writeBody(
+        stream,
+        init.body instanceof Blob ? slicedBlob(init.body) : request.body,
+        outgoingHeaders.get("content-length"),
+      )
+    : Promise.resolve();
   void upload.catch(retire);
   try {
     const reply = readCanonical(HttpReply, canonicalBytes(await stream.metadata));
     requireRelay(
-      reply.status >= 200 && reply.status <= 599 && (reply.status < 300 || reply.status >= 400),
+      reply.status >= 200 &&
+        reply.status <= 599 &&
+        (reply.status < 300 || reply.status === 304 || reply.status >= 400),
     );
     const responseHeaders = checkedHeaders(reply.headers, "response");
     if (request.method === "HEAD" || [204, 205, 304].includes(reply.status)) {
@@ -284,25 +291,34 @@ export async function serveRelayedHttp(
     const response = await handler(new Request(url, init));
     const replyHeaders = filteredHeaders(response.headers, "response");
     checkedHeaders(replyHeaders, "response");
-    await stream.accept({ status: response.status, headers: replyHeaders });
-    await writeBody(
-      stream,
-      metadata.method === "HEAD" ? null : response.body,
-      metadata.method === "HEAD" ? null : response.headers.get("content-length"),
-      false,
-    );
-    if (!stream.remoteFinished && body && !body.locked) {
-      const reader = body.getReader();
-      try {
-        while (!(await reader.read()).done) {
-          /* Drain only this bounded authenticated request. */
+    const responseBody = metadata.method === "HEAD" ? null : response.body;
+    const inlineFin =
+      responseBody === null &&
+      (stream.remoteFinished || noBody) &&
+      (metadata.method === "HEAD" ||
+        response.headers.get("content-length") === null ||
+        response.headers.get("content-length") === "0");
+    await stream.accept({ status: response.status, headers: replyHeaders }, inlineFin);
+    if (!inlineFin) {
+      await writeBody(
+        stream,
+        responseBody,
+        metadata.method === "HEAD" ? null : response.headers.get("content-length"),
+        false,
+      );
+      if (!stream.remoteFinished && body && !body.locked) {
+        const reader = body.getReader();
+        try {
+          while (!(await reader.read()).done) {
+            /* Drain only this bounded authenticated request. */
+          }
+        } finally {
+          reader.releaseLock();
         }
-      } finally {
-        reader.releaseLock();
       }
+      await stream.incomingComplete;
+      await stream.finish();
     }
-    await stream.incomingComplete;
-    await stream.finish();
   } finally {
     cancel();
     await lifetime.close();

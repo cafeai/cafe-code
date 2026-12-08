@@ -7,16 +7,25 @@ import { RELAY_LIMITS } from "./limits.ts";
  */
 export class Budget {
   private used = 0;
-  readonly maximum: number;
+  private limit: number;
 
   constructor(maximum: number) {
     requireRelay(Number.isSafeInteger(maximum) && maximum > 0);
-    this.maximum = maximum;
+    this.limit = maximum;
+  }
+
+  get maximum(): number {
+    return this.limit;
+  }
+
+  raiseMaximum(next: number): void {
+    requireRelay(Number.isSafeInteger(next) && next >= this.limit);
+    this.limit = next;
   }
 
   reserve(amount = 1): (() => void) | undefined {
     requireRelay(Number.isSafeInteger(amount) && amount > 0);
-    if (amount > this.maximum - this.used) return undefined;
+    if (amount > this.limit - this.used) return undefined;
     this.used += amount;
     let held = true;
     return () => {
@@ -30,7 +39,7 @@ export class Budget {
     return this.used;
   }
   get available(): number {
-    return this.maximum - this.used;
+    return this.limit - this.used;
   }
 }
 
@@ -62,6 +71,15 @@ export class TokenBucket {
     this.tokens -= count;
     return true;
   }
+  hasToken(now: number, count = 1): boolean {
+    requireRelay(Number.isFinite(now) && Number.isFinite(count) && count > 0);
+    const current = Math.max(now, this.observedAt);
+    const available = Math.min(
+      this.capacity,
+      this.tokens + (current - this.observedAt) * this.perMillisecond,
+    );
+    return count <= available;
+  }
   retryAfter(now: number, count = 1): number {
     const current = Math.max(now, this.observedAt);
     const available = Math.min(
@@ -79,7 +97,7 @@ export class AdmissionLimiter {
   private readonly phase: "anonymous" | "native";
 
   constructor(now: number, phase: "anonymous" | "native" = "anonymous") {
-    this.global = new TokenBucket(32, 16, now);
+    this.global = phase === "native" ? new TokenBucket(128, 64, now) : new TokenBucket(32, 16, now);
     this.phase = phase;
   }
 
@@ -94,7 +112,7 @@ export class AdmissionLimiter {
       if (this.prefixes.size >= RELAY_LIMITS.ipEntries) return false;
       entry = {
         bucket:
-          this.phase === "native" ? new TokenBucket(16, 4, now) : new TokenBucket(4, 12 / 60, now),
+          this.phase === "native" ? new TokenBucket(64, 32, now) : new TokenBucket(4, 12 / 60, now),
         seen: now,
       };
       this.prefixes.set(prefix, entry);

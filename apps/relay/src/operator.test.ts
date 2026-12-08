@@ -115,6 +115,24 @@ it.skipIf(process.platform === "win32")(
     expect((await own(() => readNodeConfig(join(output, "node-0.json")))).descriptor.revision).toBe(
       2,
     );
+    const directDir = join(directory, "direct-443"),
+      directRecipe = join(directory, "direct-recipe.json");
+    await own(() =>
+      fs.writeFile(
+        directRecipe,
+        canonicalBytes({
+          version: 1,
+          viewerOrigin: "https://relay.cafecode.sh",
+          nodes: [
+            { publicUrl: "wss://data-uk.cafecode.sh/v1/relay", wireGuardAddress: "10.200.0.11" },
+          ],
+        }),
+        { mode: 0o600 },
+      ),
+    );
+    await own(() => configureNetwork(directDir, directRecipe));
+    const directConfig = await own(() => readNodeConfig(join(directDir, "node-0.json")));
+    expect(directConfig.listen.port).toBe(443);
     await write(nodes);
     await own(() => fs.unlink(join(output, "node-0.key")));
     await expect(own(() => configureNetwork(output, recipe))).rejects.toThrow();

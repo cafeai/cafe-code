@@ -1,17 +1,21 @@
 import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
+import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { CodexRateLimitPresentation } from "../lib/codexRateLimits";
+import { formatQuotaObservedTime } from "../lib/quotaResetTime";
 import { cn } from "../lib/utils";
 import { scrollViewportOnEndKey } from "../lib/viewportKeyboardScroll";
 import { CLAUDE_QUOTA_STALE_AFTER_MS, formatClaudeSessionQuota } from "../lib/claudeSessionQuota";
+import { useUiStateStore } from "../uiStateStore";
 import type { ProviderQuotaState } from "./chat/useProviderQuota";
-import type { ClaudeSessionQuotaPresentation } from "../lib/claudeSessionQuota";
 import { useGeminiQuotaRefresh, type GeminiQuotaTarget } from "./chat/useGeminiQuotaRefresh";
+import type { ClaudeSessionQuotaPresentation } from "../lib/claudeSessionQuota";
 
 type ClaudeQuotaMeter = NonNullable<ClaudeSessionQuotaPresentation["meters"]>[number];
 const QUOTA_VERY_STALE_AFTER_MS = 30 * 60_000;
+const EMPTY_COLLAPSED_QUOTA_BUCKET_IDS: readonly string[] = [];
 
 function ClaudeQuotaMeterRow({
   meter,
@@ -81,6 +85,10 @@ export function ProviderAccountQuotaDetails(props: {
   const uiLocale = useUiLocale();
   const containerRef = useRef<HTMLDivElement>(null);
   useGeminiQuotaRefresh(containerRef, props.geminiQuotaTarget);
+  const collapsedQuotaBucketIds = useUiStateStore(
+    (state) => state.collapsedQuotaBucketIds ?? EMPTY_COLLAPSED_QUOTA_BUCKET_IDS,
+  );
+  const setQuotaBucketCollapsed = useUiStateStore((state) => state.setQuotaBucketCollapsed);
 
   const presentation = props.presentation;
   const layout = props.layout ?? "compact";
@@ -90,6 +98,10 @@ export function ProviderAccountQuotaDetails(props: {
   const now = Date.now();
   const observedAt = report?.observedAt ?? legacy?.lastReading?.observedAt;
   const received = observedAt === undefined ? NaN : Date.parse(observedAt);
+  const observedTime = Number.isFinite(received)
+    ? formatQuotaObservedTime(received, { locale: uiLocale, now })
+    : null;
+  const isVeryStale = Number.isFinite(received) && now - received >= QUOTA_VERY_STALE_AFTER_MS;
   const resetTimes = report
     ? (report.meters ?? []).flatMap((meter) => (meter.resetsAt ? [Date.parse(meter.resetsAt)] : []))
     : (legacy?.lastReading?.resetTimes ?? []);
@@ -100,10 +112,17 @@ export function ProviderAccountQuotaDetails(props: {
     now < received ||
     now - received >= CLAUDE_QUOTA_STALE_AFTER_MS ||
     legacy?.lastReading?.resetTimes.some((reset) => reset <= now) === true;
+  const nextMidnight = (() => {
+    if (observedAt === undefined || !stale || !Number.isFinite(received)) return NaN;
+    const midnight = new Date(now);
+    midnight.setHours(24, 0, 0, 0);
+    return midnight.getTime();
+  })();
   const nextDeadline = Math.min(
     ...[
       received + CLAUDE_QUOTA_STALE_AFTER_MS,
       received + QUOTA_VERY_STALE_AFTER_MS,
+      nextMidnight,
       ...resetTimes,
     ].filter((deadline) => Number.isFinite(deadline) && deadline > now),
   );
@@ -147,10 +166,15 @@ export function ProviderAccountQuotaDetails(props: {
         <div className="contents [&>button]:self-end">{props.action}</div>
       ) : null}
       {observedAt !== undefined && stale ? (
-        <p>
-          {now - received >= QUOTA_VERY_STALE_AFTER_MS
-            ? uiText("Last reported quota is very out of date.", undefined, undefined, uiLocale)
-            : uiText("Showing last reported quota.", undefined, undefined, uiLocale)}
+        <p
+          data-account-quota-observed={observedAt}
+          data-account-quota-stale={isVeryStale ? "very-stale" : "stale"}
+        >
+          {observedTime === null
+            ? uiText("As of unknown time", undefined, undefined, uiLocale)
+            : isVeryStale
+              ? uiText("As of {time} (out of date)", { time: observedTime }, undefined, uiLocale)
+              : uiText("As of {time}", { time: observedTime }, undefined, uiLocale)}
         </p>
       ) : null}
       {props.sessionQuota ? (
@@ -219,103 +243,144 @@ export function ProviderAccountQuotaDetails(props: {
           className="min-h-0 min-w-0 max-h-[40vh] space-y-2.5 overflow-y-auto"
           data-account-quota-scroll
         >
-          {legacy.buckets.map((bucket) => (
-            <section
-              key={bucket.id}
-              aria-label={uiText("{value0} quota", { value0: bucket.label }, undefined, uiLocale)}
-              data-account-quota-bucket={bucket.id}
-              className="min-w-0 space-y-1.5"
-            >
-              {legacy.buckets.length > 1 || bucket.id !== "codex" || bucket.label !== "codex" ? (
-                <div className="font-medium text-foreground">{bucket.label}</div>
-              ) : null}
-              {(["primary", "secondary"] as const).map((kind) => {
-                const window = bucket[kind];
-                const reset = kind === "primary" ? bucket.primaryReset : bucket.secondaryReset;
-                if (!window && !reset) return null;
-                return (
-                  <div
-                    key={kind}
-                    className={cn(
-                      "min-w-0",
-                      // These are one window's related facts, not columns
-                      // distributed across the whole card. Size them to their
-                      // content and wrap when they no longer fit, so wider
-                      // settings pages do not detach usage from its label.
-                      layout === "settings"
-                        ? "flex flex-wrap items-baseline gap-x-4 gap-y-1"
-                        : "space-y-1",
-                    )}
-                    data-account-quota-window={kind}
-                    data-session-rail-rate-limit={layout === "panel" ? kind : undefined}
-                  >
-                    {window ? (
-                      layout === "panel" ? (
-                        <>
-                          {/* Same shape as the Claude rows: name and what is
-                              left on one line, then the bar, then the reset. */}
-                          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3">
-                            <span>{window.label}</span>
-                            <span className="font-medium text-foreground tabular-nums">
-                              {window.value}
-                            </span>
-                          </div>
-                          <UsageMeterBar
-                            percent={window.remainingPercent}
-                            testId={`${kind}-window`}
-                          />
-                        </>
+          {(() => {
+            const isCollapsible = legacy.buckets.length > 1;
+            return legacy.buckets.map((bucket) => {
+              const isCollapsed = isCollapsible && collapsedQuotaBucketIds.includes(bucket.id);
+              return (
+                <section
+                  key={bucket.id}
+                  aria-label={uiText(
+                    "{value0} quota",
+                    { value0: bucket.label },
+                    undefined,
+                    uiLocale,
+                  )}
+                  data-account-quota-bucket={bucket.id}
+                  data-account-quota-bucket-collapsed={isCollapsed ? "true" : "false"}
+                  className="min-w-0 space-y-1.5"
+                >
+                  {isCollapsible ? (
+                    <button
+                      type="button"
+                      className="focus-ring flex w-full min-w-0 items-center gap-1 rounded-sm text-left font-medium text-foreground hover:text-foreground/85"
+                      aria-expanded={!isCollapsed}
+                      data-account-quota-bucket-toggle={bucket.id}
+                      onClick={() => setQuotaBucketCollapsed?.(bucket.id, !isCollapsed)}
+                    >
+                      {isCollapsed ? (
+                        <ChevronRightIcon
+                          aria-hidden="true"
+                          className="size-3 shrink-0 text-muted-foreground"
+                        />
                       ) : (
-                        <div
-                          className={
-                            layout === "settings"
-                              ? "flex min-w-0 max-w-full flex-wrap items-baseline gap-x-3 gap-y-1"
-                              : "grid grid-cols-[minmax(0,1fr)_auto] gap-x-3"
-                          }
-                        >
-                          <span>{window.label}</span>
-                          <span
+                        <ChevronDownIcon
+                          aria-hidden="true"
+                          className="size-3 shrink-0 text-muted-foreground"
+                        />
+                      )}
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{bucket.label}</span>
+                    </button>
+                  ) : bucket.id !== "codex" || bucket.label !== "codex" ? (
+                    <div className="font-medium text-foreground">{bucket.label}</div>
+                  ) : null}
+                  {!isCollapsed ? (
+                    <>
+                      {(["primary", "secondary"] as const).map((kind) => {
+                        const window = bucket[kind];
+                        const reset =
+                          kind === "primary" ? bucket.primaryReset : bucket.secondaryReset;
+                        if (!window && !reset) return null;
+                        return (
+                          <div
+                            key={kind}
                             className={cn(
-                              "text-right font-medium text-foreground",
-                              layout === "settings" && "shrink-0 whitespace-nowrap",
+                              "min-w-0",
+                              // These are one window's related facts, not columns
+                              // distributed across the whole card. Size them to their
+                              // content and wrap when they no longer fit, so wider
+                              // settings pages do not detach usage from its label.
+                              layout === "settings"
+                                ? "flex flex-wrap items-baseline gap-x-4 gap-y-1"
+                                : "space-y-1",
                             )}
+                            data-account-quota-window={kind}
+                            data-session-rail-rate-limit={layout === "panel" ? kind : undefined}
                           >
-                            {window.value}
-                          </span>
+                            {window ? (
+                              layout === "panel" ? (
+                                <>
+                                  {/* Same shape as the Claude rows: name and what is
+                                      left on one line, then the bar, then the reset. */}
+                                  <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3">
+                                    <span>{window.label}</span>
+                                    <span className="font-medium text-foreground tabular-nums">
+                                      {window.value}
+                                    </span>
+                                  </div>
+                                  <UsageMeterBar
+                                    percent={window.remainingPercent}
+                                    testId={`${kind}-window`}
+                                  />
+                                </>
+                              ) : (
+                                <div
+                                  className={
+                                    layout === "settings"
+                                      ? "flex min-w-0 max-w-full flex-wrap items-baseline gap-x-3 gap-y-1"
+                                      : "grid grid-cols-[minmax(0,1fr)_auto] gap-x-3"
+                                  }
+                                >
+                                  <span>{window.label}</span>
+                                  <span
+                                    className={cn(
+                                      "text-right font-medium text-foreground",
+                                      layout === "settings" && "shrink-0 whitespace-nowrap",
+                                    )}
+                                  >
+                                    {window.value}
+                                  </span>
+                                </div>
+                              )
+                            ) : null}
+                            {reset ? (
+                              <p
+                                className={
+                                  layout === "settings"
+                                    ? cn("min-w-0 max-w-full", !window && "w-full")
+                                    : undefined
+                                }
+                              >
+                                {reset}
+                              </p>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                      {layout === "settings" && bucket.details.length > 0 ? (
+                        // Keep provider details together, without making every credit or
+                        // spend-status field consume a full row on a wide desktop.
+                        <div
+                          className="flex min-w-0 flex-wrap gap-x-5 gap-y-1"
+                          data-account-quota-metadata
+                        >
+                          {bucket.details.map((line) => (
+                            <p key={line.label} className="min-w-0 max-w-full">
+                              {line.text}
+                            </p>
+                          ))}
                         </div>
-                      )
-                    ) : null}
-                    {reset ? (
-                      <p
-                        className={
-                          layout === "settings"
-                            ? cn("min-w-0 max-w-full", !window && "w-full")
-                            : undefined
-                        }
-                      >
-                        {reset}
-                      </p>
-                    ) : null}
-                  </div>
-                );
-              })}
-              {layout === "settings" && bucket.details.length > 0 ? (
-                // Keep provider details together, without making every credit or
-                // spend-status field consume a full row on a wide desktop.
-                <div className="flex min-w-0 flex-wrap gap-x-5 gap-y-1" data-account-quota-metadata>
-                  {bucket.details.map((line) => (
-                    <p key={line.label} className="min-w-0 max-w-full">
-                      {line.text}
-                    </p>
-                  ))}
-                </div>
-              ) : (
-                bucket.details
-                  .filter((line) => line !== inlineCredits)
-                  .map((line) => <p key={line.label}>{line.text}</p>)
-              )}
-            </section>
-          ))}
+                      ) : (
+                        bucket.details
+                          .filter((line) => line !== inlineCredits)
+                          .map((line) => <p key={line.label}>{line.text}</p>)
+                      )}
+                    </>
+                  ) : null}
+                </section>
+              );
+            });
+          })()}
         </div>
       ) : null}
       {inlineCredits ? (

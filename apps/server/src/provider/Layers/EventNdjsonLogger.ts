@@ -38,6 +38,7 @@ export interface EventNdjsonLoggerOptions {
   readonly maxBytes?: number;
   readonly maxFiles?: number;
   readonly batchWindowMs?: number;
+  readonly globalThreadSegment?: string;
 }
 
 interface ThreadWriter {
@@ -54,9 +55,12 @@ function logWarning(message: string, context: Record<string, unknown>): Effect.E
   return Effect.logWarning(message, context).pipe(Effect.annotateLogs({ scope: LOG_SCOPE }));
 }
 
-function resolveThreadSegment(raw: string | null | undefined): string {
+function resolveThreadSegment(
+  raw: string | null | undefined,
+  globalSegment: string = GLOBAL_THREAD_SEGMENT,
+): string {
   const normalized = typeof raw === "string" ? toSafeThreadAttachmentSegment(raw) : null;
-  return normalized ?? GLOBAL_THREAD_SEGMENT;
+  return normalized ?? globalSegment;
 }
 
 function formatLoggerMessage(message: unknown): string {
@@ -185,6 +189,7 @@ export const makeEventNdjsonLogger = Effect.fn("makeEventNdjsonLogger")(function
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
   const batchWindowMs = options.batchWindowMs ?? DEFAULT_BATCH_WINDOW_MS;
+  const globalSegment = options.globalThreadSegment ?? GLOBAL_THREAD_SEGMENT;
   const streamLabel = resolveStreamLabel(options.stream);
 
   const directoryReady = yield* Effect.sync(() => {
@@ -256,7 +261,7 @@ export const makeEventNdjsonLogger = Effect.fn("makeEventNdjsonLogger")(function
   });
 
   const write = Effect.fn("write")(function* (event: unknown, threadId: ThreadId | null) {
-    const threadSegment = resolveThreadSegment(threadId);
+    const threadSegment = resolveThreadSegment(threadId, globalSegment);
     const message = yield* toLogMessage(event);
     if (!message) {
       return;

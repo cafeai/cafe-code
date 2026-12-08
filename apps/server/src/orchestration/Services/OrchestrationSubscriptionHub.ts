@@ -101,7 +101,14 @@ function isThreadDetailEvent(event: OrchestrationEvent): boolean {
     event.type === "thread.activity-appended" ||
     event.type === "thread.turn-diff-completed" ||
     event.type === "thread.reverted" ||
-    event.type === "thread.session-set"
+    event.type === "thread.session-set" ||
+    event.type === "thread.follow-up-enqueued" ||
+    event.type === "thread.follow-up-updated" ||
+    event.type === "thread.follow-up-removed" ||
+    event.type === "thread.follow-up-cleared" ||
+    event.type === "thread.follow-up-dispatched" ||
+    event.type === "thread.follow-up-blocked" ||
+    event.type === "thread.follow-up-resumed"
   );
 }
 

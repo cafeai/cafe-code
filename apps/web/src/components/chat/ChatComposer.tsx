@@ -564,12 +564,14 @@ export function FollowUpQueueShelf(props: {
   attached?: boolean;
   items: readonly FollowUpQueueViewItem[];
   steeringItems?: readonly SteeringFollowUpViewItem[];
+  paused?: boolean | undefined;
   actionLabel: string;
   actionTitle: string;
   onToggleExpanded: (itemId: string) => void;
   onAction: (itemId: string) => void;
   onRemove: (itemId: string) => void;
   onEdit?: ((itemId: string) => void) | undefined;
+  onResume?: (() => void) | undefined;
   onClear: () => void;
   onExpandImage: (preview: ExpandedImagePreview) => void;
 }) {
@@ -599,17 +601,40 @@ export function FollowUpQueueShelf(props: {
       data-cafe-followup-queue="true"
     >
       <div className="relative z-10 flex min-w-0 items-center justify-between gap-3">
-        <div className="min-w-0 text-muted-foreground text-xs font-medium">{shelfLabel}</div>
+        <div className="flex min-w-0 items-center gap-2 text-muted-foreground text-xs font-medium">
+          <span className="truncate">{shelfLabel}</span>
+          {props.paused === true && props.items.length > 0 ? (
+            <span
+              className="inline-flex shrink-0 items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+              data-cafe-followup-queue-paused="true"
+            >
+              {uiText("Paused", undefined, undefined, uiLocale)}
+            </span>
+          ) : null}
+        </div>
         {props.items.length > 0 ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-7 shrink-0 px-2 text-muted-foreground hover:text-foreground"
-            onClick={props.onClear}
-          >
-            {uiText("Clear", undefined, undefined, uiLocale)}
-          </Button>
+          <div className="flex shrink-0 items-center gap-1">
+            {props.paused === true && props.onResume ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 shrink-0 px-2 text-xs"
+                onClick={props.onResume}
+              >
+                {uiText("Resume", undefined, undefined, uiLocale)}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 shrink-0 px-2 text-muted-foreground hover:text-foreground"
+              onClick={props.onClear}
+            >
+              {uiText("Clear", undefined, undefined, uiLocale)}
+            </Button>
+          </div>
         ) : null}
       </div>
       <div ref={rowsRef} className="relative z-10 mt-1.5 grid gap-1">
@@ -936,6 +961,7 @@ export interface ChatComposerProps extends ComposerInteractionCallbacks {
   gitCwd: string | null;
   followUpQueueItems: readonly FollowUpQueueViewItem[];
   steeringFollowUpItems: readonly SteeringFollowUpViewItem[];
+  followUpQueuePaused?: boolean | undefined;
   followUpQueueActionLabel: string;
   followUpQueueActionTitle: string;
 
@@ -954,10 +980,11 @@ export interface ChatComposerProps extends ComposerInteractionCallbacks {
   onToggleFollowUpQueueItem: (itemId: string) => void;
   onActivateFollowUpQueueItem: (itemId: string) => void;
   onRemoveFollowUpQueueItem: (itemId: string) => void;
-  onEditFollowUpQueueItem?: (itemId: string) => void;
-  queueEditing?: boolean;
-  onSaveQueueEdit?: () => void;
-  onCancelQueueEdit?: () => void;
+  onEditFollowUpQueueItem?: ((itemId: string) => void) | undefined;
+  queueEditing?: boolean | undefined;
+  onSaveQueueEdit?: (() => void) | undefined;
+  onCancelQueueEdit?: (() => void) | undefined;
+  onResumeFollowUpQueue?: (() => void) | undefined;
   onClearFollowUpQueue: () => void;
   onInterrupt: () => void;
   onRespondToApproval: (
@@ -1058,6 +1085,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     gitCwd,
     followUpQueueItems,
     steeringFollowUpItems,
+    followUpQueuePaused,
     followUpQueueActionLabel,
     followUpQueueActionTitle,
     promptRef,
@@ -1070,6 +1098,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onToggleFollowUpQueueItem,
     onActivateFollowUpQueueItem,
     onRemoveFollowUpQueueItem,
+    onResumeFollowUpQueue,
     onClearFollowUpQueue,
     onInterrupt,
     onRespondToApproval,
@@ -2486,6 +2515,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         const stagedAttachmentById = new Map<string, PersistedComposerImageAttachment>();
         await Promise.all(
           composerImages.map(async (image) => {
+            if (image.persistedAttachmentId) {
+              return;
+            }
             try {
               const dataUrl = await readFileAsDataUrl(image.file);
               stagedAttachmentById.set(image.id, {
@@ -3767,12 +3799,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           attached
           items={followUpQueueItems}
           steeringItems={steeringFollowUpItems}
+          paused={followUpQueuePaused}
           actionLabel={followUpQueueActionLabel}
           actionTitle={followUpQueueActionTitle}
           onToggleExpanded={onToggleFollowUpQueueItem}
           onAction={onActivateFollowUpQueueItem}
           onRemove={onRemoveFollowUpQueueItem}
           onEdit={props.onEditFollowUpQueueItem}
+          onResume={onResumeFollowUpQueue}
           onClear={onClearFollowUpQueue}
           onExpandImage={onExpandImage}
         />

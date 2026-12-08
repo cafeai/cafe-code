@@ -2,6 +2,8 @@ import { Buffer } from "node:buffer";
 
 import {
   CommandId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  FollowUpQueueItemId,
   MessageId,
   ThreadId,
   ProviderInstanceId,
@@ -221,9 +223,66 @@ layer("normalizeDispatchCommand attachment commitments", (it) => {
         assert.deepEqual(normalized, command);
       }),
   );
+  const seedThread = (
+    threadId: ThreadId,
+    options?: { readonly title?: string; readonly deletedAt?: string },
+  ) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT OR IGNORE INTO projection_projects (
+          project_id,
+          title,
+          workspace_root,
+          default_model_selection_json,
+          scripts_json,
+          created_at,
+          updated_at
+        ) VALUES (
+          'project-secret-normalizer',
+          'Secret normalizer',
+          '/tmp/project-secret-normalizer',
+          NULL,
+          '[]',
+          '2026-11-10T00:00:00.000Z',
+          '2026-11-10T00:00:00.000Z'
+        )
+      `;
+      yield* sql`
+        INSERT OR IGNORE INTO projection_threads (
+          thread_id,
+          project_id,
+          title,
+          model_selection_json,
+          branch,
+          worktree_path,
+          latest_turn_id,
+          created_at,
+          updated_at
+        ) VALUES (
+          ${threadId},
+          'project-secret-normalizer',
+          ${options?.title ?? "Secret chat"},
+          '{"instanceId":"company_account","model":"test-model"}',
+          NULL,
+          NULL,
+          NULL,
+          '2026-11-10T00:00:00.000Z',
+          '2026-11-10T00:00:00.000Z'
+        )
+      `;
+      if (options?.deletedAt) {
+        yield* sql`
+          INSERT OR IGNORE INTO hard_deleted_threads (thread_id, deleted_at)
+          VALUES (${threadId}, ${options.deletedAt})
+        `;
+      }
+    });
+
   it.effect("captures secrets for a configured provider alias before durable dispatch", () =>
     Effect.gen(function* () {
       const command = secretCommand("Use [sec:synthetic-normalizer-value] and \\[sec:literal].");
+      yield* seedThread(command.threadId);
       const result = yield* normalizeDispatchCommand(command).pipe(
         Effect.provide(registry("codex")),
       );
@@ -246,6 +305,7 @@ layer("normalizeDispatchCommand attachment commitments", (it) => {
         ...secretCommand("[sec:never-forward-this]"),
         threadId: ThreadId.make("unsupported-secret-chat"),
       };
+      yield* seedThread(command.threadId);
       const error = yield* normalizeDispatchCommand(command).pipe(
         Effect.provide(registry("openCode")),
         Effect.flip,
@@ -260,6 +320,135 @@ layer("normalizeDispatchCommand attachment commitments", (it) => {
         { secrets: [] },
       );
     }),
+  );
+  it.effect(
+    "rejects Cafe Secret capture for nonexistent or hard-deleted threads even with allowDraft/existing owner checks",
+    () =>
+      Effect.gen(function* () {
+        const missingThreadId = ThreadId.make("missing-secret-chat");
+        const missingError = yield* normalizeDispatchCommand({
+          type: "thread.turn.steer",
+          commandId: CommandId.make("missing-secret-steer"),
+          threadId: missingThreadId,
+          message: {
+            messageId: MessageId.make("missing-secret-msg"),
+            role: "user",
+            text: "[sec:must-not-create-vault]",
+            attachments: [],
+          },
+          createdAt: "2026-11-10T00:00:00.000Z",
+        }).pipe(Effect.provide(registry("codex")), Effect.flip);
+        assert.include(missingError.message, "no longer available");
+
+        const deletedThreadId = ThreadId.make("deleted-secret-chat");
+        yield* seedThread(deletedThreadId, { deletedAt: "2026-11-10T00:00:00.000Z" });
+        const deletedDraftError = yield* normalizeDispatchCommand({
+          type: "thread.create",
+          commandId: CommandId.make("deleted-secret-create"),
+          threadId: deletedThreadId,
+          projectId: null,
+          title: "[sec:must-not-create-deleted-vault]",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("company_account"),
+            model: "test-model",
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: "2026-11-10T00:00:00.000Z",
+        }).pipe(Effect.provide(registry("codex")), Effect.flip);
+        assert.include(deletedDraftError.message, "deleted");
+
+        const config = yield* ServerConfig;
+        for (const tid of [missingThreadId, deletedThreadId]) {
+          assert.deepEqual(
+            yield* Effect.promise(() => getThreadSecretsStore(config.secretsDir).list(tid)),
+            { secrets: [] },
+          );
+        }
+      }),
+  );
+  it.effect(
+    "scrubs Cafe Secret markers from titleSeed, thread.create.title, and thread.meta.update.title independently of message text",
+    () =>
+      Effect.gen(function* () {
+        const startThreadId = ThreadId.make("title-seed-secret-chat");
+        yield* seedThread(startThreadId);
+        const normalizedStart = yield* normalizeDispatchCommand({
+          ...secretCommand("ordinary message without secret"),
+          commandId: CommandId.make("title-seed-secret-cmd"),
+          threadId: startThreadId,
+          titleSeed: "Use [sec:title-seed-secret] and \\[sec:literal] [sec:truncated",
+        }).pipe(Effect.provide(registry("codex")));
+        assert.equal(normalizedStart.type, "thread.turn.start");
+        if (normalizedStart.type !== "thread.turn.start")
+          return assert.fail("Expected a turn start.");
+        assert.notInclude(normalizedStart.titleSeed ?? "", "title-seed-secret");
+        assert.notInclude(normalizedStart.titleSeed ?? "", "[sec:truncated");
+        assert.notInclude(normalizedStart.titleSeed ?? "", "[sec:[CAFE_SECRET_");
+        assert.equal(normalizedStart.titleSeed, "Use [redacted] and \\[sec:literal]");
+
+        const matchedStart = yield* normalizeDispatchCommand({
+          ...secretCommand("Use [sec:shared-title-secret]"),
+          commandId: CommandId.make("title-seed-matched-cmd"),
+          threadId: startThreadId,
+          titleSeed: "Use [sec:shared-title-secret]",
+        }).pipe(Effect.provide(registry("codex")));
+        assert.equal(matchedStart.type, "thread.turn.start");
+        if (matchedStart.type === "thread.turn.start") {
+          assert.notInclude(matchedStart.titleSeed ?? "", "shared-title-secret");
+          assert.notInclude(matchedStart.titleSeed ?? "", "[sec:[CAFE_SECRET_");
+          assert.include(matchedStart.titleSeed ?? "", "[CAFE_SECRET_");
+        }
+
+        const fallbackStart = yield* normalizeDispatchCommand({
+          ...secretCommand("ordinary message without secret"),
+          commandId: CommandId.make("title-seed-fallback-cmd"),
+          threadId: startThreadId,
+          titleSeed: "[sec:only-unclosed",
+        }).pipe(Effect.provide(registry("codex")));
+        assert.equal(fallbackStart.type, "thread.turn.start");
+        if (fallbackStart.type === "thread.turn.start") {
+          assert.equal(fallbackStart.titleSeed, "New chat");
+        }
+
+        const draftThreadId = ThreadId.make("create-title-secret-chat");
+        const normalizedCreate = yield* normalizeDispatchCommand({
+          type: "thread.create",
+          commandId: CommandId.make("create-title-secret-cmd"),
+          threadId: draftThreadId,
+          projectId: null,
+          title: "Project [sec:create-title-secret]",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("company_account"),
+            model: "test-model",
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: "2026-11-10T00:00:00.000Z",
+        }).pipe(Effect.provide(registry("codex")));
+        assert.equal(normalizedCreate.type, "thread.create");
+        if (normalizedCreate.type === "thread.create") {
+          assert.notInclude(normalizedCreate.title, "create-title-secret");
+          assert.equal(normalizedCreate.title, "Project [redacted]");
+        }
+
+        const metaThreadId = ThreadId.make("meta-title-secret-chat");
+        const normalizedMeta = yield* normalizeDispatchCommand({
+          type: "thread.meta.update",
+          commandId: CommandId.make("meta-title-secret-cmd"),
+          threadId: metaThreadId,
+          title: "Renamed [sec:meta-title-secret]",
+        }).pipe(Effect.provide(Layer.merge(registry("codex"), questionOwner)));
+        assert.equal(normalizedMeta.type, "thread.meta.update");
+        if (normalizedMeta.type === "thread.meta.update") {
+          assert.notInclude(normalizedMeta.title ?? "", "meta-title-secret");
+          assert.equal(normalizedMeta.title, "Renamed [redacted]");
+        }
+      }),
   );
   it.effect("records exact upload bytes privately without adding a wire field", () =>
     Effect.gen(function* () {
@@ -419,5 +608,263 @@ layer("normalizeDispatchCommand attachment commitments", (it) => {
         yield* sql`SELECT attachment_id FROM attachment_content_commitments WHERE attachment_id = ${file.id}`;
       assert.equal(fileRows.length, 1);
     }),
+  );
+
+  it.effect(
+    "prepares Cafe Secrets, rejects /compact on codex/opencode, and validates follow-up image handles on enqueue vs update",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const config = yield* ServerConfig;
+        const threadId = ThreadId.make("thread-normalizer-follow-up");
+        yield* sql`
+          INSERT INTO projection_projects (
+            project_id,
+            title,
+            workspace_root,
+            default_model_selection_json,
+            scripts_json,
+            created_at,
+            updated_at
+          ) VALUES (
+            'project-normalizer-follow-up',
+            'Normalizer Follow-Up',
+            '/tmp/project-normalizer-follow-up',
+            NULL,
+            '[]',
+            '2026-11-10T00:00:00.000Z',
+            '2026-11-10T00:00:00.000Z'
+          )
+        `;
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id,
+            project_id,
+            title,
+            model_selection_json,
+            branch,
+            worktree_path,
+            latest_turn_id,
+            created_at,
+            updated_at
+          ) VALUES (
+            ${threadId},
+            'project-normalizer-follow-up',
+            'Normalizer Follow-Up',
+            '{"instanceId":"company_account","model":"test-model"}',
+            NULL,
+            NULL,
+            NULL,
+            '2026-11-10T00:00:00.000Z',
+            '2026-11-10T00:00:00.000Z'
+          )
+        `;
+
+        // 1. /compact rejects for codex and opencode, allows for claudeAgent.
+        for (const driver of ["codex", "opencode"] as const) {
+          const compactRejected = yield* normalizeDispatchCommand({
+            type: "thread.follow-up.enqueue",
+            commandId: CommandId.make(`cmd-compact-reject-${driver}`),
+            threadId,
+            itemId: FollowUpQueueItemId.make(`compact-reject-${driver}`),
+            promptText: "/compact focus on tests",
+            attachments: [],
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("company_account"),
+              model: "test-model",
+            },
+            runtimeMode: "full-access",
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            createdAt: "2026-11-10T00:00:01.000Z",
+          }).pipe(Effect.provide(registry(driver)), Effect.flip);
+          assert.include(compactRejected.message, "Compaction commands cannot be queued");
+        }
+
+        const claudeCompact = yield* normalizeDispatchCommand({
+          type: "thread.follow-up.enqueue",
+          commandId: CommandId.make("cmd-compact-claude"),
+          threadId,
+          itemId: FollowUpQueueItemId.make("compact-claude"),
+          promptText: "/compact keep summary",
+          attachments: [],
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("company_account"),
+            model: "claude-sonnet-4-5",
+          },
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: "2026-11-10T00:00:02.000Z",
+        }).pipe(Effect.provide(registry("claudeAgent")));
+        assert.equal(claudeCompact.type, "thread.follow-up.enqueue");
+
+        // 2. Prepares Cafe Secrets & commits uploaded image attachments on enqueue.
+        const bytes = Buffer.from("follow-up image bytes", "utf8");
+        const enqueued = yield* normalizeDispatchCommand({
+          type: "thread.follow-up.enqueue",
+          commandId: CommandId.make("cmd-follow-up-enqueue-secret"),
+          threadId,
+          itemId: FollowUpQueueItemId.make("follow-up-1"),
+          promptText: "Use [sec:synthetic-enqueue-secret] cleanly",
+          attachments: [
+            {
+              type: "image",
+              name: "preview.png",
+              mimeType: "image/png",
+              sizeBytes: bytes.byteLength,
+              dataUrl: `data:image/png;base64,${bytes.toString("base64")}`,
+            },
+          ],
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("company_account"),
+            model: "test-model",
+          },
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: "2026-11-10T00:00:03.000Z",
+        }).pipe(Effect.provide(registry("codex")));
+        assert.equal(enqueued.type, "thread.follow-up.enqueue");
+        if (enqueued.type !== "thread.follow-up.enqueue") {
+          return assert.fail("expected thread.follow-up.enqueue");
+        }
+        assert.notInclude(enqueued.promptText, "synthetic-enqueue-secret");
+        assert.match(enqueued.promptText, /^Use \[CAFE_SECRET_[a-f0-9]{32}\] cleanly$/);
+        const committedImage = enqueued.attachments[0];
+        assert.isDefined(committedImage);
+        if (!committedImage || committedImage.type !== "image") {
+          return assert.fail("expected normalized image attachment");
+        }
+
+        // 3. Rejects raw existing image handle on enqueue, allows committed handle on update.
+        const enqueueExistingHandleErr = yield* normalizeDispatchCommand({
+          type: "thread.follow-up.enqueue",
+          commandId: CommandId.make("cmd-follow-up-enqueue-existing-handle"),
+          threadId,
+          itemId: FollowUpQueueItemId.make("follow-up-handle-disallowed"),
+          promptText: "reuse handle",
+          attachments: [committedImage as never],
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("company_account"),
+            model: "test-model",
+          },
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: "2026-11-10T00:00:04.000Z",
+        }).pipe(Effect.flip);
+        assert.match(enqueueExistingHandleErr.message, /Image/i);
+
+        const updated = yield* normalizeDispatchCommand({
+          type: "thread.follow-up.update",
+          commandId: CommandId.make("cmd-follow-up-update-existing-handle"),
+          threadId,
+          itemId: FollowUpQueueItemId.make("follow-up-1"),
+          expectedRevision: 1,
+          promptText: "Updated [sec:synthetic-update-secret]",
+          attachments: [committedImage],
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("company_account"),
+            model: "test-model",
+          },
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          updatedAt: "2026-11-10T00:00:05.000Z",
+        }).pipe(Effect.provide(registry("codex")));
+        assert.equal(updated.type, "thread.follow-up.update");
+        if (updated.type !== "thread.follow-up.update") {
+          return assert.fail("expected thread.follow-up.update");
+        }
+        assert.notInclude(updated.promptText, "synthetic-update-secret");
+        assert.match(updated.promptText, /^Updated \[CAFE_SECRET_[a-f0-9]{32}\]$/);
+        assert.deepEqual(updated.attachments, [committedImage]);
+
+        const storedSecrets = yield* Effect.promise(() =>
+          getThreadSecretsStore(config.secretsDir).list(threadId),
+        );
+        assert.lengthOf(storedSecrets.secrets, 2);
+
+        // 4. Rejects forged, uncommitted, or cross-thread image handles on update.
+        const forgedErr = yield* normalizeDispatchCommand({
+          type: "thread.follow-up.update",
+          commandId: CommandId.make("cmd-follow-up-update-forged"),
+          threadId,
+          itemId: FollowUpQueueItemId.make("follow-up-1"),
+          expectedRevision: 2,
+          promptText: "forged",
+          attachments: [{ ...committedImage, sizeBytes: committedImage.sizeBytes + 1 }],
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("company_account"),
+            model: "test-model",
+          },
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          updatedAt: "2026-11-10T00:00:06.000Z",
+        }).pipe(Effect.flip);
+        assert.include(forgedErr.message, "could not be verified");
+
+        const missingHandleErr = yield* normalizeDispatchCommand({
+          type: "thread.follow-up.update",
+          commandId: CommandId.make("cmd-follow-up-update-missing"),
+          threadId,
+          itemId: FollowUpQueueItemId.make("follow-up-1"),
+          expectedRevision: 2,
+          promptText: "missing",
+          attachments: [
+            {
+              type: "image",
+              id: `${threadId}-00000000-0000-4000-8000-000000000999`,
+              name: "missing.png",
+              mimeType: "image/png",
+              sizeBytes: 10,
+            },
+          ],
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("company_account"),
+            model: "test-model",
+          },
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          updatedAt: "2026-11-10T00:00:07.000Z",
+        }).pipe(Effect.flip);
+        assert.include(missingHandleErr.message, "could not be verified");
+
+        const crossThreadId = ThreadId.make("other-follow-up-thread");
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id,
+            project_id,
+            title,
+            branch,
+            worktree_path,
+            latest_turn_id,
+            created_at,
+            updated_at
+          ) VALUES (
+            ${crossThreadId},
+            'project-normalizer-follow-up',
+            'Other Follow-Up Thread',
+            NULL,
+            NULL,
+            NULL,
+            '2026-11-10T00:00:00.000Z',
+            '2026-11-10T00:00:00.000Z'
+          )
+        `;
+        const crossThreadErr = yield* normalizeDispatchCommand({
+          type: "thread.follow-up.update",
+          commandId: CommandId.make("cmd-follow-up-update-cross-thread"),
+          threadId: crossThreadId,
+          itemId: FollowUpQueueItemId.make("follow-up-other"),
+          expectedRevision: 1,
+          promptText: "cross-thread",
+          attachments: [committedImage],
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("company_account"),
+            model: "test-model",
+          },
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          updatedAt: "2026-11-10T00:00:08.000Z",
+        }).pipe(Effect.flip);
+        assert.include(crossThreadErr.message, "could not be verified");
+      }),
   );
 });

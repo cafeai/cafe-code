@@ -13,6 +13,7 @@ import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   EventId,
+  FollowUpQueueItemId,
   MessageId,
   type OrchestrationCommand,
   ProjectId,
@@ -195,6 +196,40 @@ it("rejects unprepared Cafe Secrets before queue and event admission", async (te
     expect((await system.readModel()).snapshotSequence).toBe(before.snapshotSequence);
   }
   for (const command of [
+    {
+      type: "thread.turn.start",
+      commandId: CommandId.make("unprepared-title-seed"),
+      threadId: ThreadId.make("secret-chat"),
+      titleSeed: "[sec:must-not-journal-title-seed]",
+      message: {
+        messageId: MessageId.make("unprepared-title-seed-message"),
+        role: "user",
+        text: "ordinary text",
+        attachments: [],
+      },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdAt: now(),
+    },
+    {
+      type: "thread.create",
+      commandId: CommandId.make("unprepared-create-title"),
+      threadId: ThreadId.make("secret-chat"),
+      projectId: null,
+      title: "[sec:must-not-journal-create-title]",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-astra" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdAt: now(),
+    },
+    {
+      type: "thread.meta.update",
+      commandId: CommandId.make("unprepared-meta-title"),
+      threadId: ThreadId.make("secret-chat"),
+      title: "[sec:must-not-journal-meta-title]",
+    },
     {
       type: "thread.async-question.answer",
       commandId: CommandId.make("unprepared-inline-answer"),
@@ -5113,6 +5148,360 @@ describe("OrchestrationEngine", () => {
 
     const events = await system.run(Stream.runCollect(engine.readEvents(0)));
     expect(Array.from(events).some((event) => event.aggregateId === targetThreadId)).toBe(false);
+
+    await system.dispose();
+  });
+
+  it("rejects unprepared Cafe Secrets on follow-up enqueue/update and guards writer-locked dispatch & idempotent no-op receipts", async (test) => {
+    let acquisition: ReturnType<typeof createOrchestrationSystem> | undefined;
+    test.onTestFinished(async () => {
+      if (acquisition) await (await acquisition).dispose();
+    });
+    acquisition = createOrchestrationSystem();
+    const system = await acquisition;
+    const threadId = ThreadId.make("thread-follow-up-engine-guards");
+    const projectId = asProjectId("project-follow-up-engine-guards");
+    const instanceId = ProviderInstanceId.make("codex");
+    const t0 = now();
+
+    await system.run(
+      system.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-fu-guard-project"),
+        projectId,
+        title: "Follow-up guards",
+        workspaceRoot: "/tmp/follow-up-guards",
+        createdAt: t0,
+      }),
+    );
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("cmd-fu-guard-thread"),
+        threadId,
+        projectId,
+        title: "Follow-up guards thread",
+        modelSelection: { instanceId, model: "gpt-5-codex" },
+        runtimeMode: "full-access",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        branch: null,
+        worktreePath: null,
+        createdAt: t0,
+      }),
+    );
+
+    const beforeSecretSnap = await system.readModel();
+    await expect(
+      system.run(
+        system.engine.dispatch({
+          type: "thread.follow-up.enqueue",
+          commandId: CommandId.make("cmd-fu-raw-secret-enqueue"),
+          threadId,
+          itemId: FollowUpQueueItemId.make("fu-secret"),
+          promptText: "raw [sec:must-not-admit]",
+          attachments: [],
+          modelSelection: { instanceId, model: "gpt-5-codex" },
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: t0,
+        }),
+      ),
+    ).rejects.toThrow("must be prepared");
+    expect((await system.readModel()).snapshotSequence).toBe(beforeSecretSnap.snapshotSequence);
+
+    // Enqueue valid follow-up while turn is running.
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-fu-active-turn"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-active-1"),
+          role: "user",
+          text: "Active turn",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        createdAt: "2026-01-01T00:00:01.000Z",
+      }),
+    );
+
+    const itemId = FollowUpQueueItemId.make("fu-item-1");
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.follow-up.enqueue",
+        commandId: CommandId.make("cmd-fu-enqueue-1"),
+        threadId,
+        itemId,
+        promptText: "Queued prompt 1",
+        attachments: [],
+        modelSelection: { instanceId, model: "gpt-5-codex" },
+        runtimeMode: "full-access",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        createdAt: "2026-01-01T00:00:02.000Z",
+      }),
+    );
+
+    await expect(
+      system.run(
+        system.engine.dispatch({
+          type: "thread.follow-up.update",
+          commandId: CommandId.make("cmd-fu-raw-secret-update"),
+          threadId,
+          itemId,
+          expectedRevision: 1,
+          promptText: "raw update [sec:must-not-admit]",
+          attachments: [],
+          modelSelection: { instanceId, model: "gpt-5-codex" },
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          updatedAt: "2026-01-01T00:00:02.100Z",
+        }),
+      ),
+    ).rejects.toThrow("must be prepared");
+
+    // No-op resume on clean unpaused queue records accepted receipt cleanly without sequence change.
+    const preNoopSnap = await system.readModel();
+    const noopResume = await system.run(
+      system.engine.dispatch({
+        type: "thread.follow-up.resume",
+        commandId: CommandId.make("cmd-fu-noop-resume"),
+        threadId,
+        resumedAt: "2026-01-01T00:00:02.200Z",
+      }),
+    );
+    expect(noopResume.sequence).toBe(preNoopSnap.snapshotSequence);
+    const receiptRows = await system.run(
+      system.sql<{ readonly status: string }>`
+        SELECT status FROM orchestration_command_receipts WHERE command_id = 'cmd-fu-noop-resume'
+      `,
+    );
+    expect(receiptRows).toEqual([{ status: "accepted" }]);
+
+    const readControlSeq = async () => {
+      const rows = await system.run(
+        system.sql<{ readonly sequence: number }>`
+          SELECT sequence FROM orchestration_runtime_recovery_controls
+          WHERE thread_id = ${threadId} ORDER BY sequence DESC LIMIT 1
+        `,
+      );
+      return rows[0]?.sequence ?? 0;
+    };
+
+    // Dispatch rejects while active turn is unsettled.
+    await expect(
+      system.run(
+        system.engine.dispatch({
+          type: "thread.follow-up.dispatch",
+          commandId: CommandId.make("server:fu-dispatch-busy-turn"),
+          threadId,
+          itemId,
+          expectedRevision: 1,
+          expectedControlSequence: await readControlSeq(),
+          createdAt: "2026-01-01T00:00:03.000Z",
+        }),
+      ),
+    ).rejects.toThrow("waiting for an idle chat");
+
+    // Interrupt turn (pauses queue), then verify paused rejection and goal rejection after resume.
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.turn.interrupt",
+        commandId: CommandId.make("cmd-fu-manual-interrupt"),
+        threadId,
+        createdAt: "2026-01-01T00:00:04.000Z",
+      }),
+    );
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-fu-session-ready"),
+        threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "codex",
+          providerInstanceId: instanceId,
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: "2026-01-01T00:00:04.500Z",
+        },
+        createdAt: "2026-01-01T00:00:04.500Z",
+      }),
+    );
+
+    const controlSeq = await readControlSeq();
+
+    await expect(
+      system.run(
+        system.engine.dispatch({
+          type: "thread.follow-up.dispatch",
+          commandId: CommandId.make("server:fu-dispatch-stale-seq"),
+          threadId,
+          itemId,
+          expectedRevision: 1,
+          expectedControlSequence: Math.max(0, controlSeq - 1),
+          createdAt: "2026-01-01T00:00:05.000Z",
+        }),
+      ),
+    ).rejects.toThrow("superseded by a newer thread control");
+
+    await expect(
+      system.run(
+        system.engine.dispatch({
+          type: "thread.follow-up.dispatch",
+          commandId: CommandId.make("server:fu-dispatch-paused"),
+          threadId,
+          itemId,
+          expectedRevision: 1,
+          expectedControlSequence: controlSeq,
+          createdAt: "2026-01-01T00:00:05.100Z",
+        }),
+      ),
+    ).rejects.toThrow("inactive or paused chat");
+
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.follow-up.resume",
+        commandId: CommandId.make("cmd-fu-resume-for-dispatch"),
+        threadId,
+        resumedAt: "2026-01-01T00:00:06.000Z",
+      }),
+    );
+
+    // Block item, verify rejection, then resume item and dispatch once idle.
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.follow-up.block",
+        commandId: CommandId.make("cmd-fu-block-1"),
+        threadId,
+        itemId,
+        expectedRevision: 1,
+        blockedCode: "provider-unavailable",
+        blockedReason: "Temporary block",
+        updatedAt: "2026-01-01T00:00:06.100Z",
+      }),
+    );
+    await expect(
+      system.run(
+        system.engine.dispatch({
+          type: "thread.follow-up.dispatch",
+          commandId: CommandId.make("server:fu-dispatch-blocked"),
+          threadId,
+          itemId,
+          expectedRevision: 2,
+          expectedControlSequence: controlSeq,
+          createdAt: "2026-01-01T00:00:06.200Z",
+        }),
+      ),
+    ).rejects.toThrow("head item changed");
+
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.follow-up.resume",
+        commandId: CommandId.make("cmd-fu-unblock-1"),
+        threadId,
+        itemId,
+        resumedAt: "2026-01-01T00:00:06.300Z",
+      }),
+    );
+
+    // Active goal in projection_thread_goals blocks dispatch; completing it unblocks dispatch.
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.goal.sync",
+        commandId: CommandId.make("cmd-fu-active-goal"),
+        threadId,
+        goal: {
+          threadId,
+          objective: "Goal running",
+          status: "active",
+          tokenBudget: null,
+          tokensUsed: 0,
+          timeUsedSeconds: 0,
+          createdAt: "2026-01-01T00:00:06.400Z",
+          updatedAt: "2026-01-01T00:00:06.400Z",
+        },
+        createdAt: "2026-01-01T00:00:06.400Z",
+      }),
+    );
+    await expect(
+      system.run(
+        system.engine.dispatch({
+          type: "thread.follow-up.dispatch",
+          commandId: CommandId.make("server:fu-dispatch-goal"),
+          threadId,
+          itemId,
+          expectedRevision: 2,
+          expectedControlSequence: controlSeq,
+          createdAt: "2026-01-01T00:00:06.500Z",
+        }),
+      ),
+    ).rejects.toThrow("waiting for an idle chat");
+
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.goal.sync",
+        commandId: CommandId.make("cmd-fu-clear-goal"),
+        threadId,
+        goal: null,
+        createdAt: "2026-01-01T00:00:06.600Z",
+      }),
+    );
+
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.follow-up.dispatch",
+        commandId: CommandId.make("server:fu-dispatch-success"),
+        threadId,
+        itemId,
+        expectedRevision: 2,
+        expectedControlSequence: controlSeq,
+        createdAt: "2026-01-01T00:00:07.000Z",
+      }),
+    );
+
+    const afterDispatch = await system.readModel();
+    const updatedThread = afterDispatch.threads.find((thread) => thread.id === threadId);
+    expect(updatedThread?.queuedFollowUps).toBeUndefined();
+    expect(updatedThread?.messages.some((message) => message.id === asMessageId(itemId))).toBe(
+      true,
+    );
+
+    // No-op remove and clear record accepted receipts cleanly.
+    const removeSnap = await system.readModel();
+    const noopRemove = await system.run(
+      system.engine.dispatch({
+        type: "thread.follow-up.remove",
+        commandId: CommandId.make("cmd-fu-noop-remove"),
+        threadId,
+        itemId,
+        removedAt: "2026-01-01T00:00:08.000Z",
+      }),
+    );
+    expect(noopRemove.sequence).toBe(removeSnap.snapshotSequence);
+    const noopClear = await system.run(
+      system.engine.dispatch({
+        type: "thread.follow-up.clear",
+        commandId: CommandId.make("cmd-fu-noop-clear"),
+        threadId,
+        clearedAt: "2026-01-01T00:00:08.100Z",
+      }),
+    );
+    expect(noopClear.sequence).toBe(removeSnap.snapshotSequence);
+    const noopReceipts = await system.run(
+      system.sql<{ readonly command_id: string; readonly status: string }>`
+        SELECT command_id, status FROM orchestration_command_receipts
+        WHERE command_id IN ('cmd-fu-noop-remove', 'cmd-fu-noop-clear')
+        ORDER BY command_id ASC
+      `,
+    );
+    expect(noopReceipts).toEqual([
+      { command_id: "cmd-fu-noop-clear", status: "accepted" },
+      { command_id: "cmd-fu-noop-remove", status: "accepted" },
+    ]);
 
     await system.dispose();
   });

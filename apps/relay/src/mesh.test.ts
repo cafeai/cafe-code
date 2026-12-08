@@ -382,12 +382,27 @@ describe("native three-node private mesh", () => {
     const viewer = await fixture.viewer("viewer-connect", () =>
       connectViewer({ ...viewerOptions, target }),
     );
+    const receivedTickets = Promise.withResolvers<
+      readonly {
+        nodeId: string;
+        registrationId: string;
+        token: string;
+        expiresAt: number;
+        admissionPublicKey: string;
+      }[]
+    >();
+    viewer.session.onTickets((tickets) => receivedTickets.resolve(tickets));
     await fixture.run("pair-auth", () =>
       viewer.session.authenticate({
         environmentId: target.environmentId,
         operation: "pair",
         credential: secret,
       }),
+    );
+    const mintedTickets = await receivedTickets.promise;
+    // Host pushes resume tickets for BOTH primary and warm standby relays.
+    expect(new Set(mintedTickets.map((t) => t.nodeId))).toEqual(
+      new Set([members[0]!.id, members[1]!.id]),
     );
     expect(viewer.nodeId).toBe(members[0]!.id);
     expect(third.broker.stats().circuits).toBe(0);
@@ -400,12 +415,36 @@ describe("native three-node private mesh", () => {
     );
     await fixture.run("first-close", () => first.close());
     await fixture.run("viewer-closed", () => viewer.session.closed);
+    // Evicting unreachable peers on demand drops dead primary from directory promptly.
+    await third.mesh!.sync(true);
+    expect(
+      third.broker.directory
+        .lookup(locator, epochNow())
+        .candidates.map((candidate) => candidate.nodeId),
+    ).toEqual([members[1]!.id]);
+    const dialedNodes: string[] = [];
     const resumed = await fixture.viewer("resume-connect", () =>
       connectViewer({
         ...viewerOptions,
-        target: { ...target, paired: true, tickets: [] },
+        dial: (node, resources) => {
+          dialedNodes.push(node.id);
+          return viewerOptions.dial(node, resources);
+        },
+        target: {
+          ...target,
+          paired: true,
+          tickets: mintedTickets.map((t) => ({
+            nodeId: t.nodeId,
+            registrationId: t.registrationId,
+            token: t.token,
+            expiresAt: t.expiresAt,
+            admissionIdentity: viewer.admissionIdentity,
+          })),
+        },
       }),
     );
+    // Warm standby ticket resumes cleanly without ever dialing the dead primary!
+    expect(dialedNodes).toEqual([members[1]!.id]);
     await fixture.run("resume-auth", () =>
       resumed.session.authenticate({
         environmentId: target.environmentId,

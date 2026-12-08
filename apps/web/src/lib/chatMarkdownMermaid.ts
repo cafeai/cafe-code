@@ -6,7 +6,11 @@ import { remarkChatMath } from "./remarkChatMath";
 
 // Match the renderer's block grammar when locating source that must remain
 // literal. The processor is immutable and reused; parsing retains no history.
-const mermaidSourceParser = unified().use(remarkParse).use(remarkGfm).use(remarkChatMath).freeze();
+const mermaidSourceParser = unified()
+  .use(remarkParse)
+  .use(remarkGfm, { singleTilde: false })
+  .use(remarkChatMath)
+  .freeze();
 
 interface SourceRange {
   start: number;

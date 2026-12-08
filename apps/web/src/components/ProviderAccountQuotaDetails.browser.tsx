@@ -3,9 +3,12 @@ import "../index.css";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
+import { getUiLocale } from "@cafecode/shared/i18n";
 import type { ProviderSessionQuotaReport } from "@cafecode/contracts";
 
 import { formatCodexRateLimitPresentation } from "../lib/codexRateLimits";
+import { formatQuotaObservedTime } from "../lib/quotaResetTime";
+import { useUiStateStore } from "../uiStateStore";
 import { observeNativeInput } from "./nativeInput.browser.fixture";
 import { ProviderAccountQuotaDetails } from "./ProviderAccountQuotaDetails";
 
@@ -14,6 +17,7 @@ describe("ProviderAccountQuotaDetails bounds", () => {
   afterEach(async () => {
     await mounted?.unmount();
     mounted = undefined;
+    useUiStateStore.setState({ collapsedQuotaBucketIds: [] });
   });
 
   it("keeps each settings allowance and reset together while switching the selected model", async () => {
@@ -121,19 +125,23 @@ describe("ProviderAccountQuotaDetails bounds", () => {
     );
     await expect.element(page.getByText("82% left", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Weekly · Fable", { exact: true })).not.toBeInTheDocument();
+    const veryStaleAt = new Date(Date.now() - 31 * 60_000).toISOString();
+    const veryStaleTime = formatQuotaObservedTime(Date.parse(veryStaleAt), {
+      locale: getUiLocale(),
+    });
     await mounted.rerender(
       <ProviderAccountQuotaDetails
         layout="settings"
         selectedModel="claude-opus-5-5"
         sessionQuota={{
           status: "available",
-          report: { ...report, observedAt: new Date(Date.now() - 31 * 60_000).toISOString() },
+          report: { ...report, observedAt: veryStaleAt },
           stale: true,
         }}
       />,
     );
     await expect
-      .element(page.getByText("Last reported quota is very out of date.", { exact: true }))
+      .element(page.getByText(`As of ${veryStaleTime} (out of date)`, { exact: true }))
       .toBeVisible();
     await expect.element(page.getByText("Last reported: 82% left", { exact: true })).toBeVisible();
   });
@@ -461,5 +469,166 @@ describe("ProviderAccountQuotaDetails bounds", () => {
     );
     expect(document.body.textContent).not.toContain("5h reset:");
     expect(document.querySelector("[data-account-quota-window]")).toBeNull();
+  });
+
+  it("minimizes and expands multi-bucket groups across views while keeping single buckets non-collapsible", async () => {
+    await page.viewport(900, 700);
+    const futureReset = Math.floor(Date.now() / 1000) + 7200;
+    const geminiPresentation = formatCodexRateLimitPresentation(
+      {
+        checkedAt: new Date().toISOString(),
+        rateLimits: {
+          limitId: "gemini-5h",
+          limitName: "Gemini Models",
+          primary: { usedPercent: 6, windowDurationMins: 300, resetsAt: futureReset },
+          secondary: { usedPercent: 6.3, windowDurationMins: 10_080, resetsAt: futureReset + 3600 },
+        },
+        rateLimitsByLimitId: {
+          "gemini-5h": {
+            limitId: "gemini-5h",
+            limitName: "Gemini Models",
+            primary: { usedPercent: 6, windowDurationMins: 300, resetsAt: futureReset },
+            secondary: {
+              usedPercent: 6.3,
+              windowDurationMins: 10_080,
+              resetsAt: futureReset + 3600,
+            },
+          },
+          "3p-5h": {
+            limitId: "3p-5h",
+            limitName: "Claude and GPT models",
+            primary: { usedPercent: 0, windowDurationMins: 300 },
+            secondary: { usedPercent: 0, windowDurationMins: 10_080, resetsAt: futureReset },
+          },
+        },
+      },
+      { compactDetails: true, trackQuotaAge: true },
+    )!;
+
+    mounted = await render(
+      <ProviderAccountQuotaDetails
+        presentation={geminiPresentation}
+        showAntigravityQuotaStatus
+        layout="panel"
+      />,
+    );
+
+    const thirdPartyToggle = page.getByRole("button", { name: "Claude and GPT models" });
+    await expect.element(thirdPartyToggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(page.getByText("100% left").first()).toBeVisible();
+    await expect.element(page.getByText("94% left")).toBeVisible();
+
+    await thirdPartyToggle.click();
+
+    await expect.element(thirdPartyToggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      document
+        .querySelector('[data-account-quota-bucket="3p-5h"]')
+        ?.getAttribute("data-account-quota-bucket-collapsed"),
+    ).toBe("true");
+    await expect.element(page.getByText("100% left")).not.toBeInTheDocument();
+    await expect.element(page.getByText("94% left")).toBeVisible();
+
+    await mounted.unmount();
+    mounted = await render(
+      <ProviderAccountQuotaDetails
+        presentation={geminiPresentation}
+        showAntigravityQuotaStatus
+        layout="panel"
+      />,
+    );
+
+    const persistedToggle = page.getByRole("button", { name: "Claude and GPT models" });
+    await expect.element(persistedToggle).toHaveAttribute("aria-expanded", "false");
+    await expect.element(page.getByText("100% left")).not.toBeInTheDocument();
+
+    await persistedToggle.click();
+    await expect.element(persistedToggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(page.getByText("100% left").first()).toBeVisible();
+
+    const singlePresentation = formatCodexRateLimitPresentation(
+      {
+        checkedAt: new Date().toISOString(),
+        rateLimits: {
+          limitId: "gemini-5h",
+          limitName: "Gemini Models",
+          primary: { usedPercent: 6, windowDurationMins: 300, resetsAt: futureReset },
+        },
+      },
+      { compactDetails: true, trackQuotaAge: true },
+    )!;
+    await mounted.rerender(
+      <ProviderAccountQuotaDetails
+        presentation={singlePresentation}
+        showAntigravityQuotaStatus
+        layout="panel"
+      />,
+    );
+    expect(document.querySelectorAll("[data-account-quota-bucket-toggle]")).toHaveLength(0);
+    await expect.element(page.getByText("Gemini Models", { exact: true })).toBeVisible();
+  });
+
+  it("formats stale quota timestamps with As of <x>, unknown fallback, and refreshes on newer reports", async () => {
+    await page.viewport(900, 700);
+    const futureReset = Math.floor(Date.now() / 1000) + 7200;
+    const makeGeminiPresentation = (checkedAt: string, stale: boolean) =>
+      formatCodexRateLimitPresentation(
+        {
+          checkedAt,
+          ...(stale ? { stale: true as const } : {}),
+          rateLimits: {
+            limitId: "gemini-5h",
+            limitName: "Gemini Models",
+            primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: futureReset },
+          },
+        },
+        { compactDetails: true, trackQuotaAge: true },
+      )!;
+
+    const tenMinutesAgo = new Date(Date.now() - 10 * 60_000).toISOString();
+    const tenMinutesTime = formatQuotaObservedTime(Date.parse(tenMinutesAgo), {
+      locale: getUiLocale(),
+    });
+    mounted = await render(
+      <ProviderAccountQuotaDetails
+        presentation={makeGeminiPresentation(tenMinutesAgo, true)}
+        showAntigravityQuotaStatus
+        layout="panel"
+      />,
+    );
+    await expect.element(page.getByText(`As of ${tenMinutesTime}`, { exact: true })).toBeVisible();
+
+    const fortyMinutesAgo = new Date(Date.now() - 40 * 60_000).toISOString();
+    const fortyMinutesTime = formatQuotaObservedTime(Date.parse(fortyMinutesAgo), {
+      locale: getUiLocale(),
+    });
+    await mounted.rerender(
+      <ProviderAccountQuotaDetails
+        presentation={makeGeminiPresentation(fortyMinutesAgo, true)}
+        showAntigravityQuotaStatus
+        layout="panel"
+      />,
+    );
+    await expect
+      .element(page.getByText(`As of ${fortyMinutesTime} (out of date)`, { exact: true }))
+      .toBeVisible();
+
+    await mounted.rerender(
+      <ProviderAccountQuotaDetails
+        presentation={makeGeminiPresentation("not-a-date", true)}
+        showAntigravityQuotaStatus
+        layout="panel"
+      />,
+    );
+    await expect.element(page.getByText("As of unknown time", { exact: true })).toBeVisible();
+
+    await mounted.rerender(
+      <ProviderAccountQuotaDetails
+        presentation={makeGeminiPresentation(new Date().toISOString(), false)}
+        showAntigravityQuotaStatus
+        layout="panel"
+      />,
+    );
+    expect(document.querySelector("[data-account-quota-observed]")).toBeNull();
   });
 });

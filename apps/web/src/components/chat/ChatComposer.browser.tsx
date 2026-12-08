@@ -922,9 +922,11 @@ describe("provider-specific composer menu actions", () => {
         ),
       });
       await owner.observe("assertion", async () => {
+        const observed = document.querySelector<HTMLElement>("[data-account-quota-observed]");
+        expect(observed?.textContent).toMatch(/^As of /u);
         await expect
           .element(page.getByText("Showing last reported quota.", { exact: true }))
-          .toBeVisible();
+          .not.toBeInTheDocument();
         await expect.poll(() => stopQuotaRefresh.mock.calls.length).toBe(1);
         await expect.element(page.getByText("75% left", { exact: true })).toBeVisible();
         await expect.element(page.getByText(/^5h reset:/u)).toBeVisible();

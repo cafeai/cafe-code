@@ -21,13 +21,16 @@ export function connectBrowser(url: string, resources: RelayResources): PacketCo
   let lifetime: Lifetime;
   const writes = new Set<(success: boolean) => void>();
   let pollScheduled = false;
+  const flushIfDrained = () => {
+    if (!lifetime.active || writes.size === 0 || socket.bufferedAmount !== 0) return;
+    const flushed = [...writes];
+    writes.clear();
+    for (const done of flushed) done(true);
+  };
   const poll = () => {
     pollScheduled = false;
     if (!lifetime.active) return;
-    if (socket.bufferedAmount === 0) {
-      for (const done of writes) done(true);
-      writes.clear();
-    }
+    flushIfDrained();
     if (writes.size && !pollScheduled) {
       pollScheduled = true;
       lifetime.later(10, poll);
@@ -48,6 +51,9 @@ export function connectBrowser(url: string, resources: RelayResources): PacketCo
         { once: true },
       );
       socket.addEventListener("message", (event) => {
+        // Incoming frames are not throttled in background tabs like setTimeout;
+        // release drained sends immediately so downloads/credits never stall at 1 Hz.
+        flushIfDrained();
         if (!(event.data instanceof ArrayBuffer)) {
           callbacks.error();
           return;

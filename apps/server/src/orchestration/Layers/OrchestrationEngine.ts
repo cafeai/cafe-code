@@ -57,6 +57,7 @@ import {
 import { createEmptyReadModel, projectEvent } from "../projector.ts";
 import { SESSION_LIFECYCLE_SUPERSEDED } from "../sessionLifecycle.ts";
 import { purgeHardDeletedThreadPersistence } from "../threadHardDelete.ts";
+import { isThreadBusyForFollowUpDispatch } from "../../persistence/threadFollowUpQueue.ts";
 import { OrchestrationProjectionPipeline } from "../Services/ProjectionPipeline.ts";
 import { readThreadForkSourceVersion } from "../threadForkSourceVersion.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
@@ -64,6 +65,83 @@ import {
   OrchestrationEngineService,
   type OrchestrationEngineShape,
 } from "../Services/OrchestrationEngine.ts";
+const verifyFollowUpQueueDispatchAdmission = (
+  command: Extract<OrchestrationCommand, { readonly type: "thread.follow-up.dispatch" }>,
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // Acquire the SQLite writer lock before reading authoritative state so a
+    // second writer or connection cannot accept interactive work between this
+    // check and event publication.
+    yield* sql`UPDATE orchestration_runtime_recovery_control_state
+      SET singleton = singleton WHERE singleton = 1`;
+
+    const [latestControl] = yield* sql<{ readonly sequence: number }>`
+      SELECT sequence FROM orchestration_runtime_recovery_controls
+        INDEXED BY idx_runtime_recovery_controls_thread_sequence
+      WHERE thread_id = ${command.threadId}
+      ORDER BY sequence DESC LIMIT 1
+    `;
+    if ((latestControl?.sequence ?? 0) !== command.expectedControlSequence) {
+      return yield* new OrchestrationCommandInvariantError({
+        commandType: command.type,
+        detail: "Queued follow-up dispatch was superseded by a newer thread control.",
+      });
+    }
+
+    const [eligibleThread] = yield* sql<{ readonly threadId: string }>`
+      SELECT t.thread_id AS "threadId"
+      FROM projection_threads t
+      LEFT JOIN projection_thread_follow_up_state s ON s.thread_id = t.thread_id
+      WHERE t.thread_id = ${command.threadId}
+        AND t.deleted_at IS NULL
+        AND t.archived_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads h WHERE h.thread_id = t.thread_id)
+        AND COALESCE(s.paused, 0) = 0
+    `;
+    if (!eligibleThread) {
+      return yield* new OrchestrationCommandInvariantError({
+        commandType: command.type,
+        detail: "Follow-up queue cannot dispatch on an inactive or paused chat.",
+      });
+    }
+
+    const [head] = yield* sql<{
+      readonly itemId: string;
+      readonly revision: number;
+      readonly blockedCode: string | null;
+    }>`
+      SELECT
+        item_id AS "itemId",
+        revision,
+        blocked_code AS "blockedCode"
+      FROM projection_thread_follow_ups
+      WHERE thread_id = ${command.threadId}
+      ORDER BY sort_order ASC, queued_at ASC, item_id ASC
+      LIMIT 1
+    `;
+    if (
+      !head ||
+      head.itemId !== command.itemId ||
+      head.revision !== command.expectedRevision ||
+      head.blockedCode !== null
+    ) {
+      return yield* new OrchestrationCommandInvariantError({
+        commandType: command.type,
+        detail: "Queued follow-up head item changed before dispatch.",
+      });
+    }
+
+    if (yield* isThreadBusyForFollowUpDispatch(sql, command.threadId)) {
+      return yield* new OrchestrationCommandInvariantError({
+        commandType: command.type,
+        detail: "Queued follow-up is waiting for an idle chat.",
+      });
+    }
+
+    return true;
+  });
+
 const isOrchestrationCommandPreviouslyRejectedError = Schema.is(
   OrchestrationCommandPreviouslyRejectedError,
 );
@@ -801,6 +879,8 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             !barriers.interruptRequested &&
             !barriers.newerTurnRequested;
         }
+        const followUpDispatchCommand =
+          envelope.command.type === "thread.follow-up.dispatch" ? envelope.command : undefined;
         const scheduledCommand =
           envelope.command.type === "thread.turn.start" &&
           envelope.command.scheduledFollowUp !== undefined
@@ -821,7 +901,11 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             : undefined;
         const nativeQuestionResponseCommand =
           envelope.command.type === "thread.mcp-user-input.respond" ? envelope.command : undefined;
-        const decide = (scheduledFollowUpVerified = false, readModel = commandReadModel) =>
+        const decide = (
+          scheduledFollowUpVerified = false,
+          readModel = commandReadModel,
+          followUpQueueDispatchVerified = false,
+        ) =>
           decideOrchestrationCommand({
             command: envelope.command,
             readModel,
@@ -831,6 +915,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             codexFailedRootGenerationTransferVerified,
             codexRecoveryAcceptedVerified,
             scheduledFollowUpVerified,
+            followUpQueueDispatchVerified,
           });
         // Ordinary commands retain their existing decision boundary. An
         // unattended occurrence additionally claims its exact schedule/run
@@ -842,6 +927,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
         // Defer its decision until that authority is checked under the writer.
         const ordinaryEventBase =
           scheduledCommand === undefined &&
+          followUpDispatchCommand === undefined &&
           guardedRevertCommand === undefined &&
           guardedForkCommand === undefined &&
           questionResolutionCommand === undefined &&
@@ -1008,8 +1094,46 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                       Effect.provideService(SqlClient.SqlClient, sql),
                     )),
                   decisionReadModel,
+                  followUpDispatchCommand !== undefined &&
+                    (yield* verifyFollowUpQueueDispatchAdmission(followUpDispatchCommand).pipe(
+                      Effect.provideService(SqlClient.SqlClient, sql),
+                    )),
                 ));
               const eventBases = Array.isArray(eventBase) ? eventBase : [eventBase];
+              if (
+                envelope.command.type === "thread.follow-up.dispatch" ||
+                envelope.command.type === "thread.follow-up.send-now"
+              ) {
+                const followUpThreadId = envelope.command.threadId;
+                const followUpCommandId = envelope.command.commandId;
+                const sentMessageEvent = eventBases.find(
+                  (
+                    event,
+                  ): event is Omit<
+                    Extract<OrchestrationEvent, { type: "thread.message-sent" }>,
+                    "sequence"
+                  > => event.type === "thread.message-sent",
+                );
+                if (sentMessageEvent) {
+                  const targetThread = decisionReadModel.threads.find(
+                    (thread) => thread.id === followUpThreadId,
+                  );
+                  yield* assertUserMessageIdentityAvailable({
+                    type: "thread.turn.start",
+                    commandId: followUpCommandId,
+                    threadId: sentMessageEvent.payload.threadId,
+                    message: {
+                      messageId: sentMessageEvent.payload.messageId,
+                      role: "user",
+                      text: sentMessageEvent.payload.text,
+                      attachments: sentMessageEvent.payload.attachments ?? [],
+                    },
+                    runtimeMode: targetThread?.runtimeMode ?? "full-access",
+                    interactionMode: targetThread?.interactionMode ?? "default",
+                    createdAt: sentMessageEvent.payload.createdAt,
+                  });
+                }
+              }
               if (envelope.command.type === "thread.async-question.answer") {
                 const answerCommand = envelope.command;
                 // The management command expands into an ordinary message
@@ -1085,6 +1209,33 @@ const makeOrchestrationEngine = Effect.gen(function* () {
 
               const lastSavedEvent = committedEvents.at(-1) ?? null;
               if (lastSavedEvent === null) {
+                const noopCmd = envelope.command;
+                if (
+                  noopCmd.type === "thread.follow-up.remove" ||
+                  noopCmd.type === "thread.follow-up.clear" ||
+                  noopCmd.type === "thread.follow-up.resume"
+                ) {
+                  const noopAcceptedAt =
+                    noopCmd.type === "thread.follow-up.remove"
+                      ? noopCmd.removedAt
+                      : noopCmd.type === "thread.follow-up.clear"
+                        ? noopCmd.clearedAt
+                        : noopCmd.resumedAt;
+                  yield* commandReceiptRepository.upsert({
+                    commandId: noopCmd.commandId,
+                    aggregateKind: "thread",
+                    aggregateId: noopCmd.threadId,
+                    acceptedAt: noopAcceptedAt,
+                    resultSequence: nextCommandReadModel.snapshotSequence,
+                    status: "accepted",
+                    error: null,
+                  });
+                  return {
+                    committedEvents: [],
+                    lastSequence: nextCommandReadModel.snapshotSequence,
+                    nextCommandReadModel,
+                  } as const;
+                }
                 return yield* new OrchestrationCommandInvariantError({
                   commandType: envelope.command.type,
                   detail: "Command produced no events.",
@@ -1344,6 +1495,16 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       if (
         ((command.type === "thread.turn.start" || command.type === "thread.turn.steer") &&
           containsCafeSecrets(command.message.text)) ||
+        ((command.type === "thread.follow-up.enqueue" ||
+          command.type === "thread.follow-up.update") &&
+          containsCafeSecrets(command.promptText)) ||
+        (command.type === "thread.turn.start" &&
+          command.titleSeed !== undefined &&
+          containsCafeSecrets(command.titleSeed)) ||
+        (command.type === "thread.create" && containsCafeSecrets(command.title)) ||
+        (command.type === "thread.meta.update" &&
+          command.title !== undefined &&
+          containsCafeSecrets(command.title)) ||
         (command.type === "thread.async-question.answer" && containsCafeSecrets(command.answer))
       )
         return yield* new OrchestrationCommandInvariantError({

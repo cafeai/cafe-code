@@ -248,7 +248,9 @@ export function RelayEntry({ ready }: { readonly ready: () => void | Promise<voi
           throw new RelayError("AUTH_INDETERMINATE");
         }
         if (!lifetime.active || !pairingLifetime.active) throw new RelayError("UNAVAILABLE");
-        await installPrimaryRelay(new ActiveRelay(target, identity, held, pairingLifetime));
+        await installPrimaryRelay(
+          new ActiveRelay(target, identity, held, pairingLifetime, undefined, network),
+        );
       }
       if (!lifetime.active) return;
       complete.current = true;

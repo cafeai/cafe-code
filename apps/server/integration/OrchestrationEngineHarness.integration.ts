@@ -61,6 +61,7 @@ import {
   type OrchestrationEngineShape,
 } from "../src/orchestration/Services/OrchestrationEngine.ts";
 import { ThreadDeletionReactor } from "../src/orchestration/Services/ThreadDeletionReactor.ts";
+import { FollowUpQueueReactor } from "../src/orchestration/Services/FollowUpQueueReactor.ts";
 import { OrchestrationReactor } from "../src/orchestration/Services/OrchestrationReactor.ts";
 import { WebPushNotificationsTest } from "../src/notifications/WebPushNotifications.ts";
 import { ProjectionSnapshotQuery } from "../src/orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -376,6 +377,15 @@ export const makeOrchestrationIntegrationHarness = (
         Layer.succeed(ThreadDeletionReactor, {
           start: () => Effect.void,
           drain: Effect.void,
+        }),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(FollowUpQueueReactor, {
+          start: () => Effect.void,
+          drain: Effect.void,
+          setEditHold: () => Effect.void,
+          releaseConnectionEditHolds: () => Effect.void,
+          clearThreadEditHolds: () => Effect.void,
         }),
       ),
       Layer.provideMerge(WebPushNotificationsTest),

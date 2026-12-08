@@ -1,4 +1,4 @@
-import type { MessageId, ThreadId, TurnId } from "@cafecode/contracts";
+import type { MessageId, OrchestrationQueuedFollowUp, ThreadId, TurnId } from "@cafecode/contracts";
 import type { EnvironmentState } from "./store";
 import type {
   ChatMessage,
@@ -30,6 +30,8 @@ const threadCache = new WeakMap<
     pendingRequestRetentionTruncated: boolean | undefined;
     proposedPlans: Thread["proposedPlans"];
     turnDiffSummaries: Thread["turnDiffSummaries"];
+    queuedFollowUps: readonly OrchestrationQueuedFollowUp[] | undefined;
+    followUpQueuePaused: boolean | undefined;
     thread: Thread;
   }
 >();
@@ -116,6 +118,8 @@ export function getThreadFromEnvironmentState(
     state.pendingRequestRetentionTruncatedByThreadId?.[threadId];
   const proposedPlans = selectThreadProposedPlans(state, threadId);
   const turnDiffSummaries = selectThreadTurnDiffSummaries(state, threadId);
+  const queuedFollowUps = state.queuedFollowUpsByThreadId?.[threadId];
+  const followUpQueuePaused = state.followUpQueuePausedByThreadId?.[threadId];
   const cached = threadCache.get(shell);
 
   if (
@@ -126,7 +130,9 @@ export function getThreadFromEnvironmentState(
     cached.activities === activities &&
     cached.pendingRequestRetentionTruncated === pendingRequestRetentionTruncated &&
     cached.proposedPlans === proposedPlans &&
-    cached.turnDiffSummaries === turnDiffSummaries
+    cached.turnDiffSummaries === turnDiffSummaries &&
+    cached.queuedFollowUps === queuedFollowUps &&
+    cached.followUpQueuePaused === followUpQueuePaused
   ) {
     return cached.thread;
   }
@@ -141,6 +147,8 @@ export function getThreadFromEnvironmentState(
     pendingRequestRetentionTruncated,
     proposedPlans,
     turnDiffSummaries,
+    ...(queuedFollowUps !== undefined && queuedFollowUps.length > 0 ? { queuedFollowUps } : {}),
+    ...(followUpQueuePaused === true ? { followUpQueuePaused: true } : {}),
   };
 
   threadCache.set(shell, {
@@ -151,6 +159,8 @@ export function getThreadFromEnvironmentState(
     pendingRequestRetentionTruncated,
     proposedPlans,
     turnDiffSummaries,
+    queuedFollowUps,
+    followUpQueuePaused,
     thread,
   });
 

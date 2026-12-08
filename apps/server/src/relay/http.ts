@@ -7,7 +7,7 @@ import { RelayError } from "@cafecode/relay/errors";
 import { Id16, Id32 } from "@cafecode/relay/protocol";
 import { RelayNetworkSettings } from "@cafecode/contracts";
 import { AuthError, ServerAuth } from "../auth/Services/ServerAuth.ts";
-import { readControlJson } from "../httpBody.ts";
+import { HttpBodyError, readControlJson } from "../httpBody.ts";
 import { RelayRuntime } from "./runtime.ts";
 
 const requestInvitation = Schema.Struct({
@@ -29,9 +29,11 @@ const failure = (error: unknown) =>
       status:
         error instanceof AuthError
           ? (error.status ?? 500)
-          : error instanceof RelayError && error.code === "BUSY"
-            ? 429
-            : 503,
+          : error instanceof HttpBodyError
+            ? error.status
+            : error instanceof RelayError && error.code === "BUSY"
+              ? 429
+              : 503,
       headers: { "cache-control": "no-store" },
     },
   );

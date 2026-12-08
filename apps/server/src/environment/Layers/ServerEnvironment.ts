@@ -88,6 +88,7 @@ export const makeServerEnvironment = Effect.fn("makeServerEnvironment")(function
       repositoryIdentity: true,
       standaloneChats: true,
       fullAccessChats: true,
+      serverFollowUpQueue: true,
     },
   };
 

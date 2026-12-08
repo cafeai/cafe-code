@@ -5,6 +5,7 @@ import { Budget, CreditWindow, AdmissionLimiter, TokenBucket } from "./budget.ts
 import { RELAY_DATA_CHUNK_BYTES, RELAY_LIMITS } from "./limits.ts";
 import {
   INNER,
+  INNER_FLAG,
   OUTER,
   ZERO_CIRCUIT,
   InnerDecoder,
@@ -78,16 +79,32 @@ describe("outer framing", () => {
 });
 
 describe("encrypted inner framing", () => {
-  it("fits two complete data chunks in the existing stream window without padding away half their payload", () => {
+  it("fits full 32 KiB data chunks across the stream window without padding waste", () => {
     const payload = new Uint8Array(RELAY_DATA_CHUNK_BYTES).fill(73);
     const frame = encodeInner(INNER.DATA, 1, payload);
     const credit = new CreditWindow(RELAY_LIMITS.streamWindowBytes);
     credit.update(RELAY_LIMITS.streamWindowBytes);
-    expect(credit.take(frame.byteLength)).toBe(true);
-    expect(credit.take(frame.byteLength)).toBe(true);
+    const expectedChunks = Math.floor(RELAY_LIMITS.streamWindowBytes / frame.byteLength);
+    expect(expectedChunks).toBe(16);
+    for (let i = 0; i < expectedChunks; i++) expect(credit.take(frame.byteLength)).toBe(true);
     expect(credit.take(frame.byteLength)).toBe(false);
     expect(frame.byteLength - payload.byteLength).toBe(RELAY_LIMITS.innerHeaderBytes);
     expect(new InnerDecoder().push(frame)[0]?.payload).toEqual(payload);
+  });
+
+  it("supports inline FIN flags on OPEN, OPEN_OK, and DATA while rejecting invalid flags", () => {
+    for (const kind of [INNER.OPEN, INNER.OPEN_OK, INNER.DATA] as const) {
+      const encoded = encodeInner(kind, 1, utf8.encode("{}"), INNER_FLAG.FIN);
+      const decoded = new InnerDecoder().push(encoded);
+      expect(decoded).toHaveLength(1);
+      expect(decoded[0]?.fin).toBe(true);
+      expect(decoded[0]?.flags).toBe(INNER_FLAG.FIN);
+    }
+    expect(() => encodeInner(INNER.CREDIT, 0, utf8.encode("{}"), INNER_FLAG.FIN)).toThrow();
+    expect(() => encodeInner(INNER.DATA, 1, utf8.encode("x"), 2)).toThrow();
+    const forged = encodeInner(INNER.PING, 0, utf8.encode("{}"));
+    new DataView(forged.buffer).setUint16(6, INNER_FLAG.FIN);
+    expect(() => new InnerDecoder().push(forged)).toThrow();
   });
 
   it("handles bytewise fragmentation and coalesced frames", () => {

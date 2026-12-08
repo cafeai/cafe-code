@@ -80,6 +80,7 @@ import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
 import { storeFileAttachment } from "../../fileAttachmentStore.ts";
 import { installSchedulingSessionBroker } from "../../scheduledFollowups/sessionRuntime.ts";
+import { getThreadSecretsStore } from "../../secrets/store.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderAdapterValidationError, type ProviderAdapterError } from "../Errors.ts";
 import type { ClaudeAdapterShape } from "../Services/ClaudeAdapter.ts";
@@ -22909,4 +22910,177 @@ describe("ClaudeAdapterLive", () => {
       Effect.provide(harness.layer),
     );
   });
+
+  it.effect(
+    "logs bounded native records without crashing when a >2 MiB SDKMessage arrives with active secrets",
+    () => {
+      const nativeEvents: Array<{
+        readonly event?: {
+          readonly method?: string;
+          readonly payload?: unknown;
+        };
+      }> = [];
+      const harness = makeHarness({
+        nativeVersion: "2.1.321",
+        nativeEventLogger: {
+          filePath: "memory://claude-large-secret-message",
+          write: (record) => {
+            nativeEvents.push(record as (typeof nativeEvents)[number]);
+            return Effect.void;
+          },
+          close: () => Effect.void,
+        },
+      });
+      return Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig;
+        const secretValue = "claude-large-payload-secret-sentinel";
+        const { secret } = yield* Effect.promise(() =>
+          getThreadSecretsStore(serverConfig.secretsDir).set({
+            threadId: THREAD_ID,
+            label: "api-key",
+            value: secretValue,
+          }),
+        );
+
+        const adapter = yield* ClaudeAdapter;
+        const session = yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: ProviderDriverKind.make("claudeAgent"),
+          runtimeMode: "full-access",
+        });
+        yield* adapter.sendTurn({
+          threadId: session.threadId,
+          input: "send oversized image",
+          attachments: [],
+        });
+
+        const preToolUse =
+          harness.getLastCreateQueryInput()?.options.hooks?.PreToolUse?.[0]?.hooks?.[0];
+        assert.ok(preToolUse);
+        yield* Effect.promise(() =>
+          preToolUse!(
+            {
+              hook_event_name: "PreToolUse",
+              session_id: "sdk-session-large-secret",
+              cwd: "/tmp/claude-adapter-test",
+              transcript_path: "/tmp/claude-adapter-test/transcript.jsonl",
+              tool_name: "Bash",
+              tool_input: { command: `echo ${secret.reference}` },
+            } as unknown as Parameters<typeof preToolUse>[0],
+            "tool-use-secret-prime",
+            { signal: new AbortController().signal },
+          ),
+        );
+
+        const turnCompletedFiber = yield* Stream.filter(
+          adapter.streamEvents,
+          (event) => event.type === "turn.completed",
+        ).pipe(Stream.runHead, Effect.forkChild);
+
+        const largeImageChunk = "A".repeat(800_000);
+        harness.query.emit({
+          type: "user",
+          session_id: "sdk-session-large-secret",
+          uuid: "user-large-image-uuid",
+          parent_tool_use_id: null,
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "image",
+                source: {
+                  type: "base64",
+                  media_type: "image/png",
+                  data: largeImageChunk,
+                },
+              },
+              {
+                type: "image",
+                source: {
+                  type: "base64",
+                  media_type: "image/png",
+                  data: largeImageChunk,
+                },
+              },
+              {
+                type: "image",
+                source: {
+                  type: "base64",
+                  media_type: "image/png",
+                  data: largeImageChunk,
+                },
+              },
+              {
+                type: "tool_result",
+                tool_use_id: "tool-1",
+                content: [
+                  {
+                    type: "resource_link",
+                    uri: "file:///tmp/secret.txt",
+                    name: `Result with ${secretValue}`,
+                  },
+                ],
+              },
+            ],
+          },
+        } as unknown as SDKMessage);
+
+        // Also cover a non-user message whose bounded payload itself still exceeds
+        // mapSecretStrings' 2 MiB total text ceiling: fallback omits payload instead of crashing
+        // or leaking unredacted secret data.
+        const largeTextBlock = "B".repeat(800_000);
+        harness.query.emit({
+          type: "assistant",
+          session_id: "sdk-session-large-secret",
+          uuid: "assistant-large-uuid",
+          parent_tool_use_id: null,
+          message: {
+            role: "assistant",
+            content: [
+              { type: "text", text: `leak ${secretValue}` },
+              { type: "text", text: largeTextBlock },
+              { type: "text", text: largeTextBlock },
+              { type: "text", text: largeTextBlock },
+            ],
+          },
+        } as unknown as SDKMessage);
+
+        harness.query.emit({
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          errors: [],
+          session_id: "sdk-session-large-secret",
+          uuid: "result-large-secret",
+        } as unknown as SDKMessage);
+
+        const turnCompleted = yield* Fiber.join(turnCompletedFiber);
+        assert.equal(turnCompleted._tag, "Some");
+        if (turnCompleted._tag === "Some") {
+          assert.equal(turnCompleted.value.payload.state, "completed");
+        }
+
+        const userLogged = nativeEvents.find((entry) => entry.event?.method === "claude/user");
+        assert.ok(userLogged);
+        assert.deepInclude(userLogged?.event?.payload as Record<string, unknown>, {
+          type: "user",
+          tool_result_count: 1,
+        });
+
+        const assistantLogged = nativeEvents.find(
+          (entry) => entry.event?.method === "claude/assistant",
+        );
+        assert.deepEqual(assistantLogged?.event?.payload, {
+          type: "assistant",
+          payloadOmitted: "secret-redaction-bound",
+        });
+
+        assert.notInclude(encodeProviderJsonString(nativeEvents), secretValue);
+        assert.notInclude(encodeProviderJsonString(nativeEvents), largeImageChunk);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    },
+  );
 });

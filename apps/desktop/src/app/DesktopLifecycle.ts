@@ -139,12 +139,14 @@ const resolveProviderDaemonQuitAction = Effect.fn(
 > {
   const providerDaemon = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
-  const health = yield* providerDaemon.refreshHealth;
-  if (Option.isNone(health) || health.value.activeSessionCount === 0) {
+  const activeSessionCountOption = providerDaemon.refreshActiveSessionCount
+    ? yield* providerDaemon.refreshActiveSessionCount
+    : Option.map(yield* providerDaemon.refreshHealth, (health) => health.activeSessionCount);
+  if (Option.isNone(activeSessionCountOption) || activeSessionCountOption.value === 0) {
     return "leave-running";
   }
 
-  const activeSessionCount = health.value.activeSessionCount;
+  const activeSessionCount = activeSessionCountOption.value;
   const result = yield* electronDialog.showMessageBox({
     type: "question",
     title: uiText("Provider sessions are still running"),

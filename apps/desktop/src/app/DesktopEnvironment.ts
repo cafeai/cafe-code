@@ -57,6 +57,7 @@ export interface DesktopEnvironmentShape {
   readonly providerDaemonMarkerPath: string;
   readonly providerDaemonCredentialPath: string;
   readonly providerDaemonIpcDir: string;
+  readonly providerDaemonDrainingDir: string;
   readonly serverSettingsPath: string;
   readonly logDir: string;
   readonly rootDir: string;
@@ -224,6 +225,7 @@ const makeDesktopEnvironment = Effect.fn("desktop.environment.make")(function* (
     providerDaemonMarkerPath: path.join(stateDir, "provider-daemon.json"),
     providerDaemonCredentialPath: path.join(stateDir, "provider-daemon-token.bin"),
     providerDaemonIpcDir: path.join(stateDir, "provider-daemon-ipc"),
+    providerDaemonDrainingDir: path.join(stateDir, "provider-daemon-draining"),
     serverSettingsPath: path.join(stateDir, "settings.json"),
     logDir: path.join(stateDir, "logs"),
     rootDir,

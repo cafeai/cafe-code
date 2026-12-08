@@ -46,13 +46,22 @@ it("pins exact host build bytes even when a different build has the same applica
     const signal = new AbortController().signal;
     const viewer = openRelayViewerBundle(root, original);
     expect(viewer).toBeDefined();
-    const read = async (path: string) => {
+    const read = async (path: string, acceptEncoding?: string) => {
       let release: (() => void) | undefined;
       try {
-        const response = await viewer!(RELAY_VIEWER_PATH + path, signal, (fn) => {
-          release = fn;
-        });
-        return { status: response.status, body: Buffer.from(await response.arrayBuffer()) };
+        const response = await viewer!(
+          RELAY_VIEWER_PATH + path,
+          signal,
+          (fn) => {
+            release = fn;
+          },
+          acceptEncoding,
+        );
+        return {
+          status: response.status,
+          contentType: response.headers.get("content-type"),
+          body: Buffer.from(await response.arrayBuffer()),
+        };
       } finally {
         release?.();
       }
@@ -61,6 +70,14 @@ it("pins exact host build bytes even when a different build has the same applica
     const shipped = await read(assetPath);
     expect(shipped.status).toBe(200);
     expect(gunzipSync(shipped.body).toString()).toBe("export const build = 'one'");
+    // Second read hits compressed cache while still verifying disk integrity.
+    const shippedAgain = await read(assetPath);
+    expect(shippedAgain.status).toBe(200);
+    expect(gunzipSync(shippedAgain.body).toString()).toBe("export const build = 'one'");
+    const gzManifest = await read("/manifest", "gzip");
+    expect(gzManifest.status).toBe(200);
+    expect(gzManifest.contentType).toBe("application/gzip");
+    expect(digest(gunzipSync(gzManifest.body))).toBe(original);
     const changed = await writeBuild(root, "export const build = 'two'");
     expect(changed).not.toBe(original);
     expect(openRelayViewerBundle(root, original)).toBeUndefined();

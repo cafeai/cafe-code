@@ -425,6 +425,32 @@ describe("saved environment startup", () => {
     }
   });
 
+  it("transitions to requires-auth on terminal 401 socket token failure", async () => {
+    const { startEnvironmentConnectionService } = await import("./service");
+    const { isRemoteEnvironmentAuthHttpError } = await import("../remote/api");
+    const authError = { status: 401, message: "Unauthorized" };
+    vi.mocked(isRemoteEnvironmentAuthHttpError).mockImplementation((error) => error === authError);
+    const stop = startEnvironmentConnectionService(new QueryClient());
+    try {
+      await savedConnectionCreated;
+      await remoteSessionStateRequested;
+      expect(mockSavedSocketHandlers?.shouldRetryUrlError?.(authError)).toBe(false);
+      mockSavedSocketHandlers?.onTerminalError?.(
+        "Unable to connect to the Cafe Code server WebSocket.",
+      );
+      expect(mockSavedRuntimeById[savedRecord.environmentId]).toMatchObject({
+        authState: "requires-auth",
+        role: null,
+        connectionState: "error",
+        reconnectPhase: "exhausted",
+        lastError: "Saved environment credential is missing or expired. Add it again to sign in.",
+      });
+    } finally {
+      vi.mocked(isRemoteEnvironmentAuthHttpError).mockReturnValue(false);
+      stop();
+    }
+  });
+
   it("updates the remote provider catalogue while retaining its latest settings and other environments", async () => {
     const { startEnvironmentConnectionService } = await import("./service");
     const stop = startEnvironmentConnectionService(new QueryClient());

@@ -79,6 +79,7 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import {
   PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR,
   attachProviderDaemonRuntimeEventCursor,
+  providerDaemonCursorProjector,
 } from "../../providerDaemon/ProviderDaemonRuntimeCursor.ts";
 import {
   buildCodexSteerAcceptedActivityCommand,
@@ -12138,5 +12139,235 @@ describe("ProviderRuntimeIngestion", () => {
     );
     expect(thread.session?.status).toBe("error");
     expect(thread.session?.lastError).toBe("runtime still processed");
+  });
+
+  it("skips turn.diff.updated placeholder dispatch when workspaceFence marks the turn retired or ineligible", async () => {
+    const dispatchedTypes: string[] = [];
+    const harness = await createHarness({
+      dispatchGate: (command, next) => {
+        dispatchedTypes.push(command.type);
+        return next(command);
+      },
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = asThreadId("thread-1");
+    const retiredTurnId = asTurnId("turn-pre-move-in-flight");
+    const historicalTurnId = asTurnId("turn-historical-backfill");
+    const postMoveTurnId = asTurnId("turn-post-move-eligible");
+
+    const project2Root = fs.mkdtempSync(path.join(os.tmpdir(), "cafe-ingestion-fence-project-2-"));
+    tempDirs.push(project2Root);
+    fs.mkdirSync(path.join(project2Root, ".git"));
+
+    // Start and run a turn in project-1 before moving.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-fence-diff-start-1"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-fence-diff-1"),
+          role: "user",
+          text: "Pre-move turn",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-fence-diff-session-1"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: retiredTurnId,
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+
+    // Move the thread to project-2. This retires `retiredTurnId` and establishes a fence.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-fence-diff-project-2"),
+        projectId: asProjectId("project-2"),
+        title: "Destination Project",
+        workspaceRoot: project2Root,
+        defaultModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5-codex",
+        },
+        createdAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-fence-diff-move"),
+        threadId,
+        projectId: asProjectId("project-2"),
+      }),
+    );
+
+    dispatchedTypes.length = 0;
+
+    // 1. Retired pre-move turn emits `turn.diff.updated`: must NOT dispatch placeholder.
+    harness.emit({
+      type: "turn.diff.updated",
+      eventId: asEventId("evt-fence-diff-retired"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:01.000Z",
+      threadId,
+      turnId: retiredTurnId,
+      itemId: asItemId("item-fence-diff-retired"),
+      payload: { unifiedDiff: "diff --git a/file.txt b/file.txt\n+stale\n" },
+    });
+
+    // 2. Unseen historical turn emits `turn.diff.updated` (`eligibleTurn === false`): must NOT dispatch.
+    harness.emit({
+      type: "turn.diff.updated",
+      eventId: asEventId("evt-fence-diff-ineligible"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:02.000Z",
+      threadId,
+      turnId: historicalTurnId,
+      itemId: asItemId("item-fence-diff-ineligible"),
+      payload: { unifiedDiff: "diff --git a/file.txt b/file.txt\n+backfill\n" },
+    });
+    await harness.drain();
+
+    expect(dispatchedTypes).not.toContain("thread.turn.diff.complete");
+    expect((await harness.readModel()).threads[0]?.checkpoints).toEqual([]);
+
+    // 3. A genuine post-move Cafe request (`eligibleTurn === true`) DOES dispatch placeholder.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-fence-diff-ready"),
+        threadId,
+        session: {
+          threadId,
+          status: "ready",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: "2026-01-01T00:00:03.000Z",
+        },
+        createdAt: "2026-01-01T00:00:03.000Z",
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-fence-diff-start-2"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-fence-diff-2"),
+          role: "user",
+          text: "Post-move turn",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:00:04.000Z",
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-fence-diff-session-2"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: postMoveTurnId,
+          lastError: null,
+          updatedAt: "2026-01-01T00:00:04.000Z",
+        },
+        createdAt: "2026-01-01T00:00:04.000Z",
+      }),
+    );
+
+    harness.emit({
+      type: "turn.diff.updated",
+      eventId: asEventId("evt-fence-diff-eligible"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:05.000Z",
+      threadId,
+      turnId: postMoveTurnId,
+      itemId: asItemId("item-fence-diff-eligible"),
+      payload: { unifiedDiff: "diff --git a/file.txt b/file.txt\n+fresh\n" },
+    });
+
+    const afterEligible = await waitForThread(
+      harness.readModel,
+      (entry) => entry.checkpoints.length === 1,
+    );
+    expect(afterEligible.checkpoints[0]?.turnId).toBe(postMoveTurnId);
+    expect(afterEligible.checkpoints[0]?.status).toBe("missing");
+  });
+
+  it("persists independent projection_state cursors per daemonId without clobbering", async () => {
+    const harness = await createHarness();
+    const daemonAProjector = providerDaemonCursorProjector("1111222233334444");
+    const daemonBProjector = providerDaemonCursorProjector("5555666677778888");
+    const threadId = asThreadId("thread-1");
+
+    harness.emit(
+      attachProviderDaemonRuntimeEventCursor(
+        {
+          eventId: asEventId("evt-cursor-daemon-a"),
+          type: "turn.started",
+          provider: ProviderDriverKind.make("codex"),
+          createdAt: "2026-01-01T00:00:01.000Z",
+          threadId,
+          turnId: asTurnId("turn-cursor-a"),
+          payload: {},
+        },
+        7,
+        daemonAProjector,
+      ),
+    );
+    harness.emit(
+      attachProviderDaemonRuntimeEventCursor(
+        {
+          eventId: asEventId("evt-cursor-daemon-b"),
+          type: "turn.completed",
+          provider: ProviderDriverKind.make("codex"),
+          createdAt: "2026-01-01T00:00:02.000Z",
+          threadId,
+          turnId: asTurnId("turn-cursor-a"),
+          payload: { state: "completed" },
+        },
+        3,
+        daemonBProjector,
+      ),
+    );
+    await harness.drain();
+
+    const rows = await Effect.runPromise(
+      harness.sql<{ readonly projector: string; readonly lastAppliedSequence: number }>`
+        SELECT projector, last_applied_sequence AS "lastAppliedSequence"
+        FROM projection_state
+        WHERE projector IN (${daemonAProjector}, ${daemonBProjector})
+        ORDER BY projector ASC
+      `,
+    );
+    expect(rows).toEqual([
+      { projector: daemonAProjector, lastAppliedSequence: 7 },
+      { projector: daemonBProjector, lastAppliedSequence: 3 },
+    ]);
   });
 });

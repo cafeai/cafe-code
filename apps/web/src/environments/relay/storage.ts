@@ -28,7 +28,7 @@ const Target = Schema.Struct({
         expiresAt: SafeCounter,
         admissionPrivateKey: Schema.String.check(Schema.isMaxLength(172)),
       }),
-    ).check(Schema.isMaxLength(4)),
+    ).check(Schema.isMaxLength(8)),
   ),
 });
 export const SavedRelayPayload = Schema.Struct({

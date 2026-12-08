@@ -40,7 +40,10 @@ import { toPersistenceSqlError } from "../persistence/Errors.ts";
 import { ProjectionStateRepository } from "../persistence/Services/ProjectionState.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
-import { PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR } from "../providerDaemon/ProviderDaemonRuntimeCursor.ts";
+import {
+  PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR,
+  providerDaemonCursorProjector,
+} from "../providerDaemon/ProviderDaemonRuntimeCursor.ts";
 import { readProviderRuntimeIngestionCursor } from "../providerDaemon/ProviderRuntimeIngestionProgress.ts";
 import {
   isDiagnosticsQueryProcess,
@@ -484,13 +487,13 @@ export function buildProviderRuntimeIngestionDiagnostics(input: {
   readonly daemonEventCursor: number;
   readonly liveIngestionCursor?: number;
   readonly lastDaemonEventAt: string | null;
+  readonly projectorName?: string;
   readonly projectorCursors: ReadonlyArray<
     Pick<ServerOrchestratorProjectorCursor, "projector" | "cursor" | "updatedAt">
   >;
 }): ServerProviderRuntimeIngestionDiagnostics {
-  const cursor = input.projectorCursors.find(
-    (projector) => projector.projector === PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR,
-  );
+  const projectorName = input.projectorName ?? PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR;
+  const cursor = input.projectorCursors.find((projector) => projector.projector === projectorName);
   const daemonEventCursor = Math.max(0, input.daemonEventCursor);
   // The durable cursor is intentionally persisted in batches. Prefer the
   // process-local cursor after events have actually completed ingestion so an
@@ -940,6 +943,7 @@ export const make = Effect.fn("makeRuntimeLayerDiagnostics")(function* () {
           providerDaemon.eventCursor,
         liveIngestionCursor: readProviderRuntimeIngestionCursor(),
         lastDaemonEventAt: daemonHealth.health?.runtimeEvents?.lastEventAt ?? null,
+        projectorName: providerDaemonCursorProjector(config.providerDaemon?.daemonId),
         projectorCursors,
       });
       if (daemonHealth.error) {

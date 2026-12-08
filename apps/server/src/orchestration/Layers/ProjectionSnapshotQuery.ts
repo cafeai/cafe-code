@@ -57,6 +57,11 @@ import {
   readThreadOrganization,
   type ThreadOrganizationRecord,
 } from "../../persistence/threadOrganization.ts";
+import {
+  readThreadFollowUpState,
+  readThreadFollowUpStates,
+  type ThreadFollowUpProjectionState,
+} from "../../persistence/threadFollowUpQueue.ts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -416,6 +421,14 @@ function threadOrganizationFields(record: ThreadOrganizationRecord | undefined) 
     ...(record.provenance !== null ? { provenance: record.provenance } : {}),
     ...(record.deletionId !== null ? { deletionId: record.deletionId } : {}),
     ...(record.archiveCascadeId !== null ? { archiveCascadeId: record.archiveCascadeId } : {}),
+  };
+}
+
+function threadFollowUpFields(state: ThreadFollowUpProjectionState | undefined) {
+  if (!state) return {};
+  return {
+    ...(state.items.length > 0 ? { queuedFollowUps: [...state.items] } : {}),
+    ...(state.paused ? { followUpQueuePaused: true } : {}),
   };
 }
 
@@ -1651,10 +1664,13 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
-  const getActiveThreadRowById = SqlSchema.findOneOption({
-    Request: ThreadIdLookupInput,
+  const getThreadRowById = SqlSchema.findOneOption({
+    Request: Schema.Struct({
+      threadId: ThreadId,
+      includeArchived: Schema.Boolean,
+    }),
     Result: ProjectionThreadDbRowSchema,
-    execute: ({ threadId }) =>
+    execute: ({ threadId, includeArchived }) =>
       sql`
         SELECT
           thread_id AS "threadId",
@@ -1680,7 +1696,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         FROM projection_threads
         WHERE thread_id = ${threadId}
           AND deleted_at IS NULL
-          AND archived_at IS NULL
+          ${includeArchived ? sql`` : sql`AND archived_at IS NULL`}
         LIMIT 1
       `,
   });
@@ -3666,9 +3682,12 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
   });
 
   const getLatestTurnRowByThread = SqlSchema.findOneOption({
-    Request: ThreadIdLookupInput,
+    Request: Schema.Struct({
+      threadId: ThreadId,
+      includeArchived: Schema.Boolean,
+    }),
     Result: ProjectionLatestTurnDbRowSchema,
-    execute: ({ threadId }) =>
+    execute: ({ threadId, includeArchived }) =>
       sql`
         SELECT
           turns.thread_id AS "threadId",
@@ -3686,7 +3705,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           AND turns.turn_id = threads.latest_turn_id
         WHERE threads.thread_id = ${threadId}
           AND threads.deleted_at IS NULL
-          AND threads.archived_at IS NULL
+          ${includeArchived ? sql`` : sql`AND threads.archived_at IS NULL`}
         LIMIT 1
       `,
   });
@@ -3822,6 +3841,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                   toPersistenceSqlError("ProjectionSnapshotQuery.organization:query"),
                 ),
               );
+              const followUpStatesByThread = yield* readThreadFollowUpStates(sql, null);
               const messagesByThread = new Map<string, Array<OrchestrationMessage>>();
               const proposedPlansByThread = new Map<string, Array<OrchestrationProposedPlan>>();
               const activitiesByThread = new Map<string, Array<OrchestrationThreadActivity>>();
@@ -4002,6 +4022,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 session: sessionsByThread.get(row.threadId) ?? null,
                 goal: goalsByThread.get(row.threadId) ?? null,
                 ...threadOrganizationFields(organizationByThread.get(row.threadId)),
+                ...threadFollowUpFields(followUpStatesByThread.get(row.threadId)),
               }));
 
               const snapshot = {
@@ -4098,6 +4119,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               toPersistenceSqlError("ProjectionSnapshotQuery.getCommandReadModel:groups:query"),
             ),
           ),
+          readThreadFollowUpStates(sql, null),
         ]),
       )
       .pipe(
@@ -4112,6 +4134,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             stateRows,
             organizationByThread,
             threadGroupRecords,
+            followUpStatesByThread,
           ]) =>
             Effect.sync(() => {
               let updatedAt: string | null = null;
@@ -4251,6 +4274,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                   session: sessionByThread.get(row.threadId) ?? null,
                   goal: goalByThread.get(row.threadId) ?? null,
                   ...threadOrganizationFields(organizationByThread.get(row.threadId)),
+                  ...threadFollowUpFields(followUpStatesByThread.get(row.threadId)),
                 });
               }
 
@@ -4923,30 +4947,34 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.getThreadOrganization:query")),
     );
 
-  const getThreadShellById: ProjectionSnapshotQueryShape["getThreadShellById"] = (threadId) =>
+  const readThreadShellById = (
+    threadId: ThreadId,
+    includeArchived: boolean,
+    operation: "getThreadShellById" | "getThreadShellByIdIncludingArchived",
+  ): Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError> =>
     Effect.gen(function* () {
       const [threadRow, latestTurnRow, sessionRow] = yield* Effect.all([
-        getActiveThreadRowById({ threadId }).pipe(
+        getThreadRowById({ threadId, includeArchived }).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
-              "ProjectionSnapshotQuery.getThreadShellById:getThread:query",
-              "ProjectionSnapshotQuery.getThreadShellById:getThread:decodeRow",
+              `ProjectionSnapshotQuery.${operation}:getThread:query`,
+              `ProjectionSnapshotQuery.${operation}:getThread:decodeRow`,
             ),
           ),
         ),
-        getLatestTurnRowByThread({ threadId }).pipe(
+        getLatestTurnRowByThread({ threadId, includeArchived }).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
-              "ProjectionSnapshotQuery.getThreadShellById:getLatestTurn:query",
-              "ProjectionSnapshotQuery.getThreadShellById:getLatestTurn:decodeRow",
+              `ProjectionSnapshotQuery.${operation}:getLatestTurn:query`,
+              `ProjectionSnapshotQuery.${operation}:getLatestTurn:decodeRow`,
             ),
           ),
         ),
         getThreadSessionRowByThread({ threadId }).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
-              "ProjectionSnapshotQuery.getThreadShellById:getSession:query",
-              "ProjectionSnapshotQuery.getThreadShellById:getSession:decodeRow",
+              `ProjectionSnapshotQuery.${operation}:getSession:query`,
+              `ProjectionSnapshotQuery.${operation}:getSession:decodeRow`,
             ),
           ),
         ),
@@ -4998,6 +5026,13 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         ...threadShellOrganizationFields(organization, ownedGroups),
       } satisfies OrchestrationThreadShell);
     });
+
+  const getThreadShellById: ProjectionSnapshotQueryShape["getThreadShellById"] = (threadId) =>
+    readThreadShellById(threadId, false, "getThreadShellById");
+
+  const getThreadShellByIdIncludingArchived: NonNullable<
+    ProjectionSnapshotQueryShape["getThreadShellByIdIncludingArchived"]
+  > = (threadId) => readThreadShellById(threadId, true, "getThreadShellByIdIncludingArchived");
 
   const getPostTerminalStaleSteerCandidates: ProjectionSnapshotQueryShape["getPostTerminalStaleSteerCandidates"] =
     (providedActiveCodexThreadIds, providedLegacyCandidateThreadIds = []) =>
@@ -5480,7 +5515,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         sessionRow,
         goalRow,
       ] = yield* Effect.all([
-        getActiveThreadRowById({ threadId }).pipe(
+        getThreadRowById({ threadId, includeArchived: false }).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
               "ProjectionSnapshotQuery.getThreadDetailById:getThread:query",
@@ -5520,7 +5555,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             ),
           ),
         ),
-        getLatestTurnRowByThread({ threadId }).pipe(
+        getLatestTurnRowByThread({ threadId, includeArchived: false }).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
               "ProjectionSnapshotQuery.getThreadDetailById:getLatestTurn:query",
@@ -5572,6 +5607,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       const organization = (yield* readThreadOrganization(sql, threadRow.value.threadId).pipe(
         Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.organization:query")),
       )).get(threadRow.value.threadId);
+      const followUpState = yield* readThreadFollowUpState(sql, threadRow.value.threadId);
       const thread = {
         id: threadRow.value.threadId,
         projectId: threadRow.value.projectId,
@@ -5631,6 +5667,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         ...threadOrganizationFields(
           organization && { ...organization, deletionId: null, archiveCascadeId: null },
         ),
+        ...threadFollowUpFields(followUpState),
       };
 
       return {
@@ -5986,6 +6023,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     getFirstActiveThreadIdByProjectId,
     getThreadCheckpointContext,
     getThreadShellById,
+    getThreadShellByIdIncludingArchived,
     getThreadOrganization,
     getThreadContextWindowActivity: (threadId) =>
       getThreadContextWindowRow({ threadId }).pipe(

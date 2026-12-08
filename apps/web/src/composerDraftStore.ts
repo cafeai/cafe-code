@@ -35,6 +35,7 @@ import { createModelSelection, normalizeModelSlug } from "@cafecode/shared/model
 import { useMemo } from "react";
 import { getLocalStorageItemWithLegacy } from "./hooks/useLocalStorage";
 import { resolveAppModelSelection, resolveAppModelSelectionForInstance } from "./modelSelection";
+import type { ChatAttachmentId } from "@cafecode/contracts";
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type ChatImageAttachment } from "./types";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -110,6 +111,7 @@ export type PersistedComposerImageAttachment = typeof PersistedComposerImageAtta
 export interface ComposerImageAttachment extends Omit<ChatImageAttachment, "previewUrl"> {
   previewUrl: string;
   file: File;
+  persistedAttachmentId?: ChatAttachmentId;
 }
 
 const PersistedComposerThreadDraftState = Schema.Struct({
@@ -660,18 +662,26 @@ function mergeProviderOptionSelectionLayers(
 }
 
 function cloneModelSelection(selection: ModelSelection): DeepMutable<ModelSelection> {
+  const { options: rawOptions, ...rest } = selection;
+  const options = coerceProviderOptionSelections(rawOptions)?.map((option) => ({ ...option }));
   return {
-    ...selection,
-    ...(selection.options ? { options: selection.options.map((option) => ({ ...option })) } : {}),
+    ...rest,
+    ...(options && options.length > 0 ? { options } : {}),
   } as DeepMutable<ModelSelection>;
 }
 
 function compactModelSelectionByProvider(
   selections: Partial<Record<ProviderInstanceId, ModelSelection>>,
 ): DeepMutable<Record<ProviderInstanceId, ModelSelection>> {
+  if (!selections || typeof selections !== "object" || Array.isArray(selections)) {
+    return {} as DeepMutable<Record<ProviderInstanceId, ModelSelection>>;
+  }
   return Object.fromEntries(
     Object.entries(selections)
-      .filter((entry): entry is [string, ModelSelection] => entry[1] !== undefined)
+      .filter(
+        (entry): entry is [string, ModelSelection] =>
+          Boolean(entry[1]) && typeof entry[1] === "object" && !Array.isArray(entry[1]),
+      )
       .map(([provider, selection]) => [provider, cloneModelSelection(selection)]),
   ) as DeepMutable<Record<ProviderInstanceId, ModelSelection>>;
 }
@@ -899,6 +909,10 @@ function normalizeModelSelection(
     const selections = coerceProviderOptionSelections(candidate.options);
     return createModelSelection(instanceId, model, selections) as NormalizedModelSelection;
   }
+  if (candidate?.options && typeof candidate.options === "object" && !legacy?.legacyCodex) {
+    const selections = coerceProviderOptionSelections(candidate.options);
+    return createModelSelection(instanceId, model, selections) as NormalizedModelSelection;
+  }
   // Per-kind options were a pre-migration concern; only recover them for a
   // built-in-kind instance. Custom instances don't have a legacy options
   // store to thread through here.
@@ -912,6 +926,26 @@ function normalizeModelSelection(
     : null;
   const options = kindForLegacyOptions ? modelOptions?.[kindForLegacyOptions] : undefined;
   return createModelSelection(instanceId, model, options) as NormalizedModelSelection;
+}
+
+function normalizePersistedModelSelectionByProvider(
+  raw: unknown,
+): Partial<Record<ProviderInstanceId, ModelSelection>> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const result: Partial<Record<ProviderInstanceId, ModelSelection>> = {};
+  for (const [key, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      continue;
+    }
+    const normalized = normalizeModelSelection(entry, { provider: key });
+    if (!normalized) {
+      continue;
+    }
+    result[normalized.instanceId] = normalized as ModelSelection;
+  }
+  return result;
 }
 
 type NormalizedModelSelection = Omit<ModelSelection, "instanceId"> & {
@@ -1002,6 +1036,22 @@ function legacyToModelSelectionByProvider(
   return result;
 }
 
+function selectionMatchesSelectedProvider(
+  selection: ModelSelection | null | undefined,
+  draftInstanceId: ProviderInstanceId,
+  selectedProvider: ProviderDriverKind,
+  providers: ReadonlyArray<ServerProvider>,
+  settings: UnifiedSettings,
+): selection is ModelSelection {
+  if (!selection) return false;
+  if (selection.instanceId === draftInstanceId) return true;
+  const driver =
+    providers.find((provider) => provider.instanceId === selection.instanceId)?.driver ??
+    settings.providerInstances?.[selection.instanceId]?.driver ??
+    normalizeProviderDriverKind(selection.instanceId);
+  return driver === selectedProvider;
+}
+
 export function deriveEffectiveComposerModelState(input: {
   draft:
     | Pick<ComposerThreadDraftState, "modelSelectionByProvider" | "activeProvider">
@@ -1032,17 +1082,35 @@ export function deriveEffectiveComposerModelState(input: {
   const draftInstanceId =
     input.selectedInstanceId ?? defaultInstanceIdForDriver(input.selectedProvider);
   const draftSelection = input.draft?.modelSelectionByProvider?.[draftInstanceId];
-  const savedSelection = draftSelection?.model ? draftSelection : input.threadModelSelection;
+  const matchingThreadSelection = selectionMatchesSelectedProvider(
+    input.threadModelSelection,
+    draftInstanceId,
+    input.selectedProvider,
+    input.providers,
+    input.settings,
+  )
+    ? input.threadModelSelection
+    : null;
+  const matchingProjectSelection = selectionMatchesSelectedProvider(
+    input.projectModelSelection,
+    draftInstanceId,
+    input.selectedProvider,
+    input.providers,
+    input.settings,
+  )
+    ? input.projectModelSelection
+    : null;
+  const savedSelection = draftSelection?.model ? draftSelection : matchingThreadSelection;
   const modelCandidate =
     savedSelection?.model ??
     instanceDefaults?.defaultModel ??
-    input.projectModelSelection?.model ??
+    matchingProjectSelection?.model ??
     null;
   const modelInstanceId =
     savedSelection?.instanceId ??
     (instanceDefaults?.defaultModel !== undefined
       ? input.selectedInstanceId
-      : input.projectModelSelection?.instanceId);
+      : matchingProjectSelection?.instanceId);
   const lookupInstanceId = draftSelection?.model ? draftInstanceId : input.selectedInstanceId;
   const selectedModel =
     (lookupInstanceId
@@ -1624,12 +1692,13 @@ function normalizePersistedDraftsByThreadId(
 
     if (
       draftCandidate.modelSelectionByProvider &&
-      typeof draftCandidate.modelSelectionByProvider === "object"
+      typeof draftCandidate.modelSelectionByProvider === "object" &&
+      !Array.isArray(draftCandidate.modelSelectionByProvider)
     ) {
-      // v3 format
-      modelSelectionByProvider = draftCandidate.modelSelectionByProvider as Partial<
-        Record<ProviderInstanceId, ModelSelection>
-      >;
+      // v3+ format
+      modelSelectionByProvider = normalizePersistedModelSelectionByProvider(
+        draftCandidate.modelSelectionByProvider,
+      );
       activeProvider = normalizeProviderInstanceId(draftCandidate.activeProvider);
     } else {
       // v2 or legacy format: migrate
@@ -1723,6 +1792,48 @@ function normalizePersistedDraftsByThreadId(
   return nextDraftsByThreadKey;
 }
 
+function normalizePersistedStickyModelState(candidate: LegacyPersistedComposerDraftStoreState): {
+  readonly stickyModelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
+  readonly stickyActiveProvider: ProviderInstanceId | null;
+} {
+  if (
+    (candidate.stickyModelSelectionByProvider &&
+      typeof candidate.stickyModelSelectionByProvider === "object" &&
+      !Array.isArray(candidate.stickyModelSelectionByProvider)) ||
+    candidate.stickyActiveProvider !== undefined
+  ) {
+    return {
+      stickyModelSelectionByProvider: normalizePersistedModelSelectionByProvider(
+        candidate.stickyModelSelectionByProvider,
+      ),
+      stickyActiveProvider: normalizeProviderInstanceId(candidate.stickyActiveProvider),
+    };
+  }
+
+  // Legacy v2 migration path
+  const stickyModelOptions = normalizeProviderModelOptions(candidate.stickyModelOptions) ?? {};
+  const normalizedStickyModelSelection = normalizeModelSelection(candidate.stickyModelSelection, {
+    provider: candidate.stickyProvider ?? "codex",
+    model: candidate.stickyModel,
+    modelOptions: stickyModelOptions,
+  });
+  const nextStickyModelOptions = legacyMergeModelSelectionIntoProviderModelOptions(
+    normalizedStickyModelSelection,
+    stickyModelOptions,
+  );
+  const stickyModelSelection = legacySyncModelSelectionOptions(
+    normalizedStickyModelSelection,
+    nextStickyModelOptions,
+  );
+  return {
+    stickyModelSelectionByProvider: legacyToModelSelectionByProvider(
+      stickyModelSelection,
+      nextStickyModelOptions,
+    ),
+    stickyActiveProvider: normalizeProviderInstanceId(candidate.stickyProvider),
+  };
+}
+
 function migratePersistedComposerDraftStoreState(
   persistedState: unknown,
 ): PersistedComposerDraftStoreState {
@@ -1739,26 +1850,8 @@ function migratePersistedComposerDraftStoreState(
     candidate.projectDraftThreadIdByProjectKey ??
     candidate.projectDraftThreadIdByProjectId;
 
-  // Migrate sticky state from v2 (dual) to v3 (consolidated)
-  const stickyModelOptions = normalizeProviderModelOptions(candidate.stickyModelOptions) ?? {};
-  const normalizedStickyModelSelection = normalizeModelSelection(candidate.stickyModelSelection, {
-    provider: candidate.stickyProvider ?? "codex",
-    model: candidate.stickyModel,
-    modelOptions: stickyModelOptions,
-  });
-  const nextStickyModelOptions = legacyMergeModelSelectionIntoProviderModelOptions(
-    normalizedStickyModelSelection,
-    stickyModelOptions,
-  );
-  const stickyModelSelection = legacySyncModelSelectionOptions(
-    normalizedStickyModelSelection,
-    nextStickyModelOptions,
-  );
-  const stickyModelSelectionByProvider = legacyToModelSelectionByProvider(
-    stickyModelSelection,
-    nextStickyModelOptions,
-  );
-  const stickyActiveProvider = normalizeProviderInstanceId(candidate.stickyProvider) ?? null;
+  const { stickyModelSelectionByProvider, stickyActiveProvider } =
+    normalizePersistedStickyModelState(candidate);
 
   const { draftThreadsByThreadKey, logicalProjectDraftThreadKeyByLogicalProjectKey } =
     normalizePersistedDraftThreads(rawDraftThreadsByThreadId, rawProjectDraftThreadIdByProjectKey);
@@ -1855,46 +1948,8 @@ function normalizeCurrentPersistedComposerDraftStoreState(
         normalizedPersistedState.projectDraftThreadIdByProjectId,
     );
 
-  // Handle both v3 (modelSelectionByProvider) and v2/legacy formats
-  let stickyModelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>> = {};
-  let stickyActiveProvider: ProviderInstanceId | null = null;
-  if (
-    normalizedPersistedState.stickyModelSelectionByProvider &&
-    typeof normalizedPersistedState.stickyModelSelectionByProvider === "object"
-  ) {
-    stickyModelSelectionByProvider =
-      normalizedPersistedState.stickyModelSelectionByProvider as Partial<
-        Record<ProviderInstanceId, ModelSelection>
-      >;
-    stickyActiveProvider = normalizeProviderInstanceId(
-      normalizedPersistedState.stickyActiveProvider,
-    );
-  } else {
-    // Legacy migration path
-    const stickyModelOptions =
-      normalizeProviderModelOptions(normalizedPersistedState.stickyModelOptions) ?? {};
-    const normalizedStickyModelSelection = normalizeModelSelection(
-      normalizedPersistedState.stickyModelSelection,
-      {
-        provider: normalizedPersistedState.stickyProvider,
-        model: normalizedPersistedState.stickyModel,
-        modelOptions: stickyModelOptions,
-      },
-    );
-    const nextStickyModelOptions = legacyMergeModelSelectionIntoProviderModelOptions(
-      normalizedStickyModelSelection,
-      stickyModelOptions,
-    );
-    const stickyModelSelection = legacySyncModelSelectionOptions(
-      normalizedStickyModelSelection,
-      nextStickyModelOptions,
-    );
-    stickyModelSelectionByProvider = legacyToModelSelectionByProvider(
-      stickyModelSelection,
-      nextStickyModelOptions,
-    );
-    stickyActiveProvider = normalizeProviderInstanceId(normalizedPersistedState.stickyProvider);
-  }
+  const { stickyModelSelectionByProvider, stickyActiveProvider } =
+    normalizePersistedStickyModelState(normalizedPersistedState);
 
   return {
     draftsByThreadKey: normalizePersistedDraftsByThreadId(

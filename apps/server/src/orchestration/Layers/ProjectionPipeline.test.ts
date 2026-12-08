@@ -2,7 +2,9 @@ import {
   CheckpointRef,
   CommandId,
   CorrelationId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   EventId,
+  FollowUpQueueItemId,
   MessageId,
   ProjectId,
   ThreadId,
@@ -14,6 +16,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -31,8 +34,14 @@ import {
 import { OrchestrationProjectionSnapshotQueryLive } from "./ProjectionSnapshotQuery.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { OrchestrationProjectionPipeline } from "../Services/ProjectionPipeline.ts";
+import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import { ServerConfig } from "../../config.ts";
 import { storeFileAttachment } from "../../fileAttachmentStore.ts";
+import {
+  computeAttachmentContentSha256,
+  insertAttachmentContentCommitment,
+} from "../../attachmentContentCommitment.ts";
+import { readThreadFollowUpState } from "../../persistence/threadFollowUpQueue.ts";
 
 const makeProjectionPipelinePrefixedTestLayer = (prefix: string) =>
   OrchestrationProjectionPipelineLive.pipe(
@@ -4219,7 +4228,7 @@ it.effect("restores pending turn-start metadata across projection pipeline resta
 
 const engineLayer = it.layer(
   OrchestrationEngineLive.pipe(
-    Layer.provide(OrchestrationProjectionSnapshotQueryLive),
+    Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
     Layer.provide(OrchestrationProjectionPipelineLive),
     Layer.provide(OrchestrationEventStoreLive),
     Layer.provide(OrchestrationCommandReceiptRepositoryLive),
@@ -4335,4 +4344,555 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
       ]);
     }),
   );
+
+  it.effect(
+    "does not let a missing placeholder clobber an existing real checkpoint or clear turn conflicts",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* OrchestrationEngineService;
+        const sql = yield* SqlClient.SqlClient;
+        const createdAt = "2026-03-01T00:00:00.000Z";
+        const projectId = ProjectId.make("project-clobber-guard");
+        const threadId = ThreadId.make("thread-clobber-guard");
+        const turn1 = TurnId.make("turn-clobber-1");
+        const turn2 = TurnId.make("turn-clobber-2");
+        const realRef = CheckpointRef.make("refs/cafe/checkpoints/thread-clobber-guard/turn/1");
+
+        yield* engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.make("cmd-clobber-project"),
+          projectId,
+          title: "Clobber Guard",
+          workspaceRoot: "/tmp/project-clobber-guard",
+          defaultModelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5-codex",
+          },
+          createdAt,
+        });
+        yield* engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd-clobber-thread"),
+          threadId,
+          projectId,
+          title: "Clobber Thread",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5-codex",
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt,
+        });
+
+        // Real checkpoint for turn-1 at checkpointTurnCount 1.
+        yield* engine.dispatch({
+          type: "thread.turn.diff.complete",
+          commandId: CommandId.make("cmd-clobber-real-1"),
+          threadId,
+          turnId: turn1,
+          completedAt: createdAt,
+          checkpointRef: realRef,
+          status: "ready",
+          files: [{ path: "README.md", kind: "modified", additions: 2, deletions: 1 }],
+          assistantMessageId: MessageId.make("assistant-clobber-1"),
+          checkpointTurnCount: 1,
+          createdAt,
+        });
+
+        // Another turn at checkpointTurnCount 2 (to verify clearCheckpointTurnConflict isn't triggered for turnCount 2).
+        yield* engine.dispatch({
+          type: "thread.turn.diff.complete",
+          commandId: CommandId.make("cmd-clobber-real-2"),
+          threadId,
+          turnId: turn2,
+          completedAt: "2026-03-01T00:00:02.000Z",
+          checkpointRef: CheckpointRef.make("refs/cafe/checkpoints/thread-clobber-guard/turn/2"),
+          status: "ready",
+          files: [],
+          assistantMessageId: MessageId.make("assistant-clobber-2"),
+          checkpointTurnCount: 2,
+          createdAt: "2026-03-01T00:00:02.000Z",
+        });
+
+        // Late missing placeholder arrives for turn-1 claiming checkpointTurnCount 2.
+        yield* engine.dispatch({
+          type: "thread.turn.diff.complete",
+          commandId: CommandId.make("cmd-clobber-late-missing"),
+          threadId,
+          turnId: turn1,
+          completedAt: "2026-03-01T00:00:03.000Z",
+          checkpointRef: CheckpointRef.make("provider-diff:late"),
+          status: "missing",
+          files: [],
+          assistantMessageId: MessageId.make("assistant-clobber-late"),
+          checkpointTurnCount: 2,
+          createdAt: "2026-03-01T00:00:03.000Z",
+        });
+
+        const rows = yield* sql<{
+          readonly turnId: string;
+          readonly checkpointTurnCount: number | null;
+          readonly checkpointRef: string | null;
+          readonly checkpointStatus: string | null;
+          readonly checkpointFilesJson: string;
+        }>`
+          SELECT
+            turn_id AS "turnId",
+            checkpoint_turn_count AS "checkpointTurnCount",
+            checkpoint_ref AS "checkpointRef",
+            checkpoint_status AS "checkpointStatus",
+            checkpoint_files_json AS "checkpointFilesJson"
+          FROM projection_turns
+          WHERE thread_id = ${threadId}
+          ORDER BY checkpoint_turn_count ASC
+        `;
+        assert.deepEqual(rows, [
+          {
+            turnId: turn1,
+            checkpointTurnCount: 1,
+            checkpointRef: realRef,
+            checkpointStatus: "ready",
+            checkpointFilesJson:
+              '[{"path":"README.md","kind":"modified","additions":2,"deletions":1}]',
+          },
+          {
+            turnId: turn2,
+            checkpointTurnCount: 2,
+            checkpointRef: "refs/cafe/checkpoints/thread-clobber-guard/turn/2",
+            checkpointStatus: "ready",
+            checkpointFilesJson: "[]",
+          },
+        ]);
+      }),
+  );
+
+  it.effect(
+    "records checkpoint request epoch on thread.turn-steer-requested and binds pending_message_id on promoted session-set",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* OrchestrationEngineService;
+        const snapshotQuery = yield* ProjectionSnapshotQuery;
+        const sql = yield* SqlClient.SqlClient;
+        const project1 = ProjectId.make("project-steer-epoch-1");
+        const project2 = ProjectId.make("project-steer-epoch-2");
+        const threadId = ThreadId.make("thread-steer-epoch");
+        const preMoveSteerMsg = MessageId.make("msg-steer-pre-move");
+        const postMoveSteerMsg = MessageId.make("msg-steer-post-move");
+        const runningTurn1 = TurnId.make("turn-running-1");
+        const preMovePromotedTurn = TurnId.make("turn-promoted-pre-move");
+        const postMovePromotedTurn = TurnId.make("turn-promoted-post-move");
+        const now = "2026-03-01T00:00:00.000Z";
+
+        for (const [id, root] of [
+          [project1, "/tmp/steer-epoch-1"],
+          [project2, "/tmp/steer-epoch-2"],
+        ] as const) {
+          yield* engine.dispatch({
+            type: "project.create",
+            commandId: CommandId.make(`cmd-steer-epoch-${id}`),
+            projectId: id,
+            title: id,
+            workspaceRoot: root,
+            defaultModelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5-codex",
+            },
+            createdAt: now,
+          });
+        }
+        yield* engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd-steer-epoch-thread"),
+          threadId,
+          projectId: project1,
+          title: "Steer Epoch",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5-codex",
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: now,
+        });
+        yield* engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("cmd-steer-epoch-running-1"),
+          threadId,
+          session: {
+            threadId,
+            status: "running",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: runningTurn1,
+            lastError: null,
+            updatedAt: now,
+          },
+          createdAt: now,
+        });
+
+        // Steer issued BEFORE move must not gain post-move checkpoint eligibility even if promoted after move.
+        yield* engine.dispatch({
+          type: "thread.turn.steer",
+          commandId: CommandId.make("cmd-steer-epoch-pre"),
+          threadId,
+          message: {
+            messageId: preMoveSteerMsg,
+            role: "user",
+            text: "pre-move steer",
+            attachments: [],
+          },
+          createdAt: "2026-03-01T00:00:01.000Z",
+        });
+
+        // Move thread to project-2.
+        yield* engine.dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.make("cmd-steer-epoch-move"),
+          threadId,
+          projectId: project2,
+        });
+
+        // Steer issued AFTER move while runningTurn1 is still projected running.
+        yield* engine.dispatch({
+          type: "thread.turn.steer",
+          commandId: CommandId.make("cmd-steer-epoch-post"),
+          threadId,
+          message: {
+            messageId: postMoveSteerMsg,
+            role: "user",
+            text: "post-move steer",
+            attachments: [],
+          },
+          createdAt: "2026-03-01T00:00:02.000Z",
+        });
+
+        // Simulate promoting pre-move steer and post-move steer to new turns via thread.session.set.
+        yield* engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("cmd-steer-epoch-promote-pre"),
+          threadId,
+          session: {
+            threadId,
+            status: "running",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: preMovePromotedTurn,
+            lastError: null,
+            updatedAt: "2026-03-01T00:00:03.000Z",
+          },
+          pendingMessageId: preMoveSteerMsg,
+          createdAt: "2026-03-01T00:00:03.000Z",
+        });
+        yield* engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("cmd-steer-epoch-promote-post"),
+          threadId,
+          session: {
+            threadId,
+            status: "running",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: postMovePromotedTurn,
+            lastError: null,
+            updatedAt: "2026-03-01T00:00:04.000Z",
+          },
+          pendingMessageId: postMoveSteerMsg,
+          createdAt: "2026-03-01T00:00:04.000Z",
+        });
+
+        const preContext = yield* snapshotQuery.getThreadCheckpointContext(
+          threadId,
+          preMovePromotedTurn,
+        );
+        const postContext = yield* snapshotQuery.getThreadCheckpointContext(
+          threadId,
+          postMovePromotedTurn,
+        );
+        assert.strictEqual(Option.isSome(preContext), true);
+        assert.strictEqual(Option.isSome(postContext), true);
+        if (Option.isSome(preContext) && Option.isSome(postContext)) {
+          assert.strictEqual(preContext.value.workspaceFence?.eligibleTurn, false);
+          assert.strictEqual(postContext.value.workspaceFence?.eligibleTurn, true);
+        }
+
+        const boundRows = yield* sql<{
+          readonly turnId: string;
+          readonly pendingMessageId: string | null;
+        }>`
+          SELECT turn_id AS "turnId", pending_message_id AS "pendingMessageId"
+          FROM projection_turns
+          WHERE thread_id = ${threadId} AND turn_id = ${postMovePromotedTurn}
+        `;
+        assert.deepEqual(boundRows, [
+          { turnId: postMovePromotedTurn, pendingMessageId: postMoveSteerMsg },
+        ]);
+      }),
+  );
 });
+
+it.layer(Layer.fresh(makeProjectionPipelinePrefixedTestLayer("t3-follow-up-pipeline-")))(
+  "OrchestrationProjectionPipeline follow-up queue",
+  (it) => {
+    it.effect(
+      "persists follow-up state, prunes unreferenced attachments on update/remove/clear, and preserves queued attachments on revert",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const eventStore = yield* OrchestrationEventStore;
+          const pipeline = yield* OrchestrationProjectionPipeline;
+          const { attachmentsDir } = yield* ServerConfig;
+          const now = "2026-11-10T00:00:00.000Z";
+          const threadId = ThreadId.make("follow-up-pipeline-thread");
+
+          const appendAndProject = (event: Parameters<typeof eventStore.append>[0]) =>
+            eventStore
+              .append(event)
+              .pipe(Effect.flatMap((savedEvent) => pipeline.projectEvent(savedEvent)));
+
+          yield* appendAndProject({
+            type: "thread.created",
+            eventId: EventId.make("evt-fu-pipe-1"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: now,
+            commandId: CommandId.make("cmd-fu-pipe-1"),
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            payload: {
+              threadId,
+              projectId: null,
+              title: "Follow-Up Pipeline",
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5-codex",
+              },
+              runtimeMode: "full-access",
+              branch: null,
+              worktreePath: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+
+          const createDiskImage = (id: string, body: string) =>
+            Effect.gen(function* () {
+              const filePath = path.join(attachmentsDir, `${id}.png`);
+              const bytes = Buffer.from(body, "utf8");
+              yield* fileSystem.makeDirectory(attachmentsDir, { recursive: true });
+              yield* fileSystem.writeFile(filePath, bytes);
+              const attachment = {
+                type: "image" as const,
+                id,
+                name: `${id}.png`,
+                mimeType: "image/png",
+                sizeBytes: bytes.byteLength,
+              };
+              yield* insertAttachmentContentCommitment({
+                sql,
+                attachmentId: attachment.id,
+                threadId,
+                contentSha256: computeAttachmentContentSha256(bytes),
+                sizeBytes: bytes.byteLength,
+              });
+              return { attachment, filePath };
+            });
+
+          const imgA = yield* createDiskImage(
+            "follow-up-pipeline-thread-00000000-0000-4000-8000-000000000001",
+            "image-a",
+          );
+          const imgB = yield* createDiskImage(
+            "follow-up-pipeline-thread-00000000-0000-4000-8000-000000000002",
+            "image-b",
+          );
+          const imgShared = yield* createDiskImage(
+            "follow-up-pipeline-thread-00000000-0000-4000-8000-000000000003",
+            "image-shared",
+          );
+
+          const item1Id = FollowUpQueueItemId.make("fu-pipe-1");
+          const item2Id = FollowUpQueueItemId.make("fu-pipe-2");
+
+          // Turn 1 uses imgShared; after revert we must keep imgShared because item2 still references it!
+          yield* appendAndProject({
+            type: "thread.turn-start-requested",
+            eventId: EventId.make("evt-fu-pipe-2"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: "2026-11-10T00:00:01.000Z",
+            commandId: CommandId.make("cmd-fu-pipe-2"),
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            payload: {
+              threadId,
+              messageId: MessageId.make("msg-turn-1"),
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5-codex",
+              },
+              runtimeMode: "full-access",
+              interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+              createdAt: "2026-11-10T00:00:01.000Z",
+            },
+          });
+          yield* appendAndProject({
+            type: "thread.message-sent",
+            eventId: EventId.make("evt-fu-pipe-3"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: "2026-11-10T00:00:01.100Z",
+            commandId: CommandId.make("cmd-fu-pipe-2"),
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            payload: {
+              threadId,
+              messageId: MessageId.make("msg-turn-1"),
+              role: "user",
+              text: "Turn 1",
+              attachments: [imgShared.attachment],
+              turnId: TurnId.make("turn-1"),
+              streaming: false,
+              createdAt: "2026-11-10T00:00:01.100Z",
+              updatedAt: "2026-11-10T00:00:01.100Z",
+            },
+          });
+
+          const baseItem = (
+            id: FollowUpQueueItemId,
+            sortOrder: number,
+            attachments: (typeof imgA.attachment)[],
+          ) => ({
+            id,
+            sortOrder,
+            revision: 1,
+            promptText: `Prompt ${id}`,
+            attachments,
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5-codex",
+            },
+            runtimeMode: "full-access" as const,
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            queuedAt: "2026-11-10T00:00:02.000Z",
+            updatedAt: "2026-11-10T00:00:02.000Z",
+            blockedCode: null,
+            blockedReason: null,
+          });
+
+          yield* appendAndProject({
+            type: "thread.follow-up-enqueued",
+            eventId: EventId.make("evt-fu-pipe-4"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: "2026-11-10T00:00:02.000Z",
+            commandId: CommandId.make("cmd-fu-pipe-4"),
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            payload: { threadId, item: baseItem(item1Id, 0, [imgA.attachment]) },
+          });
+          yield* appendAndProject({
+            type: "thread.follow-up-enqueued",
+            eventId: EventId.make("evt-fu-pipe-5"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: "2026-11-10T00:00:03.000Z",
+            commandId: CommandId.make("cmd-fu-pipe-5"),
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            payload: { threadId, item: baseItem(item2Id, 1, [imgShared.attachment]) },
+          });
+
+          // Update item1 replacing imgA with imgB -> imgA is pruned from disk & commitments.
+          yield* appendAndProject({
+            type: "thread.follow-up-updated",
+            eventId: EventId.make("evt-fu-pipe-6"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: "2026-11-10T00:00:04.000Z",
+            commandId: CommandId.make("cmd-fu-pipe-6"),
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            payload: {
+              threadId,
+              item: {
+                ...baseItem(item1Id, 0, [imgB.attachment]),
+                revision: 2,
+              },
+            },
+          });
+          assert.isFalse(yield* exists(imgA.filePath));
+          assert.isTrue(yield* exists(imgB.filePath));
+          assert.deepEqual(
+            yield* sql`SELECT attachment_id FROM attachment_content_commitments WHERE attachment_id = ${imgA.attachment.id}`,
+            [],
+          );
+
+          // Revert deletes msg-turn-1, pauses the queue, and preserves imgShared (and imgB) on disk!
+          yield* appendAndProject({
+            type: "thread.reverted",
+            eventId: EventId.make("evt-fu-pipe-7"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: "2026-11-10T00:00:05.000Z",
+            commandId: CommandId.make("cmd-fu-pipe-7"),
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            payload: { threadId, turnCount: 1 },
+          });
+          assert.isTrue(yield* exists(imgShared.filePath));
+          assert.isTrue(yield* exists(imgB.filePath));
+          const stateAfterRevert = yield* readThreadFollowUpState(sql, threadId);
+          assert.equal(stateAfterRevert.paused, true);
+          assert.lengthOf(stateAfterRevert.items, 2);
+
+          // Remove item1 -> prunes imgB while retaining item2 + paused.
+          yield* appendAndProject({
+            type: "thread.follow-up-removed",
+            eventId: EventId.make("evt-fu-pipe-8"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: "2026-11-10T00:00:06.000Z",
+            commandId: CommandId.make("cmd-fu-pipe-8"),
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            payload: { threadId, itemId: item1Id, removedAt: "2026-11-10T00:00:06.000Z" },
+          });
+          assert.isFalse(yield* exists(imgB.filePath));
+          assert.isTrue(yield* exists(imgShared.filePath));
+
+          // Clear -> prunes imgShared and unpauses empty state.
+          yield* appendAndProject({
+            type: "thread.follow-up-cleared",
+            eventId: EventId.make("evt-fu-pipe-9"),
+            aggregateKind: "thread",
+            aggregateId: threadId,
+            occurredAt: "2026-11-10T00:00:07.000Z",
+            commandId: CommandId.make("cmd-fu-pipe-9"),
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+            payload: { threadId, clearedAt: "2026-11-10T00:00:07.000Z" },
+          });
+          assert.isFalse(yield* exists(imgShared.filePath));
+          const stateAfterClear = yield* readThreadFollowUpState(sql, threadId);
+          assert.equal(stateAfterClear.paused, false);
+          assert.deepEqual(stateAfterClear.items, []);
+        }),
+    );
+  },
+);

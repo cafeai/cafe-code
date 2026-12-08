@@ -24,6 +24,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderRuntimeEvent,
+  SubagentRuntimeId,
   ThreadId,
   TurnId,
 } from "@cafecode/contracts";
@@ -2598,5 +2599,53 @@ it.layer(IsolatedOpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
       assert.equal(sessions[0]?.threadId, "thread-native-log-failure");
       assert.deepEqual(closeCallsDuringRun, []);
     }),
+  );
+
+  it.effect(
+    "reapIdleSession assigns subagentRuntimeId and closes only matching idle sessions",
+    () =>
+      Effect.gen(function* () {
+        const adapterLayer = Layer.effect(
+          OpenCodeAdapter,
+          makeOpenCodeAdapter(openCodeAdapterTestSettings),
+        ).pipe(
+          Layer.provideMerge(Layer.succeed(OpenCodeRuntime, OpenCodeRuntimeTestDouble)),
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), { prefix: "cafe-opencode-reap-test-" }),
+          ),
+          Layer.provideMerge(
+            ServerSettingsService.layerTest({
+              providers: {
+                opencode: {
+                  binaryPath: "fake-opencode",
+                  serverUrl: "http://127.0.0.1:9999",
+                  serverPassword: "secret-password",
+                },
+              },
+            }),
+          ),
+          Layer.provideMerge(providerSessionDirectoryTestLayer),
+          Layer.provideMerge(NodeServices.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const adapter = yield* OpenCodeAdapter;
+          const threadId = asThreadId("thread-opencode-reap-idle");
+          const started = yield* adapter.startSession({
+            provider: ProviderDriverKind.make("opencode"),
+            threadId,
+            runtimeMode: "full-access",
+          });
+          assert.ok(started.subagentRuntimeId !== undefined);
+
+          const wrongRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000099");
+          assert.equal(yield* adapter.reapIdleSession!(threadId, wrongRuntimeId), false);
+          assert.equal(yield* adapter.hasSession(threadId), true);
+
+          assert.equal(yield* adapter.reapIdleSession!(threadId, started.subagentRuntimeId!), true);
+          assert.equal(yield* adapter.hasSession(threadId), false);
+          assert.deepEqual(yield* adapter.listSessions(), []);
+        }).pipe(Effect.provide(adapterLayer));
+      }),
   );
 });

@@ -721,4 +721,51 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
         yield* Scope.close(scope, Exit.void);
       }),
   );
+
+  it.effect("fails post-termination typed agent RPC calls immediately instead of hanging", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const scope = yield* Scope.make();
+      const acp = yield* AcpClient.make(
+        stdio,
+        {},
+        Effect.succeed(new AcpError.AcpProcessExitedError({ code: 9 })),
+      ).pipe(Effect.provideService(Scope.Scope, scope));
+
+      // Trigger transport termination before issuing the typed initialize RPC.
+      yield* Queue.end(input);
+      // Let the stdin termination fiber run so terminatedError is already set
+      // before acp.agent.initialize calls clientProtocol.send.
+      for (let i = 0; i < 5; i += 1) {
+        yield* Effect.yieldNow;
+      }
+
+      const error = yield* acp.agent
+        .initialize({
+          protocolVersion: 1,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+          },
+          clientInfo: {
+            name: "effect-acp-test",
+            version: "0.0.0",
+          },
+        })
+        .pipe(Effect.flip);
+
+      assert.instanceOf(error, AcpError.AcpTransportError);
+      const transportError = error as AcpError.AcpTransportError;
+      assert.equal(transportError.operation, "call-rpc");
+      assert.equal(transportError.method, "initialize");
+      const rpcCause = transportError.cause as {
+        readonly reason?: { readonly _tag?: string; readonly cause?: unknown };
+      };
+      assert.equal(rpcCause.reason?._tag, "RpcClientDefect");
+      assert.instanceOf(rpcCause.reason?.cause, AcpError.AcpProcessExitedError);
+      assert.equal((rpcCause.reason?.cause as AcpError.AcpProcessExitedError).code, 9);
+
+      yield* Scope.close(scope, Exit.void);
+    }),
+  );
 });

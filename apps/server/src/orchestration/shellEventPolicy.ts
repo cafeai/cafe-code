@@ -9,6 +9,17 @@ import { readLiveWorkObservation } from "@cafecode/shared/liveWork";
  * owns runtime/turn binding and the resulting counts.
  */
 export function doesOrchestrationEventAffectShell(event: OrchestrationEvent): boolean {
+  if (
+    event.type === "thread.follow-up-enqueued" ||
+    event.type === "thread.follow-up-updated" ||
+    event.type === "thread.follow-up-removed" ||
+    event.type === "thread.follow-up-cleared" ||
+    event.type === "thread.follow-up-dispatched" ||
+    event.type === "thread.follow-up-blocked" ||
+    event.type === "thread.follow-up-resumed"
+  ) {
+    return false;
+  }
   if (event.type !== "thread.activity-appended") return true;
   if (readLiveWorkObservation(event.payload.activity) !== null) return true;
   switch (event.payload.activity.kind) {

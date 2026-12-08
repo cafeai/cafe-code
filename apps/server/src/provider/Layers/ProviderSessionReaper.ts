@@ -74,9 +74,10 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
           continue;
         }
 
-        const thread = yield* projectionSnapshotQuery
-          .getThreadShellById(binding.threadId)
-          .pipe(Effect.map(Option.getOrUndefined));
+        const thread = yield* (
+          projectionSnapshotQuery.getThreadShellByIdIncludingArchived ??
+          projectionSnapshotQuery.getThreadShellById
+        )(binding.threadId).pipe(Effect.map(Option.getOrUndefined));
         if (thread?.session?.activeTurnId != null) {
           yield* Effect.logDebug("provider.session.reaper.skipped-active-turn", {
             threadId: binding.threadId,
@@ -101,16 +102,19 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
           const runtimeId = session?.subagentRuntimeId;
           const instanceId = binding.providerInstanceId;
           const payload = binding.runtimePayload;
-          // A ready root turn may still own native background work. Check the
-          // exact projected generation and current attention before asking the
-          // native owner to decide under its own lifecycle lock.
+          // A ready, interrupted, or failed root turn may still own native
+          // background work. Check the exact projected generation and current
+          // attention before asking the native owner to decide under its own
+          // lifecycle lock.
           if (
             !reapNativeIdleSession ||
             !thread ||
             !session ||
             !runtimeId ||
             !instanceId ||
-            session.status !== "ready" ||
+            (session.status !== "ready" &&
+              session.status !== "interrupted" &&
+              session.status !== "error") ||
             session.providerName !== binding.provider ||
             session.providerInstanceId !== instanceId ||
             !payload ||

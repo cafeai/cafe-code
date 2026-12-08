@@ -6,11 +6,18 @@ import type { HttpServerRequest } from "effect/unstable/http";
 
 const authorizationHeader = "x-cafe-code-proxy-authorization";
 const clientHeader = "x-cafe-code-proxy-client";
+const hostHeader = "x-cafe-code-proxy-host";
 const normalize = (address: string) => address.replace(/^::ffff:/u, "").replace(/^\[|\]$/gu, "");
 export const isLocalPeer = (address: string) => {
   const value = normalize(address);
   return value === "::1" || /^127(?:\.\d{1,3}){3}$/u.test(value);
 };
+
+function sanitizeSingleLineHeaderValue(value: string | string[] | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && !/[\r\n]/u.test(trimmed) ? trimmed : undefined;
+}
 
 /** Private, process-local capability. Never serialize it to settings, URLs or logs. */
 export function makeHttpsProxyAuthority() {
@@ -25,6 +32,7 @@ export function makeHttpsProxyAuthority() {
       headers: Readonly<Record<string, string | string[] | undefined>>,
       client: string,
     ): Record<string, string | string[] | undefined> {
+      const incomingHost = sanitizeSingleLineHeaderValue(headers.host);
       const clean = Object.fromEntries(
         Object.entries(headers).filter(
           ([name]) =>
@@ -40,6 +48,7 @@ export function makeHttpsProxyAuthority() {
         "x-cafe-code-https-proxy": "1",
         [authorizationHeader]: capability,
         [clientHeader]: client,
+        ...(incomingHost !== undefined ? { [hostHeader]: incomingHost } : {}),
       };
     },
     isAuthenticated(request: {
@@ -66,4 +75,12 @@ export function trustedClientAddress(
   return isHttpsProxyRequest(request) && forwarded && isIP(normalize(forwarded))
     ? normalize(forwarded)
     : Option.getOrUndefined(request.remoteAddress);
+}
+
+export function trustedProxyHost(request: {
+  readonly headers: Readonly<Record<string, string | undefined>>;
+  readonly remoteAddress: Option.Option<string>;
+}): string | undefined {
+  if (!isHttpsProxyRequest(request)) return undefined;
+  return sanitizeSingleLineHeaderValue(request.headers[hostHeader]);
 }

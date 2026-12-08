@@ -70,6 +70,7 @@ function makeProviderDaemonHealth(activeSessionCount: number): ProviderDaemonHea
 
 function makeLifecycleHarness(options?: {
   readonly activeProviderSessionCount?: number;
+  readonly aggregatedActiveSessionCount?: Effect.Effect<Option.Option<number>>;
   readonly providerDaemonDialogResponse?: number;
   readonly backendReady?: boolean;
   readonly daemonHealthRead?: Effect.Effect<Option.Option<ProviderDaemonHealth>>;
@@ -206,6 +207,9 @@ function makeLifecycleHarness(options?: {
           Effect.succeed(
             Option.some(makeProviderDaemonHealth(options?.activeProviderSessionCount ?? 0)),
           ),
+        ...(options?.aggregatedActiveSessionCount === undefined
+          ? {}
+          : { refreshActiveSessionCount: options.aggregatedActiveSessionCount }),
         snapshot: Effect.die("unexpected snapshot"),
         stop: Effect.sync(() => {
           providerDaemonStopCount += 1;
@@ -609,5 +613,42 @@ describe("DesktopLifecycle", () => {
         assert.equal(harness.getQuitCount(), 0);
       }).pipe(Effect.scoped, Effect.provide(harness.layer));
     }),
+  );
+
+  it.effect(
+    "prompts to stop sessions when primary daemon is idle but refreshActiveSessionCount reports draining sessions",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeLifecycleHarness({
+          activeProviderSessionCount: 0,
+          aggregatedActiveSessionCount: Effect.succeed(Option.some(2)),
+          providerDaemonDialogResponse: 1,
+        });
+
+        yield* Effect.gen(function* () {
+          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+          const shutdown = yield* DesktopLifecycle.DesktopShutdown;
+          yield* lifecycle.register;
+
+          const beforeQuit = harness.getBeforeQuitListener();
+          assert.isDefined(beforeQuit);
+          if (!beforeQuit) {
+            throw new Error("before-quit listener was not registered.");
+          }
+
+          const quitEvent = makeEvent();
+          beforeQuit(quitEvent.event);
+
+          yield* Deferred.await(harness.overlaySent);
+          assert.equal(quitEvent.preventDefaultCount(), 1);
+          assert.equal(harness.getProviderDaemonDialogCount(), 1);
+
+          yield* shutdown.markComplete;
+          yield* TestClock.adjust(DesktopLifecycle.DESKTOP_SHUTDOWN_OVERLAY_MINIMUM_DWELL);
+          yield* flushMicrotasks;
+          assert.equal(harness.getProviderDaemonStopCount(), 1);
+          assert.equal(harness.getQuitCount(), 1);
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
   );
 });

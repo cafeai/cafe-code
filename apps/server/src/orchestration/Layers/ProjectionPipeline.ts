@@ -66,9 +66,24 @@ import {
   updateThreadGroup,
 } from "../../persistence/threadOrganization.ts";
 import {
+  clearBlockedStatesForFollowUps,
+  clearThreadFollowUps,
+  collectFollowUpAttachmentRelativePaths,
+  countThreadFollowUps,
+  deleteFollowUpItem,
+  deleteThreadFollowUpState,
+  pruneUnreferencedFollowUpAttachments,
+  readFollowUpItem,
+  readThreadFollowUpState,
+  setFollowUpItemBlocked,
+  setFollowUpQueuePaused,
+  upsertFollowUpItem,
+} from "../../persistence/threadFollowUpQueue.ts";
+import {
   OrchestrationProjectionPipeline,
   type OrchestrationProjectionPipelineShape,
 } from "../Services/ProjectionPipeline.ts";
+import { resolveAttachmentRelativePath } from "../../attachmentPaths.ts";
 import {
   attachmentRelativePath,
   parseAttachmentIdFromRelativePath,
@@ -107,6 +122,7 @@ interface ProjectorDefinition {
 interface AttachmentSideEffects {
   readonly deletedThreadIds: Set<string>;
   readonly prunedThreadRelativePaths: Map<string, Set<string>>;
+  readonly unreferencedRelativePaths: Set<string>;
 }
 
 const isRuntimeSubagentPresentation = Schema.is(RuntimeSubagentPresentation);
@@ -564,6 +580,28 @@ const runAttachmentSideEffects = Effect.fn("runAttachmentSideEffects")(function*
     sideEffects.prunedThreadRelativePaths.entries(),
     ([threadId, keptThreadRelativePaths]) =>
       pruneThreadAttachments(threadId, keptThreadRelativePaths),
+    { concurrency: 1 },
+  );
+
+  yield* Effect.forEach(
+    sideEffects.unreferencedRelativePaths,
+    (relativePath) => {
+      const targetPath = resolveAttachmentRelativePath({
+        attachmentsDir: attachmentsRootDir,
+        relativePath,
+      });
+      if (!targetPath) {
+        return Effect.void;
+      }
+      return fileSystem.remove(targetPath, { force: true }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("failed to remove unreferenced follow-up attachment", {
+            targetPath,
+            cause,
+          }),
+        ),
+      );
+    },
     { concurrency: 1 },
   );
 });
@@ -1224,6 +1262,15 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             archivedAt: event.payload.archivedAt,
             updatedAt: event.payload.updatedAt,
           });
+          if (
+            (yield* countThreadFollowUps(sql, event.payload.threadId).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            )) > 0
+          ) {
+            yield* setFollowUpQueuePaused(sql, event.payload.threadId, true, event.occurredAt).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            );
+          }
           return;
         }
 
@@ -1365,6 +1412,12 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
 
         case "thread.deleted": {
           attachmentSideEffects.deletedThreadIds.add(event.payload.threadId);
+          yield* clearThreadFollowUps(sql, event.payload.threadId).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+          );
+          yield* deleteThreadFollowUpState(sql, event.payload.threadId).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+          );
           const existingRow = yield* projectionThreadRepository.getById({
             threadId: event.payload.threadId,
           });
@@ -1580,7 +1633,258 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             latestTurnId,
             updatedAt: event.occurredAt,
           });
+          if (
+            (yield* countThreadFollowUps(sql, event.payload.threadId).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            )) > 0
+          ) {
+            yield* setFollowUpQueuePaused(sql, event.payload.threadId, true, event.occurredAt).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            );
+          }
           yield* refreshThreadShellSummary(event.payload.threadId);
+          return;
+        }
+
+        case "thread.turn-interrupt-requested": {
+          if (event.payload.preserveFollowUpQueue !== true) {
+            if (
+              (yield* countThreadFollowUps(sql, event.payload.threadId).pipe(
+                Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+              )) > 0
+            ) {
+              yield* setFollowUpQueuePaused(
+                sql,
+                event.payload.threadId,
+                true,
+                event.occurredAt,
+              ).pipe(
+                Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+              );
+            }
+          }
+          return;
+        }
+
+        case "thread.session-stop-requested": {
+          if (
+            (yield* countThreadFollowUps(sql, event.payload.threadId).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            )) > 0
+          ) {
+            yield* setFollowUpQueuePaused(sql, event.payload.threadId, true, event.occurredAt).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            );
+          }
+          return;
+        }
+
+        case "thread.follow-up-enqueued": {
+          const existingRow = yield* projectionThreadRepository.getById({
+            threadId: event.payload.threadId,
+          });
+          if (Option.isNone(existingRow)) {
+            return;
+          }
+          yield* upsertFollowUpItem(sql, event.payload.threadId, event.payload.item).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+          );
+          if (event.payload.resumeQueue === true) {
+            yield* setFollowUpQueuePaused(
+              sql,
+              event.payload.threadId,
+              false,
+              event.occurredAt,
+            ).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            );
+          }
+          return;
+        }
+
+        case "thread.follow-up-updated": {
+          const existingRow = yield* projectionThreadRepository.getById({
+            threadId: event.payload.threadId,
+          });
+          if (Option.isNone(existingRow)) {
+            return;
+          }
+          const previousItem = yield* readFollowUpItem(
+            sql,
+            event.payload.threadId,
+            event.payload.item.id,
+          ).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+          );
+          yield* upsertFollowUpItem(sql, event.payload.threadId, event.payload.item, {
+            ...(event.payload.prioritize !== undefined
+              ? { prioritize: event.payload.prioritize }
+              : {}),
+          }).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+          );
+          if (event.payload.resumeQueue === true) {
+            yield* setFollowUpQueuePaused(
+              sql,
+              event.payload.threadId,
+              false,
+              event.occurredAt,
+            ).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            );
+          }
+          if (previousItem && previousItem.attachments.length > 0) {
+            const retainedIds = new Set(
+              event.payload.item.attachments.map((attachment) => attachment.id),
+            );
+            const removedAttachments = previousItem.attachments.filter(
+              (attachment) => !retainedIds.has(attachment.id),
+            );
+            const pruned = yield* pruneUnreferencedFollowUpAttachments(
+              sql,
+              event.payload.threadId,
+              removedAttachments,
+            ).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            );
+            for (const relPath of pruned) {
+              attachmentSideEffects.unreferencedRelativePaths.add(relPath);
+            }
+          }
+          return;
+        }
+
+        case "thread.follow-up-removed": {
+          const existingRow = yield* projectionThreadRepository.getById({
+            threadId: event.payload.threadId,
+          });
+          if (Option.isNone(existingRow)) {
+            return;
+          }
+          const previousItem = yield* readFollowUpItem(
+            sql,
+            event.payload.threadId,
+            event.payload.itemId,
+          ).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+          );
+          yield* deleteFollowUpItem(sql, event.payload.threadId, event.payload.itemId).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+          );
+          if (
+            (yield* countThreadFollowUps(sql, event.payload.threadId).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            )) === 0
+          ) {
+            yield* setFollowUpQueuePaused(
+              sql,
+              event.payload.threadId,
+              false,
+              event.payload.removedAt,
+            ).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            );
+          }
+          if (previousItem && previousItem.attachments.length > 0) {
+            const pruned = yield* pruneUnreferencedFollowUpAttachments(
+              sql,
+              event.payload.threadId,
+              previousItem.attachments,
+            ).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            );
+            for (const relPath of pruned) {
+              attachmentSideEffects.unreferencedRelativePaths.add(relPath);
+            }
+          }
+          return;
+        }
+
+        case "thread.follow-up-cleared": {
+          const existingRow = yield* projectionThreadRepository.getById({
+            threadId: event.payload.threadId,
+          });
+          if (Option.isNone(existingRow)) {
+            return;
+          }
+          const previousState = yield* readThreadFollowUpState(sql, event.payload.threadId);
+          yield* clearThreadFollowUps(sql, event.payload.threadId).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+          );
+          yield* setFollowUpQueuePaused(
+            sql,
+            event.payload.threadId,
+            false,
+            event.payload.clearedAt,
+          ).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+          );
+          const candidateAttachments = previousState.items.flatMap((item) => item.attachments);
+          if (candidateAttachments.length > 0) {
+            const pruned = yield* pruneUnreferencedFollowUpAttachments(
+              sql,
+              event.payload.threadId,
+              candidateAttachments,
+            ).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            );
+            for (const relPath of pruned) {
+              attachmentSideEffects.unreferencedRelativePaths.add(relPath);
+            }
+          }
+          return;
+        }
+
+        case "thread.follow-up-dispatched": {
+          const existingRow = yield* projectionThreadRepository.getById({
+            threadId: event.payload.threadId,
+          });
+          if (Option.isNone(existingRow)) {
+            return;
+          }
+          yield* deleteFollowUpItem(sql, event.payload.threadId, event.payload.itemId).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+          );
+          if (
+            (yield* countThreadFollowUps(sql, event.payload.threadId).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            )) === 0
+          ) {
+            yield* setFollowUpQueuePaused(
+              sql,
+              event.payload.threadId,
+              false,
+              event.payload.dispatchedAt,
+            ).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+            );
+          }
+          return;
+        }
+
+        case "thread.follow-up-blocked": {
+          const existingRow = yield* projectionThreadRepository.getById({
+            threadId: event.payload.threadId,
+          });
+          if (Option.isNone(existingRow)) {
+            return;
+          }
+          yield* setFollowUpItemBlocked(sql, event.payload).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+          );
+          return;
+        }
+
+        case "thread.follow-up-resumed": {
+          const existingRow = yield* projectionThreadRepository.getById({
+            threadId: event.payload.threadId,
+          });
+          if (Option.isNone(existingRow)) {
+            return;
+          }
+          yield* clearBlockedStatesForFollowUps(sql, event.payload).pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
+          );
           return;
         }
 
@@ -1792,10 +2096,12 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           yield* Effect.forEach(keptRows, projectionThreadMessageRepository.upsert, {
             concurrency: 1,
           }).pipe(Effect.asVoid);
-          attachmentSideEffects.prunedThreadRelativePaths.set(
-            event.payload.threadId,
-            collectThreadAttachmentRelativePaths(event.payload.threadId, keptRows),
-          );
+          const followUpState = yield* readThreadFollowUpState(sql, event.payload.threadId);
+          const keptPaths = collectThreadAttachmentRelativePaths(event.payload.threadId, keptRows);
+          for (const relPath of collectFollowUpAttachmentRelativePaths(followUpState.items)) {
+            keptPaths.add(relPath);
+          }
+          attachmentSideEffects.prunedThreadRelativePaths.set(event.payload.threadId, keptPaths);
           return;
         }
 
@@ -2445,6 +2751,23 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           return;
         }
 
+        case "thread.turn-steer-requested": {
+          // Bind a real Cafe steer request to its current association before
+          // provider I/O. If this steer is promoted to a next turn, destination
+          // checkpoint eligibility remains scoped to this association epoch.
+          yield* sql`
+            INSERT INTO thread_checkpoint_request_epochs (thread_id, message_id, association_sequence)
+            SELECT ${event.payload.threadId}, ${event.payload.messageId}, association_sequence
+            FROM thread_checkpoint_workspace_fences WHERE thread_id = ${event.payload.threadId}
+            ON CONFLICT(thread_id, message_id) DO NOTHING
+          `.pipe(
+            Effect.mapError(
+              toPersistenceSqlError("ProjectionPipeline.checkpointRequestEpoch:query"),
+            ),
+          );
+          return;
+        }
+
         case "thread.session-set": {
           const failedRoot = event.payload.codexFailedRoot;
           if (failedRoot !== undefined) {
@@ -2490,9 +2813,17 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
               event.payload.session.status === "interrupted" ||
               event.payload.session.status === "stopped")
           ) {
-            yield* projectionTurnRepository.deletePendingTurnStartByThreadId({
+            const pendingTurnStart = yield* projectionTurnRepository.getPendingTurnStartByThreadId({
               threadId: event.payload.threadId,
             });
+            if (
+              Option.isSome(pendingTurnStart) &&
+              event.payload.session.updatedAt >= pendingTurnStart.value.requestedAt
+            ) {
+              yield* projectionTurnRepository.deletePendingTurnStartByThreadId({
+                threadId: event.payload.threadId,
+              });
+            }
             return;
           }
           if (turnId === null || event.payload.session.status !== "running") {
@@ -2532,6 +2863,9 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             Effect.mapError(toPersistenceSqlError("ProjectionPipeline.contextBootstrap:consume")),
           );
           const turnStartedAt = event.payload.session.updatedAt;
+          const resolvedPendingMessageId =
+            event.payload.pendingMessageId ??
+            (Option.isSome(pendingTurnStart) ? pendingTurnStart.value.messageId : null);
           if (Option.isSome(existingTurn)) {
             const nextState =
               !permitsTerminalTurnRecovery &&
@@ -2542,9 +2876,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
               ...existingTurn.value,
               state: nextState,
               completedAt: nextState === "running" ? null : existingTurn.value.completedAt,
-              pendingMessageId:
-                existingTurn.value.pendingMessageId ??
-                (Option.isSome(pendingTurnStart) ? pendingTurnStart.value.messageId : null),
+              pendingMessageId: existingTurn.value.pendingMessageId ?? resolvedPendingMessageId,
               sourceProposedPlanThreadId:
                 existingTurn.value.sourceProposedPlanThreadId ??
                 (Option.isSome(pendingTurnStart)
@@ -2566,9 +2898,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             yield* projectionTurnRepository.upsertByTurnId({
               turnId,
               threadId: event.payload.threadId,
-              pendingMessageId: Option.isSome(pendingTurnStart)
-                ? pendingTurnStart.value.messageId
-                : null,
+              pendingMessageId: resolvedPendingMessageId,
               sourceProposedPlanThreadId: Option.isSome(pendingTurnStart)
                 ? pendingTurnStart.value.sourceProposedPlanThreadId
                 : null,
@@ -2683,6 +3013,14 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             threadId: event.payload.threadId,
             turnId: event.payload.turnId,
           });
+          if (
+            Option.isSome(existingTurn) &&
+            existingTurn.value.checkpointStatus !== null &&
+            existingTurn.value.checkpointStatus !== "missing" &&
+            event.payload.status === "missing"
+          ) {
+            return;
+          }
           const nextState = event.payload.status === "error" ? "error" : "completed";
           yield* projectionTurnRepository.clearCheckpointTurnConflict({
             threadId: event.payload.threadId,
@@ -2953,6 +3291,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
       const attachmentSideEffects: AttachmentSideEffects = {
         deletedThreadIds: new Set<string>(),
         prunedThreadRelativePaths: new Map<string, Set<string>>(),
+        unreferencedRelativePaths: new Set<string>(),
       };
 
       yield* sql.withTransaction(

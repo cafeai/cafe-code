@@ -146,6 +146,7 @@ export const readBoundProviderQuota = (
 export function subscribeProviderQuota(
   read: Effect.Effect<ProviderAccountQuotaReading>,
   invalidations: ReadonlyArray<Stream.Stream<unknown>>,
+  notifications: ReadonlyArray<Stream.Stream<unknown>> = [],
 ): Stream.Stream<ProviderSessionQuotaResult> {
   return Stream.unwrap(
     Effect.gen(function* () {
@@ -158,6 +159,11 @@ export function subscribeProviderQuota(
             generation++;
           }).pipe(Effect.andThen(Queue.offer(queue, undefined))),
         ).pipe(Effect.forkScoped({ startImmediately: true }));
+      }
+      for (const source of notifications) {
+        yield* Stream.runForEach(source, () => Queue.offer(queue, undefined)).pipe(
+          Effect.forkScoped({ startImmediately: true }),
+        );
       }
       yield* Queue.offer(queue, undefined);
       return Stream.fromEffectRepeat(

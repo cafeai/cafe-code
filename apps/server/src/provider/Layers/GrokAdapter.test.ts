@@ -10,10 +10,12 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -22,6 +24,7 @@ import {
   GrokSettings,
   ProviderDriverKind,
   ProviderInstanceId,
+  SubagentRuntimeId,
   ThreadId,
   TurnId,
   type ProviderRuntimeEvent,
@@ -38,6 +41,7 @@ import {
   GROK_TEST_CHILD_PID_LOG_PATH_ENV,
   provideGrokTestProcessSpawner,
   writeGrokAcpMockShim,
+  writeGrokTestShim,
 } from "../testUtils/grokProcessFixture.ts";
 import {
   didGrokContextCompact,
@@ -537,8 +541,8 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         "bind:2",
         "launch:2",
         "dispose:1",
-        "close:1",
         "activate:2",
+        "close:1",
       ]);
       yield* adapter.stopAll();
       assert.isTrue(fixture.bindings.every((binding) => binding.disposed));
@@ -2621,5 +2625,548 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       assert.deepEqual(yield* Ref.get(revoked), [String(authSessionId)]);
       assert.notInclude(encodeProviderJsonString(nativeRecords), secretToken);
     }),
+  );
+
+  it.effect(
+    "does not deadlock when prompt settlement races stopSession, startSession replacement, or stopAll",
+    () =>
+      Effect.gen(function* () {
+        let disposeEntered = yield* Deferred.make<void>();
+        let releaseDispose = yield* Deferred.make<void>();
+        let failPromptGate = yield* Deferred.make<void>();
+        let scopeFinalizerHook: (() => Effect.Effect<void>) | undefined;
+        let scopeFinalizerCompleted = false;
+        let generation = 0;
+
+        const releaseBroker = installSchedulingSessionBroker({
+          bind: async () => {
+            const currentGeneration = ++generation;
+            let disposed = false;
+            return {
+              name: "cafe-scheduling",
+              launch: {
+                command: process.execPath,
+                args: [NodePath.join(process.cwd(), "synthetic-scheduling-bridge.mjs")],
+                env: { CAFE_CODE_SCHEDULING_CONNECTION_FILE: `lock-test-${currentGeneration}` },
+              },
+              activate: async () => undefined,
+              dispose: async () => {
+                if (disposed) return;
+                disposed = true;
+                if (currentGeneration === 1 || currentGeneration === 3) {
+                  await Effect.runPromise(Deferred.succeed(disposeEntered, undefined));
+                  await Effect.runPromise(Deferred.await(releaseDispose));
+                }
+              },
+            };
+          },
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(releaseBroker));
+
+        const makeRuntime: NonNullable<GrokAdapterLiveOptions["makeRuntime"]> = () =>
+          Effect.gen(function* () {
+            const runtimeGeneration = generation;
+            if (runtimeGeneration === 2) {
+              yield* Effect.addFinalizer(() =>
+                (scopeFinalizerHook?.() ?? Effect.void).pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      scopeFinalizerCompleted = true;
+                    }),
+                  ),
+                  Effect.ignore,
+                ),
+              );
+            }
+            const unexpected = () => Effect.die(new Error("Unexpected synthetic ACP operation."));
+            const runtime: AcpSessionRuntime["Service"] = {
+              handleExtRequest: () => Effect.void,
+              handleRequestPermission: () => Effect.void,
+              handleElicitation: unexpected,
+              handleReadTextFile: unexpected,
+              handleWriteTextFile: unexpected,
+              handleCreateTerminal: unexpected,
+              handleTerminalOutput: unexpected,
+              handleTerminalWaitForExit: unexpected,
+              handleTerminalKill: unexpected,
+              handleTerminalRelease: unexpected,
+              handleSessionUpdate: unexpected,
+              handleElicitationComplete: unexpected,
+              handleUnknownExtRequest: unexpected,
+              handleUnknownExtNotification: unexpected,
+              handleExtNotification: unexpected,
+              start: () =>
+                Effect.succeed({
+                  sessionId: `synthetic-session-${runtimeGeneration}`,
+                  initializeResult: { protocolVersion: 1 },
+                  sessionSetupResult: { sessionId: `synthetic-session-${runtimeGeneration}` },
+                  modelConfigId: undefined,
+                }),
+              getEvents: () => Stream.never,
+              drainEvents: Effect.void,
+              finishPromptEvents: Effect.void,
+              getModeState: Effect.succeed(undefined),
+              getConfigOptions: Effect.succeed([]),
+              getAvailableCommands: Effect.succeed([]),
+              prompt: () =>
+                Deferred.await(failPromptGate).pipe(
+                  Effect.andThen(
+                    Effect.fail(EffectAcpErrors.AcpRequestError.internalError("prompt failed")),
+                  ),
+                ),
+              cancel: Effect.void,
+              setMode: unexpected,
+              setConfigOption: unexpected,
+              setModel: unexpected,
+              setSessionModel: unexpected,
+              request: unexpected,
+              notify: unexpected,
+            };
+            return runtime;
+          });
+
+        const adapter = yield* makeGrokAdapter(decodeGrokSettings({}), {
+          makeRuntime,
+          sessionCredentials: testSessionCredentials,
+        });
+
+        // 1) stopSession holds thread lock inside stopSessionInternal while prompt fails
+        //    and its uninterruptible onExit handler awaits that same thread lock.
+        const stopThreadId = ThreadId.make("grok-lock-order-stop-session");
+        yield* adapter.startSession({
+          threadId: stopThreadId,
+          cwd: process.cwd(),
+          runtimeMode: "approval-required",
+        });
+        yield* adapter.sendTurn({ threadId: stopThreadId, input: "fail during stop" });
+        const stopFiber = yield* adapter.stopSession(stopThreadId).pipe(Effect.forkChild);
+        yield* Deferred.await(disposeEntered);
+        yield* Deferred.succeed(failPromptGate, undefined);
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(releaseDispose, undefined);
+        yield* Fiber.join(stopFiber).pipe(Effect.timeout("2 seconds"));
+        assert.isFalse(yield* adapter.hasSession(stopThreadId));
+
+        // 2) startSession replacement holds thread lock while retiring existing session whose
+        //    scope finalizer acquires that same thread lock via rollbackThread.
+        const replaceThreadId = ThreadId.make("grok-lock-order-start-replacement");
+        const firstSession = yield* adapter.startSession({
+          threadId: replaceThreadId,
+          cwd: process.cwd(),
+          runtimeMode: "approval-required",
+        });
+        scopeFinalizerHook = () => adapter.rollbackThread(replaceThreadId, 0).pipe(Effect.ignore);
+        yield* adapter
+          .startSession({
+            threadId: replaceThreadId,
+            cwd: process.cwd(),
+            runtimeMode: "approval-required",
+            resumeCursor: firstSession.resumeCursor,
+          })
+          .pipe(Effect.timeout("2 seconds"));
+        assert.isTrue(scopeFinalizerCompleted);
+        assert.isTrue(yield* adapter.hasSession(replaceThreadId));
+
+        // 3) stopAll holds thread lock while prompt fails and awaits thread lock in onExit.
+        disposeEntered = yield* Deferred.make<void>();
+        releaseDispose = yield* Deferred.make<void>();
+        failPromptGate = yield* Deferred.make<void>();
+        yield* adapter.sendTurn({ threadId: replaceThreadId, input: "fail during stopAll" });
+        const stopAllFiber = yield* adapter.stopAll().pipe(Effect.forkChild);
+        yield* Deferred.await(disposeEntered);
+        yield* Deferred.succeed(failPromptGate, undefined);
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(releaseDispose, undefined);
+        yield* Fiber.join(stopAllFiber).pipe(Effect.timeout("2 seconds"));
+        assert.deepEqual(yield* adapter.listSessions(), []);
+      }).pipe(TestClock.withLive),
+  );
+
+  it.effect(
+    "retires an idle Grok session when its child exits unexpectedly and starts fresh on the next send",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("grok-unexpected-idle-exit");
+        const tempDir = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-idle-crash-")),
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(() => NodeFSP.rm(tempDir, { recursive: true, force: true })),
+        );
+        const pidLogPath = NodePath.join(tempDir, "pids.log");
+        const wrapperPath = yield* Effect.promise(() =>
+          makeMockGrokWrapper({
+            [GROK_TEST_CHILD_PID_LOG_PATH_ENV]: pidLogPath,
+          }),
+        );
+        const adapter = yield* makeTestAdapter(wrapperPath);
+        const exited =
+          yield* Deferred.make<
+            Extract<ProviderRuntimeEvent, { readonly type: "session.exited" }>
+          >();
+        const turnCompleted =
+          yield* Deferred.make<
+            Extract<ProviderRuntimeEvent, { readonly type: "turn.completed" }>
+          >();
+        const eventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+          Effect.gen(function* () {
+            if (event.threadId !== threadId) return;
+            if (event.type === "session.exited") {
+              yield* Deferred.succeed(exited, event);
+            } else if (event.type === "turn.completed") {
+              yield* Deferred.succeed(turnCompleted, event);
+            }
+          }),
+        ).pipe(Effect.forkChild);
+
+        yield* adapter.startSession({
+          threadId,
+          provider: ProviderDriverKind.make("grok"),
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+        });
+        const [firstPid] = yield* waitForProcessIds(pidLogPath, 1);
+        assert.isDefined(firstPid);
+        assert.isTrue(yield* adapter.hasSession(threadId));
+
+        process.kill(firstPid!, "SIGKILL");
+        yield* waitForProcessExit(firstPid!);
+
+        const exitEvent = yield* Deferred.await(exited).pipe(Effect.timeout("5 seconds"));
+        assert.equal(exitEvent.payload.exitKind, "error");
+        assert.equal(exitEvent.payload.recoverable, true);
+        assert.isFalse(yield* adapter.hasSession(threadId));
+        assert.deepEqual(yield* adapter.listSessions(), []);
+
+        yield* adapter.startSession({
+          threadId,
+          provider: ProviderDriverKind.make("grok"),
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+        });
+        const pidsAfterRestart = yield* waitForProcessIds(pidLogPath, 2);
+        assert.notEqual(pidsAfterRestart[1], firstPid);
+        yield* adapter.sendTurn({ threadId, input: "hello after crash", attachments: [] });
+        const completed = yield* Deferred.await(turnCompleted).pipe(Effect.timeout("5 seconds"));
+        assert.equal(completed.payload.state, "completed");
+
+        yield* Fiber.interrupt(eventsFiber);
+        yield* adapter.stopSession(threadId);
+      }).pipe(TestClock.withLive),
+  );
+
+  it.effect(
+    "fails the active turn and retires a Grok session when the child crashes mid-turn",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("grok-unexpected-midturn-exit");
+        const tempDir = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-midturn-crash-")),
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(() => NodeFSP.rm(tempDir, { recursive: true, force: true })),
+        );
+        const pidLogPath = NodePath.join(tempDir, "pids.log");
+        const wrapperPath = yield* Effect.promise(() =>
+          writeGrokTestShim({
+            directory: tempDir,
+            name: "grok-midturn-crash",
+            source: [
+              '"use strict";',
+              'const fs = require("node:fs");',
+              'const url = require("node:url");',
+              `const pidLogPath = ${JSON.stringify(pidLogPath)};`,
+              "const firstRun = !fs.existsSync(pidLogPath);",
+              'fs.appendFileSync(pidLogPath, `${process.pid}\\n`, "utf8");',
+              "if (firstRun) {",
+              '  process.env.CAFE_CODE_ACP_HANG_PROMPT_FOREVER = "1";',
+              "}",
+              `import(url.pathToFileURL(${JSON.stringify(mockAgentPath)}).href).catch((error) => {`,
+              "  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\\n`, () => process.exit(12));",
+              "});",
+            ].join("\n"),
+          }),
+        );
+        const adapter = yield* makeTestAdapter(wrapperPath);
+        const turnStarted = yield* Deferred.make<void>();
+        const firstTurnFailed =
+          yield* Deferred.make<
+            Extract<ProviderRuntimeEvent, { readonly type: "turn.completed" }>
+          >();
+        const secondTurnCompleted =
+          yield* Deferred.make<
+            Extract<ProviderRuntimeEvent, { readonly type: "turn.completed" }>
+          >();
+        const exited =
+          yield* Deferred.make<
+            Extract<ProviderRuntimeEvent, { readonly type: "session.exited" }>
+          >();
+        const eventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+          Effect.gen(function* () {
+            if (event.threadId !== threadId) return;
+            if (event.type === "turn.started") {
+              yield* Deferred.succeed(turnStarted, undefined);
+            } else if (event.type === "turn.completed") {
+              if (event.payload.state === "failed") {
+                yield* Deferred.succeed(firstTurnFailed, event);
+              } else {
+                yield* Deferred.succeed(secondTurnCompleted, event);
+              }
+            } else if (event.type === "session.exited") {
+              yield* Deferred.succeed(exited, event);
+            }
+          }),
+        ).pipe(Effect.forkChild);
+
+        yield* adapter.startSession({
+          threadId,
+          provider: ProviderDriverKind.make("grok"),
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+        });
+        const [firstPid] = yield* waitForProcessIds(pidLogPath, 1);
+        assert.isDefined(firstPid);
+
+        yield* adapter.sendTurn({ threadId, input: "hang then crash", attachments: [] });
+        yield* Deferred.await(turnStarted);
+
+        process.kill(firstPid!, "SIGKILL");
+        yield* waitForProcessExit(firstPid!);
+
+        const failedTurn = yield* Deferred.await(firstTurnFailed).pipe(Effect.timeout("5 seconds"));
+        assert.equal(failedTurn.payload.state, "failed");
+        const exitEvent = yield* Deferred.await(exited).pipe(Effect.timeout("5 seconds"));
+        assert.equal(exitEvent.payload.exitKind, "error");
+        assert.equal(exitEvent.payload.recoverable, true);
+        assert.isFalse(yield* adapter.hasSession(threadId));
+        assert.deepEqual(yield* adapter.listSessions(), []);
+
+        yield* adapter.startSession({
+          threadId,
+          provider: ProviderDriverKind.make("grok"),
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+        });
+        yield* adapter.sendTurn({ threadId, input: "recover on fresh child", attachments: [] });
+        const recoveredTurn = yield* Deferred.await(secondTurnCompleted).pipe(
+          Effect.timeout("5 seconds"),
+        );
+        assert.equal(recoveredTurn.payload.state, "completed");
+
+        yield* Fiber.interrupt(eventsFiber);
+        yield* adapter.stopSession(threadId);
+      }).pipe(TestClock.withLive),
+  );
+
+  it.effect(
+    "retires the session when prompt fails with a terminal ACP transport error without awaitExit",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("grok-prompt-transport-retires");
+        const promptErrors: ReadonlyArray<EffectAcpErrors.AcpError> = [
+          new EffectAcpErrors.AcpProcessExitedError({ code: 1 }),
+          new EffectAcpErrors.AcpInputStreamEndedError({}),
+          new EffectAcpErrors.AcpTransportError({
+            operation: "call-rpc",
+            method: "session/prompt",
+            cause: new Error("broken transport"),
+          }),
+        ];
+        let attempt = 0;
+        const closedScopes: number[] = [];
+
+        const makeRuntime: NonNullable<GrokAdapterLiveOptions["makeRuntime"]> = () =>
+          Effect.gen(function* () {
+            const currentAttempt = ++attempt;
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                closedScopes.push(currentAttempt);
+              }),
+            );
+            const unexpected = () => Effect.die(new Error("Unexpected synthetic ACP operation."));
+            const runtime: AcpSessionRuntime["Service"] = {
+              handleExtRequest: () => Effect.void,
+              handleRequestPermission: () => Effect.void,
+              handleElicitation: unexpected,
+              handleReadTextFile: unexpected,
+              handleWriteTextFile: unexpected,
+              handleCreateTerminal: unexpected,
+              handleTerminalOutput: unexpected,
+              handleTerminalWaitForExit: unexpected,
+              handleTerminalKill: unexpected,
+              handleTerminalRelease: unexpected,
+              handleSessionUpdate: unexpected,
+              handleElicitationComplete: unexpected,
+              handleUnknownExtRequest: unexpected,
+              handleUnknownExtNotification: unexpected,
+              handleExtNotification: unexpected,
+              start: () =>
+                Effect.succeed({
+                  sessionId: `synthetic-session-${currentAttempt}`,
+                  initializeResult: { protocolVersion: 1 },
+                  sessionSetupResult: { sessionId: `synthetic-session-${currentAttempt}` },
+                  modelConfigId: undefined,
+                }),
+              getEvents: () => Stream.never,
+              drainEvents: Effect.void,
+              finishPromptEvents: Effect.void,
+              getModeState: Effect.succeed(undefined),
+              getConfigOptions: Effect.succeed([]),
+              getAvailableCommands: Effect.succeed([]),
+              prompt: () => {
+                const failure = promptErrors[currentAttempt - 1];
+                return failure
+                  ? Effect.fail(failure)
+                  : Effect.succeed({ stopReason: "end_turn" as const });
+              },
+              cancel: Effect.void,
+              setMode: unexpected,
+              setConfigOption: unexpected,
+              setModel: unexpected,
+              setSessionModel: unexpected,
+              request: unexpected,
+              notify: unexpected,
+            };
+            return runtime;
+          });
+
+        const adapter = yield* makeGrokAdapter(decodeGrokSettings({}), {
+          makeRuntime,
+          sessionCredentials: testSessionCredentials,
+        });
+
+        for (let idx = 0; idx < promptErrors.length; idx += 1) {
+          const exited =
+            yield* Deferred.make<
+              Extract<ProviderRuntimeEvent, { readonly type: "session.exited" }>
+            >();
+          const failed =
+            yield* Deferred.make<
+              Extract<ProviderRuntimeEvent, { readonly type: "turn.completed" }>
+            >();
+          const fiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+            Effect.gen(function* () {
+              if (event.threadId !== threadId) return;
+              if (event.type === "turn.completed") yield* Deferred.succeed(failed, event);
+              if (event.type === "session.exited") yield* Deferred.succeed(exited, event);
+            }),
+          ).pipe(Effect.forkChild);
+
+          yield* adapter.startSession({
+            threadId,
+            cwd: process.cwd(),
+            runtimeMode: "approval-required",
+          });
+          yield* adapter.sendTurn({ threadId, input: `crash ${idx}` });
+          const turnEvent = yield* Deferred.await(failed).pipe(Effect.timeout("2 seconds"));
+          assert.equal(turnEvent.payload.state, "failed");
+          const exitEvent = yield* Deferred.await(exited).pipe(Effect.timeout("2 seconds"));
+          assert.equal(exitEvent.payload.exitKind, "error");
+          assert.isFalse(yield* adapter.hasSession(threadId));
+          assert.deepEqual(yield* adapter.listSessions(), []);
+          yield* Fiber.interrupt(fiber);
+        }
+
+        // Next send starts a fresh session and succeeds.
+        const recovered =
+          yield* Deferred.make<
+            Extract<ProviderRuntimeEvent, { readonly type: "turn.completed" }>
+          >();
+        const fiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+          event.threadId === threadId && event.type === "turn.completed"
+            ? Deferred.succeed(recovered, event).pipe(Effect.asVoid)
+            : Effect.void,
+        ).pipe(Effect.forkChild);
+        yield* adapter.startSession({
+          threadId,
+          cwd: process.cwd(),
+          runtimeMode: "approval-required",
+        });
+        yield* adapter.sendTurn({ threadId, input: "succeed on fresh session" });
+        const recoveredEvent = yield* Deferred.await(recovered).pipe(Effect.timeout("2 seconds"));
+        assert.equal(recoveredEvent.payload.state, "completed");
+        yield* Fiber.interrupt(fiber);
+        yield* adapter.stopSession(threadId);
+        assert.deepEqual(closedScopes, [1, 2, 3, 4]);
+      }).pipe(TestClock.withLive),
+  );
+
+  it.effect(
+    "reapIdleSession assigns subagentRuntimeId and closes only matching idle sessions",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("grok-reap-idle-session");
+        let scopeClosed = false;
+        const makeRuntime: NonNullable<GrokAdapterLiveOptions["makeRuntime"]> = () =>
+          Effect.gen(function* () {
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                scopeClosed = true;
+              }),
+            );
+            const unexpected = () => Effect.die(new Error("Unexpected synthetic ACP operation."));
+            const runtime: AcpSessionRuntime["Service"] = {
+              handleExtRequest: () => Effect.void,
+              handleRequestPermission: () => Effect.void,
+              handleElicitation: unexpected,
+              handleReadTextFile: unexpected,
+              handleWriteTextFile: unexpected,
+              handleCreateTerminal: unexpected,
+              handleTerminalOutput: unexpected,
+              handleTerminalWaitForExit: unexpected,
+              handleTerminalKill: unexpected,
+              handleTerminalRelease: unexpected,
+              handleSessionUpdate: unexpected,
+              handleElicitationComplete: unexpected,
+              handleUnknownExtRequest: unexpected,
+              handleUnknownExtNotification: unexpected,
+              handleExtNotification: unexpected,
+              start: () =>
+                Effect.succeed({
+                  sessionId: "grok-reap-idle-native",
+                  initializeResult: { protocolVersion: 1 },
+                  sessionSetupResult: { sessionId: "grok-reap-idle-native" },
+                  modelConfigId: undefined,
+                }),
+              getEvents: () => Stream.never,
+              drainEvents: Effect.void,
+              finishPromptEvents: Effect.void,
+              getModeState: Effect.succeed(undefined),
+              getConfigOptions: Effect.succeed([]),
+              getAvailableCommands: Effect.succeed([]),
+              prompt: () => Effect.succeed({ stopReason: "end_turn" as const }),
+              cancel: Effect.void,
+              setMode: unexpected,
+              setConfigOption: unexpected,
+              setModel: unexpected,
+              setSessionModel: unexpected,
+              request: unexpected,
+              notify: unexpected,
+            };
+            return runtime;
+          });
+
+        const adapter = yield* makeGrokAdapter(decodeGrokSettings({}), {
+          makeRuntime,
+          sessionCredentials: testSessionCredentials,
+        });
+
+        const started = yield* adapter.startSession({
+          threadId,
+          cwd: process.cwd(),
+          runtimeMode: "approval-required",
+        });
+        assert.isDefined(started.subagentRuntimeId);
+
+        const wrongRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000099");
+        assert.isFalse(yield* adapter.reapIdleSession!(threadId, wrongRuntimeId));
+        assert.isTrue(yield* adapter.hasSession(threadId));
+        assert.isFalse(scopeClosed);
+
+        assert.isTrue(yield* adapter.reapIdleSession!(threadId, started.subagentRuntimeId!));
+        assert.isFalse(yield* adapter.hasSession(threadId));
+        assert.isTrue(scopeClosed);
+        assert.deepEqual(yield* adapter.listSessions(), []);
+      }).pipe(TestClock.withLive),
   );
 });

@@ -1,7 +1,7 @@
 import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { ChevronDownIcon } from "lucide-react";
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import type { HiddenThreadStatusSummary } from "../Sidebar.logic";
 import { ThreadStatusDot } from "../ThreadStatusLabel";
 import { SidebarMenuSubButton, SidebarMenuSubItem } from "../ui/sidebar";
@@ -20,7 +20,7 @@ import { SidebarMenuSubButton, SidebarMenuSubItem } from "../ui/sidebar";
  * since sorting by latest user message can push a long-running or waiting
  * chat below the preview.
  */
-export function SidebarThreadOverflowToggle({
+export const SidebarThreadOverflowToggle = memo(function SidebarThreadOverflowToggle({
   expanded,
   hiddenCount,
   hiddenSummary,
@@ -96,4 +96,4 @@ export function SidebarThreadOverflowToggle({
       </SidebarMenuSubButton>
     </SidebarMenuSubItem>
   );
-}
+});

@@ -48,6 +48,9 @@ export interface ProviderRegistryShape {
   readonly readInstanceAccountQuota?: (
     instanceId: ProviderInstanceId,
   ) => Effect.Effect<ProviderAccountQuotaReading>;
+  readonly streamInstanceAccountQuotaUpdates?: (
+    instanceId: ProviderInstanceId,
+  ) => Stream.Stream<void>;
   readonly discoverSkills?: (
     instanceId: ProviderInstanceId,
     cwd: string,

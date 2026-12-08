@@ -1,17 +1,19 @@
 import { connectViewer } from "@cafecode/relay/client";
 import { connectBrowser } from "@cafecode/relay/browserWire";
-import { discoverNetwork } from "@cafecode/relay/discovery";
+import { discoverNetwork, fetchCanonical } from "@cafecode/relay/discovery";
 import { fetchRelayed } from "@cafecode/relay/http";
 import { RelayError } from "@cafecode/relay/errors";
-import { Lifetime } from "@cafecode/relay/lifetime";
-import type { NetworkDescriptor } from "@cafecode/relay/descriptor";
+import { epochNow, Lifetime, monotonicMillis } from "@cafecode/relay/lifetime";
+import { relayHttpEndpoint, type NetworkDescriptor } from "@cafecode/relay/descriptor";
 import { privateIdentityBytes, restoreIdentity, type RelayIdentity } from "@cafecode/relay/crypto";
 import { opaque, unopaqueBounded } from "@cafecode/relay/bytes";
-import { epochNow } from "@cafecode/relay/lifetime";
 import { RELAY_LIMITS } from "@cafecode/relay/limits";
 import { saveRelayTarget } from "./storage";
-import type { RelaySession } from "@cafecode/relay/session";
+import type { RelaySession, ResumeTicket } from "@cafecode/relay/session";
+import * as Schema from "effect/Schema";
 import { RelayWebSocket } from "./socket";
+
+const LatencyReply = Schema.Struct({ version: Schema.Literal(1) });
 
 export interface SavedRelayTarget {
   readonly id: string;
@@ -35,11 +37,10 @@ export interface SavedRelayTicket {
 }
 export function savedTransportTickets(
   connection: Awaited<ReturnType<typeof connectViewer>>,
+  tickets: readonly ResumeTicket[] = connection.session.latestTickets,
 ): readonly SavedRelayTicket[] {
-  return (connection.session.auth?.transportTickets ?? []).map((ticket) => {
+  return tickets.slice(0, 8).map((ticket) => {
     if (
-      ticket.nodeId !== connection.nodeId ||
-      ticket.registrationId !== connection.registrationId ||
       ticket.admissionPublicKey !== connection.admissionIdentity.publicKey ||
       ticket.expiresAt <= epochNow() ||
       ticket.expiresAt > epochNow() + RELAY_LIMITS.ticketMs + RELAY_LIMITS.clockSkewMs
@@ -77,20 +78,149 @@ export class ActiveRelay {
   private acquiring: Promise<RelaySession> | undefined;
   private closing: Promise<void> | undefined;
   private readonly initialLifetime: Lifetime | undefined;
+  private cachedNetwork:
+    | { readonly descriptor: NetworkDescriptor; readonly fetchedAt: number }
+    | undefined;
+  private readonly viewerRtts = new Map<string, number>();
+  private lastRttProbeAt = 0;
+  private unlistenTickets: (() => void) | undefined;
+  private persistQueue: Promise<void> = Promise.resolve();
+  private readonly removeNetworkListeners: () => void;
+
   constructor(
     record: SavedRelayTarget,
     identity: RelayIdentity,
     initial?: Awaited<ReturnType<typeof connectViewer>>,
     initialLifetime?: Lifetime,
     private readonly persist = saveRelayTarget,
+    initialNetwork?: NetworkDescriptor,
   ) {
     this.record = record;
     this.identity = identity;
     this.current = initial;
     this.initialLifetime = initialLifetime;
+    if (initialNetwork) {
+      this.cachedNetwork = { descriptor: initialNetwork, fetchedAt: epochNow() };
+    }
     const urls = savedRelayUrls(record.id);
     this.httpBaseUrl = urls.httpBaseUrl;
     this.wsBaseUrl = urls.wsBaseUrl;
+    if (initial) this.bindTickets(initial);
+    this.removeNetworkListeners = this.installNetworkListeners();
+  }
+
+  private installNetworkListeners(): () => void {
+    if (typeof window === "undefined") return () => {};
+    const probe = () => {
+      if (!this.lifetime.active) return;
+      this.current?.session.probeLiveness(5_000);
+    };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") probe();
+    };
+    window.addEventListener("online", probe);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    const connection = (navigator as Navigator & { connection?: EventTarget }).connection;
+    connection?.addEventListener?.("change", probe);
+    return () => {
+      window.removeEventListener("online", probe);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+      connection?.removeEventListener?.("change", probe);
+    };
+  }
+
+  private recordViewerRtt(nodeId: string, rttMs: number): void {
+    if (!Number.isFinite(rttMs) || rttMs < 0) return;
+    const old = this.viewerRtts.get(nodeId);
+    this.viewerRtts.set(nodeId, old === undefined ? rttMs : old * 0.7 + rttMs * 0.3);
+  }
+
+  private probePeerRtts(network: NetworkDescriptor): void {
+    const now = epochNow();
+    if (!this.lifetime.active || now - this.lastRttProbeAt < 60_000) return;
+    this.lastRttProbeAt = now;
+    for (const node of network.nodes) {
+      void (async () => {
+        try {
+          const started = monotonicMillis();
+          await fetchCanonical(
+            fetch,
+            this.lifetime,
+            relayHttpEndpoint(node, "/v1/latency"),
+            LatencyReply,
+            1024,
+            undefined,
+            RELAY_LIMITS.lookupMs,
+          );
+          this.recordViewerRtt(node.id, Math.max(0, monotonicMillis() - started));
+        } catch {
+          /* Best-effort viewer RTT sampling never fails an active session. */
+        }
+      })();
+    }
+  }
+
+  private persistSerialized(record: SavedRelayTarget): Promise<void> {
+    const job = this.persistQueue
+      .catch(() => {})
+      .then(async () => {
+        if (!this.lifetime.active) return;
+        await this.persist(record, this.identity, this.lifetime.signal);
+      });
+    this.persistQueue = job;
+    return job;
+  }
+
+  private bindTickets(connection: Awaited<ReturnType<typeof connectViewer>>): void {
+    this.unlistenTickets?.();
+    this.unlistenTickets = connection.session.onTickets((tickets) => {
+      if (!this.lifetime.active || (this.current && this.current !== connection)) return;
+      try {
+        const saved = savedTransportTickets(connection, tickets);
+        if (!saved.length) return;
+        this.record = { ...this.record, tickets: saved };
+        void this.persistSerialized(this.record).catch(() => {});
+      } catch {
+        /* Ignore malformed pushed ticket batches without disrupting the live session. */
+      }
+    });
+  }
+
+  private async resolveNetwork(forceFresh = false): Promise<NetworkDescriptor> {
+    const now = epochNow();
+    if (
+      !forceFresh &&
+      this.cachedNetwork &&
+      this.cachedNetwork.descriptor.expiresAt > now + 60_000
+    ) {
+      if (now - this.cachedNetwork.fetchedAt > 300_000) {
+        void discoverNetwork({
+          bootstrapUrls: this.record.bootstrapUrls,
+          rootPublicKey: this.record.rootPublicKey,
+          minimumRevision: this.record.minimumRevision,
+          lifetime: this.lifetime,
+        })
+          .then((descriptor) => {
+            if (this.lifetime.active) {
+              this.cachedNetwork = { descriptor, fetchedAt: epochNow() };
+            }
+          })
+          .catch(() => {});
+      }
+      return this.cachedNetwork.descriptor;
+    }
+    const descriptor = await discoverNetwork({
+      bootstrapUrls: this.record.bootstrapUrls,
+      rootPublicKey: this.record.rootPublicKey,
+      minimumRevision: this.record.minimumRevision,
+      lifetime: this.lifetime,
+    });
+    this.cachedNetwork = { descriptor, fetchedAt: epochNow() };
+    return descriptor;
   }
   session(): Promise<RelaySession> {
     if (!this.lifetime.active) return Promise.reject(new RelayError("UNAVAILABLE"));
@@ -110,12 +240,8 @@ export class ActiveRelay {
   }
   private async resume(): Promise<RelaySession> {
     await this.current?.close();
-    const network: NetworkDescriptor = await discoverNetwork({
-      bootstrapUrls: this.record.bootstrapUrls,
-      rootPublicKey: this.record.rootPublicKey,
-      minimumRevision: this.record.minimumRevision,
-      lifetime: this.lifetime,
-    });
+    const hadCache = this.cachedNetwork !== undefined;
+    let network = await this.resolveNetwork(false);
     const tickets = (this.record.tickets ?? [])
       .filter((ticket) => ticket.expiresAt > epochNow())
       .map((ticket) => ({
@@ -129,21 +255,33 @@ export class ActiveRelay {
       tickets: [],
       minimumRevision: Math.max(this.record.minimumRevision, network.revision),
     };
-    await this.persist(this.record, this.identity, this.lifetime.signal);
-    const connection = await connectViewer({
-      target: {
-        network,
-        hostPublicKey: this.record.hostPublicKey,
-        environmentId: this.record.environmentId,
-        locator: this.record.locator,
-        preferredNodeId: this.record.preferredNodeId,
-        deviceIdentity: this.identity,
-        tickets,
-        paired: true,
-      },
-      dial: (node, resources) => connectBrowser(node.url, resources),
-      lifetime: this.lifetime,
-    });
+    await this.persistSerialized(this.record);
+    const dialTarget = (descriptor: NetworkDescriptor) =>
+      connectViewer({
+        target: {
+          network: descriptor,
+          hostPublicKey: this.record.hostPublicKey,
+          environmentId: this.record.environmentId,
+          locator: this.record.locator,
+          preferredNodeId: this.record.preferredNodeId,
+          deviceIdentity: this.identity,
+          tickets,
+          paired: true,
+        },
+        dial: (node, resources) => connectBrowser(node.url, resources),
+        viewerRtts: this.viewerRtts,
+        onNodeRtt: (nodeId, rttMs) => this.recordViewerRtt(nodeId, rttMs),
+        lifetime: this.lifetime,
+      });
+    let connection: Awaited<ReturnType<typeof connectViewer>>;
+    try {
+      connection = await dialTarget(network);
+    } catch (error) {
+      if (!hadCache || !this.lifetime.active) throw error;
+      this.cachedNetwork = undefined;
+      network = await this.resolveNetwork(true);
+      connection = await dialTarget(network);
+    }
     try {
       const auth = await connection.session.authenticate({
         environmentId: this.record.environmentId,
@@ -157,9 +295,11 @@ export class ActiveRelay {
         preferredNodeId: connection.nodeId,
         tickets: savedTransportTickets(connection),
       };
-      await this.persist(this.record, this.identity, this.lifetime.signal);
+      await this.persistSerialized(this.record);
       if (!this.lifetime.active) throw new RelayError("UNAVAILABLE");
       this.current = connection;
+      this.bindTickets(connection);
+      this.probePeerRtts(network);
       return connection.session;
     } catch (error) {
       await connection.close();
@@ -175,6 +315,9 @@ export class ActiveRelay {
   retire(): void {
     const hostname = new URL(this.httpBaseUrl).hostname;
     if (saved.get(hostname) === this) saved.delete(hostname);
+    this.unlistenTickets?.();
+    this.unlistenTickets = undefined;
+    this.removeNetworkListeners();
     this.lifetime.retire();
     this.initialLifetime?.retire();
   }

@@ -21,7 +21,9 @@ import {
   setStandaloneChatsExpanded,
   setProjectsSectionExpanded,
   setThreadGroupExpanded,
+  setQuotaBucketCollapsed,
   MAX_EXPANDED_THREAD_GROUP_KEYS,
+  MAX_COLLAPSED_QUOTA_BUCKET_IDS,
   syncProjects,
   syncThreads,
   type UiState,
@@ -41,6 +43,7 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     navigationSidebarOpen: true,
     sessionRailDocked: false,
     chatRightPanelWidth: null,
+    collapsedQuotaBucketIds: [],
     ...overrides,
   };
 }
@@ -59,6 +62,28 @@ describe("uiStateStore pure functions", () => {
     }
     expect(state.expandedThreadGroupKeys).toHaveLength(MAX_EXPANDED_THREAD_GROUP_KEYS);
     expect(state.expandedThreadGroupKeys.at(-1)).toBe(`bulk-${MAX_EXPANDED_THREAD_GROUP_KEYS + 4}`);
+  });
+
+  it("toggles, deduplicates, and bounds minimized quota bucket ids", () => {
+    let state = makeUiState();
+    state = setQuotaBucketCollapsed(state, " 3p-5h ", true);
+    state = setQuotaBucketCollapsed(state, "gemini-5h", true);
+    expect(setQuotaBucketCollapsed(state, "3p-5h", true)).toBe(state);
+    expect(setQuotaBucketCollapsed(state, "   ", true)).toBe(state);
+    expect(setQuotaBucketCollapsed(state, "x".repeat(257), true)).toBe(state);
+    expect(state.collapsedQuotaBucketIds).toEqual(["3p-5h", "gemini-5h"]);
+
+    state = setQuotaBucketCollapsed(state, "3p-5h", false);
+    expect(setQuotaBucketCollapsed(state, "3p-5h", false)).toBe(state);
+    expect(state.collapsedQuotaBucketIds).toEqual(["gemini-5h"]);
+
+    for (let index = 0; index < MAX_COLLAPSED_QUOTA_BUCKET_IDS + 4; index += 1) {
+      state = setQuotaBucketCollapsed(state, `bucket-${index}`, true);
+    }
+    expect(state.collapsedQuotaBucketIds).toHaveLength(MAX_COLLAPSED_QUOTA_BUCKET_IDS);
+    expect(state.collapsedQuotaBucketIds.at(-1)).toBe(
+      `bucket-${MAX_COLLAPSED_QUOTA_BUCKET_IDS + 3}`,
+    );
   });
 
   it("migrates independent legacy tab choices into one shared preference", () => {
@@ -770,6 +795,40 @@ describe("uiStateStore persistence round-trip", () => {
     expect(persisted.sessionRailDocked).toBe(true);
     expect(rehydrated.sessionRailDocked).toBe(true);
     expect(hydratePersistedUiState({}).sessionRailDocked).toBe(false);
+  });
+
+  it("persists minimized quota bucket ids and sanitizes malformed values on hydration", () => {
+    const state = setQuotaBucketCollapsed(makeUiState(), "3p-5h", true);
+    persistState(state);
+
+    const persisted = JSON.parse(
+      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
+    ) as PersistedUiState;
+    expect(persisted.collapsedQuotaBucketIds).toEqual(["3p-5h"]);
+    expect(hydratePersistedUiState(persisted).collapsedQuotaBucketIds).toEqual(["3p-5h"]);
+    expect(hydratePersistedUiState({}).collapsedQuotaBucketIds).toEqual([]);
+
+    const overCap = Array.from(
+      { length: MAX_COLLAPSED_QUOTA_BUCKET_IDS + 5 },
+      (_, index) => `cap-${index}`,
+    );
+    const hydrated = hydratePersistedUiState({
+      collapsedQuotaBucketIds: [
+        "",
+        "   ",
+        "x".repeat(257),
+        123 as unknown as string,
+        "  keep-trimmed  ",
+        "keep-trimmed",
+        ...overCap,
+      ],
+    });
+    expect(hydrated.collapsedQuotaBucketIds).toHaveLength(MAX_COLLAPSED_QUOTA_BUCKET_IDS);
+    expect(hydrated.collapsedQuotaBucketIds).not.toContain("");
+    expect(hydrated.collapsedQuotaBucketIds).not.toContain("x".repeat(257));
+    expect(hydrated.collapsedQuotaBucketIds.at(-1)).toBe(
+      `cap-${MAX_COLLAPSED_QUOTA_BUCKET_IDS + 4}`,
+    );
   });
 
   it("restores the preferred right-column width without trusting malformed storage", () => {

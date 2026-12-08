@@ -17,6 +17,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 
+import { isHttpsProxyRequest, trustedProxyHost } from "../../httpTransport.ts";
 import { buildServerPairingUrl } from "../../authPairingUrl.ts";
 import { AuthControlPlane } from "../Services/AuthControlPlane.ts";
 import { AdminPasswordService } from "../Services/AdminPasswordService.ts";
@@ -36,7 +37,7 @@ import {
 } from "../Services/SessionCredentialService.ts";
 import { AuthControlPlaneLive, AuthCoreLive } from "./AuthControlPlane.ts";
 import { TwoFactorService } from "../Services/TwoFactorService.ts";
-import { validateRelayRequestSession } from "../../relay/requestContext.ts";
+import { RelayRequestContext, validateRelayRequestSession } from "../../relay/requestContext.ts";
 
 type BootstrapExchangeResult = {
   readonly response: AuthBootstrapResult;
@@ -47,6 +48,61 @@ const AUTHORIZATION_PREFIX = "Bearer ";
 const WEBSOCKET_TOKEN_QUERY_PARAM = "wsToken";
 const PASSWORD_FAILURE_WINDOW_MS = 5 * 60 * 1000;
 const PASSWORD_FAILURE_LIMIT = 5;
+const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function parseExactHttpOrigin(rawOrigin: string): string | null {
+  const trimmed = rawOrigin.trim();
+  if (!/^https?:\/\/[^/?#]+$/iu.test(trimmed)) {
+    return null;
+  }
+  try {
+    const url = new URL(trimmed);
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      url.username.length > 0 ||
+      url.password.length > 0 ||
+      url.pathname !== "/" ||
+      url.search.length > 0 ||
+      url.hash.length > 0
+    ) {
+      return null;
+    }
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+function validateCookieRequestOrigin(
+  request: HttpServerRequest.HttpServerRequest,
+  viaHttpsProxy: boolean,
+  failureMessage: string,
+): Effect.Effect<void, AuthError> {
+  const secFetchSite = request.headers["sec-fetch-site"]?.trim().toLowerCase();
+  if (secFetchSite === "cross-site") {
+    return Effect.fail(new AuthError({ message: failureMessage, status: 403 }));
+  }
+
+  const rawOrigin = request.headers["origin"];
+  if (rawOrigin === undefined) {
+    return Effect.void;
+  }
+
+  const origin = parseExactHttpOrigin(rawOrigin);
+  const rawHost = viaHttpsProxy
+    ? (trustedProxyHost(request) ?? request.headers["host"])
+    : request.headers["host"];
+  const expectedOrigin =
+    typeof rawHost === "string" && rawHost.trim().length > 0
+      ? parseExactHttpOrigin(`${viaHttpsProxy ? "https:" : "http:"}//${rawHost.trim()}`)
+      : null;
+
+  if (!origin || !expectedOrigin || origin !== expectedOrigin) {
+    return Effect.fail(new AuthError({ message: failureMessage, status: 403 }));
+  }
+
+  return Effect.void;
+}
 
 function passwordThrottleKey(metadata: AuthClientMetadata): string {
   return metadata.ipAddress ?? metadata.userAgent ?? "unknown-client";
@@ -209,25 +265,50 @@ export const makeServerAuth = Effect.gen(function* () {
       ),
     );
 
-  const authenticateRequest: ServerAuthShape["authenticateHttpRequest"] = (request, options) => {
-    const cookieToken =
-      request.cookies[sessions.cookieName] ??
-      (sessions.httpsCookieName ? request.cookies[sessions.httpsCookieName] : undefined);
-    const bearerToken = parseBearerToken(request);
-    // Management MCP authenticates the actual supplied bearer. A valid browser
-    // cookie must neither rescue an invalid bearer nor substitute its identity.
-    // Every ordinary HTTP/WebSocket caller retains cookie-first behavior.
-    const credential = options?.bearerOnly ? bearerToken : (cookieToken ?? bearerToken);
-    if (!credential) {
-      return Effect.fail(
-        new AuthError({
+  const authenticateRequestWithPolicy = (
+    request: HttpServerRequest.HttpServerRequest,
+    options: { readonly bearerOnly?: boolean } | undefined,
+    policyOptions: {
+      readonly enforceCookieOrigin: boolean;
+      readonly originFailureMessage: string;
+    },
+  ): Effect.Effect<AuthenticatedSession, AuthError> =>
+    Effect.gen(function* () {
+      const viaHttpsProxy = isHttpsProxyRequest(request);
+      const cookieToken =
+        viaHttpsProxy && sessions.httpsCookieName
+          ? request.cookies[sessions.httpsCookieName]
+          : request.cookies[sessions.cookieName];
+      const bearerToken = parseBearerToken(request);
+      // Management MCP authenticates the actual supplied bearer. A valid browser
+      // cookie must neither rescue an invalid bearer nor substitute its identity.
+      // Every ordinary HTTP/WebSocket caller retains cookie-first behavior.
+      const isCookieAuthenticated = !options?.bearerOnly && cookieToken !== undefined;
+      const credential = options?.bearerOnly ? bearerToken : (cookieToken ?? bearerToken);
+      if (!credential) {
+        return yield* new AuthError({
           message: "Authentication required.",
           status: 401,
-        }),
-      );
-    }
-    return authenticateToken(credential).pipe(Effect.flatMap(validateRelayRequestSession));
-  };
+        });
+      }
+      if (isCookieAuthenticated && policyOptions.enforceCookieOrigin) {
+        const relay = yield* Effect.serviceOption(RelayRequestContext);
+        if (Option.isNone(relay)) {
+          yield* validateCookieRequestOrigin(
+            request,
+            viaHttpsProxy,
+            policyOptions.originFailureMessage,
+          );
+        }
+      }
+      return yield* authenticateToken(credential).pipe(Effect.flatMap(validateRelayRequestSession));
+    });
+
+  const authenticateRequest: ServerAuthShape["authenticateHttpRequest"] = (request, options) =>
+    authenticateRequestWithPolicy(request, options, {
+      enforceCookieOrigin: !SAFE_HTTP_METHODS.has((request.method ?? "GET").toUpperCase()),
+      originFailureMessage: "Cross-origin cookie request rejected.",
+    });
 
   const getSessionState: ServerAuthShape["getSessionState"] = (request) =>
     getDescriptor().pipe(
@@ -675,7 +756,10 @@ export const makeServerAuth = Effect.gen(function* () {
         }
       }
 
-      return yield* authenticateRequest(request);
+      return yield* authenticateRequestWithPolicy(request, undefined, {
+        enforceCookieOrigin: true,
+        originFailureMessage: "Cross-origin WebSocket upgrade rejected.",
+      });
     }).pipe(Effect.flatMap(validateRelayRequestSession));
 
   return {

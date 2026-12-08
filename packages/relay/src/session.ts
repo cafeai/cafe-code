@@ -10,6 +10,7 @@ import { epochNow, Lifetime } from "./lifetime.ts";
 import { RELAY_LIMITS } from "./limits.ts";
 import {
   INNER,
+  INNER_FLAG,
   Id16,
   Id32,
   InnerDecoder,
@@ -50,9 +51,13 @@ export const SessionAuthResult = Schema.Struct({
   bearerToken: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
   role: Schema.Literals(["client", "owner"]),
   expiresAt: SafeCounter,
-  transportTickets: Schema.optionalKey(Schema.Array(ResumeTicket).check(Schema.isMaxLength(4))),
+  viewerBuildDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
+  transportTickets: Schema.optionalKey(Schema.Array(ResumeTicket).check(Schema.isMaxLength(8))),
 });
 export type SessionAuthResult = typeof SessionAuthResult.Type;
+const TicketsPush = Schema.Struct({
+  tickets: Schema.Array(ResumeTicket).check(Schema.isMaxLength(8)),
+});
 const Denied = Schema.Struct({
   code: Schema.Literals([
     "AUTH_REJECTED",
@@ -132,6 +137,7 @@ export class RelaySession {
     object,
     {
       payload: Uint8Array;
+      fin: boolean;
       resolve: (stream: RelayStream) => void;
       reject: (error: RelayError) => void;
       release: () => void;
@@ -140,16 +146,20 @@ export class RelaySession {
   >();
   private admittingHttp = false;
   private readonly sendCredit = new CreditWindow(RELAY_LIMITS.channelWindowBytes);
-  private readonly controls = new TokenBucket(64, 32, epochNow());
-  private readonly outgoingControls = new TokenBucket(32, 30, epochNow());
+  private readonly controls = new TokenBucket(256, 128, epochNow());
+  private readonly outgoingControls = new TokenBucket(128, 120, epochNow());
   private readonly streams = new Map<number, RelayStream>();
   private readonly pending = new Map<number, PendingSend>();
   private readonly controlQueue: PendingSend[] = [];
+  private readonly pendingCreditStreams = new Set<RelayStream>();
+  private readonly ticketListeners = new Set<(tickets: readonly ResumeTicket[]) => void>();
+  private pushedTickets: readonly ResumeTicket[] = [];
   private readonly nonce = randomOpaque(16);
   private nextId: number;
   private lastRemoteId = 0;
   private received = 0;
   private consumed = 0;
+  private publishedConsumed = 0;
   private blocked = false;
   private flushing = false;
   private bindingReceived = false;
@@ -157,11 +167,14 @@ export class RelaySession {
   private authPending = false;
   private authReply: ReturnType<typeof deferred<SessionAuthResult>> | undefined;
   private pingNonce: string | undefined;
+  private pingSentAt: number | undefined;
   private lastPong = epochNow();
   private records = 0;
   private retired = false;
   private cancelPartial: (() => void) | undefined;
   private cancelControlFlush: (() => void) | undefined;
+  private cancelCreditFlush: (() => void) | undefined;
+  private cancelProbe: (() => void) | undefined;
   private cancelAuthentication: (() => void) | undefined;
   private awaitingSecondFactor = false;
 
@@ -280,12 +293,12 @@ export class RelaySession {
     this.flush();
   }
 
-  send(kind: InnerKind, stream: RelayStream, payload: Uint8Array): Promise<void> {
+  send(kind: InnerKind, stream: RelayStream, payload: Uint8Array, flags = 0): Promise<void> {
     requireRelay(
       this.lifetime.active && this.authenticated && !this.pending.has(stream.id),
       "BUSY",
     );
-    const encoded = encodeInner(kind, stream.id, payload),
+    const encoded = encodeInner(kind, stream.id, payload, flags),
       release = this.sendBudget.reserve(encoded.byteLength);
     requireRelay(release, "BUSY");
     const result = deferred<void>();
@@ -382,6 +395,7 @@ export class RelaySession {
       ) {
         this.admitReceived(frame.encodedBytes);
         this.consumed += frame.encodedBytes;
+        this.publishedConsumed = this.consumed;
         this.control(INNER.CREDIT, {
           channelCeiling: this.consumed + RELAY_LIMITS.channelWindowBytes,
           streamId: frame.streamId,
@@ -395,6 +409,7 @@ export class RelaySession {
       this.admitReceived(frame.encodedBytes);
       stream.admit(frame.encodedBytes);
       this.consume(stream, frame.encodedBytes);
+      if (frame.fin) stream.receivedFin(0);
       if (!this.handlers.open) {
         stream.retire(new RelayError("PROTOCOL_ERROR"));
         return;
@@ -427,14 +442,18 @@ export class RelaySession {
         frame.streamId > 0 &&
           (locallyAllocated ? frame.streamId < this.nextId : frame.streamId <= this.lastRemoteId),
       );
-      requireRelay(frame.kind === INNER.DATA || frame.kind === INNER.FIN);
+      requireRelay(
+        frame.kind === INNER.DATA || frame.kind === INNER.FIN || frame.kind === INNER.OPEN_OK,
+      );
       if (frame.kind === INNER.DATA)
         requireRelay(
           frame.payload.byteLength > 0 && frame.payload.byteLength <= RELAY_LIMITS.dataBytes,
         );
-      else readCanonical(Final, frame.payload);
+      else if (frame.kind === INNER.FIN) readCanonical(Final, frame.payload);
+      else readCanonical(Schema.Unknown, frame.payload);
       this.admitReceived(frame.encodedBytes);
       this.consumed += frame.encodedBytes;
+      this.publishedConsumed = this.consumed;
       this.control(INNER.CREDIT, {
         channelCeiling: this.consumed + RELAY_LIMITS.channelWindowBytes,
         streamId: frame.streamId,
@@ -451,11 +470,13 @@ export class RelaySession {
       const release = this.receiveBudget.reserve(frame.encodedBytes);
       requireRelay(release, "BUSY");
       stream.receivedData(frame.payload, frame.encodedBytes, release);
+      if (frame.fin) stream.receivedFin(stream.receivedByteCount);
       return;
     }
     if (frame.kind === INNER.OPEN_OK) {
       stream.receivedMetadata(readCanonical(Schema.Unknown, frame.payload));
       this.consume(stream, frame.encodedBytes);
+      if (frame.fin) stream.receivedFin(0);
       return;
     }
     requireRelay(frame.kind === INNER.FIN);
@@ -470,7 +491,7 @@ export class RelaySession {
         this.received <= this.consumed + RELAY_LIMITS.channelWindowBytes,
     );
   }
-  consume(stream: RelayStream, bytes: number): void {
+  consume(stream: RelayStream, bytes: number, force = false): void {
     if (!this.lifetime.active) return;
     this.consumed += bytes;
     stream.consumed += bytes;
@@ -478,11 +499,49 @@ export class RelaySession {
       Number.isSafeInteger(this.consumed + RELAY_LIMITS.channelWindowBytes) &&
         Number.isSafeInteger(stream.consumed + RELAY_LIMITS.streamWindowBytes),
     );
+    const streamDelta = stream.consumed - stream.publishedConsumed;
+    const channelDelta = this.consumed - this.publishedConsumed;
+    if (
+      force ||
+      streamDelta >= Math.floor(RELAY_LIMITS.streamWindowBytes / 4) ||
+      channelDelta >= Math.floor(RELAY_LIMITS.channelWindowBytes / 4)
+    ) {
+      this.pendingCreditStreams.delete(stream);
+      this.publishCredit(stream);
+    } else {
+      this.pendingCreditStreams.add(stream);
+      if (!this.cancelCreditFlush) {
+        this.cancelCreditFlush = this.lifetime.later(40, () => {
+          this.cancelCreditFlush = undefined;
+          this.flushCredits();
+        });
+      }
+    }
+  }
+  flushStreamCredit(stream: RelayStream): void {
+    if (!this.lifetime.active) return;
+    this.pendingCreditStreams.delete(stream);
+    if (stream.consumed > stream.publishedConsumed || this.consumed > this.publishedConsumed) {
+      this.publishCredit(stream);
+    }
+  }
+  private publishCredit(stream: RelayStream): void {
+    if (!this.lifetime.active) return;
+    if (stream.consumed === stream.publishedConsumed && this.consumed === this.publishedConsumed)
+      return;
+    stream.publishedConsumed = stream.consumed;
+    this.publishedConsumed = this.consumed;
     this.control(INNER.CREDIT, {
       channelCeiling: this.consumed + RELAY_LIMITS.channelWindowBytes,
       streamId: stream.id,
       streamCeiling: stream.consumed + RELAY_LIMITS.streamWindowBytes,
     });
+  }
+  private flushCredits(): void {
+    if (!this.lifetime.active) return;
+    const streams = [...this.pendingCreditStreams];
+    this.pendingCreditStreams.clear();
+    for (const stream of streams) this.publishCredit(stream);
   }
 
   private receiveControl(frame: InnerFrame): void {
@@ -532,21 +591,30 @@ export class RelaySession {
               ? this.handlers.authenticate!(input, this.remotePublicKey)
               : Promise.reject(new RelayError("UNAVAILABLE")),
           )
-          .then(async (result) => {
+          .then((result) => {
             if (!this.lifetime.active) return;
             const decoded = readCanonical(SessionAuthResult, canonicalBytes(result));
             requireRelay(decoded.environmentId === input.environmentId, "ENVIRONMENT_MISMATCH");
             this.authenticated = decoded;
             this.authPending = false;
             this.circuit.authorize();
-            const transportTickets = (await this.handlers.tickets?.().catch(() => [])) ?? [];
-            if (!this.lifetime.active) return;
-            const response = { ...decoded, transportTickets };
-            readCanonical(SessionAuthResult, canonicalBytes(response));
-            this.authenticated = response;
-            this.resolveAuthorized(response);
-            this.control(INNER.AUTH_OK, response);
+            this.resolveAuthorized(decoded);
+            // Send AUTH_OK immediately without waiting for relay ticket minting;
+            // fresh reconnect tickets for primary + standby push asynchronously.
+            this.control(INNER.AUTH_OK, decoded);
             this.renewAuthorization();
+            if (this.handlers.tickets) {
+              this.track(
+                this.handlers
+                  .tickets()
+                  .then((tickets) => {
+                    if (!this.lifetime.active || !tickets.length) return;
+                    const pushed = readCanonical(TicketsPush, canonicalBytes({ tickets }));
+                    this.control(INNER.TICKETS, pushed);
+                  })
+                  .catch(() => {}),
+              );
+            }
           })
           .catch((error) => {
             if (!this.lifetime.active) return;
@@ -590,6 +658,13 @@ export class RelaySession {
       this.authReply = undefined;
       return;
     }
+    if (frame.kind === INNER.TICKETS) {
+      requireRelay(this.direction === "viewer" && this.authenticated);
+      const { tickets } = readCanonical(TicketsPush, frame.payload);
+      this.pushedTickets = tickets;
+      for (const listener of [...this.ticketListeners]) listener(tickets);
+      return;
+    }
     if (frame.kind === INNER.PING) {
       this.control(INNER.PONG, readCanonical(Heartbeat, frame.payload));
       return;
@@ -598,6 +673,9 @@ export class RelaySession {
       const pong = readCanonical(Heartbeat, frame.payload);
       requireRelay(pong.nonce === this.pingNonce);
       this.pingNonce = undefined;
+      this.pingSentAt = undefined;
+      this.cancelProbe?.();
+      this.cancelProbe = undefined;
       this.lastPong = epochNow();
       return;
     }
@@ -615,16 +693,41 @@ export class RelaySession {
   }
 
   async authenticate(input: SessionAuth): Promise<SessionAuthResult> {
-    await this.bound;
     requireRelay(
       this.direction === "viewer" && this.lifetime.active && !this.authenticated && !this.authReply,
     );
     this.authReply = deferred<SessionAuthResult>();
     const reply = this.authReply.promise;
+    // Pipeline AUTH immediately behind BIND on the already-pinned Noise stream.
+    // The peer validates BIND first and we still reject AUTH_OK until BIND_ACK arrives.
     this.control(INNER.AUTH, input);
     const result = await reply;
     requireRelay(result.environmentId === input.environmentId, "ENVIRONMENT_MISMATCH");
     return result;
+  }
+
+  onTickets(listener: (tickets: readonly ResumeTicket[]) => void): () => void {
+    this.ticketListeners.add(listener);
+    const existing = this.pushedTickets.length
+      ? this.pushedTickets
+      : (this.authenticated?.transportTickets ?? []);
+    if (existing.length) listener(existing);
+    return () => this.ticketListeners.delete(listener);
+  }
+
+  probeLiveness(timeoutMs = 5_000): void {
+    if (!this.lifetime.active || !this.bindingReceived) return;
+    if (!this.pingNonce) {
+      this.pingNonce = randomOpaque(16);
+      this.pingSentAt = epochNow();
+      this.control(INNER.PING, { nonce: this.pingNonce });
+    }
+    if (!this.cancelProbe) {
+      this.cancelProbe = this.lifetime.later(timeoutMs, () => {
+        this.cancelProbe = undefined;
+        if (this.pingNonce) this.retire();
+      });
+    }
   }
 
   private allowSecondFactor(): void {
@@ -639,11 +742,16 @@ export class RelaySession {
     });
   }
 
-  async open(kind: StreamKind, metadata: unknown, signal?: AbortSignal): Promise<RelayStream> {
+  async open(
+    kind: StreamKind,
+    metadata: unknown,
+    signal?: AbortSignal,
+    fin = false,
+  ): Promise<RelayStream> {
     requireRelay(!signal?.aborted && this.authenticated && this.lifetime.active, "UNAVAILABLE");
     const payload = canonicalBytes({ kind, metadata });
     if (kind !== "http" || (this.httpQueue.size === 0 && this.canOpenHttp()))
-      return this.beginOpen(kind, payload);
+      return this.beginOpen(kind, payload, fin);
     requireRelay(this.httpQueue.size < RELAY_LIMITS.streams * 4, "BUSY");
     const localRelease = this.httpQueueBudget.reserve(payload.byteLength);
     requireRelay(localRelease, "BUSY");
@@ -666,6 +774,7 @@ export class RelaySession {
     };
     this.httpQueue.set(token, {
       payload,
+      fin,
       resolve: result.resolve,
       reject: result.reject,
       release,
@@ -691,7 +800,7 @@ export class RelaySession {
         entry.release();
         // beginOpen reserves the stream synchronously before its first await;
         // a second queued request cannot borrow that same available slot.
-        void this.beginOpen("http", entry.payload).then(entry.resolve, () =>
+        void this.beginOpen("http", entry.payload, entry.fin).then(entry.resolve, () =>
           entry.reject(new RelayError("INCOMPLETE")),
         );
       }
@@ -700,7 +809,11 @@ export class RelaySession {
     }
   }
 
-  private async beginOpen(kind: StreamKind, payload: Uint8Array): Promise<RelayStream> {
+  private async beginOpen(
+    kind: StreamKind,
+    payload: Uint8Array,
+    fin = false,
+  ): Promise<RelayStream> {
     requireRelay(
       this.authenticated &&
         this.lifetime.active &&
@@ -713,7 +826,8 @@ export class RelaySession {
     this.nextId += 2;
     this.streams.set(stream.id, stream);
     try {
-      await this.send(INNER.OPEN, stream, payload);
+      await this.send(INNER.OPEN, stream, payload, fin ? INNER_FLAG.FIN : 0);
+      if (fin) stream.markOutgoingFinished();
       return stream;
     } catch (error) {
       stream.retire(new RelayError("UNAVAILABLE"));
@@ -732,6 +846,7 @@ export class RelaySession {
     this.remove(stream);
   }
   remove(stream: RelayStream): void {
+    this.pendingCreditStreams.delete(stream);
     if (this.streams.get(stream.id) === stream) {
       this.streams.delete(stream.id);
       this.drainHttpQueue();
@@ -762,12 +877,18 @@ export class RelaySession {
   }
   private heartbeat(): void {
     this.lifetime.later(RELAY_LIMITS.pingMs, () => {
-      if (epochNow() - this.lastPong >= RELAY_LIMITS.pongMs) {
+      const now = epochNow();
+      if (
+        now - this.lastPong >= RELAY_LIMITS.pongMs ||
+        (this.pingSentAt !== undefined &&
+          now - this.pingSentAt >= RELAY_LIMITS.pongMs - RELAY_LIMITS.pingMs)
+      ) {
         this.retire();
         return;
       }
       if (this.bindingReceived && !this.pingNonce) {
         this.pingNonce = randomOpaque(16);
+        this.pingSentAt = now;
         this.control(INNER.PING, { nonce: this.pingNonce });
       }
       this.heartbeat();
@@ -777,6 +898,8 @@ export class RelaySession {
     if (this.retired) return;
     this.retired = true;
     this.lifetime.retire();
+    this.pendingCreditStreams.clear();
+    this.ticketListeners.clear();
     const error = new RelayError("INCOMPLETE");
     this.rejectBound(error);
     this.authReply?.reject(new RelayError("AUTH_INDETERMINATE"));
@@ -809,6 +932,11 @@ export class RelaySession {
   get auth(): SessionAuthResult | undefined {
     return this.authenticated;
   }
+  get latestTickets(): readonly ResumeTicket[] {
+    return this.pushedTickets.length
+      ? this.pushedTickets
+      : (this.authenticated?.transportTickets ?? []);
+  }
   get active(): boolean {
     return this.lifetime.active;
   }
@@ -823,6 +951,7 @@ export class RelayStream {
   readonly incomingComplete: Promise<number>;
   readonly sendCredit = new CreditWindow(RELAY_LIMITS.streamWindowBytes);
   consumed = 0;
+  publishedConsumed = 0;
   private readonly session: RelaySession;
   private readonly local: boolean;
   private readonly resolveMetadata: (metadata: unknown) => void;
@@ -865,11 +994,25 @@ export class RelayStream {
         this.receivedCost <= this.consumed + RELAY_LIMITS.streamWindowBytes,
     );
   }
-  async accept(metadata: unknown): Promise<void> {
+  async accept(metadata: unknown, fin = false): Promise<void> {
     requireRelay(!this.local && !this.metadataReceived && !this.failed);
     this.metadataReceived = true;
     this.resolveMetadata(metadata);
-    await this.session.send(INNER.OPEN_OK, this, canonicalBytes(metadata));
+    await this.session.send(
+      INNER.OPEN_OK,
+      this,
+      canonicalBytes(metadata),
+      fin ? INNER_FLAG.FIN : 0,
+    );
+    if (fin) {
+      this.outgoingFinished = true;
+      this.maybeComplete();
+    }
+  }
+  markOutgoingFinished(): void {
+    if (this.outgoingFinished) return;
+    this.outgoingFinished = true;
+    this.maybeComplete();
   }
   receivedMetadata(metadata: unknown): void {
     requireRelay(this.local && !this.metadataReceived);
@@ -917,7 +1060,7 @@ export class RelayStream {
     this.drain();
     return result;
   }
-  async write(bytes: Uint8Array): Promise<void> {
+  async write(bytes: Uint8Array, fin = false): Promise<void> {
     requireRelay(
       !this.failed &&
         !this.outgoingFinished &&
@@ -927,9 +1070,13 @@ export class RelayStream {
     );
     this.writing = true;
     try {
-      await this.session.send(INNER.DATA, this, bytes);
+      await this.session.send(INNER.DATA, this, bytes, fin ? INNER_FLAG.FIN : 0);
       this.sentBytes += bytes.byteLength;
       requireRelay(Number.isSafeInteger(this.sentBytes));
+      if (fin) {
+        this.outgoingFinished = true;
+        this.maybeComplete();
+      }
     } finally {
       this.writing = false;
     }
@@ -944,6 +1091,7 @@ export class RelayStream {
     if (!this.incomingFinished || !this.outgoingFinished || this.queue.length || this.retired)
       return;
     this.retired = true;
+    this.session.flushStreamCredit(this);
     this.session.remove(this);
   }
   retire(error = new RelayError("INCOMPLETE"), notify = true): void {
@@ -959,8 +1107,12 @@ export class RelayStream {
       item.release();
       this.session.consume(this, item.cost);
     }
+    this.session.flushStreamCredit(this);
     if (notify) this.session.reset(this);
     else this.session.remove(this);
+  }
+  get receivedByteCount(): number {
+    return this.receivedBytes;
   }
   get active(): boolean {
     return !this.retired;

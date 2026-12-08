@@ -12,7 +12,11 @@ const BARE_VALUE = /[^\s"'{}]+/y;
 const LITERAL_QUOTED_VALUE = /"([^"\r\n]*)"|'([^'\r\n]*)'/y;
 const ESCAPED_QUOTED_VALUE = /"((?:[^"\\\r\n]|\\(?!")|\\")*)"|'((?:[^'\\\r\n]|\\(?!')|\\')*)'/y;
 
-const sourceParser = unified().use(remarkParse).use(remarkGfm).use(remarkChatMath).freeze();
+const sourceParser = unified()
+  .use(remarkParse)
+  .use(remarkGfm, { singleTilde: false })
+  .use(remarkChatMath)
+  .freeze();
 const LITERAL_NODE_TYPES = new Set([
   "code",
   "inlineCode",

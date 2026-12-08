@@ -1462,3 +1462,216 @@ it.effect("ModelSelection rejects malformed instance ids", () =>
     assert.strictEqual(result._tag, "Failure");
   }),
 );
+
+it.effect(
+  "keeps internal follow-up queue dispatch/block/guard fields behind the client boundary",
+  () =>
+    Effect.gen(function* () {
+      const common = {
+        commandId: "follow-up-cmd-1",
+        threadId: "thread-1",
+        itemId: "item-1",
+      };
+      const internalCommands = [
+        {
+          ...common,
+          type: "thread.follow-up.dispatch",
+          expectedRevision: 1,
+          expectedControlSequence: 0,
+          createdAt: "2026-12-07T00:00:00.000Z",
+        },
+        {
+          ...common,
+          type: "thread.follow-up.block",
+          expectedRevision: 1,
+          blockedCode: "secrets-unavailable",
+          blockedReason: "Missing secret",
+          updatedAt: "2026-12-07T00:00:00.000Z",
+        },
+        {
+          type: "thread.turn.start",
+          commandId: "server:follow-up:item-1",
+          threadId: "thread-1",
+          message: {
+            messageId: "item-1",
+            role: "user",
+            text: "Queued prompt",
+            attachments: [],
+          },
+          queuedFollowUp: { itemId: "item-1", revision: 1 },
+          createdAt: "2026-12-07T00:00:00.000Z",
+        },
+      ];
+      for (const command of internalCommands) {
+        assert.deepEqual((yield* Effect.exit(decodeOrchestrationCommand(command)))._tag, "Success");
+        assert.strictEqual(
+          (yield* Effect.exit(decodeClientOrchestrationCommand(command)))._tag,
+          "Failure",
+        );
+      }
+      assert.strictEqual(
+        (yield* Effect.exit(
+          decodeClientOrchestrationCommand({
+            type: "thread.follow-up.resume",
+            commandId: "server:client-forged",
+            threadId: "thread-1",
+            resumedAt: "2026-12-07T00:00:00.000Z",
+          }),
+        ))._tag,
+        "Failure",
+      );
+    }),
+);
+
+it.effect("decodes client and internal follow-up queue commands and events", () =>
+  Effect.gen(function* () {
+    const modelSelection = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.4",
+    };
+    const enqueueClient = yield* decodeClientOrchestrationCommand({
+      type: "thread.follow-up.enqueue",
+      commandId: "cmd-enqueue",
+      threadId: "thread-1",
+      itemId: "item-1",
+      promptText: "Run tests next",
+      attachments: [
+        {
+          type: "image",
+          name: "shot.png",
+          mimeType: "image/png",
+          sizeBytes: 4,
+          dataUrl: "data:image/png;base64,AQIDBA==",
+        },
+      ],
+      modelSelection,
+      runtimeMode: DEFAULT_RUNTIME_MODE,
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      resumeQueue: true,
+      createdAt: "2026-12-07T00:00:00.000Z",
+    });
+    assert.strictEqual(enqueueClient.type, "thread.follow-up.enqueue");
+
+    const updateClient = yield* decodeClientOrchestrationCommand({
+      type: "thread.follow-up.update",
+      commandId: "cmd-update",
+      threadId: "thread-1",
+      itemId: "item-1",
+      expectedRevision: 1,
+      promptText: "Updated prompt",
+      attachments: [
+        {
+          type: "image",
+          id: "thread_1-existing",
+          name: "shot.png",
+          mimeType: "image/png",
+          sizeBytes: 4,
+        },
+      ],
+      modelSelection,
+      runtimeMode: DEFAULT_RUNTIME_MODE,
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      updatedAt: "2026-12-07T00:01:00.000Z",
+    });
+    assert.strictEqual(updateClient.type, "thread.follow-up.update");
+
+    const sendNowClient = yield* decodeClientOrchestrationCommand({
+      type: "thread.follow-up.send-now",
+      commandId: "cmd-send-now",
+      threadId: "thread-1",
+      itemId: "item-1",
+      expectedRevision: 2,
+      mode: "interrupt-and-send",
+      createdAt: "2026-12-07T00:02:00.000Z",
+    });
+    assert.strictEqual(sendNowClient.type, "thread.follow-up.send-now");
+
+    const queuedItem = {
+      id: "item-1",
+      sortOrder: 0,
+      revision: 1,
+      promptText: "Run tests next",
+      attachments: [],
+      modelSelection,
+      runtimeMode: DEFAULT_RUNTIME_MODE,
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      queuedAt: "2026-12-07T00:00:00.000Z",
+      updatedAt: "2026-12-07T00:00:00.000Z",
+      blockedCode: null,
+      blockedReason: null,
+    };
+    const baseEvent = {
+      sequence: 10,
+      eventId: "evt-10",
+      aggregateKind: "thread",
+      aggregateId: "thread-1",
+      occurredAt: "2026-12-07T00:00:00.000Z",
+      commandId: "cmd-1",
+      causationEventId: null,
+      correlationId: "cmd-1",
+      metadata: {},
+    };
+    const events = [
+      {
+        ...baseEvent,
+        type: "thread.follow-up-enqueued",
+        payload: { threadId: "thread-1", item: queuedItem, resumeQueue: true },
+      },
+      {
+        ...baseEvent,
+        type: "thread.follow-up-updated",
+        payload: { threadId: "thread-1", item: queuedItem, prioritize: true, resumeQueue: true },
+      },
+      {
+        ...baseEvent,
+        type: "thread.follow-up-removed",
+        payload: {
+          threadId: "thread-1",
+          itemId: "item-1",
+          removedAt: "2026-12-07T00:01:00.000Z",
+        },
+      },
+      {
+        ...baseEvent,
+        type: "thread.follow-up-cleared",
+        payload: { threadId: "thread-1", clearedAt: "2026-12-07T00:01:00.000Z" },
+      },
+      {
+        ...baseEvent,
+        type: "thread.follow-up-dispatched",
+        payload: {
+          threadId: "thread-1",
+          itemId: "item-1",
+          revision: 1,
+          messageId: "item-1",
+          dispatchedAt: "2026-12-07T00:01:00.000Z",
+        },
+      },
+      {
+        ...baseEvent,
+        type: "thread.follow-up-blocked",
+        payload: {
+          threadId: "thread-1",
+          itemId: "item-1",
+          revision: 2,
+          blockedCode: "stopped-before-send",
+          blockedReason: "Stopped before send",
+          updatedAt: "2026-12-07T00:01:00.000Z",
+        },
+      },
+      {
+        ...baseEvent,
+        type: "thread.follow-up-resumed",
+        payload: {
+          threadId: "thread-1",
+          itemId: "item-1",
+          resumedAt: "2026-12-07T00:02:00.000Z",
+        },
+      },
+    ];
+    for (const event of events) {
+      const decoded = yield* decodeOrchestrationEvent(event);
+      assert.deepEqual(decoded, event);
+    }
+  }),
+);

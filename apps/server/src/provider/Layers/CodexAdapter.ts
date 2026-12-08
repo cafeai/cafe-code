@@ -8045,6 +8045,36 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       yield* stopSessionInternal(session);
     });
 
+  const reapIdleSession: NonNullable<CodexAdapterShape["reapIdleSession"]> = (
+    threadId,
+    expectedRuntimeId,
+  ) =>
+    Effect.gen(function* () {
+      if (recoveryPreparations.has(threadId)) {
+        return false;
+      }
+      const session = sessions.get(threadId);
+      if (
+        !session ||
+        session.stopped ||
+        session.retirementStarted ||
+        (session.subagentRuntimeId !== undefined &&
+          session.subagentRuntimeId !== expectedRuntimeId) ||
+        !session.runtime.closeIfIdle
+      ) {
+        return false;
+      }
+      const snapshot = yield* session.runtime.getSession;
+      if (snapshot.subagentRuntimeId !== expectedRuntimeId) {
+        return false;
+      }
+      if (!(yield* session.runtime.closeIfIdle)) {
+        return false;
+      }
+      yield* stopSessionInternal(session);
+      return true;
+    });
+
   const listSessions: CodexAdapterShape["listSessions"] = () =>
     Effect.forEach(
       Array.from(sessions.values()).filter((session) => !session.stopped),
@@ -8115,6 +8145,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     resolveInteractionUrl,
     snoozeUserInput,
     stopSession,
+    reapIdleSession,
     listSessions,
     hasSession,
     stopAll,

@@ -67,9 +67,11 @@ import { ProjectionStateRepositoryLive } from "../../persistence/Layers/Projecti
 import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
 import { ProjectionTurnRepositoryLive } from "../../persistence/Layers/ProjectionTurns.ts";
 import { isGitRepository } from "../../git/Utils.ts";
+import { ServerConfig } from "../../config.ts";
 import {
   PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR,
-  readProviderDaemonRuntimeEventCursor,
+  providerDaemonCursorProjector,
+  readProviderDaemonRuntimeEventCursorEntry,
 } from "../../providerDaemon/ProviderDaemonRuntimeCursor.ts";
 import { recordProviderRuntimeIngestionCursor } from "../../providerDaemon/ProviderRuntimeIngestionProgress.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
@@ -1629,21 +1631,45 @@ const make = Effect.gen(function* () {
       ),
     );
   };
-  const initialProviderDaemonCursorState = yield* projectionStateRepository
-    .getByProjector({ projector: PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR })
-    .pipe(
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig);
+  const serverConfig = Option.getOrUndefined(serverConfigOption);
+  const primaryDaemonCursorProjector =
+    serverConfig?.providerDaemon !== undefined
+      ? providerDaemonCursorProjector(serverConfig.providerDaemon.daemonId)
+      : PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR;
+  const cursorStates = new Map<string, { lastPersisted: number; pending: number }>();
+  const getCursorState = (projector: string): { lastPersisted: number; pending: number } => {
+    let entry = cursorStates.get(projector);
+    if (entry === undefined) {
+      entry = { lastPersisted: 0, pending: 0 };
+      cursorStates.set(projector, entry);
+    }
+    return entry;
+  };
+  for (const projector of new Set([
+    PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR,
+    primaryDaemonCursorProjector,
+    ...(serverConfig?.drainingProviderDaemons ?? []).map((daemon) =>
+      providerDaemonCursorProjector(daemon.daemonId),
+    ),
+  ])) {
+    const initialState = yield* projectionStateRepository.getByProjector({ projector }).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("provider runtime ingestion cursor hydration failed", {
-          projector: PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR,
+          projector,
           cause: Cause.pretty(cause),
         }).pipe(Effect.as(Option.none())),
       ),
     );
-  let lastPersistedProviderDaemonCursor = Option.match(initialProviderDaemonCursorState, {
-    onNone: () => 0,
-    onSome: (state) => Math.max(0, Math.trunc(state.lastAppliedSequence)),
-  });
-  let pendingProviderDaemonCursor = lastPersistedProviderDaemonCursor;
+    const initialSequence = Option.match(initialState, {
+      onNone: () => 0,
+      onSome: (state) => Math.max(0, Math.trunc(state.lastAppliedSequence)),
+    });
+    cursorStates.set(projector, {
+      lastPersisted: initialSequence,
+      pending: initialSequence,
+    });
+  }
   // Codex app-server owns goal continuation and emits the next turn itself.
   // This bounded set bridges the intentional gap between one turn completing
   // and the next goal turn starting, without manufacturing a Cafe prompt.
@@ -1676,27 +1702,28 @@ const make = Effect.gen(function* () {
   // reopen a turn the user explicitly stopped.
   const interruptedGoalThreadIds = new Set<string>();
 
-  const persistProviderDaemonCursor = (
+  const persistProviderDaemonCursorEntry = (
+    projector: string,
     cursor: number,
     options?: { readonly force?: boolean },
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
+      const state = getCursorState(projector);
       const normalizedCursor = Number.isFinite(cursor) ? Math.max(0, Math.trunc(cursor)) : 0;
-      if (normalizedCursor <= lastPersistedProviderDaemonCursor) {
+      if (normalizedCursor <= state.lastPersisted) {
         return;
       }
 
-      pendingProviderDaemonCursor = Math.max(pendingProviderDaemonCursor, normalizedCursor);
+      state.pending = Math.max(state.pending, normalizedCursor);
       const shouldPersist =
         options?.force === true ||
-        pendingProviderDaemonCursor - lastPersistedProviderDaemonCursor >=
-          PROVIDER_DAEMON_RUNTIME_CURSOR_PERSIST_INTERVAL;
+        state.pending - state.lastPersisted >= PROVIDER_DAEMON_RUNTIME_CURSOR_PERSIST_INTERVAL;
       if (!shouldPersist) {
         return;
       }
 
       yield* Effect.gen(function* () {
-        const cursorToPersist = pendingProviderDaemonCursor;
+        const cursorToPersist = state.pending;
         const updatedAt = DateTime.formatIso(yield* DateTime.now);
         // A read-then-upsert fence is not sufficient here: a short-lived old
         // backend can race a replacement between those two statements and
@@ -1711,7 +1738,7 @@ const make = Effect.gen(function* () {
             updated_at
           )
           VALUES (
-            ${PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR},
+            ${projector},
             ${cursorToPersist},
             ${updatedAt}
           )
@@ -1737,25 +1764,42 @@ const make = Effect.gen(function* () {
             "Provider runtime ingestion cursor UPSERT returned an invalid sequence.",
           );
         }
-        lastPersistedProviderDaemonCursor = persisted.lastAppliedSequence;
-        pendingProviderDaemonCursor = Math.max(
-          pendingProviderDaemonCursor,
-          persisted.lastAppliedSequence,
-        );
+        state.lastPersisted = persisted.lastAppliedSequence;
+        state.pending = Math.max(state.pending, persisted.lastAppliedSequence);
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("provider runtime ingestion cursor persist failed", {
-            projector: PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR,
-            cursor: pendingProviderDaemonCursor,
+            projector,
+            cursor: state.pending,
             cause: Cause.pretty(cause),
           }),
         ),
       );
     });
 
-  yield* Effect.addFinalizer(() =>
-    persistProviderDaemonCursor(pendingProviderDaemonCursor, { force: true }),
-  );
+  const persistAllDirtyProviderDaemonCursors = (options?: {
+    readonly force?: boolean;
+  }): Effect.Effect<void> =>
+    Effect.forEach(
+      Array.from(cursorStates.entries()),
+      ([projector, state]) =>
+        state.pending > state.lastPersisted
+          ? persistProviderDaemonCursorEntry(projector, state.pending, options)
+          : Effect.void,
+      { concurrency: 1, discard: true },
+    );
+
+  const observeProcessedDaemonCursor = (
+    entry: { readonly projector: string; readonly cursor: number } | undefined,
+  ): Effect.Effect<void> => {
+    if (entry === undefined) return Effect.void;
+    if (entry.projector === primaryDaemonCursorProjector) {
+      recordProviderRuntimeIngestionCursor(entry.cursor);
+    }
+    return persistProviderDaemonCursorEntry(entry.projector, entry.cursor);
+  };
+
+  yield* Effect.addFinalizer(() => persistAllDirtyProviderDaemonCursors({ force: true }));
 
   const turnMessageIdsByTurnKey = yield* Cache.make<string, Set<MessageId>>({
     capacity: TURN_MESSAGE_IDS_BY_TURN_CACHE_CAPACITY,
@@ -4094,12 +4138,22 @@ const make = Effect.gen(function* () {
         const turnId = toTurnId(event.turnId);
         const checkpointContext = turnId
           ? yield* projectionSnapshotQuery
-              .getThreadCheckpointContext(thread.id)
+              .getThreadCheckpointContext(thread.id, turnId)
               .pipe(Effect.map(Option.getOrUndefined))
           : undefined;
         const workspaceCwd =
           checkpointContext?.worktreePath ?? checkpointContext?.workspaceRoot ?? undefined;
-        if (turnId && checkpointContext && workspaceCwd && isGitRepository(workspaceCwd)) {
+        const fencedTurn =
+          checkpointContext?.workspaceFence !== undefined &&
+          (checkpointContext.workspaceFence.retiredTurn === true ||
+            checkpointContext.workspaceFence.eligibleTurn === false);
+        if (
+          turnId &&
+          checkpointContext &&
+          !fencedTurn &&
+          workspaceCwd &&
+          isGitRepository(workspaceCwd)
+        ) {
           // Skip if a checkpoint already exists for this turn. A real
           // (non-placeholder) capture from CheckpointReactor should not
           // be clobbered, and dispatching a duplicate placeholder for the
@@ -4484,26 +4538,18 @@ const make = Effect.gen(function* () {
         // above because an early refusal leaves that source valid. Neither
         // rejected branch marks the cache or publishes a terminal receipt.
         if (rewindAdmission === "retired") {
-          const retiredCursor = readProviderDaemonRuntimeEventCursor(event);
-          if (retiredCursor !== undefined) {
-            recordProviderRuntimeIngestionCursor(retiredCursor);
-            yield* persistProviderDaemonCursor(retiredCursor);
-          }
+          yield* observeProcessedDaemonCursor(readProviderDaemonRuntimeEventCursorEntry(event));
         }
         return;
       }
       const eventKey = providerRuntimeEventKey(event);
-      const providerDaemonCursor = readProviderDaemonRuntimeEventCursor(event);
+      const providerDaemonCursorEntry = readProviderDaemonRuntimeEventCursorEntry(event);
       const alreadyProcessed = yield* Cache.getOption(processedRuntimeEventIds, eventKey);
       if (Option.isSome(alreadyProcessed)) {
-        const replayedProviderDaemonCursor = readProviderDaemonRuntimeEventCursor(event);
-        if (replayedProviderDaemonCursor !== undefined) {
-          // A reconnect can replay an event that this process already applied.
-          // It is still valid cursor progress: advancing it prevents the overlap
-          // window from looking like backend ingestion lag indefinitely.
-          recordProviderRuntimeIngestionCursor(replayedProviderDaemonCursor);
-          yield* persistProviderDaemonCursor(replayedProviderDaemonCursor);
-        }
+        // A reconnect can replay an event that this process already applied.
+        // It is still valid cursor progress: advancing it prevents the overlap
+        // window from looking like backend ingestion lag indefinitely.
+        yield* observeProcessedDaemonCursor(providerDaemonCursorEntry);
         yield* Effect.logDebug("skipping replayed provider runtime event").pipe(
           Effect.annotateLogs({
             eventId: event.eventId,
@@ -4531,13 +4577,10 @@ const make = Effect.gen(function* () {
       // mark also protects buffered assistant/proposed-plan state that can be
       // mutated before an orchestration command is dispatched.
       yield* Cache.set(processedRuntimeEventIds, eventKey, true);
-      if (providerDaemonCursor !== undefined) {
-        // Record only after the canonical event has been fully processed. The
-        // diagnostics cursor therefore never outruns chat/orchestration state,
-        // while the durable checkpoint can remain intentionally batched.
-        recordProviderRuntimeIngestionCursor(providerDaemonCursor);
-        yield* persistProviderDaemonCursor(providerDaemonCursor);
-      }
+      // Record only after the canonical event has been fully processed. The
+      // diagnostics cursor therefore never outruns chat/orchestration state,
+      // while the durable checkpoint can remain intentionally batched.
+      yield* observeProcessedDaemonCursor(providerDaemonCursorEntry);
       yield* publishTurnIngestionQuiesced(event);
     });
 
@@ -4583,7 +4626,7 @@ const make = Effect.gen(function* () {
       // overlapping backend processes, and caps crash replay to one work turn
       // (32 records or roughly 8ms of admitted work) without putting a write on
       // every token event.
-      return persistProviderDaemonCursor(pendingProviderDaemonCursor, { force: true }).pipe(
+      return persistAllDirtyProviderDaemonCursors({ force: true }).pipe(
         Effect.andThen(yieldProviderRuntimeIngestionEventLoop()),
       );
     });
