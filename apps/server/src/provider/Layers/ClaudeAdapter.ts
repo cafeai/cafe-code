@@ -1,8 +1,6 @@
-import { makeSdkMcpRelay, type SdkMcpRelayHandle } from "../../mcp/sdkRelay.ts";
 import {
-  makeInProcessManagementMcpSession,
+  makeManagementMcpSession,
   type ManagementMcpBinding,
-  type ManagementMcpInProcessBinding,
 } from "../../mcp/sessionConnection.ts";
 /**
  * ClaudeAdapterLive - Scoped live implementation for the Claude Agent provider adapter.
@@ -35,7 +33,6 @@ import {
 } from "../../visualizations/nativePrivacy.ts";
 import {
   readVisualizationSessionBroker,
-  type VisualizationHttpSessionBinding,
   type VisualizationSessionBinding,
 } from "../../visualizations/sessionRuntime.ts";
 import { GENERATED_VISUALIZATION_INSTRUCTIONS } from "../../visualizations/mcp.ts";
@@ -184,7 +181,6 @@ import { readSystemPromptFileForInjection } from "../../systemPromptFile.ts";
 import { buildCafeInstructions } from "../CafeInstructions.ts";
 import {
   readSchedulingSessionBroker,
-  type SchedulingHttpSessionBinding,
   type SchedulingSessionBinding,
 } from "../../scheduledFollowups/sessionRuntime.ts";
 import { makeClaudeEnvironment, makeClaudeNonChatEnvironment } from "../Drivers/ClaudeHome.ts";
@@ -961,15 +957,11 @@ interface ClaudeSessionContext {
     | { readonly sessionId: string; readonly catalog: ProviderCommandCatalog }
     | undefined;
   /** Exact query-owned scheduling authority; never shared with a resumed query. */
-  readonly schedulingBinding: SchedulingSessionBinding | SchedulingHttpSessionBinding | undefined;
-  readonly managementBinding: ManagementMcpBinding | ManagementMcpInProcessBinding | undefined;
-  readonly mcpSdkRelays: ReadonlyArray<SdkMcpRelayHandle>;
+  readonly schedulingBinding: SchedulingSessionBinding | undefined;
+  readonly managementBinding: ManagementMcpBinding | undefined;
   readonly secretRunner?: SecretRunnerSession;
   readonly secretHooks?: ReturnType<typeof makeClaudeSecretHooks>;
-  readonly visualizationBinding:
-    | VisualizationSessionBinding
-    | VisualizationHttpSessionBinding
-    | undefined;
+  readonly visualizationBinding: VisualizationSessionBinding | undefined;
   readonly archivedToolPrivacy?: ArchivedToolPayloadRedactor | undefined;
   readonly visualizationCompletion?: ClaudeVisualizationCompletionObserver | undefined;
   readonly runFork: RuntimeFork;
@@ -1069,9 +1061,6 @@ interface ClaudeSessionContext {
   lastThreadStartedId: string | undefined;
   hasSubmittedUserPrompt: boolean;
   authFailureSeen: boolean;
-  mcpOverloaded: boolean;
-  mcpOverloadSettlementStarted: boolean;
-  mcpOverloadQueryAlreadyClosed: boolean;
   stopped: boolean;
 }
 
@@ -1079,7 +1068,6 @@ interface ClaudeSessionContext {
 function isClaudeTreeIdle(context: ClaudeSessionContext): boolean {
   if (
     context.stopped ||
-    context.mcpOverloaded ||
     context.session.status !== "ready" ||
     context.session.activeTurnId !== undefined ||
     context.turnState !== undefined ||
@@ -1128,14 +1116,6 @@ interface ClaudeQueryRuntime extends AsyncIterable<SDKMessage> {
   readonly close: () => void;
   /** Cafe-owned exact process exit observation, never SDK close acknowledgement. */
   readonly waitForExit?: () => Promise<void>;
-  /** Exact queued byte depth on the bound Claude CLI stdin pipe for MCP relay backpressure. */
-  readonly getStdinQueuedBytes?: () => number;
-  /** Prune settled in-process MCP control requests from the outer cancel map. */
-  readonly forgetMcpControlRequest?: (
-    serverName: string,
-    messageId: string | number,
-    options?: { readonly latestOnly?: boolean },
-  ) => void;
 }
 
 export interface ClaudeAdapterLiveOptions {
@@ -1152,8 +1132,6 @@ export interface ClaudeAdapterLiveOptions {
   readonly createQuery?: (input: {
     readonly prompt: AsyncIterable<SDKUserMessage>;
     readonly options: ClaudeQueryOptions;
-    readonly onMcpControlCancel?: (serverName: string, messageId: string | number) => void;
-    readonly isTrackedMcpServer?: (serverName: string) => boolean;
   }) => ClaudeQueryRuntime;
   readonly forkNativeSession?: (
     sessionId: string,
@@ -10521,35 +10499,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       ),
     );
 
-  const handleMcpOverloadExit = Effect.fn("handleMcpOverloadExit")(function* (
-    context: ClaudeSessionContext,
-    options?: { readonly interruptStreamFiber?: boolean },
-  ) {
-    if (context.stopped || context.mcpOverloadSettlementStarted) {
-      return;
-    }
-    context.mcpOverloadSettlementStarted = true;
-    const message = "Claude MCP output buffer exceeded its limit; session closed.";
-    yield* emitRuntimeError(context, message, message, "claude/stream/failed", message);
-    if (context.turnState) {
-      yield* completeTurn(context, "failed", message);
-    }
-    yield* stopSessionInternal(context, {
-      emitExitEvent: true,
-      interruptStreamFiber: options?.interruptStreamFiber ?? true,
-      queryAlreadyClosed: context.mcpOverloadQueryAlreadyClosed,
-    });
-  });
-
   const handleStreamExit = Effect.fn("handleStreamExit")(function* (
     context: ClaudeSessionContext,
     exit: Exit.Exit<void, ProviderAdapterProcessError>,
   ) {
     if (context.stopped) {
-      return;
-    }
-    if (context.mcpOverloaded) {
-      yield* handleMcpOverloadExit(context, { interruptStreamFiber: false });
       return;
     }
 
@@ -10632,7 +10586,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
     // Revoke before any asynchronous provider teardown. Even an uncertain
     // native close must not leave a stopped query able to schedule new work.
-    for (const relay of context.mcpSdkRelays) relay.close();
     yield* context.managementBinding?.dispose ?? Effect.void;
     yield* Effect.promise(() => context.secretRunner?.dispose() ?? Promise.resolve()).pipe(
       Effect.catchCause(() =>
@@ -10806,18 +10759,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   };
 
   const startSession: ClaudeAdapterShape["startSession"] = Effect.fn("startSession")((input) => {
-    let schedulingBinding: SchedulingSessionBinding | SchedulingHttpSessionBinding | undefined;
-    let managementBinding: ManagementMcpBinding | ManagementMcpInProcessBinding | undefined;
-    let visualizationBinding:
-      | VisualizationSessionBinding
-      | VisualizationHttpSessionBinding
-      | undefined;
-    const mcpSdkRelays: SdkMcpRelayHandle[] = [];
-    const mcpSdkRelaysByName = new Map<string, SdkMcpRelayHandle>();
+    let schedulingBinding: SchedulingSessionBinding | undefined;
+    let managementBinding: ManagementMcpBinding | undefined;
+    let visualizationBinding: VisualizationSessionBinding | undefined;
     let startedQuery: ClaudeQueryRuntime | undefined;
     let startedContext: ClaudeSessionContext | undefined;
-    let mcpOverloadedBeforeContext = false;
-    let overloadNotified = false;
     let sessionTransferred = false;
     let secretRunner: SecretRunnerSession | undefined;
     let secretHooks: ReturnType<typeof makeClaudeSecretHooks> | undefined;
@@ -11560,7 +11506,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
       yield* Effect.uninterruptible(
         Effect.gen(function* () {
-          managementBinding = yield* makeInProcessManagementMcpSession({
+          managementBinding = yield* makeManagementMcpSession({
             threadId,
             providerInstanceId: boundInstanceId,
           }).pipe(
@@ -11584,14 +11530,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         yield* Effect.uninterruptible(
           Effect.tryPromise({
             try: async () => {
-              const schedulingInput = {
+              schedulingBinding = await schedulingBroker.bind({
                 threadId,
                 providerInstanceId: boundInstanceId,
-                provider: "claudeAgent" as const,
-              };
-              schedulingBinding = schedulingBroker.bindHttp
-                ? await schedulingBroker.bindHttp(schedulingInput)
-                : await schedulingBroker.bind(schedulingInput);
+                provider: "claudeAgent",
+              });
               await schedulingBinding.activate();
             },
             catch: () =>
@@ -11610,15 +11553,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         yield* Effect.uninterruptible(
           Effect.tryPromise({
             try: async () => {
-              const visualizationInput = {
+              visualizationBinding = await visualizationBroker.bind({
                 threadId,
                 providerInstanceId: boundInstanceId,
-                provider: "claudeAgent" as const,
+                provider: "claudeAgent",
                 runtimeMode: input.runtimeMode,
-              };
-              visualizationBinding = visualizationBroker.bindHttp
-                ? await visualizationBroker.bindHttp(visualizationInput)
-                : await visualizationBroker.bind(visualizationInput);
+              });
               await visualizationBinding?.activate();
             },
             catch: () =>
@@ -11679,12 +11619,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             (visualizationBinding ? `\n\n${GENERATED_VISUALIZATION_INSTRUCTIONS}` : ""),
         },
         settingSources: [...CLAUDE_SETTING_SOURCES],
-        // Prefer in-process SDK MCP relays over stdio child processes: Claude's
-        // Agent SDK tunnels `type: "sdk"` JSON-RPC over its existing control
-        // pipe without spawning bridge processes or writing tokens to disk, and
-        // stamps `_meta["anthropic/alwaysLoad"]` on tools/list so built-in
-        // catalogs remain discoverable on the first turn without altering
-        // permission callbacks. Stdio bindings remain supported as fallback.
+        // SDK 0.3.288 supports per-query stdio MCP configuration. Leave
+        // strictMcpConfig and permission allowlists unset: user/project MCP
+        // sources and the existing permission callback remain authoritative.
+        // alwaysLoad makes this small built-in catalog discoverable on the
+        // first turn without granting permission to invoke any of its tools.
         // https://code.claude.com/docs/en/agent-sdk/mcp
         ...(providerMcpBindings.length
           ? {
@@ -11694,72 +11633,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               // when the SDK changes its own default in a later release.
               mcpServersDelivery: resolveClaudeMcpServersDelivery(nativeVersion),
               mcpServers: Object.fromEntries(
-                providerMcpBindings.map((binding) => {
-                  if ("http" in binding) {
-                    const relay = makeSdkMcpRelay({
-                      name: binding.name,
-                      http: binding.http,
-                      alwaysLoad: true,
-                      onRequestSettled: (requestId, settleOptions) => {
-                        startedQuery?.forgetMcpControlRequest?.(
-                          binding.name,
-                          requestId,
-                          settleOptions,
-                        );
-                      },
-                      outputBackpressure: {
-                        getQueuedBytes: () => startedQuery?.getStdinQueuedBytes?.() ?? 0,
-                        onOverloaded: () => {
-                          if (overloadNotified) return;
-                          overloadNotified = true;
-                          for (const handle of mcpSdkRelays) handle.close();
-                          let queryClosedOk = false;
-                          if (startedQuery) {
-                            try {
-                              startedQuery.close();
-                              queryClosedOk = true;
-                            } catch {
-                              queryClosedOk = false;
-                            }
-                          }
-                          if (startedContext) {
-                            startedContext.mcpOverloaded = true;
-                            startedContext.mcpOverloadQueryAlreadyClosed = queryClosedOk;
-                            startedContext.queryClosureUncertain = true;
-                            const overloadedContext = startedContext;
-                            overloadedContext.runFork(
-                              handleMcpOverloadExit(overloadedContext, {
-                                interruptStreamFiber: true,
-                              }).pipe(
-                                Effect.catchCause((cause) =>
-                                  Effect.logWarning("claude.mcp.overload-retirement-failed", {
-                                    threadId,
-                                    cause: Cause.pretty(cause),
-                                  }),
-                                ),
-                              ),
-                            );
-                          } else {
-                            mcpOverloadedBeforeContext = true;
-                          }
-                        },
-                      },
-                    });
-                    mcpSdkRelays.push(relay);
-                    mcpSdkRelaysByName.set(binding.name, relay);
-                    return [binding.name, relay.config] as const;
-                  }
-                  return [
-                    binding.name,
-                    {
-                      type: "stdio" as const,
-                      command: binding.launch.command,
-                      args: [...binding.launch.args],
-                      env: { ...binding.launch.env },
-                      alwaysLoad: true,
-                    },
-                  ] as const;
-                }),
+                providerMcpBindings.map((binding) => [
+                  binding.name,
+                  {
+                    type: "stdio" as const,
+                    command: binding.launch.command,
+                    args: [...binding.launch.args],
+                    env: { ...binding.launch.env },
+                    alwaysLoad: true,
+                  },
+                ]),
               ),
             }
           : {}),
@@ -11885,14 +11768,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           startedQuery = createQuery({
             prompt,
             options: queryOptions,
-            ...(mcpSdkRelaysByName.size > 0
-              ? {
-                  onMcpControlCancel: (serverName, messageId) => {
-                    mcpSdkRelaysByName.get(serverName)?.cancel(messageId);
-                  },
-                  isTrackedMcpServer: (serverName) => mcpSdkRelaysByName.has(serverName),
-                }
-              : {}),
           });
           return startedQuery;
         },
@@ -11972,7 +11847,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         pendingCommandCatalog: undefined,
         schedulingBinding,
         managementBinding,
-        mcpSdkRelays,
         secretRunner,
         secretHooks,
         visualizationBinding,
@@ -12035,18 +11909,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         lastThreadStartedId: undefined,
         hasSubmittedUserPrompt: false,
         authFailureSeen: false,
-        mcpOverloaded: false,
-        mcpOverloadSettlementStarted: false,
-        mcpOverloadQueryAlreadyClosed: false,
         stopped: false,
       };
-      if (mcpOverloadedBeforeContext) {
-        return yield* new ProviderAdapterProcessError({
-          provider: PROVIDER,
-          threadId,
-          detail: "Claude MCP output buffer exceeded its limit; session closed.",
-        });
-      }
       startedContext = context;
       yield* Ref.set(contextRef, context);
       sessions.set(threadId, context);
@@ -12157,7 +12021,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               Effect.logWarning("Private Cafe Secrets runner cleanup remains incomplete."),
             ),
           );
-          for (const relay of mcpSdkRelays) relay.close();
           yield* managementBinding?.dispose ?? Effect.void;
           yield* Effect.promise(() => schedulingBinding?.dispose() ?? Promise.resolve()).pipe(
             Effect.catchCause(() =>

@@ -19,10 +19,7 @@ import { SessionCredentialService } from "../auth/Services/SessionCredentialServ
 import { SessionCredentialServiceLive } from "../auth/Layers/SessionCredentialService.ts";
 import { ServerSecretStoreLive } from "../auth/Layers/ServerSecretStore.ts";
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
-import {
-  makeInProcessManagementMcpSession,
-  makeManagementMcpSession,
-} from "./sessionConnection.ts";
+import { makeManagementMcpSession } from "./sessionConnection.ts";
 import { readBridgeConnection } from "./localBridge.ts";
 import * as Schema from "effect/Schema";
 
@@ -205,43 +202,6 @@ it.layer(NodeServices.layer)("launch-time management connection", (it) => {
         ),
       ),
     ),
-  );
-  it.effect(
-    "issues and rotates in-process management credentials without touching disk and fences getToken on dispose",
-    () =>
-      Effect.gen(function* () {
-        const f = yield* fixture;
-        const binding = (yield* makeInProcessManagementMcpSession({
-          threadId: f.input.threadId,
-          providerInstanceId: f.input.providerInstanceId,
-          port: f.input.port,
-          credentials: f.credentials,
-        }))!;
-        yield* Effect.addFinalizer(() => binding.dispose);
-        expect(binding.name).toMatch(/^cafe-code-[a-f0-9]{16}$/);
-        expect(binding.http.target).toBe("cafe-code");
-        expect(binding.http.url).toBe("http://127.0.0.1:12345/mcp");
-        const firstToken = binding.http.getToken();
-        const firstVerified = yield* f.credentials.verify(firstToken);
-        expect(firstVerified.role).toBe("owner");
-        expect(firstVerified.managementLaunchContext?.threadId).toBe(f.input.threadId);
-        yield* Effect.yieldNow;
-        yield* TestClock.adjust(Duration.days(24));
-        const nextToken = yield* Effect.promise(() =>
-          vi.waitFor(() => {
-            const current = binding.http.getToken();
-            expect(current).not.toBe(firstToken);
-            return current;
-          }),
-        );
-        const nextVerified = yield* f.credentials.verify(nextToken);
-        expect(nextVerified.sessionId).not.toBe(firstVerified.sessionId);
-        expect(nextVerified.managementLaunchContext).toEqual(firstVerified.managementLaunchContext);
-        yield* binding.dispose;
-        expect(() => binding.http.getToken()).toThrow();
-        expect((yield* Effect.exit(f.credentials.verify(firstToken)))._tag).toBe("Failure");
-        expect((yield* Effect.exit(f.credentials.verify(nextToken)))._tag).toBe("Failure");
-      }).pipe(Effect.scoped, Effect.provide(sessionsLayer.pipe(Layer.provideMerge(configLayer)))),
   );
   it.effect(
     "launches the verified native bridge for live MCP calls without copying bridge.mjs and falls back to JS when tampered or unlaunchable",

@@ -49,6 +49,10 @@
 #ifdef POLLRDHUP
 #define STDIN_HUP_EVENTS POLLRDHUP
 #define STDIN_EOF_REVENTS (POLLHUP | POLLRDHUP)
+#elif defined(__APPLE__)
+/* XNU registers a read filter only if a read event or POLLHUP is requested. */
+#define STDIN_HUP_EVENTS POLLHUP
+#define STDIN_EOF_REVENTS POLLHUP
 #else
 #define STDIN_HUP_EVENTS 0
 #define STDIN_EOF_REVENTS POLLHUP
@@ -1393,6 +1397,19 @@ static bool parse_strict_size(const char *s, size_t len, size_t *out) {
   return true;
 }
 
+static bool http_token_char(unsigned char c) {
+  return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+         (c >= 'a' && c <= 'z') || (c != 0 && strchr("!#$%&'*+-.^_`|~", c) != NULL);
+}
+
+static bool http_field_text(const char *first, const char *end) {
+  for (const char *p = first; p < end; p++) {
+    unsigned char c = (unsigned char)*p;
+    if ((c < 0x20u && c != '\t') || c == 0x7fu) return false;
+  }
+  return true;
+}
+
 static bool parse_http_headers(RequestSlot *slot, const char *hdr, size_t hdr_len) {
   /* First line: HTTP/1.x NNN ... */
   const char *eol = strstr(hdr, "\r\n");
@@ -1402,7 +1419,7 @@ static bool parse_http_headers(RequestSlot *slot, const char *hdr, size_t hdr_le
   if (!isdigit((unsigned char)hdr[9]) || !isdigit((unsigned char)hdr[10]) ||
       !isdigit((unsigned char)hdr[11]))
     return false;
-  if (eol - hdr > 12 && hdr[12] != ' ') return false;
+  if (eol - hdr > 12 && (hdr[12] != ' ' || !http_field_text(hdr + 13, eol))) return false;
 
   slot->status_code = (hdr[9] - '0') * 100 + (hdr[10] - '0') * 10 + (hdr[11] - '0');
   bool has_cl = false;
@@ -1420,11 +1437,11 @@ static bool parse_http_headers(RequestSlot *slot, const char *hdr, size_t hdr_le
     if (!colon) return false;
     size_t name_len = (size_t)(colon - p);
     if (name_len == 0) return false;
-    for (size_t i = 0; i < name_len; i++) {
-      unsigned char hc = (unsigned char)p[i];
-      if (hc <= 0x20u || hc >= 0x7Fu) return false;
+    for (const char *name = p; name < colon; name++) {
+      if (!http_token_char((unsigned char)*name)) return false;
     }
     const char *vstart = colon + 1;
+    if (!http_field_text(vstart, next)) return false;
     while (vstart < next && (*vstart == ' ' || *vstart == '\t')) vstart++;
     const char *vend = next;
     while (vend > vstart && (vend[-1] == ' ' || vend[-1] == '\t')) vend--;
@@ -2179,10 +2196,8 @@ int main(int argc, char **argv) {
     nfds_t nfds = 0;
     bool output_pressured = (wq.len - wq.sent) >= MAX_STDOUT_BACKPRESSURE;
 
-    /* Always retain STDIN_FILENO in poll() with POLLRDHUP (on Linux) even under
-     * backpressure so both full pipe/socket closure (POLLHUP) and Linux Unix
-     * socketpair half-close (shutdown(SHUT_WR) -> POLLRDHUP) wake the loop and
-     * abort live HTTP sockets immediately while stdout is undrained. */
+    /* Keep the platform EOF filter armed under backpressure without consuming
+     * more frames or requesting ordinary readable-data wakeups. */
     int stdin_poll_idx = (int)nfds;
     fds[nfds].fd = STDIN_FILENO;
     fds[nfds].events = output_pressured ? (short)STDIN_HUP_EVENTS
@@ -2200,6 +2215,11 @@ int main(int argc, char **argv) {
     nfds++;
 
     int poll_timeout_ms = -1;
+#if defined(__APPLE__)
+    /* Darwin poll uses a one-shot read filter. Ordinary buffered input can
+     * consume it before the peer closes; re-arm while the output is blocked. */
+    if (output_pressured) poll_timeout_ms = 250;
+#endif
     int64_t now_ms = 0;
     for (int i = 0; i < MAX_IN_FLIGHT; i++) {
       if (slots[i].state == SLOT_FREE || slots[i].fd < 0) continue;
@@ -2228,6 +2248,10 @@ int main(int argc, char **argv) {
     if (ready < 0) {
       if (errno == EINTR) continue;
       fatal_error = true;
+      break;
+    }
+    if (output_pressured && (fds[stdin_poll_idx].revents & STDIN_EOF_REVENTS)) {
+      stdin_eof = true;
       break;
     }
 

@@ -288,6 +288,13 @@ export const make = Effect.fn("makeProcessResourceMonitor")(function* (
     Effect.gen(function* () {
       const sampledAt = yield* DateTime.now;
       const sampledAtMs = DateTime.toEpochMillis(sampledAt);
+      const { lastSampledAtMs } = yield* Ref.get(state);
+      if (
+        lastSampledAtMs !== null &&
+        sampledAtMs >= lastSampledAtMs &&
+        sampledAtMs - lastSampledAtMs < sampleIntervalMs
+      )
+        return;
       const rows = yield* options?.readRows
         ? options.readRows()
         : readProcessRows().pipe(
@@ -362,19 +369,13 @@ export const make = Effect.fn("makeProcessResourceMonitor")(function* (
       if (generationToStart !== null) {
         yield* Effect.forkIn(pollingLoop(generationToStart), scope);
       }
-    });
+    }).pipe(Effect.uninterruptible);
 
   const readHistory: ProcessResourceMonitorShape["readHistory"] = (input) =>
     Effect.gen(function* () {
       const requestedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
       yield* activateLease(requestedAtMs);
-      const before = yield* Ref.get(state);
-      if (
-        before.lastSampledAtMs === null ||
-        requestedAtMs - before.lastSampledAtMs >= sampleIntervalMs
-      ) {
-        yield* sampleOnce;
-      }
+      yield* sampleOnce;
       const readAt = yield* DateTime.now;
       const readAtMs = DateTime.toEpochMillis(readAt);
       const current = yield* Ref.get(state);

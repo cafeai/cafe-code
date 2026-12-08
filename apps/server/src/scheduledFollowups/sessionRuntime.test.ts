@@ -259,34 +259,6 @@ it.layer(TestSqliteClient.layerMemory())("private scheduling session capabilitie
   );
 
   it.effect(
-    "supports file-free bindHttp capabilities with immediate synchronous getToken revocation",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, sql } = yield* fixture;
-        const binding = yield* Effect.promise(() =>
-          runtime.bindHttp!({
-            ...identity,
-            threadId: ThreadId.make("http-scheduling-chat"),
-            provider: "claudeAgent",
-          }),
-        );
-        assert.equal(binding.http.target, "cafe-scheduling");
-        assert.equal(binding.http.url, "http://127.0.0.1:12345/mcp/scheduling");
-        assert.match(binding.name, /^cafe-[A-Za-z0-9_-]{22}$/);
-        const token = binding.http.getToken();
-        const authority = yield* Effect.promise(() => runtime.authorize(token));
-        yield* Effect.promise(binding.activate);
-        yield* sql.withTransaction(requireSchedulingSessionAuthority(sql, authority));
-        yield* Effect.promise(binding.dispose);
-        assert.throws(() => binding.http.getToken());
-        assert.equal(
-          (yield* Effect.exit(Effect.tryPromise(() => runtime.authorize(token))))._tag,
-          "Failure",
-        );
-      }),
-  );
-
-  it.effect(
     "launches a verified native bridge binary without bridge.mjs and falls back when tampered or unverified",
     () =>
       Effect.gen(function* () {

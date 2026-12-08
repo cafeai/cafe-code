@@ -2097,6 +2097,63 @@ describe("ProviderSessionReaper", () => {
     expect(harness.stopSession).not.toHaveBeenCalled();
   });
 
+  it("passes interrupted and failed OpenCode projections to the locked idle check", async () => {
+    const staleAt = "2026-04-14T00:00:00.000Z";
+    const interrupted = ThreadId.make("thread-opencode-interrupted");
+    const failed = ThreadId.make("thread-opencode-failed");
+    const stopped = ThreadId.make("thread-opencode-stopped");
+    const reapIdleSession = vi.fn<NonNullable<ProviderServiceShape["reapIdleSession"]>>(() =>
+      Effect.succeed(true),
+    );
+    const states = [
+      [interrupted, "interrupted"],
+      [failed, "error"],
+      [stopped, "stopped"],
+    ] as const;
+    const harness = await createHarness({
+      idleSessionImplementations: { reapIdleSession },
+      readModel: makeReadModel(
+        states.map(([threadId, status]) => ({
+          id: threadId,
+          session: {
+            threadId,
+            status,
+            providerName: "opencode",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: staleAt,
+          },
+        })),
+      ),
+    });
+    const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
+    for (const [threadId] of states) {
+      await runtime!.runPromise(
+        repository.upsert({
+          threadId,
+          providerName: "opencode",
+          providerInstanceId: null,
+          adapterKey: "opencode",
+          runtimeMode: "full-access",
+          status: "running",
+          lastSeenAt: staleAt,
+          resumeCursor: { sessionId: `oc-${threadId}` },
+          runtimePayload: null,
+        }),
+      );
+    }
+
+    const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
+    await runtime!.runPromise(reaper.runSweepOnce);
+
+    expect(reapIdleSession.mock.calls.map(([input]) => input.threadId).toSorted()).toEqual([
+      failed,
+      interrupted,
+    ]);
+    expect(harness.stopSession).not.toHaveBeenCalled();
+  });
+
   it("checks archived/deleted thread shells via getThreadShellForIdleReap for non-Codex providers", async () => {
     const archivedBusyThread = ThreadId.make("thread-opencode-archived-busy");
     const archivedPendingThread = ThreadId.make("thread-grok-archived-pending");

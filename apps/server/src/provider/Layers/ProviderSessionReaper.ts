@@ -545,7 +545,11 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
             !instanceId ||
             !thread ||
             !session ||
-            session.status !== "ready" ||
+            (session.status !== "ready" &&
+              !(
+                binding.provider === "opencode" &&
+                (session.status === "interrupted" || session.status === "error")
+              )) ||
             session.providerName !== binding.provider ||
             (session.providerInstanceId !== undefined && session.providerInstanceId !== instanceId)
           ) {

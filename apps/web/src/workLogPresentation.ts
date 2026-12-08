@@ -41,6 +41,9 @@ const CAFE_ACTIVITY_LABELS: Readonly<Record<string, Readonly<Record<string, stri
     get "Runtime warning"() {
       return uiText("Runtime warning");
     },
+    get "OpenCode reply incomplete"() {
+      return uiText("OpenCode reply incomplete");
+    },
     get "Provider transport retrying"() {
       return uiText("Provider transport retrying");
     },

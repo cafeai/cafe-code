@@ -31,7 +31,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { anchoredToastManager, stackedThreadToast, toastManager } from "./ui/toast";
 import { openInPreferredEditor } from "../editorPreferences";
 import { resolveDiffThemeName, type DiffThemeName } from "../lib/diffRendering";
-import { fnv1a32 } from "../lib/diffRendering";
 import { LRUCache } from "../lib/lruCache";
 import { copyTextToClipboard } from "../lib/copyToClipboard";
 import { useTheme } from "../hooks/useTheme";
@@ -163,11 +162,7 @@ function extractCodeBlock(children: ReactNode): {
 }
 
 function createHighlightCacheKey(code: string, language: string, themeName: DiffThemeName): string {
-  return `${fnv1a32(code).toString(36)}:${code.length}:${language}:${themeName}`;
-}
-
-function estimateHighlightedSize(html: string, code: string): number {
-  return Math.max(html.length * 2, code.length * 3);
+  return `${themeName}:${language.length}:${language}${code}`;
 }
 
 function escapeHtmlText(input: string): string {
@@ -299,7 +294,7 @@ const SuspenseShikiCodeBlock = memo(function SuspenseShikiCodeBlock({
   const [settledStreamingKey, setSettledStreamingKey] = useState<string | null>(null);
 
   // While tokens are actively streaming into an open code fence, avoid O(N²)
-  // Shiki tokenization + DOMPurify sanitization on every delta. Highlight once
+  // Shiki tokenization and HTML sanitization on every delta. Highlight once
   // the fence stays unchanged for STREAMING_CODE_HIGHLIGHT_DEBOUNCE_MS (e.g.,
   // an earlier closed fence in the same streaming reply) or streaming finishes.
   useEffect(() => {
@@ -511,12 +506,11 @@ function UncachedShikiCodeBlock({
   );
 
   useEffect(() => {
-    highlightedCodeCache.set(
-      cacheKey,
-      safeHighlightedHtml,
-      estimateHighlightedSize(safeHighlightedHtml, code),
-    );
-  }, [cacheKey, code, safeHighlightedHtml]);
+    const size = (cacheKey.length + safeHighlightedHtml.length) * 2;
+    if (size <= MAX_HIGHLIGHT_CACHE_MEMORY_BYTES) {
+      highlightedCodeCache.set(cacheKey, safeHighlightedHtml, size);
+    }
+  }, [cacheKey, safeHighlightedHtml]);
 
   return (
     <div

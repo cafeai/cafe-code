@@ -1,8 +1,14 @@
+// Direct local socket ownership keeps inherited environment proxies outside the bearer path.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { request as httpRequest } from "node:http";
+import { createConnection } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import { readMcpFile } from "./privateFiles.ts";
 
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const MAX_IN_FLIGHT = 4;
+const LOOPBACK_IDLE_TIMEOUT_MS = 120_000;
+type LoopbackResponse = { status: number; body: string };
 
 export type BridgeTarget = "cafe-code" | "cafe-scheduling" | "cafe-visualizations";
 export const BRIDGE_PATHS: Record<BridgeTarget, string> = {
@@ -29,15 +35,15 @@ export async function readBridgeConnection(
   if (
     typeof connection?.url !== "string" ||
     typeof connection.token !== "string" ||
-    connection.token.length < 32
+    connection.token.length < 32 ||
+    !/^[\x21-\x7e]+$/.test(connection.token)
   ) {
     throw new Error(
       "Cafe Code is unavailable. Resume the Cafe chat to reconnect its management tools.",
     );
   }
   const url = new URL(connection.url);
-  // This bridge is a local capability, never an arbitrary HTTP proxy. Redirects
-  // are also rejected by fetch so credentials cannot leave the loopback target.
+  // The transport makes a direct request to this validated loopback target.
   if (
     url.protocol !== "http:" ||
     url.hostname !== "127.0.0.1" ||
@@ -53,6 +59,130 @@ export async function readBridgeConnection(
     throw new Error("Invalid Cafe MCP connection.");
   }
   return { url: url.href, token: connection.token };
+}
+
+function postDirectLoopback(
+  connection: { url: string; token: string },
+  protocolVersion: string,
+  body: string,
+  signal: AbortSignal,
+): Promise<LoopbackResponse> {
+  return new Promise<LoopbackResponse>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error("aborted"));
+      return;
+    }
+    const bodyBuffer = Buffer.from(body, "utf8");
+    const url = new URL(connection.url);
+    const port = Number(url.port);
+    let settled = false;
+    const finish = (outcome: { ok: true; value: LoopbackResponse } | { ok: false }) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      if (!req.destroyed) req.setTimeout(0);
+      if (outcome.ok) resolve(outcome.value);
+      else reject(new Error("loopback_failed"));
+    };
+
+    const req = httpRequest({
+      host: "127.0.0.1",
+      port,
+      path: url.pathname,
+      method: "POST",
+      agent: false,
+      createConnection: () => createConnection({ host: "127.0.0.1", port, family: 4 }),
+      headers: {
+        Host: `127.0.0.1:${port}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${connection.token}`,
+        "MCP-Protocol-Version": protocolVersion,
+        "Content-Length": String(bodyBuffer.byteLength),
+        Connection: "close",
+      },
+    });
+
+    req.setTimeout(LOOPBACK_IDLE_TIMEOUT_MS, () => {
+      req.destroy();
+      finish({ ok: false });
+    });
+
+    const onAbort = () => {
+      req.destroy();
+      finish({ ok: false });
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    let gotResponse = false;
+    req.on("error", () => finish({ ok: false }));
+    req.on("close", () => {
+      if (!gotResponse && !settled) finish({ ok: false });
+    });
+    req.on("response", (res) => {
+      gotResponse = true;
+      res.on("error", () => {
+        req.destroy();
+        finish({ ok: false });
+      });
+      const status = res.statusCode ?? 0;
+      // Reject redirects (3xx) just like fetch(..., { redirect: "error" }).
+      if (status >= 300 && status <= 399) {
+        res.destroy();
+        req.destroy();
+        finish({ ok: false });
+        return;
+      }
+      if (status < 200 || status >= 300) {
+        res.destroy();
+        req.destroy();
+        finish({ ok: true, value: { status, body: "" } });
+        return;
+      }
+      const declaredLength = res.headers["content-length"];
+      if (
+        typeof declaredLength === "string" &&
+        /^\d+$/.test(declaredLength) &&
+        Number(declaredLength) > MAX_MESSAGE_BYTES
+      ) {
+        res.destroy();
+        req.destroy();
+        finish({ ok: false });
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on("data", (chunk: Buffer | string) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        size += buf.byteLength;
+        if (size > MAX_MESSAGE_BYTES) {
+          res.destroy();
+          req.destroy();
+          finish({ ok: false });
+          return;
+        }
+        chunks.push(buf);
+      });
+      res.on("aborted", () => finish({ ok: false }));
+      res.on("close", () => {
+        if (!settled) finish({ ok: false });
+      });
+      res.on("end", () => {
+        if (!res.complete) {
+          finish({ ok: false });
+          return;
+        }
+        try {
+          const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+          finish({ ok: true, value: { status, body: text } });
+        } catch {
+          finish({ ok: false });
+        }
+      });
+    });
+
+    req.end(bodyBuffer);
+  });
 }
 
 async function readResponse(response: Response): Promise<string> {
@@ -88,7 +218,6 @@ export async function runLocalBridge(options: {
   readonly output: Writable;
   readonly fetch?: typeof fetch;
 }): Promise<void> {
-  const fetchRequest = options.fetch ?? fetch;
   const pending = new Map<RequestId, AbortController>();
   const controllers = new Set<AbortController>();
   const tasks = new Set<Promise<void>>();
@@ -113,36 +242,50 @@ export async function runLocalBridge(options: {
     try {
       const connection = await readBridgeConnection(options.connectionPath, options.target);
       requestStarted = true;
-      const response = await fetchRequest(connection.url, {
-        method: "POST",
-        redirect: "error",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json, text/event-stream",
-          Authorization: `Bearer ${connection.token}`,
-          "MCP-Protocol-Version": protocolVersion,
-        },
-        body: JSON.stringify(message),
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
+      const body = JSON.stringify(message);
+      const { status, body: responseBody } = options.fetch
+        ? await options
+            .fetch(connection.url, {
+              method: "POST",
+              redirect: "error",
+              headers: {
+                "Content-Type": "application/json",
+                Accept: "application/json, text/event-stream",
+                Authorization: `Bearer ${connection.token}`,
+                "MCP-Protocol-Version": protocolVersion,
+              },
+              body,
+              signal: controller.signal,
+            })
+            .then(async (response) => {
+              if (response.ok)
+                return { status: response.status, body: await readResponse(response) };
+              await response.body?.cancel();
+              return { status: response.status, body: "" };
+            })
+        : await postDirectLoopback(connection, protocolVersion, body, controller.signal);
+      if (status < 200 || status >= 300) {
         if (message.id !== undefined)
           await fail(
             message.id,
-            response.status === 403
+            status === 403
               ? "Cafe Code MCP is off or this connection is not authorized."
               : "Cafe Code MCP is unavailable. Check Settings → Cafe tools in the desktop app.",
           );
         return;
       }
-      const text = await readResponse(response);
       if (message.id === undefined) return;
-      const result = object(JSON.parse(text));
+      const result = object(JSON.parse(responseBody));
       if (result?.jsonrpc !== "2.0" || result.id !== message.id) throw new Error();
       const negotiated = object(result.result)?.protocolVersion;
-      if (message.method === "initialize" && typeof negotiated === "string")
+      if (
+        message.method === "initialize" &&
+        typeof negotiated === "string" &&
+        negotiated.length <= 64 &&
+        /^[\x21-\x7e]+$/.test(negotiated)
+      ) {
         protocolVersion = negotiated;
+      }
       await send(result);
     } catch {
       if (message.id !== undefined)
@@ -203,7 +346,9 @@ export async function runLocalBridge(options: {
         if (
           value?.jsonrpc !== "2.0" ||
           typeof value.method !== "string" ||
-          (value.id !== undefined && typeof value.id !== "string" && typeof value.id !== "number")
+          (value.id !== undefined &&
+            typeof value.id !== "string" &&
+            !(typeof value.id === "number" && Number.isFinite(value.id)))
         ) {
           await fail(null, "Invalid MCP request.");
           continue;

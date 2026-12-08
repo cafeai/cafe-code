@@ -166,6 +166,8 @@ const runtimeMock = {
     closeError: null as Error | null,
     onClose: null as (() => void) | null,
     messages: [] as MessageEntry[],
+    messageReads: [] as Array<{ sessionID: string; messageID: string; directory?: string }>,
+    readMessage: null as ((signal: AbortSignal) => Promise<Response>) | null,
     subscribedEvents: [] as unknown[],
     liveEvents: null as ReturnType<typeof makeLiveEventFeed> | null,
   },
@@ -193,6 +195,8 @@ const runtimeMock = {
     this.state.closeError = null;
     this.state.onClose = null;
     this.state.messages = [];
+    this.state.messageReads.length = 0;
+    this.state.readMessage = null;
     this.state.subscribedEvents = [];
     this.state.liveEvents = null;
   },
@@ -219,7 +223,7 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntimeShape = {
     }),
   connectToOpenCodeServer: ({ serverUrl }) =>
     Effect.gen(function* () {
-      const url = serverUrl ?? "http://127.0.0.1:4301";
+      const url = serverUrl?.trim() || "http://127.0.0.1:4301";
       // Unconditionally register a scope finalizer for test observability —
       // preserves the `closeCalls` / `closeError` probes that the existing
       // suites rely on. Production code never attaches a finalizer to an
@@ -236,7 +240,7 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntimeShape = {
       return {
         url,
         exitCode: null,
-        external: Boolean(serverUrl),
+        external: Boolean(serverUrl?.trim()),
       };
     }),
   runOpenCodeCommand: () => Effect.succeed({ stdout: "", stderr: "", code: 0 }),
@@ -300,6 +304,17 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntimeShape = {
           }
         },
         messages: async () => ({ data: runtimeMock.state.messages }),
+        message: async (
+          input: { sessionID: string; messageID: string; directory?: string },
+          options: { signal: AbortSignal; parseAs: string; redirect: string },
+        ) => {
+          assert.equal(options.parseAs, "stream");
+          assert.equal(options.redirect, "error");
+          runtimeMock.state.messageReads.push(input);
+          const response =
+            (await runtimeMock.state.readMessage?.(options.signal)) ?? Response.json({});
+          return { data: response.body, response };
+        },
         revert: async ({ sessionID, messageID }: { sessionID: string; messageID?: string }) => {
           runtimeMock.state.revertCalls.push({
             sessionID,
@@ -1258,6 +1273,78 @@ it.layer(IsolatedOpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
         );
         assert.equal((yield* adapter.listSessions())[0]?.status, "ready");
       }),
+  );
+
+  it.effect("reaps only owned idle sessions and accepts native idle after Stop", () =>
+    Effect.gen(function* () {
+      const external = yield* OpenCodeAdapter;
+      const owned = yield* makeOpenCodeAdapter({ ...openCodeAdapterTestSettings, serverUrl: "" });
+      const modelSelection = createModelSelection(
+        ProviderInstanceId.make("opencode"),
+        "openai/gpt-5",
+      );
+      for (const [adapter, sessionID, isExternal] of [
+        [external, "http://127.0.0.1:9999/session", true],
+        [owned, "http://127.0.0.1:4301/session", false],
+      ] as const) {
+        const threadId = asThreadId(isExternal ? "external-reap" : "owned-reap");
+        const feed = makeLiveEventFeed();
+        runtimeMock.state.liveEvents = feed;
+        yield* adapter.startSession({ threadId, runtimeMode: "full-access", modelSelection });
+        const status = (type: "busy" | "idle") => ({
+          type: "session.status",
+          properties: { sessionID, status: { type } },
+        });
+        feed.push(status("busy"));
+        yield* drainOpenCodeEvents(feed);
+        assert.equal(yield* adapter.reapIdleSessionIfIdle!(threadId), false);
+        assert.equal(runtimeMock.state.abortCalls.length, 0);
+        feed.push(status("idle"));
+        yield* drainOpenCodeEvents(feed);
+        if (isExternal) {
+          assert.equal(yield* adapter.reapIdleSessionIfIdle!(threadId), false);
+          continue;
+        }
+        const { turnId } = yield* adapter.sendTurn({ threadId, input: "Work until stopped" });
+        yield* adapter.interruptTurn(threadId, turnId);
+        assert.equal(yield* adapter.reapIdleSessionIfIdle!(threadId), false);
+        feed.push(status("idle"));
+        yield* drainOpenCodeEvents(feed);
+        assert.equal(yield* adapter.reapIdleSessionIfIdle!(threadId), true);
+        assert.equal(runtimeMock.state.abortCalls.length, 2);
+      }
+    }),
+  );
+
+  it.effect("reaps an owned failed session only after native idle", () =>
+    Effect.gen(function* () {
+      const adapter = yield* makeOpenCodeAdapter({ ...openCodeAdapterTestSettings, serverUrl: "" });
+      const threadId = asThreadId("owned-failed-reap");
+      const sessionID = "http://127.0.0.1:4301/session";
+      const feed = makeLiveEventFeed();
+      runtimeMock.state.liveEvents = feed;
+      yield* adapter.startSession({
+        threadId,
+        runtimeMode: "full-access",
+        modelSelection: createModelSelection(ProviderInstanceId.make("opencode"), "openai/gpt-5"),
+      });
+      yield* adapter.sendTurn({ threadId, input: "Work until failure" });
+      feed.push(
+        { type: "session.status", properties: { sessionID, status: { type: "busy" } } },
+        { type: "session.error", properties: { sessionID, error: { name: "UnknownError" } } },
+      );
+      yield* drainOpenCodeEvents(feed);
+      assert.equal((yield* adapter.listSessions())[0]?.status, "error");
+      assert.equal(yield* adapter.reapIdleSessionIfIdle!(threadId), false);
+      assert.deepEqual(runtimeMock.state.abortCalls, []);
+
+      feed.push({ type: "session.status", properties: { sessionID, status: { type: "idle" } } });
+      yield* drainOpenCodeEvents(feed);
+      assert.equal(yield* adapter.reapIdleSessionIfIdle!(threadId), true);
+      assert.deepEqual(runtimeMock.state.abortCalls, [sessionID]);
+      assert.deepEqual(runtimeMock.state.closeCalls, ["http://127.0.0.1:4301"]);
+      assert.deepEqual(yield* adapter.listSessions(), []);
+    }),
   );
 
   for (const errorName of ["ProviderAuthError", "UnknownError"] as const) {
@@ -2601,7 +2688,7 @@ it.layer(IsolatedOpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
   );
 
   it.effect(
-    "preserves active text-part deltas across >512 tool/completed parts and never duplicates text on returning completed snapshots",
+    "preserves active text-part deltas across part and message-role eviction and ignores completed replays",
     () =>
       Effect.gen(function* () {
         const sessionID = "http://127.0.0.1:9999/session";
@@ -2682,6 +2769,14 @@ it.layer(IsolatedOpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
                 time: { start: 1_700_000_001_000 + i, end: 1_700_000_001_001 + i },
               },
             },
+          });
+        }
+
+        // Evict the original message role independently of its pinned streaming part.
+        for (let i = 0; i < 512; i += 1) {
+          events.push({
+            type: "message.updated",
+            properties: { sessionID, info: { id: `msg-role-${i}`, role: "assistant" } },
           });
         }
 
@@ -2798,5 +2893,285 @@ it.layer(IsolatedOpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
         assert.deepEqual(earlyTextDeltas, ["Done early."]);
         assert.equal(earlyCompletions.length, 1);
       }),
+  );
+
+  for (const { name, partCount, roleProof, retainedCount } of [
+    {
+      name: "preserves completed text parts awaiting a late assistant role",
+      partCount: 513,
+      roleProof: "none",
+      retainedCount: 513,
+    },
+    {
+      name: "publishes exact text beyond the hard part cap after one exact native role read",
+      partCount: 2_050,
+      roleProof: "exact",
+      retainedCount: 2_050,
+    },
+    {
+      name: "marks incomplete output once when a foreign role cannot reclaim hard-cap space",
+      partCount: 2_050,
+      roleProof: "foreign",
+      retainedCount: 2_048,
+    },
+  ]) {
+    it.effect(name, () =>
+      Effect.gen(function* () {
+        const adapter = yield* OpenCodeAdapter;
+        const threadId = asThreadId("thread-opencode-late-role");
+        const sessionID = "http://127.0.0.1:9999/session";
+        const messageID = "assistant-late-role";
+        const feed = makeLiveEventFeed();
+        runtimeMock.state.liveEvents = feed;
+        const deltas: string[] = [];
+        const completedIds: Array<string | undefined> = [];
+        const warnings: Array<{ message: string; detail?: unknown }> = [];
+        yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.threadId === threadId),
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              if (event.type === "content.delta") deltas.push(event.payload.delta);
+              if (event.type === "item.completed") completedIds.push(event.itemId);
+              if (event.type === "runtime.warning") warnings.push(event.payload);
+            }),
+          ),
+          Effect.forkChild,
+        );
+        yield* adapter.startSession({
+          threadId,
+          runtimeMode: "full-access",
+          modelSelection: createModelSelection(ProviderInstanceId.make("opencode"), "openai/gpt-5"),
+        });
+        yield* adapter.sendTurn({ threadId, input: "Return several text parts" });
+        runtimeMock.state.readMessage = async () =>
+          Response.json({
+            info: {
+              id: messageID,
+              sessionID: roleProof === "foreign" ? "ses_elsewhere" : sessionID,
+              role: "assistant",
+            },
+            parts: [{ type: "text", text: "Private native history must never enter the reply." }],
+          });
+
+        const parts = Array.from({ length: partCount }, (_, index) => ({
+          id: `part-${index}`,
+          sessionID,
+          messageID,
+          type: "text",
+          text: `  Text ${index} 😀.\r\n`,
+          time: { start: 1_700_000_000_000, end: 1_700_000_000_001 },
+        }));
+        const first = parts[0]!;
+        const firstPrefix = first.text.slice(0, -2);
+        feed.push(
+          {
+            type: "message.part.updated",
+            properties: {
+              sessionID,
+              part: { ...first, text: firstPrefix, time: { start: first.time.start } },
+            },
+          },
+          {
+            type: "message.part.delta",
+            properties: { sessionID, messageID, partID: first.id, field: "text", delta: "\r\n" },
+          },
+          {
+            // The final snapshot can lag the exact append already received.
+            type: "message.part.updated",
+            properties: { sessionID, part: { ...first, text: firstPrefix } },
+          },
+          ...parts
+            .slice(1)
+            .map((part) => ({ type: "message.part.updated", properties: { sessionID, part } })),
+        );
+        feed.push({
+          type: "message.part.updated",
+          properties: { sessionID, part: { ...first, text: firstPrefix } },
+        });
+        yield* drainOpenCodeEvents(feed);
+        assert.deepEqual(
+          runtimeMock.state.messageReads,
+          roleProof === "none" ? [] : [{ sessionID, messageID, directory: process.cwd() }],
+        );
+        if (roleProof !== "exact") {
+          assert.deepEqual(deltas, []);
+          assert.deepEqual(completedIds, []);
+        }
+
+        feed.push({
+          type: "message.updated",
+          properties: { sessionID, info: { id: messageID, role: "assistant" } },
+        });
+        yield* drainOpenCodeEvents(feed);
+        assert.equal(
+          deltas.join(""),
+          parts
+            .slice(0, retainedCount)
+            .map((part) => part.text)
+            .join(""),
+        );
+        assert.deepEqual(
+          completedIds,
+          parts.slice(0, retainedCount).map((part) => part.id),
+        );
+        assert.equal(warnings.length, roleProof === "foreign" ? 1 : 0);
+        if (roleProof === "foreign") {
+          assert.match(warnings[0]!.message, /OpenCode reply incomplete/);
+          assert.deepEqual(warnings[0]!.detail, { openCodeReplyIncomplete: true });
+        }
+      }),
+    );
+  }
+
+  it.effect("cancels the pressure read on Stop and cannot publish its late role result", () =>
+    Effect.gen(function* () {
+      const adapter = yield* OpenCodeAdapter;
+      const threadId = asThreadId("thread-opencode-role-stop");
+      const sessionID = "http://127.0.0.1:9999/session";
+      const messageID = "msg-stopping";
+      const feed = makeLiveEventFeed();
+      runtimeMock.state.liveEvents = feed;
+      const events: ProviderRuntimeEvent[] = [];
+      yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.threadId === threadId),
+        Stream.runForEach((event) =>
+          Effect.sync(() => {
+            events.push(event);
+          }),
+        ),
+        Effect.forkChild,
+      );
+      const started = yield* Deferred.make<AbortSignal>();
+      const sawAbort = yield* Deferred.make<void>();
+      runtimeMock.state.readMessage = (signal) =>
+        new Promise<Response>((resolve) => {
+          const onAbort = () => {
+            Effect.runSync(Deferred.succeed(sawAbort, undefined));
+            // A peer can complete just as Stop retires the read. A valid body
+            // from that old lookup still cannot authorize output publication.
+            resolve(Response.json({ info: { sessionID, id: messageID, role: "assistant" } }));
+          };
+          if (signal.aborted) onAbort();
+          else signal.addEventListener("abort", onAbort, { once: true });
+          Effect.runSync(Deferred.succeed(started, signal));
+        });
+      yield* adapter.startSession({
+        threadId,
+        runtimeMode: "full-access",
+        modelSelection: createModelSelection(ProviderInstanceId.make("opencode"), "openai/gpt-5"),
+      });
+      const turn = yield* adapter.sendTurn({ threadId, input: "Run the fixture" });
+      feed.push(
+        ...Array.from({ length: 2_049 }, (_, index) => ({
+          type: "message.part.updated",
+          properties: {
+            sessionID,
+            part: {
+              type: "text",
+              id: `held-${index}`,
+              sessionID,
+              messageID,
+              text: "held text",
+              time: { start: 1_700_000_000_000, end: 1_700_000_000_001 },
+            },
+          },
+        })),
+      );
+      const signal = yield* Deferred.await(started);
+      assert.equal(signal.aborted, false);
+      yield* adapter.interruptTurn(threadId, turn.turnId);
+      yield* Deferred.await(sawAbort);
+      yield* drainOpenCodeEvents(feed);
+      assert.equal(runtimeMock.state.messageReads.length, 1);
+      assert.deepEqual(runtimeMock.state.abortCalls, [sessionID]);
+      assert.equal(
+        events.some((event) => event.type === "content.delta"),
+        false,
+      );
+      assert.equal(
+        events.some((event) => event.type === "runtime.warning"),
+        false,
+      );
+      assert.equal(events.filter((event) => event.type === "turn.aborted").length, 1);
+    }),
+  );
+
+  it.effect("preserves a published prefix and flags a dropped tail at the text byte budget", () =>
+    Effect.gen(function* () {
+      const adapter = yield* OpenCodeAdapter;
+      const threadId = asThreadId("thread-opencode-text-budget");
+      const sessionID = "http://127.0.0.1:9999/session";
+      const messageID = "msg-budget";
+      const feed = makeLiveEventFeed();
+      runtimeMock.state.liveEvents = feed;
+      const events: ProviderRuntimeEvent[] = [];
+      yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.threadId === threadId),
+        Stream.runForEach((event) =>
+          Effect.sync(() => {
+            events.push(event);
+          }),
+        ),
+        Effect.forkChild,
+      );
+      yield* adapter.startSession({
+        threadId,
+        runtimeMode: "full-access",
+        modelSelection: createModelSelection(ProviderInstanceId.make("opencode"), "openai/gpt-5"),
+      });
+      const turn = yield* adapter.sendTurn({ threadId, input: "Run the fixture" });
+      const part = {
+        type: "text",
+        id: "part-budget",
+        sessionID,
+        messageID,
+        text: "Prefix ",
+        time: { start: 1_700_000_000_000 },
+      };
+      feed.push(
+        {
+          type: "message.updated",
+          properties: { sessionID, info: { id: messageID, role: "assistant" } },
+        },
+        { type: "message.part.updated", properties: { sessionID, part } },
+        {
+          type: "message.part.delta",
+          properties: {
+            sessionID,
+            messageID,
+            partID: part.id,
+            field: "text",
+            delta: "x".repeat(4 * 1024 * 1024),
+          },
+        },
+        {
+          type: "message.part.delta",
+          properties: {
+            sessionID,
+            messageID,
+            partID: part.id,
+            field: "text",
+            delta: "must not jump a gap",
+          },
+        },
+        { type: "session.status", properties: { sessionID, status: { type: "idle" } } },
+      );
+      yield* drainOpenCodeEvents(feed);
+      assert.deepEqual(
+        events.flatMap((event) => (event.type === "content.delta" ? [event.payload.delta] : [])),
+        ["Prefix "],
+      );
+      const warnings = events.filter((event) => event.type === "runtime.warning");
+      assert.equal(warnings.length, 1);
+      assert.equal(warnings[0]?.turnId, turn.turnId);
+      assert.deepEqual(warnings[0]?.payload.detail, { openCodeReplyIncomplete: true });
+      assert.equal(
+        events.some(
+          (event) => event.type === "turn.completed" && event.payload.state === "completed",
+        ),
+        true,
+      );
+      assert.deepEqual(runtimeMock.state.messageReads, []);
+    }),
   );
 });

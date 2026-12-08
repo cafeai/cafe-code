@@ -147,6 +147,7 @@ function verifySiblingSourceReceipt(
       (item as { file: unknown }).file === expectedName &&
       "bytes" in item &&
       typeof (item as { bytes: unknown }).bytes === "number" &&
+      Number.isSafeInteger((item as { bytes: number }).bytes) &&
       "sha256" in item &&
       typeof (item as { sha256: unknown }).sha256 === "string" &&
       /^[a-f0-9]{64}$/u.test((item as { sha256: string }).sha256),

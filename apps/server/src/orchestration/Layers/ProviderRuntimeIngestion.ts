@@ -840,13 +840,24 @@ function runtimeEventToActivities(
         !Array.isArray(detail) &&
         "willRetry" in detail &&
         detail.willRetry === true;
+      const openCodeReplyIncomplete =
+        event.provider === "opencode" &&
+        detail !== null &&
+        typeof detail === "object" &&
+        !Array.isArray(detail) &&
+        "openCodeReplyIncomplete" in detail &&
+        detail.openCodeReplyIncomplete === true;
       return [
         {
           id: event.eventId,
           createdAt: event.createdAt,
           tone: "info",
           kind: "runtime.warning",
-          summary: isRetrying ? "Provider transport retrying" : "Runtime warning",
+          summary: openCodeReplyIncomplete
+            ? "OpenCode reply incomplete"
+            : isRetrying
+              ? "Provider transport retrying"
+              : "Runtime warning",
           payload: {
             message: truncateDetail(event.payload.message, messageLimit),
             ...(event.payload.detail !== undefined ? { detail: event.payload.detail } : {}),

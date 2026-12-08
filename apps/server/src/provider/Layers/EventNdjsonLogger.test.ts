@@ -208,6 +208,47 @@ describe("EventNdjsonLogger", () => {
     }),
   );
 
+  it.effect("batches records without rotating away lines that still fit", () =>
+    Effect.gen(function* () {
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cafe-provider-log-retention-"));
+      const basePath = path.join(tempDir, "provider-native.ndjson");
+      const threadId = ThreadId.make("thread-retention");
+      const threadPath = path.join(tempDir, `${threadId}.log`);
+      try {
+        // Two records fit per file. When B and C flush together, only B fits
+        // beside the existing A. D then fits beside C without another rotation.
+        for (const batch of [["a"], ["b", "c"], ["d"]]) {
+          const logger = yield* makeEventNdjsonLogger(basePath, {
+            stream: "native",
+            maxBytes: 140,
+            maxFiles: 1,
+          });
+          assert.isDefined(logger);
+          for (const id of batch) yield* logger!.write({ id, text: "ββββ" }, threadId);
+          yield* logger!.close();
+        }
+
+        const payloads = (filePath: string) =>
+          fs
+            .readFileSync(filePath, "utf8")
+            .trimEnd()
+            .split("\n")
+            .map(parseLogLine)
+            .map((line) => line.payload);
+        assert.deepEqual(payloads(`${threadPath}.1`), [
+          '{"id":"a","text":"ββββ"}',
+          '{"id":"b","text":"ββββ"}',
+        ]);
+        assert.deepEqual(payloads(threadPath), [
+          '{"id":"c","text":"ββββ"}',
+          '{"id":"d","text":"ββββ"}',
+        ]);
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    }),
+  );
+
   it.effect("flushes evicted LRU writers cleanly without losing buffered lines", () =>
     Effect.gen(function* () {
       const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-provider-log-"));

@@ -182,30 +182,6 @@ it.layer(TestSqliteClient.layerMemory())("private visualization generations", (i
     }),
   );
   it.effect(
-    "supports file-free bindHttp visualization capabilities with synchronous getToken revocation",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, sql } = yield* fixture;
-        const binding = yield* Effect.promise(() =>
-          runtime.bindHttp!({ ...identity, provider: "claudeAgent" }),
-        );
-        if (!binding) throw new Error("Expected in-process visualization binding.");
-        assert.equal(binding.http.target, "cafe-visualizations");
-        assert.equal(binding.http.url, "http://127.0.0.1:12345/mcp/visualizations");
-        assert.match(binding.name, /^cafe-visualizations-[A-Za-z0-9_-]{22}$/);
-        const token = binding.http.getToken();
-        const authority = yield* Effect.promise(() => runtime.authorize(token));
-        yield* Effect.promise(binding.activate);
-        yield* sql.withTransaction(requireVisualizationSessionAuthority(sql, authority));
-        yield* Effect.promise(binding.dispose);
-        assert.throws(() => binding.http.getToken());
-        assert.equal(
-          (yield* Effect.exit(Effect.tryPromise(() => runtime.authorize(token))))._tag,
-          "Failure",
-        );
-      }),
-  );
-  it.effect(
     "launches a verified native bridge binary without bridge.mjs for visualizations and falls back when tampered",
     () =>
       Effect.gen(function* () {

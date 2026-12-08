@@ -13,7 +13,6 @@ import type { SessionCredentialServiceShape } from "../auth/Services/SessionCred
 import { makeManagementLaunchContext } from "../auth/managementLaunchContext.ts";
 import { ServerConfig } from "../config.ts";
 import { prepareNativeMcpBridgeLaunch, resolveNativeMcpBridgeBinary } from "./nativeBridge.ts";
-import type { McpInProcessHttpTarget } from "./sdkRelay.ts";
 import { makeSessionMcpFiles } from "./sessionFiles.ts";
 
 export class McpSessionError extends Data.TaggedError("McpSessionError")<{
@@ -29,12 +28,6 @@ export interface ManagementMcpBinding {
     readonly args: readonly string[];
     readonly env: Readonly<Record<string, string>>;
   };
-  readonly dispose: Effect.Effect<void>;
-}
-
-export interface ManagementMcpInProcessBinding {
-  readonly name: string;
-  readonly http: McpInProcessHttpTarget;
   readonly dispose: Effect.Effect<void>;
 }
 
@@ -157,28 +150,6 @@ const makeManagedCredentialLoop = (
       }),
     };
   });
-
-/** In-process owner management capability for providers whose SDK tunnels MCP
- * directly inside the provider daemon (zero temp files, zero child processes).
- * Preserves live token rotation and immediate synchronous disposal fencing. */
-export const makeInProcessManagementMcpSession = (input: ManagementMcpSessionInput) =>
-  Effect.gen(function* () {
-    const core = yield* makeManagedCredentialLoop(input, () => Effect.void);
-    if (!core) return undefined;
-    yield* core.startRefreshLoop.pipe(
-      Effect.onError(() => core.dispose),
-      Effect.mapError(unavailable),
-    );
-    return {
-      name: core.name,
-      http: {
-        target: "cafe-code",
-        url: `http://127.0.0.1:${core.port}/mcp`,
-        getToken: core.getToken,
-      },
-      dispose: core.dispose,
-    } satisfies ManagementMcpInProcessBinding;
-  }).pipe(Effect.uninterruptible);
 
 /** The same owner authority as Grok's existing launch-time management MCP.
  * This is separate from the narrower scheduling and visualization capabilities.

@@ -47,7 +47,6 @@ interface ThreadWriterState {
   readonly filePath: string;
   readonly sink: RotatingFileSink;
   pendingLines: string[];
-  pendingBytes: number;
 }
 
 interface FlushFailure {
@@ -100,24 +99,14 @@ const toLogMessage = Effect.fn("toLogMessage")(function* (
   return serialized.value;
 });
 
-function flushWriterSync(writer: ThreadWriterState, maxBytes: number): FlushFailure | undefined {
+function flushWriterSync(writer: ThreadWriterState): FlushFailure | undefined {
   if (writer.pendingLines.length === 0) {
     return undefined;
   }
   const lines = writer.pendingLines;
-  const bytes = writer.pendingBytes;
   writer.pendingLines = [];
-  writer.pendingBytes = 0;
   try {
-    if (lines.length === 1) {
-      writer.sink.write(lines[0]!);
-    } else if (bytes <= maxBytes) {
-      writer.sink.write(lines.join(""));
-    } else {
-      for (const line of lines) {
-        writer.sink.write(line);
-      }
-    }
+    writer.sink.writeRecords(lines);
     return undefined;
   } catch (error) {
     return { filePath: writer.filePath, error };
@@ -172,7 +161,7 @@ export const makeEventNdjsonLogger = Effect.fn("makeEventNdjsonLogger")(function
     const failures = yield* Effect.sync(() => {
       const nextFailures: FlushFailure[] = [];
       for (const writer of threadWriters.values()) {
-        const failure = flushWriterSync(writer, maxBytes);
+        const failure = flushWriterSync(writer);
         if (failure) {
           nextFailures.push(failure);
         }
@@ -247,7 +236,6 @@ export const makeEventNdjsonLogger = Effect.fn("makeEventNdjsonLogger")(function
       filePath: targetPath,
       sink: sinkResult.sink,
       pendingLines: [],
-      pendingBytes: 0,
     };
     threadWriters.set(threadSegment, writer);
 
@@ -262,7 +250,7 @@ export const makeEventNdjsonLogger = Effect.fn("makeEventNdjsonLogger")(function
           const oldestWriter = threadWriters.get(oldestKey);
           threadWriters.delete(oldestKey);
           if (oldestWriter) {
-            const failure = flushWriterSync(oldestWriter, maxBytes);
+            const failure = flushWriterSync(oldestWriter);
             if (failure) {
               failures.push(failure);
             }
@@ -286,7 +274,6 @@ export const makeEventNdjsonLogger = Effect.fn("makeEventNdjsonLogger")(function
     }
     const observedAtIso = DateTime.formatIso(yield* DateTime.now);
     const line = `[${observedAtIso}] ${streamLabel}: ${message}\n`;
-    const lineBytes = Buffer.byteLength(line);
 
     yield* lock.withPermits(1)(
       Effect.gen(function* () {
@@ -295,10 +282,9 @@ export const makeEventNdjsonLogger = Effect.fn("makeEventNdjsonLogger")(function
           return;
         }
         writer.pendingLines.push(line);
-        writer.pendingBytes += lineBytes;
 
         if (batchWindowMs <= 0) {
-          const failure = yield* Effect.sync(() => flushWriterSync(writer, maxBytes));
+          const failure = yield* Effect.sync(() => flushWriterSync(writer));
           if (failure) {
             yield* logFlushFailures([failure]);
           }

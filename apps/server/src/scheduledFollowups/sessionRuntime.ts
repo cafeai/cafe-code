@@ -15,7 +15,6 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerConfig } from "../config.ts";
 import { prepareNativeMcpBridgeLaunch, resolveNativeMcpBridgeBinary } from "../mcp/nativeBridge.ts";
-import type { McpInProcessHttpTarget } from "../mcp/sdkRelay.ts";
 import {
   makeSessionMcpFiles,
   type SessionMcpConnectionFile,
@@ -56,14 +55,6 @@ export interface SchedulingSessionBinding {
   readonly activate: () => Promise<void>;
   readonly dispose: () => Promise<void>;
 }
-export interface SchedulingHttpSessionBinding {
-  readonly name: string;
-  readonly http: McpInProcessHttpTarget;
-  /** Startup permits protocol/catalog discovery only. Activate after the new
-   * runtime wins ownership, before giving it a user prompt. */
-  readonly activate: () => Promise<void>;
-  readonly dispose: () => Promise<void>;
-}
 export interface SchedulingSessionBindInput {
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;
@@ -71,7 +62,6 @@ export interface SchedulingSessionBindInput {
 }
 export interface SchedulingSessionBroker {
   readonly bind: (input: SchedulingSessionBindInput) => Promise<SchedulingSessionBinding>;
-  readonly bindHttp?: (input: SchedulingSessionBindInput) => Promise<SchedulingHttpSessionBinding>;
 }
 let broker: SchedulingSessionBroker | undefined;
 export const readSchedulingSessionBroker = () => broker;
@@ -106,7 +96,7 @@ interface RuntimeBinding {
   readonly authority: SchedulingSessionAuthority;
   readonly previousGeneration: string | null;
   readonly provider: "codex" | "claudeAgent" | "grok";
-  readonly files: SessionMcpConnectionFile | undefined;
+  readonly files: SessionMcpConnectionFile;
   active: boolean;
   revoked: boolean;
   disposed: boolean;
@@ -171,15 +161,13 @@ export const makeSchedulingSessionRuntime = (options: {
           yield* sql`UPDATE scheduling_session_capabilities SET active = 0
       WHERE thread_id = ${binding.authority.threadId} AND session_generation = ${binding.authority.sessionGeneration}
         AND token_digest = ${binding.authority.tokenDigest} AND runtime_generation = ${runtimeGeneration}`;
-          if (binding.files) {
-            yield* Effect.tryPromise({ try: binding.files.remove, catch: () => denied() });
-          }
+          yield* Effect.tryPromise({ try: binding.files.remove, catch: () => denied() });
           binding.disposed = true;
           bindings.delete(binding.authority.tokenDigest);
         }),
       );
     };
-    const bindCore = (input: SchedulingSessionBindInput, mode: "stdio" | "http") =>
+    const bind = (input: SchedulingSessionBindInput) =>
       serialized(
         Effect.gen(function* () {
           const provider =
@@ -213,51 +201,45 @@ export const makeSchedulingSessionRuntime = (options: {
             sessionGeneration,
             tokenDigest: digest(token),
           };
-          let files: SessionMcpConnectionFile | undefined;
-          let launch: SchedulingSessionBinding["launch"] | undefined;
-          if (mode === "stdio") {
-            const nativePrepared = yield* Effect.tryPromise({
+          let files: SessionMcpConnectionFile;
+          let launch: SchedulingSessionBinding["launch"];
+          const nativePrepared = yield* Effect.tryPromise({
+            try: () =>
+              prepareNativeMcpBridgeLaunch({
+                nativeBridgeBinary: options.nativeBridgeBinary,
+                audience: "cafe-scheduling",
+                port: options.mcpPort,
+                token,
+              }),
+            catch: () => denied(),
+          });
+          if (nativePrepared) {
+            files = nativePrepared.files;
+            launch = nativePrepared.launch;
+          } else {
+            const jsFiles: SessionMcpFiles = yield* Effect.tryPromise({
               try: () =>
-                prepareNativeMcpBridgeLaunch({
-                  nativeBridgeBinary: options.nativeBridgeBinary,
-                  audience: "cafe-scheduling",
+                makeSessionMcpFiles({
+                  bridgeSource: options.bridgeSource,
                   port: options.mcpPort,
                   token,
                 }),
               catch: () => denied(),
             });
-            if (nativePrepared) {
-              files = nativePrepared.files;
-              launch = nativePrepared.launch;
-            } else {
-              const jsFiles: SessionMcpFiles = yield* Effect.tryPromise({
-                try: () =>
-                  makeSessionMcpFiles({
-                    bridgeSource: options.bridgeSource,
-                    port: options.mcpPort,
-                    token,
-                  }),
-                catch: () => denied(),
-              });
-              files = jsFiles;
-              launch = {
-                command: options.executable ?? process.execPath,
-                args: [jsFiles.bridgePath, jsFiles.connectionPath],
-                env: { ELECTRON_RUN_AS_NODE: "1" },
-              };
-            }
+            files = jsFiles;
+            launch = {
+              command: options.executable ?? process.execPath,
+              args: [jsFiles.bridgePath, jsFiles.connectionPath],
+              env: { ELECTRON_RUN_AS_NODE: "1" },
+            };
           }
-          if (files) {
-            yield* sql
-              .withTransaction(requireOwner)
-              .pipe(
-                Effect.onError(() =>
-                  Effect.tryPromise({ try: files.remove, catch: () => denied() }).pipe(
-                    Effect.ignore,
-                  ),
-                ),
-              );
-          }
+          yield* sql
+            .withTransaction(requireOwner)
+            .pipe(
+              Effect.onError(() =>
+                Effect.tryPromise({ try: files.remove, catch: () => denied() }).pipe(Effect.ignore),
+              ),
+            );
           const binding: RuntimeBinding = {
             authority,
             previousGeneration: previous,
@@ -307,39 +289,13 @@ export const makeSchedulingSessionRuntime = (options: {
           return {
             name,
             launch,
-            token,
-            binding,
             activate,
             dispose: () => dispose(binding),
           };
         }),
       );
     const runtime: SchedulingSessionRuntime = {
-      bind: async (input) => {
-        const created = await bindCore(input, "stdio");
-        return {
-          name: created.name,
-          launch: created.launch!,
-          activate: created.activate,
-          dispose: created.dispose,
-        } satisfies SchedulingSessionBinding;
-      },
-      bindHttp: async (input) => {
-        const created = await bindCore(input, "http");
-        return {
-          name: created.name,
-          http: {
-            target: "cafe-scheduling",
-            url: `http://127.0.0.1:${options.mcpPort}/mcp/scheduling`,
-            getToken: () => {
-              if (closed || created.binding.revoked || created.binding.disposed) throw denied();
-              return created.token;
-            },
-          },
-          activate: created.activate,
-          dispose: created.dispose,
-        } satisfies SchedulingHttpSessionBinding;
-      },
+      bind,
       authorize: (token) =>
         serialized(
           Effect.gen(function* () {
@@ -369,11 +325,7 @@ export const makeSchedulingSessionRuntime = (options: {
             // cleanup. Attempt every exact scope and report only a sanitized failure.
             const retiring = [...bindings.values()];
             const results = yield* Effect.promise(() =>
-              Promise.allSettled(
-                retiring.map((binding) =>
-                  binding.files ? binding.files.remove() : Promise.resolve(),
-                ),
-              ),
+              Promise.allSettled(retiring.map((binding) => binding.files.remove())),
             );
             results.forEach((result, index) => {
               if (result.status === "fulfilled") {

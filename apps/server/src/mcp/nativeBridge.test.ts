@@ -637,6 +637,24 @@ describe.skipIf(!isPosix)("native C11 loopback MCP bridge", () => {
     );
     expect(isVerifiedNativeMcpBridgeBinary(receiptBridge)).toBe(true);
 
+    for (const invalidBytes of ["1.5", "1e400"]) {
+      await fs.writeFile(
+        receiptPath,
+        `{"version":1,"role":"server","entry":"bin.mjs","files":[{"file":"cafe-mcp-bridge","bytes":${invalidBytes},"sha256":"${bridgeSha}"}]}`,
+      );
+      expect(isVerifiedNativeMcpBridgeBinary(receiptBridge)).toBe(false);
+    }
+    // Restore the valid receipt so this negative case checks the digest.
+    await fs.writeFile(
+      receiptPath,
+      JSON.stringify({
+        version: 1,
+        role: "server",
+        entry: "bin.mjs",
+        files: [{ file: "cafe-mcp-bridge", bytes: bridgeBytes.byteLength, sha256: bridgeSha }],
+      }),
+    );
+
     // Tampered candidate (even one that passes --probe) must fail receipt verification.
     const probeMarker = path.join(receiptDir, "probe-ran");
     await fs.writeFile(
@@ -769,7 +787,7 @@ describe.skipIf(!isPosix)("native C11 loopback MCP bridge", () => {
     expect((await bridge.exited).code).toBe(0);
   });
 
-  it("rejects malformed HTTP framing even when bodies are valid JSON-RPC (CL+TE, dup TE, bad chunk CRLF, bare LF trailer, split-read trailing bytes)", async () => {
+  it("rejects malformed HTTP headers and framing even when bodies are valid JSON-RPC", async () => {
     const binary = ensureCompiledBinary();
     const dir = await makeTempDir();
     const token = randomBytes(32).toString("hex");
@@ -808,7 +826,12 @@ describe.skipIf(!isPosix)("native C11 loopback MCP bridge", () => {
     const b9 = validRpcResponse(9);
     const splitCl = makeSplitHeaderResponse(10, false);
     const splitChunked = makeSplitHeaderResponse(11, true);
-    const validFinal = validRpcResponse(12);
+    const makeHeaderResponse = (id: number, header: string) => {
+      const body = validRpcResponse(id);
+      return {
+        head: `${header}\r\nContent-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`,
+      };
+    };
 
     type RawCase = { readonly head: string; readonly tail?: string };
     const rawCases: RawCase[] = [
@@ -846,11 +869,23 @@ describe.skipIf(!isPosix)("native C11 loopback MCP bridge", () => {
       splitCl,
       // 11. Split-read crossing MAX_HEADER_BYTES with chunked body + extra rem2 bytes
       splitChunked,
-      // 12. Valid recovery response proving the bridge remains healthy
-      {
-        head: `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(validFinal, "utf8")}\r\nConnection: close\r\n\r\n${validFinal}`,
-      },
     ];
+    for (const header of [
+      "HTTP/1.1 200 OK\r\nX-Note: left\nright",
+      "HTTP/1.1 200 OK\r\nX-Note: left\rright",
+      "HTTP/1.1 200 OK\r\nX-Note: left\x7fright",
+      "HTTP/1.1 200 OK\r\nX/Note: value",
+      "HTTP/1.1 200 O\nK",
+    ]) {
+      rawCases.push(makeHeaderResponse(rawCases.length + 1, header));
+    }
+    const validId = rawCases.length + 1;
+    rawCases.push(
+      makeHeaderResponse(
+        validId,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Note~: \tcafé\t\r\nConnection: close",
+      ),
+    );
     let index = 0;
     const rawServer = createNetServer((socket) => {
       const testCase = rawCases[index++] ?? { head: "" };
@@ -889,14 +924,14 @@ describe.skipIf(!isPosix)("native C11 loopback MCP bridge", () => {
       undefined,
     );
     const bridge = spawnBridge(binary, "cafe-code", connectionPath);
-    for (let id = 1; id <= 11; id += 1) {
+    for (let id = 1; id < validId; id += 1) {
       bridge.sendRpc({ jsonrpc: "2.0", id, method: "tools/list" });
       await vi.waitFor(() => expect(bridge.replies).toHaveLength(id));
       expect(bridge.replies.at(-1)).toMatchObject({ id, error: { code: -32000 } });
     }
-    bridge.sendRpc({ jsonrpc: "2.0", id: 12, method: "tools/list" });
-    await vi.waitFor(() => expect(bridge.replies).toHaveLength(12));
-    expect(bridge.replies[11]).toEqual({ jsonrpc: "2.0", id: 12, result: { ok: true } });
+    bridge.sendRpc({ jsonrpc: "2.0", id: validId, method: "tools/list" });
+    await vi.waitFor(() => expect(bridge.replies).toHaveLength(validId));
+    expect(bridge.replies.at(-1)).toEqual({ jsonrpc: "2.0", id: validId, result: { ok: true } });
 
     bridge.child.stdin.end();
     expect((await bridge.exited).code).toBe(0);
@@ -962,86 +997,82 @@ describe.skipIf(!isPosix)("native C11 loopback MCP bridge", () => {
     expect((await exited).code).toBe(0);
   });
 
-  it.skipIf(process.platform !== "linux")(
-    "detects Linux Unix-socket stdin half-close (POLLRDHUP) while stdout is backpressured and closes live HTTP sockets promptly",
-    async () => {
-      const binary = ensureCompiledBinary();
-      const dir = await makeTempDir();
-      const token = randomBytes(32).toString("hex");
-      const requestEntered = Promise.withResolvers<void>();
-      const requestClosed = Promise.withResolvers<void>();
-      const server = await startLoopbackServer((req, _res) => {
-        requestEntered.resolve();
-        req.on("close", () => requestClosed.resolve());
-      });
+  it("detects Unix-socket stdin half-close under stdout backpressure and closes live HTTP sockets", async () => {
+    const binary = ensureCompiledBinary();
+    const dir = await makeTempDir();
+    const token = randomBytes(32).toString("hex");
+    const requestEntered = Promise.withResolvers<void>();
+    const requestClosed = Promise.withResolvers<void>();
+    const server = await startLoopbackServer((req, _res) => {
+      requestEntered.resolve();
+      req.on("close", () => requestClosed.resolve());
+    });
 
-      const connectionPath = path.join(dir, "connection.json");
-      await writeMcpFile(
-        connectionPath,
-        JSON.stringify({ url: `http://127.0.0.1:${server.port}/mcp`, token }),
-        undefined,
-      );
+    const connectionPath = path.join(dir, "connection.json");
+    await writeMcpFile(
+      connectionPath,
+      JSON.stringify({ url: `http://127.0.0.1:${server.port}/mcp`, token }),
+      undefined,
+    );
 
-      // Build a real AF_UNIX SOCK_STREAM pair with allowHalfOpen so end() sends
-      // shutdown(SHUT_WR) (POLLRDHUP) while keeping the read side open (no POLLHUP).
-      const sockPath = path.join(dir, "stdin.sock");
-      const accepted = Promise.withResolvers<Socket>();
-      const unixServer = createNetServer({ allowHalfOpen: true }, (socket) => {
-        accepted.resolve(socket);
-      });
-      await new Promise<void>((resolve, reject) => {
-        unixServer.once("error", reject);
-        unixServer.listen(sockPath, resolve);
-      });
-      const childEnd = createNetConnection(sockPath);
-      await new Promise<void>((resolve, reject) => {
-        childEnd.once("error", reject);
-        childEnd.once("connect", resolve);
-      });
-      const parentEnd = await accepted.promise;
+    // Build a real AF_UNIX SOCK_STREAM pair with allowHalfOpen so end() sends
+    // shutdown(SHUT_WR) while keeping the read side open.
+    const sockPath = path.join(dir, "stdin.sock");
+    const accepted = Promise.withResolvers<Socket>();
+    const unixServer = createNetServer({ allowHalfOpen: true }, (socket) => {
+      accepted.resolve(socket);
+    });
+    await new Promise<void>((resolve, reject) => {
+      unixServer.once("error", reject);
+      unixServer.listen(sockPath, resolve);
+    });
+    const childEnd = createNetConnection(sockPath);
+    await new Promise<void>((resolve, reject) => {
+      childEnd.once("error", reject);
+      childEnd.once("connect", resolve);
+    });
+    const parentEnd = await accepted.promise;
 
-      const child = spawn(binary, ["cafe-code", connectionPath], {
-        stdio: [childEnd, "pipe", "pipe"],
-        env: {},
-      });
-      // Release the parent's duplicate of childEnd now that the child owns fd 0.
-      childEnd.destroy();
-      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-        (resolve) => {
-          child.once("close", (code, signal) => resolve({ code, signal }));
-        },
-      );
-      cleanups.push(async () => {
-        parentEnd.destroy();
-        await new Promise<void>((resolve) => unixServer.close(() => resolve()));
-        if (child.exitCode === null && child.signalCode === null) {
-          child.kill("SIGKILL");
-          await exited;
-        }
-      });
+    const child = spawn(binary, ["cafe-code", connectionPath], {
+      stdio: [childEnd, "pipe", "pipe"],
+      env: {},
+    });
+    // Release the parent's duplicate of childEnd now that the child owns fd 0.
+    childEnd.destroy();
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+      (resolve) => {
+        child.once("close", (code, signal) => resolve({ code, signal }));
+      },
+    );
+    cleanups.push(async () => {
+      parentEnd.destroy();
+      await new Promise<void>((resolve) => unixServer.close(() => resolve()));
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+        await exited;
+      }
+    });
 
-      child.stdout.pause();
-      parentEnd.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call" })}\n`);
-      await requestEntered.promise;
+    child.stdout.pause();
+    parentEnd.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call" })}\n`);
+    await requestEntered.promise;
 
-      // Saturate stdout past the 16 MiB backpressure high-water mark.
-      await new Promise<void>((resolve, reject) => {
-        parentEnd.write("x\n".repeat(197_000), (err) => (err ? reject(err) : resolve()));
-      });
-      await new Promise<void>((resolve, reject) => {
-        parentEnd.write("x\n".repeat(3_000), (err) => (err ? reject(err) : resolve()));
-      });
-      // Native child socket boundary: yield briefly so the bridge enters output backpressure.
-      // @effect-diagnostics-next-line globalTimers:off
-      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    // Saturate stdout past the 16 MiB backpressure high-water mark.
+    await new Promise<void>((resolve, reject) => {
+      parentEnd.write("x\n".repeat(197_000), (err) => (err ? reject(err) : resolve()));
+    });
+    await new Promise<void>((resolve, reject) => {
+      parentEnd.write("x\n".repeat(3_000), (err) => (err ? reject(err) : resolve()));
+    });
+    // Native child socket boundary: yield briefly so the bridge enters output backpressure.
+    // @effect-diagnostics-next-line globalTimers:off
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
 
-      // Half-close only (shutdown(SHUT_WR)): POLLHUP is NOT set on Linux AF_UNIX,
-      // only POLLRDHUP is raised. Bridge must abort the hanging HTTP socket and exit.
-      parentEnd.end();
-      await vi.waitFor(() => requestClosed.promise, { timeout: 5_000 });
-      expect((await exited).code).toBe(0);
-    },
-  );
+    // Leave stdout undrained and verify the stdin half-close alone retires HTTP.
+    parentEnd.end();
+    await vi.waitFor(() => requestClosed.promise, { timeout: 5_000 });
+    expect((await exited).code).toBe(0);
+  });
 
   it("applies stdout backpressure on pipelined stdin bursts exceeding MAX_STDOUT_QUEUE_BYTES without crashing", async () => {
     const binary = ensureCompiledBinary();

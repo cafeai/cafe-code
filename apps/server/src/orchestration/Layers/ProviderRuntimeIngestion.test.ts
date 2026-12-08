@@ -5802,6 +5802,71 @@ describe("ProviderRuntimeIngestion", () => {
     expect(message?.streaming).toBe(false);
   });
 
+  it("retains an explicit OpenCode incomplete-reply row without turning native success into failure", async () => {
+    const harness = await createHarness();
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId("turn-opencode-incomplete");
+    const provider = ProviderDriverKind.make("opencode");
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    const itemId = asItemId("item-opencode-prefix");
+    const prefix = "  Published prefix. 😀\r\n";
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("opencode-incomplete-started"),
+      provider,
+      threadId,
+      turnId,
+      createdAt,
+      payload: {},
+    });
+    harness.emit({
+      type: "content.delta",
+      eventId: asEventId("opencode-incomplete-prefix"),
+      provider,
+      threadId,
+      turnId,
+      itemId,
+      createdAt,
+      payload: { streamKind: "assistant_text", delta: prefix },
+    });
+    harness.emit({
+      type: "runtime.warning",
+      eventId: asEventId("opencode-incomplete-warning"),
+      provider,
+      threadId,
+      turnId,
+      createdAt,
+      payload: {
+        message: "OpenCode reply incomplete. Some streamed text could not be retained.",
+        detail: { openCodeReplyIncomplete: true },
+      },
+    });
+    harness.emit({
+      type: "turn.completed",
+      eventId: asEventId("opencode-incomplete-finished"),
+      provider,
+      threadId,
+      turnId,
+      createdAt,
+      payload: { state: "completed" },
+    });
+    const thread = await waitForThread(
+      harness.readModel,
+      (entry) =>
+        entry.latestTurn?.turnId === turnId &&
+        entry.latestTurn.state === "completed" &&
+        entry.messages.some((message) => message.role === "assistant" && !message.streaming),
+    );
+    expect(
+      thread.messages
+        .filter((message) => message.role === "assistant")
+        .map((message) => message.text),
+    ).toEqual([prefix]);
+    expect(
+      thread.activities.filter((activity) => activity.summary === "OpenCode reply incomplete"),
+    ).toMatchObject([{ kind: "runtime.warning", turnId, tone: "info" }]);
+  });
+
   it("appends missing suffix from assistant item completion detail after a streamed prefix", async () => {
     const harness = await createHarness({ serverSettings: { enableAssistantStreaming: true } });
     const now = "2026-01-01T00:00:00.000Z";

@@ -22,7 +22,6 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerConfig } from "../config.ts";
 import { prepareNativeMcpBridgeLaunch, resolveNativeMcpBridgeBinary } from "../mcp/nativeBridge.ts";
-import type { McpInProcessHttpTarget } from "../mcp/sdkRelay.ts";
 import {
   makeSessionMcpFiles,
   type SessionMcpConnectionFile,
@@ -69,18 +68,6 @@ export interface VisualizationSessionBinding {
     proof: string,
   ) => Promise<VisualizationTimelineEntry | undefined>;
 }
-export interface VisualizationHttpSessionBinding {
-  readonly name: string;
-  readonly authority: VisualizationSessionAuthority;
-  readonly http: McpInProcessHttpTarget;
-  readonly activate: () => Promise<void>;
-  readonly dispose: () => Promise<void>;
-  /** Internal native observer only. This method is never an HTTP/RPC/tool route. */
-  readonly claimNativeCompletion: (
-    witness: GeneratedVisualizationNativeWitness,
-    proof: string,
-  ) => Promise<VisualizationTimelineEntry | undefined>;
-}
 export interface VisualizationSessionBindInput {
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;
@@ -92,9 +79,6 @@ export interface VisualizationSessionBroker {
   readonly bind: (
     input: VisualizationSessionBindInput,
   ) => Promise<VisualizationSessionBinding | undefined>;
-  readonly bindHttp?: (
-    input: VisualizationSessionBindInput,
-  ) => Promise<VisualizationHttpSessionBinding | undefined>;
 }
 export interface VisualizationSessionRuntime extends VisualizationSessionBroker {
   readonly authorize: (token: string) => Promise<VisualizationSessionAuthority>;
@@ -161,7 +145,7 @@ export const makeVisualizationSessionRuntime = (options: {
     type Candidate = {
       authority: VisualizationSessionAuthority;
       predecessor: string | null;
-      files: SessionMcpConnectionFile | undefined;
+      files: SessionMcpConnectionFile;
       revoked: boolean;
       disposed: boolean;
       active: boolean;
@@ -196,18 +180,16 @@ export const makeVisualizationSessionRuntime = (options: {
           yield* sql`UPDATE visualization_session_capabilities SET active = 0
         WHERE thread_id = ${candidate.authority.threadId} AND session_generation = ${candidate.authority.sessionGeneration}
           AND runtime_generation = ${runtimeGeneration} AND token_digest = ${candidate.authority.tokenDigest}`;
-          if (candidate.files) {
-            yield* Effect.tryPromise({
-              try: candidate.files.remove,
-              catch: () => visualizationDenied(),
-            });
-          }
+          yield* Effect.tryPromise({
+            try: candidate.files.remove,
+            catch: () => visualizationDenied(),
+          });
           candidate.disposed = true;
           candidates.delete(candidate.authority.tokenDigest);
         }),
       );
     };
-    const bindCore = (input: VisualizationSessionBindInput, mode: "stdio" | "http") =>
+    const bind = (input: VisualizationSessionBindInput) =>
       serialized(
         Effect.gen(function* () {
           if (input.provider === "grok" || input.runtimeMode !== "full-access") return undefined;
@@ -247,46 +229,42 @@ export const makeVisualizationSessionRuntime = (options: {
             tokenDigest: digest(token),
             serverName,
           };
-          let files: SessionMcpConnectionFile | undefined;
-          let launch: VisualizationSessionBinding["launch"] | undefined;
-          if (mode === "stdio") {
-            const nativePrepared = yield* Effect.tryPromise({
+          let files: SessionMcpConnectionFile;
+          let launch: VisualizationSessionBinding["launch"];
+          const nativePrepared = yield* Effect.tryPromise({
+            try: () =>
+              prepareNativeMcpBridgeLaunch({
+                nativeBridgeBinary: options.nativeBridgeBinary,
+                audience: "cafe-visualizations",
+                port: options.mcpPort,
+                token,
+              }),
+            catch: () => visualizationDenied(),
+          });
+          if (nativePrepared) {
+            files = nativePrepared.files;
+            launch = nativePrepared.launch;
+          } else {
+            const jsFiles: SessionMcpFiles = yield* Effect.tryPromise({
               try: () =>
-                prepareNativeMcpBridgeLaunch({
-                  nativeBridgeBinary: options.nativeBridgeBinary,
-                  audience: "cafe-visualizations",
+                makeSessionMcpFiles({
+                  bridgeSource: options.bridgeSource,
                   port: options.mcpPort,
                   token,
+                  audience: "cafe-visualizations",
                 }),
               catch: () => visualizationDenied(),
             });
-            if (nativePrepared) {
-              files = nativePrepared.files;
-              launch = nativePrepared.launch;
-            } else {
-              const jsFiles: SessionMcpFiles = yield* Effect.tryPromise({
-                try: () =>
-                  makeSessionMcpFiles({
-                    bridgeSource: options.bridgeSource,
-                    port: options.mcpPort,
-                    token,
-                    audience: "cafe-visualizations",
-                  }),
-                catch: () => visualizationDenied(),
-              });
-              files = jsFiles;
-              launch = {
-                command: options.executable ?? process.execPath,
-                args: [jsFiles.bridgePath, jsFiles.connectionPath],
-                env: { ELECTRON_RUN_AS_NODE: "1" },
-              };
-            }
+            files = jsFiles;
+            launch = {
+              command: options.executable ?? process.execPath,
+              args: [jsFiles.bridgePath, jsFiles.connectionPath],
+              env: { ELECTRON_RUN_AS_NODE: "1" },
+            };
           }
-          if (files) {
-            yield* sql
-              .withTransaction(currentOwner)
-              .pipe(Effect.onError(() => Effect.promise(files.remove).pipe(Effect.ignore)));
-          }
+          yield* sql
+            .withTransaction(currentOwner)
+            .pipe(Effect.onError(() => Effect.promise(files.remove).pipe(Effect.ignore)));
           const candidate: Candidate = {
             authority,
             predecessor,
@@ -351,8 +329,6 @@ export const makeVisualizationSessionRuntime = (options: {
             name: serverName,
             authority,
             launch,
-            token,
-            candidate,
             activate,
             dispose: () => dispose(candidate),
             claimNativeCompletion,
@@ -360,38 +336,7 @@ export const makeVisualizationSessionRuntime = (options: {
         }),
       );
     const runtime: VisualizationSessionRuntime = {
-      bind: async (input) => {
-        const created = await bindCore(input, "stdio");
-        if (!created) return undefined;
-        return {
-          name: created.name,
-          authority: created.authority,
-          launch: created.launch!,
-          activate: created.activate,
-          dispose: created.dispose,
-          claimNativeCompletion: created.claimNativeCompletion,
-        } satisfies VisualizationSessionBinding;
-      },
-      bindHttp: async (input) => {
-        const created = await bindCore(input, "http");
-        if (!created) return undefined;
-        return {
-          name: created.name,
-          authority: created.authority,
-          http: {
-            target: "cafe-visualizations",
-            url: `http://127.0.0.1:${options.mcpPort}/mcp/visualizations`,
-            getToken: () => {
-              if (closed || created.candidate.revoked || created.candidate.disposed)
-                throw visualizationDenied();
-              return created.token;
-            },
-          },
-          activate: created.activate,
-          dispose: created.dispose,
-          claimNativeCompletion: created.claimNativeCompletion,
-        } satisfies VisualizationHttpSessionBinding;
-      },
+      bind,
       authorize: (token) =>
         serialized(
           Effect.gen(function* () {
@@ -421,9 +366,7 @@ export const makeVisualizationSessionRuntime = (options: {
             );
             const results = yield* Effect.promise(() =>
               Promise.allSettled(
-                [...candidates.values()].map((candidate) =>
-                  candidate.files ? candidate.files.remove() : Promise.resolve(),
-                ),
+                [...candidates.values()].map((candidate) => candidate.files.remove()),
               ),
             );
             if (results.some((result) => result.status === "rejected"))

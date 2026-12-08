@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -128,6 +129,43 @@ describe("ProcessResourceMonitor", () => {
       expect(result.topProcesses[0]?.cpuSecondsApprox).toBe(2);
       expect(result.totalCpuSecondsApprox).toBe(2);
       expect(result.buckets.some((bucket) => bucket.maxCpuPercent === 30)).toBe(true);
+    }),
+  );
+
+  it.effect("distinguishes an unsampled interval from a sample at zero CPU", () =>
+    Effect.sync(() => {
+      const readAt = DateTime.makeUnsafe("2026-05-05T10:00:00.000Z");
+      const readAtMs = DateTime.toEpochMillis(readAt);
+      const samples = collectMonitoredSamples({
+        serverPid: 100,
+        sampledAt: readAt,
+        sampledAtMs: readAtMs,
+        rows: [
+          {
+            pid: 100,
+            ppid: 1,
+            pgid: 100,
+            status: "S",
+            cpuPercent: 0,
+            rssBytes: 1_000,
+            elapsed: "01:00",
+            command: "Cafe Code server",
+          },
+        ],
+      });
+      const result = aggregateProcessResourceHistory({
+        samples,
+        readAt,
+        readAtMs,
+        windowMs: 20_000,
+        bucketMs: 10_000,
+        lastError: null,
+      });
+
+      expect(result.buckets).toMatchObject([
+        { maxProcessCount: 0 },
+        { maxProcessCount: 1, avgCpuPercent: 0, maxCpuPercent: 0 },
+      ]);
     }),
   );
 
@@ -285,6 +323,43 @@ describe("ProcessResourceMonitor", () => {
         // A later readHistory call immediately resumes sampling on demand.
         yield* monitor.readHistory({ windowMs: 60_000, bucketMs: 10_000 });
         expect(sampleCalls).toBe(4);
+      }),
+    ),
+  );
+
+  it.effect("shares one process sample across concurrent cold history reads", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let sampleCalls = 0;
+        const monitor = yield* make({
+          readRows: () =>
+            Effect.gen(function* () {
+              sampleCalls += 1;
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(release);
+              return [];
+            }),
+        }).pipe(
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() => Effect.die("unexpected native process spawn")),
+          ),
+        );
+        const read = monitor.readHistory({ windowMs: 60_000, bucketMs: 10_000 });
+        yield* Effect.all(
+          [
+            read,
+            read,
+            Deferred.await(entered).pipe(
+              Effect.andThen(Effect.yieldNow),
+              Effect.andThen(Deferred.succeed(release, undefined)),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(sampleCalls).toBe(1);
       }),
     ),
   );
