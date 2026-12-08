@@ -399,6 +399,57 @@ describe("saved environment startup", () => {
     }
   });
 
+  it("aborts renewal HTTP and disconnects before a late response", async () => {
+    const {
+      startEnvironmentConnectionService,
+      readEnvironmentConnection,
+      disconnectSavedEnvironment,
+    } = await import("./service");
+    const lateRenewal = {
+      authenticated: true,
+      role: "owner",
+      sessionMethod: "bearer-session-token",
+      sessionToken: "late-renewed-bearer-token",
+      expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1_000).toISOString(),
+    };
+    let settleRenewal!: (result: typeof lateRenewal | null) => void;
+    const wire = new Promise<typeof lateRenewal | null>((resolve) => {
+      settleRenewal = resolve;
+    });
+    const save = vi.fn(async () => true);
+    vi.stubGlobal("window", { desktopBridge: { replaceSavedEnvironmentSecret: save } });
+    mockFetchRemoteSessionState.mockResolvedValue({
+      authenticated: true,
+      renewable: true,
+      role: "owner",
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    });
+    mockRenewRemoteSavedSession.mockReturnValue(wire);
+    const stop = startEnvironmentConnectionService(new QueryClient());
+    let close: Promise<void> | undefined;
+    try {
+      await savedConnectionCreated;
+      await vi.waitFor(() =>
+        expect(readEnvironmentConnection(savedRecord.environmentId)).not.toBeNull(),
+      );
+      await vi.waitFor(() => expect(mockRenewRemoteSavedSession).toHaveBeenCalledTimes(1));
+      const signal = mockRenewRemoteSavedSession.mock.calls[0]?.[0].signal as AbortSignal;
+      expect(signal.aborted).toBe(false);
+      close = disconnectSavedEnvironment(savedRecord.environmentId);
+      await close;
+      expect(signal.aborted).toBe(true);
+      expect(readEnvironmentConnection(savedRecord.environmentId)).toBeNull();
+      settleRenewal(lateRenewal);
+      await wire;
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      settleRenewal(null);
+      await close;
+      stop();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("publishes a terminal certificate warning and preserves the saved credential", async () => {
     const { startEnvironmentConnectionService } = await import("./service");
     const { removeSavedEnvironmentBearerToken } = await import("./catalog");

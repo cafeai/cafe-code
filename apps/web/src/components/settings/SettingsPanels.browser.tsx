@@ -2937,6 +2937,9 @@ describe("settings panels", () => {
     const fixture = createScopedBrowserRender(context);
     closeDiagnosticsFixture = fixture.cleanup;
     const openInEditor = vi.fn<LocalApi["shell"]["openInEditor"]>().mockResolvedValue(undefined);
+    const getProcessResourceHistory = vi
+      .fn()
+      .mockResolvedValue(createProcessResourceHistoryResult());
     window.nativeApi = {
       persistence: {
         getClientSettings: vi.fn().mockResolvedValue(null),
@@ -2955,7 +2958,7 @@ describe("settings panels", () => {
           processes: [],
           error: Option.none(),
         }),
-        getProcessResourceHistory: vi.fn().mockResolvedValue(createProcessResourceHistoryResult()),
+        getProcessResourceHistory,
         getRuntimeLayerDiagnostics: vi
           .fn()
           .mockResolvedValue(createRuntimeLayerDiagnosticsResult()),
@@ -3033,6 +3036,13 @@ describe("settings panels", () => {
       expect
         .element(page.getByRole("img", { name: "Average CPU 0.0%, peak CPU 0.0%" }))
         .toBeInTheDocument(),
+    );
+    const beforeVisibility = getProcessResourceHistory.mock.calls.length;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await fixture.run(() =>
+      vi.waitFor(() =>
+        expect(getProcessResourceHistory).toHaveBeenCalledTimes(beforeVisibility + 1),
+      ),
     );
     await fixture.run(() => openLogsButton.click());
 

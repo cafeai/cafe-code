@@ -53,7 +53,7 @@
   },
   " new · Jump to latest": {
     "message": " new · Jump to latest",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3777"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3800"]
   },
   " · Created ": {
     "message": " · Created ",
@@ -128,7 +128,7 @@
   },
   "+{count} more": {
     "message": "+{count} more",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4434"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4454"]
   },
   ", unexpanded": {
     "message": ", unexpanded",
@@ -2474,8 +2474,8 @@
   "Clipboard write failed.": {
     "message": "Clipboard write failed.",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2460",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2483"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2483",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2506"
     ]
   },
   "Clone": {
@@ -3229,7 +3229,7 @@
       "apps/web/src/components/ThreadSecretsDialog.tsx:582",
       "apps/web/src/components/chat/MessageCopyButton.tsx:58",
       "apps/web/src/components/chat/MessageCopyButton.tsx:75",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2539",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2562",
       "apps/web/src/components/chat/ProposedPlanCard.tsx:190",
       "apps/web/src/components/chat/ProviderDiagnosticWorkEntry.tsx:532",
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:223",
@@ -3290,7 +3290,7 @@
   },
   "Copy a file from this command": {
     "message": "Copy a file from this command",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4584"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4604"]
   },
   "Copy chat ID": {
     "message": "Copy chat ID",
@@ -3361,7 +3361,7 @@
   "Copy link": {
     "message": "Copy link",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2431",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2454",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:331",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:393"
     ]
@@ -3378,7 +3378,7 @@
     "locations": [
       "apps/web/src/components/chat/MessageCopyButton.tsx:59",
       "apps/web/src/components/chat/MessageCopyButton.tsx:76",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2435"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2458"
     ]
   },
   "Copy options": {
@@ -3442,9 +3442,9 @@
   "Copy {path}": {
     "message": "Copy {path}",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4474",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4523",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4554"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4494",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4543",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4574"
     ]
   },
   "Copying isn''t available here, so copy this code by hand.": {
@@ -3724,7 +3724,7 @@
   },
   "Could not reach the remote Cafe Code server. Check the address, network access, and HTTPS certificate trust.": {
     "message": "Could not reach the remote Cafe Code server. Check the address, network access, and HTTPS certificate trust.",
-    "locations": ["apps/web/src/environments/remote/api.ts:148"]
+    "locations": ["apps/web/src/environments/remote/api.ts:151"]
   },
   "Could not read image data.": {
     "message": "Could not read image data.",
@@ -4020,19 +4020,19 @@
   },
   "Couldn’t load earlier work.": {
     "message": "Couldn’t load earlier work.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3114"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3137"]
   },
   "Couldn’t load older entries.": {
     "message": "Couldn’t load older entries.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3192"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3215"]
   },
   "Couldn’t load the full work log.": {
     "message": "Couldn’t load the full work log.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3194"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3217"]
   },
   "Couldn’t load the work log.": {
     "message": "Couldn’t load the work log.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3190"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3213"]
   },
   "Couldn’t refresh. Showing the last loaded transcript.": {
     "message": "Couldn’t refresh. Showing the last loaded transcript.",
@@ -5064,7 +5064,7 @@
   },
   "Earlier work<slot1></slot1>": {
     "message": "Earlier work<slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3046"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3069"]
   },
   "Edit": {
     "message": "Edit",
@@ -5795,7 +5795,7 @@
   },
   "Failed to fetch remote environment.": {
     "message": "Failed to fetch remote environment.",
-    "locations": ["apps/web/src/environments/remote/api.ts:273"]
+    "locations": ["apps/web/src/environments/remote/api.ts:277"]
   },
   "Failed to force remove \"{value0}\"": {
     "message": "Failed to force remove \"{value0}\"",
@@ -6222,8 +6222,8 @@
   "Fork from this message": {
     "message": "Fork from this message",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2262",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2263"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2285",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2286"
     ]
   },
   "Fork from this message?": {
@@ -7236,7 +7236,7 @@
   },
   "Link copied": {
     "message": "Link copied",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2449"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2472"]
   },
   "Link created at {timestamp}": {
     "message": "Link created at {timestamp}",
@@ -7290,7 +7290,7 @@
   },
   "Loading earlier work": {
     "message": "Loading earlier work",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3098"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3121"]
   },
   "Loading image…": {
     "message": "Loading image…",
@@ -7342,14 +7342,14 @@
   },
   "Loading work log": {
     "message": "Loading work log",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3627"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3650"]
   },
   "Loading…": {
     "message": "Loading…",
     "locations": [
       "apps/web/src/components/ThreadMetadataDialog.tsx:195",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3080",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3614",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3103",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3637",
       "apps/web/src/components/visualizations/InlineMcpAppBridge.tsx:289",
       "apps/web/src/components/visualizations/VisualizationCard.tsx:969"
     ]
@@ -7593,7 +7593,7 @@
   },
   "Message failed": {
     "message": "Message failed",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2139"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2150"]
   },
   "Message was not sent": {
     "message": "Message was not sent",
@@ -8191,7 +8191,7 @@
   },
   "No commands or tools.": {
     "message": "No commands or tools.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3636"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3659"]
   },
   "No default": {
     "message": "No default",
@@ -8207,7 +8207,7 @@
   },
   "No earlier commands in this page.": {
     "message": "No earlier commands in this page.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3106"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3129"]
   },
   "No environment is available.": {
     "message": "No environment is available.",
@@ -8758,7 +8758,7 @@
   },
   "Open a file from this command": {
     "message": "Open a file from this command",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4583"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4603"]
   },
   "Open a pairing link, or paste a one-time pairing token.": {
     "message": "Open a pairing link, or paste a one-time pairing token.",
@@ -8901,9 +8901,9 @@
   "Open {path}": {
     "message": "Open {path}",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4466",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4522",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4553"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4486",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4542",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4573"
     ]
   },
   "Open {value0}": {
@@ -9496,7 +9496,7 @@
     "message": "Preview {value0}",
     "locations": [
       "apps/web/src/components/chat/ChatComposer.tsx:4171",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2080"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2107"
     ]
   },
   "Previous": {
@@ -10095,7 +10095,7 @@
   },
   "Recent": {
     "message": "Recent",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3068"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3091"]
   },
   "Recent chats": {
     "message": "Recent chats",
@@ -10386,15 +10386,15 @@
   },
   "Remote WebSocket URLs cannot contain embedded credentials.": {
     "message": "Remote WebSocket URLs cannot contain embedded credentials.",
-    "locations": ["apps/web/src/environments/remote/api.ts:298"]
+    "locations": ["apps/web/src/environments/remote/api.ts:302"]
   },
   "Remote WebSocket URLs must use WS or WSS.": {
     "message": "Remote WebSocket URLs must use WS or WSS.",
-    "locations": ["apps/web/src/environments/remote/api.ts:295"]
+    "locations": ["apps/web/src/environments/remote/api.ts:299"]
   },
   "Remote auth request failed ({status}).": {
     "message": "Remote auth request failed ({status}).",
-    "locations": ["apps/web/src/environments/remote/api.ts:156"]
+    "locations": ["apps/web/src/environments/remote/api.ts:159"]
   },
   "Remote server URLs cannot contain embedded credentials.": {
     "message": "Remote server URLs cannot contain embedded credentials.",
@@ -10705,7 +10705,7 @@
   },
   "Resending…": {
     "message": "Resending…",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2168"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2179"]
   },
   "Reset": {
     "message": "Reset",
@@ -10878,7 +10878,7 @@
       "apps/web/src/components/ThreadSecretsDialog.tsx:341",
       "apps/web/src/components/chat/ConnectionStatusIndicator.tsx:291",
       "apps/web/src/components/chat/MarkdownImage.tsx:186",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3127",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3150",
       "apps/web/src/components/chat/SubagentDetailView.tsx:800",
       "apps/web/src/components/chat/SubagentDetailView.tsx:849",
       "apps/web/src/components/settings/DictationSettings.tsx:524",
@@ -10942,7 +10942,7 @@
   },
   "Revert to this message": {
     "message": "Revert to this message",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2237"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2260"]
   },
   "Review & enable": {
     "message": "Review & enable",
@@ -11892,7 +11892,7 @@
   },
   "Show all": {
     "message": "Show all",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3603"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3626"]
   },
   "Show all {value0} models": {
     "message": "Show all {value0} models",
@@ -11951,7 +11951,7 @@
   "Show full message": {
     "message": "Show full message",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3963",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3983",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1059",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:2741"
     ]
@@ -11967,8 +11967,8 @@
   "Show less": {
     "message": "Show less",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3832",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3962",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3855",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3982",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:260"
     ]
   },
@@ -11983,8 +11983,8 @@
   "Show older": {
     "message": "Show older",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3081",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3615"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3104",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3638"
     ]
   },
   "Show on the side": {
@@ -12029,7 +12029,7 @@
   },
   "Show {value0} more": {
     "message": "Show {value0} more",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3833"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3856"]
   },
   "Showing last reported quota.": {
     "message": "Showing last reported quota.",
@@ -12742,7 +12742,7 @@
   },
   "Subagents": {
     "message": "Subagents",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3685"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3708"]
   },
   "Subagents for {value0}": {
     "message": "Subagents for {value0}",
@@ -13301,11 +13301,11 @@
   },
   "The relay host identity could not be verified. Pair this host again.": {
     "message": "The relay host identity could not be verified. Pair this host again.",
-    "locations": ["apps/web/src/environments/remote/api.ts:126"]
+    "locations": ["apps/web/src/environments/remote/api.ts:129"]
   },
   "The remote Cafe Code server returned an invalid response. Check the server address and port.": {
     "message": "The remote Cafe Code server returned an invalid response. Check the server address and port.",
-    "locations": ["apps/web/src/environments/remote/api.ts:170"]
+    "locations": ["apps/web/src/environments/remote/api.ts:173"]
   },
   "The remote server could not complete this request. Try again shortly.": {
     "message": "The remote server could not complete this request. Try again shortly.",
@@ -13313,7 +13313,7 @@
   },
   "The remote server returned an invalid socket token.": {
     "message": "The remote server returned an invalid socket token.",
-    "locations": ["apps/web/src/environments/remote/api.ts:311"]
+    "locations": ["apps/web/src/environments/remote/api.ts:315"]
   },
   "The repair request failed.": {
     "message": "The repair request failed.",
@@ -13357,7 +13357,7 @@
   },
   "The saved relay session was rejected. Pair this host again.": {
     "message": "The saved relay session was rejected. Pair this host again.",
-    "locations": ["apps/web/src/environments/remote/api.ts:114"]
+    "locations": ["apps/web/src/environments/remote/api.ts:117"]
   },
   "The saved server changed during certificate review. Review its current address before reconnecting.": {
     "message": "The saved server changed during certificate review. Review its current address before reconnecting.",
@@ -14041,7 +14041,7 @@
   },
   "Tool calls": {
     "message": "Tool calls",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3806"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3829"]
   },
   "Tool started": {
     "message": "Tool started",
@@ -14217,7 +14217,7 @@
   },
   "Unable to copy link": {
     "message": "Unable to copy link",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2456"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2479"]
   },
   "Unable to copy logs folder path.": {
     "message": "Unable to copy logs folder path.",
@@ -14225,7 +14225,7 @@
   },
   "Unable to copy message": {
     "message": "Unable to copy message",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2479"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2502"]
   },
   "Unable to copy system prompt path": {
     "message": "Unable to copy system prompt path",
@@ -15323,15 +15323,15 @@
   },
   "Work log": {
     "message": "Work log",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3807"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3830"]
   },
   "Work log unavailable while disconnected.": {
     "message": "Work log unavailable while disconnected.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3188"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3211"]
   },
   "Work log<slot1></slot1>": {
     "message": "Work log<slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3585"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3608"]
   },
   "Work with the lid closed": {
     "message": "Work with the lid closed",
@@ -15387,12 +15387,12 @@
   },
   "Working for ": {
     "message": "Working for ",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2621"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2644"]
   },
   "Working…": {
     "message": "Working…",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2625",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2648",
       "apps/web/src/components/chat/chatActivity.ts:110",
       "apps/web/src/components/chat/chatActivity.ts:81"
     ]
@@ -16627,7 +16627,7 @@
   },
   "{count, plural, one {# more changed file} other {# more changed files}}": {
     "message": "{count, plural, one {# more changed file} other {# more changed files}}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4427"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4447"]
   },
   "{count, plural, one {# needs approval} other {# need approval}}": {
     "message": "{count, plural, one {# needs approval} other {# need approval}}",
@@ -16661,7 +16661,7 @@
     "message": "{count, plural, one {# subagent} other {# subagents}}",
     "locations": [
       "apps/web/src/components/atrium/TaskAtrium.tsx:412",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3672"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3695"
     ]
   },
   "{count, plural, one {Clear {displayCount} error} other {Clear {displayCount} errors}}": {
@@ -16670,7 +16670,7 @@
   },
   "{count, plural, one {Provider error} other {Provider errors}} · {count}": {
     "message": "{count, plural, one {Provider error} other {Provider errors}} · {count}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3880"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3903"]
   },
   "{count, plural, one {Provider still needs an update} other {Providers still need updates}}": {
     "message": "{count, plural, one {Provider still needs an update} other {Providers still need updates}}",
@@ -16956,7 +16956,7 @@
   },
   "{path} +{count} more": {
     "message": "{path} +{count} more",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4115"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4135"]
   },
   "{path} is inside another configured directory.": {
     "message": "{path} is inside another configured directory.",
@@ -17287,7 +17287,7 @@
   },
   "{timestamp} • {duration}": {
     "message": "{timestamp} • {duration}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4058"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4078"]
   },
   "{title} (copy)": {
     "message": "{title} (copy)",

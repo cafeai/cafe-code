@@ -29,6 +29,8 @@ export function createSavedSessionRenewal(input: {
   let role: AuthSessionState["role"];
   let timer: ReturnType<typeof setInterval> | undefined;
   let pending: Promise<void> | undefined;
+  let pendingWrite: Promise<boolean> | undefined;
+  const retirement = new AbortController();
   let retired = false;
 
   const clearTimer = () => {
@@ -52,6 +54,7 @@ export function createSavedSessionRenewal(input: {
       const renewed = await renewRemoteSavedSession({
         httpBaseUrl: input.record.httpBaseUrl,
         bearerToken: expectedSecret,
+        signal: retirement.signal,
       });
       if (retired || !input.isCurrent() || input.getBearerToken() !== expectedSecret) return;
       const newExpiry = expiryMillis(renewed?.expiresAt);
@@ -66,12 +69,13 @@ export function createSavedSessionRenewal(input: {
       )
         return;
 
-      const persisted = await input.replaceSecret({
+      pendingWrite = input.replaceSecret({
         environmentId: input.record.environmentId,
         httpBaseUrl: input.record.httpBaseUrl,
         expectedSecret,
         secret: renewed.sessionToken,
       });
+      const persisted = await pendingWrite;
       if (!persisted || retired || !input.isCurrent()) return;
       expiresAt = newExpiry;
       input.onRenewed(renewed.sessionToken);
@@ -83,6 +87,7 @@ export function createSavedSessionRenewal(input: {
       })
       .finally(() => {
         pending = undefined;
+        pendingWrite = undefined;
       });
   };
 
@@ -104,7 +109,8 @@ export function createSavedSessionRenewal(input: {
     close: () => {
       retired = true;
       clearTimer();
-      return pending;
+      retirement.abort();
+      return pendingWrite === undefined ? undefined : pending;
     },
   };
 }

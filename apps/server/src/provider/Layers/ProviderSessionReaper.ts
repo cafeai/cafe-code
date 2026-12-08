@@ -264,10 +264,34 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
         (left, right) => left.lastSeenMs - right.lastSeenMs,
       );
 
-      let remainingLiveCount = orderedCandidates.length;
+      // Saved bindings remain useful for a resume even after their native
+      // owner disappears. Only the live inventory can establish pressure.
+      const liveSessions =
+        orderedCandidates.length > maxWarmIdleSessions &&
+        orderedCandidates.some(({ lastSeenMs }) => {
+          const age = now - lastSeenMs;
+          return age >= overflowInactivityThresholdMs && age < inactivityThresholdMs;
+        })
+          ? yield* providerService.listSessions().pipe(
+              Effect.timeoutOption(Duration.seconds(5)),
+              Effect.map(Option.getOrElse(() => [])),
+              Effect.catchDefect(() => Effect.succeed([])),
+            )
+          : [];
+      const liveByThreadId = new Map(
+        liveSessions
+          .filter((session) => session.status !== "closed")
+          .map((session) => [session.threadId, session]),
+      );
+      let remainingLiveCount = liveByThreadId.size;
 
       for (const { binding, lastSeenMs } of orderedCandidates) {
-        const lruOverflow = remainingLiveCount > maxWarmIdleSessions;
+        const nativeSession = liveByThreadId.get(binding.threadId);
+        const hasLiveOwner =
+          nativeSession !== undefined &&
+          nativeSession.provider === binding.provider &&
+          nativeSession.providerInstanceId === binding.providerInstanceId;
+        const lruOverflow = hasLiveOwner && remainingLiveCount > maxWarmIdleSessions;
         const effectiveThresholdMs = lruOverflow
           ? overflowInactivityThresholdMs
           : inactivityThresholdMs;
@@ -588,7 +612,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
 
         if (reaped) {
           reapedCount += 1;
-          remainingLiveCount -= 1;
+          if (hasLiveOwner) remainingLiveCount -= 1;
         }
       }
 

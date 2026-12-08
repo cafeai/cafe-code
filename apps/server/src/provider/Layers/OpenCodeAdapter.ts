@@ -194,6 +194,7 @@ interface OpenCodeSessionContext {
   readonly messageRoleById: Map<string, OpenCodeMessageRole>;
   readonly partById: Map<string, OpenCodeRetainedTextPart>;
   readonly completedAssistantPartIds: Set<string>;
+  evictedCompletedTextParts?: Uint32Array;
   retainedTextChars: number;
   // Fixed bitset for one pressured turn, not an unbounded omitted-id list.
   // False positives after loss refuse more text; false negatives could append
@@ -210,6 +211,8 @@ interface OpenCodeSessionContext {
   /** Retain the stopped generation until ordered native idle then busy edges. */
   interruption?: OpenCodeInterruption;
   activeTurnId: TurnId | undefined;
+  idleAwaitingTextRole?: TurnId;
+  readonly eventPermit: Semaphore.Semaphore;
   nativeBusy: boolean;
   activeAgent: string | undefined;
   activeVariant: string | undefined;
@@ -372,6 +375,8 @@ const MAX_OPENCODE_RETAINED_TEXT_CHARS = 4 * 1024 * 1024;
 const MAX_OPENCODE_EVENT_TEXT_CHARS = 16 * 1024;
 const MAX_OPENCODE_TEXT_ID_CHARS = 512;
 const MAX_OPENCODE_COMPLETED_PART_IDS = 4_096;
+const COMPLETED_TEXT_FILTER_WORDS = 32_768;
+const OPENCODE_IDLE_TEXT_ROLE_GRACE_MS = 250;
 const MAX_OPENCODE_RETAINED_MESSAGES = 512;
 const REFUSED_TEXT_PART_WORDS = 2_048;
 
@@ -386,7 +391,7 @@ function* textDeltaChunks(text: string) {
   }
 }
 
-function refusedTextPartHashes(partId: string): readonly [number, number] {
+function textPartHashes(partId: string): readonly [number, number] {
   let first = 2_166_136_261;
   let second = 2_246_822_519;
   for (let i = 0; i < partId.length; i += 1) {
@@ -394,22 +399,57 @@ function refusedTextPartHashes(partId: string): readonly [number, number] {
     first = Math.imul(first ^ code, 16_777_619);
     second = Math.imul(second ^ code, 3_266_489_917);
   }
-  const mask = REFUSED_TEXT_PART_WORDS * 32 - 1;
-  return [first & mask, second & mask];
+  return [first, second];
+}
+
+function hasTextPart(bits: Uint32Array, hashes: readonly number[]): boolean {
+  const mask = bits.length * 32 - 1;
+  return hashes.every((hash) => {
+    const bit = hash & mask;
+    return (bits[bit >>> 5]! & (1 << (bit & 31))) !== 0;
+  });
+}
+
+function recordTextPart(bits: Uint32Array, hashes: readonly number[]) {
+  const mask = bits.length * 32 - 1;
+  for (const hash of hashes) {
+    const bit = hash & mask;
+    const word = bit >>> 5;
+    bits[word] = bits[word]! | (1 << (bit & 31));
+  }
 }
 
 function wasOpenCodeTextPartRefused(context: OpenCodeSessionContext, partId: string): boolean {
   const bits = context.refusedTextParts;
   if (bits === undefined) return false;
-  return refusedTextPartHashes(partId).every((bit) => (bits[bit >>> 5]! & (1 << (bit & 31))) !== 0);
+  return hasTextPart(bits, textPartHashes(partId));
 }
 
 function rememberRefusedOpenCodeTextPart(context: OpenCodeSessionContext, partId: string) {
   const bits = (context.refusedTextParts ??= new Uint32Array(REFUSED_TEXT_PART_WORDS));
-  for (const bit of refusedTextPartHashes(partId)) {
-    const word = bit >>> 5;
-    bits[word] = bits[word]! | (1 << (bit & 31));
+  recordTextPart(bits, textPartHashes(partId));
+}
+
+function completedTextPartHashes(partId: string) {
+  const [first, second] = textPartHashes(partId);
+  const stride = (second >>> 13) | 1;
+  return [first, first + stride, first + 2 * stride, first + 3 * stride];
+}
+
+function rememberCompletedOpenCodeTextPart(context: OpenCodeSessionContext, partId: string) {
+  if (context.completedAssistantPartIds.has(partId)) return;
+  const ids = context.completedAssistantPartIds;
+  if (ids.size >= MAX_OPENCODE_COMPLETED_PART_IDS) {
+    const oldest = ids.values().next().value!;
+    ids.delete(oldest);
+    // Preserve every retired ID beyond the exact recent window. A positive
+    // probabilistic result with no exact ID must never be republished.
+    const bits = (context.evictedCompletedTextParts ??= new Uint32Array(
+      COMPLETED_TEXT_FILTER_WORDS,
+    ));
+    recordTextPart(bits, completedTextPartHashes(oldest));
   }
+  ids.add(partId);
 }
 
 function isOpenCodeTextOrReasoningPart(part: Part): part is OpenCodeTextPart {
@@ -490,16 +530,6 @@ function setBoundedMapEntry<K, V>(
     if (oldest === undefined) break;
     map.delete(oldest);
     onEvict?.(oldest);
-  }
-}
-
-function addBoundedSetEntry<K>(set: Set<K>, key: K, maxSize: number): void {
-  set.delete(key);
-  set.add(key);
-  while (set.size > maxSize) {
-    const oldest = set.values().next().value;
-    if (oldest === undefined) break;
-    set.delete(oldest);
   }
 }
 
@@ -604,16 +634,13 @@ const isoFromEpochMs = (value: number) =>
   );
 
 function retireOpenCodeTextTurn(context: OpenCodeSessionContext, turnId: TurnId | undefined) {
+  if (context.idleAwaitingTextRole === turnId) delete context.idleAwaitingTextRole;
   context.textRoleLookup?.controller.abort();
   delete context.refusedTextParts;
   for (const part of context.partById.values()) {
     if (part.receivedTurnId !== turnId) continue;
     if (part.type === "text") {
-      addBoundedSetEntry(
-        context.completedAssistantPartIds,
-        part.id,
-        MAX_OPENCODE_COMPLETED_PART_IDS,
-      );
+      rememberCompletedOpenCodeTextPart(context, part.id);
     }
     forgetOpenCodeTextPart(context, part);
   }
@@ -1147,6 +1174,7 @@ export function makeOpenCodeAdapter(
     const warnIncompleteTextPart = Effect.fn("warnIncompleteOpenCodeTextPart")(function* (
       context: OpenCodeSessionContext,
       turnId: TurnId | undefined,
+      message = "OpenCode reply incomplete. Some streamed text could not be retained.",
     ) {
       const warningTurnId = turnId ?? null;
       if (context.textPartLimitWarningTurnId === warningTurnId) return;
@@ -1155,7 +1183,7 @@ export function makeOpenCodeAdapter(
         ...(yield* buildEventBase({ threadId: context.session.threadId, turnId })),
         type: "runtime.warning",
         payload: {
-          message: "OpenCode reply incomplete. Some streamed text could not be retained.",
+          message,
           detail: { openCodeReplyIncomplete: true },
         },
       });
@@ -1326,11 +1354,7 @@ export function makeOpenCodeAdapter(
         part.time?.end !== undefined &&
         !context.completedAssistantPartIds.has(part.id)
       ) {
-        addBoundedSetEntry(
-          context.completedAssistantPartIds,
-          part.id,
-          MAX_OPENCODE_COMPLETED_PART_IDS,
-        );
+        rememberCompletedOpenCodeTextPart(context, part.id);
         yield* emit({
           ...(yield* buildEventBase({
             threadId: context.session.threadId,
@@ -1471,6 +1495,35 @@ export function makeOpenCodeAdapter(
         ),
       );
 
+    const hasUnclassifiedText = (context: OpenCodeSessionContext, turnId: TurnId) =>
+      context.partById
+        .values()
+        .some(
+          (part) =>
+            part.receivedTurnId === turnId &&
+            part.text.length > 0 &&
+            messageRoleForPart(context, part) === undefined,
+        );
+
+    const completeIdleTurn = Effect.fn("completeOpenCodeIdleTurn")(function* (
+      context: OpenCodeSessionContext,
+      turnId: TurnId,
+      raw?: OpenCodeSubscribedEvent,
+    ) {
+      if (!ownsTextTurn(context, turnId)) return;
+      const incomplete = hasUnclassifiedText(context, turnId);
+      context.activeTurnId = undefined;
+      retireOpenCodeTextTurn(context, turnId);
+      if (incomplete) yield* warnIncompleteTextPart(context, turnId);
+      yield* settleReasoningBlocks(context, "completed");
+      yield* updateProviderSession(context, { status: "ready" }, { clearActiveTurnId: true });
+      yield* emit({
+        ...(yield* buildEventBase({ threadId: context.session.threadId, turnId, raw })),
+        type: "turn.completed",
+        payload: { state: "completed" },
+      });
+    });
+
     const handleSubscribedEvent = Effect.fn("handleSubscribedEvent")(function* (
       context: OpenCodeSessionContext,
       event: OpenCodeSubscribedEvent,
@@ -1513,6 +1566,13 @@ export function makeOpenCodeAdapter(
 
       switch (event.type) {
         case "message.updated": {
+          if (
+            turnId &&
+            context.idleAwaitingTextRole === turnId &&
+            !context.partById.values().some((part) => part.messageID === event.properties.info.id)
+          ) {
+            break;
+          }
           const usage = context.usage.observeMessage(event.properties.info);
           for (const snapshot of usage.accounting) yield* emitUsageAccounting(context, snapshot);
           if (usage.context) yield* emitContextUsage(context, usage.context);
@@ -1523,6 +1583,13 @@ export function makeOpenCodeAdapter(
             turnId,
             event,
           );
+          if (
+            turnId &&
+            context.idleAwaitingTextRole === turnId &&
+            !hasUnclassifiedText(context, turnId)
+          ) {
+            yield* completeIdleTurn(context, turnId);
+          }
           break;
         }
 
@@ -1598,6 +1665,31 @@ export function makeOpenCodeAdapter(
 
         case "message.part.updated": {
           const part = event.properties.part;
+          if (turnId && context.idleAwaitingTextRole === turnId && !context.partById.has(part.id)) {
+            break;
+          }
+          const retiredText = context.evictedCompletedTextParts;
+          if (
+            retiredText &&
+            part.type === "text" &&
+            typeof part.id === "string" &&
+            part.id.length <= MAX_OPENCODE_TEXT_ID_CHARS &&
+            part.sessionID === context.openCodeSessionId &&
+            !context.completedAssistantPartIds.has(part.id) &&
+            !context.partById.has(part.id) &&
+            hasTextPart(retiredText, completedTextPartHashes(part.id))
+          ) {
+            // A filter match may also be a new part. Surface uncertainty
+            // instead of silently losing bytes or replaying retired text.
+            if (turnId) {
+              yield* warnIncompleteTextPart(
+                context,
+                turnId,
+                "OpenCode reply may be incomplete. Cafe skipped a part that matched an older reply.",
+              );
+            }
+            break;
+          }
           if (part.type === "step-finish") {
             const snapshot = context.usage.observeStep(part);
             if (snapshot) yield* emitUsageAccounting(context, snapshot);
@@ -1775,6 +1867,10 @@ export function makeOpenCodeAdapter(
 
         case "session.status": {
           if (event.properties.status.type === "busy") {
+            if (turnId && context.idleAwaitingTextRole === turnId) {
+              yield* completeIdleTurn(context, turnId);
+              break;
+            }
             // SDK 1.18.3 / upstream 127bdb30: processor cancellation publishes
             // MessageAbortedError + idle, and the runner may publish idle again
             // before the abort HTTP response. SSE can lag that response and the
@@ -1816,21 +1912,27 @@ export function makeOpenCodeAdapter(
           }
 
           if (event.properties.status.type === "idle" && turnId && !context.manualCompaction) {
-            context.activeTurnId = undefined;
-            retireOpenCodeTextTurn(context, turnId);
-            yield* settleReasoningBlocks(context, "completed");
-            yield* updateProviderSession(context, { status: "ready" }, { clearActiveTurnId: true });
-            yield* emit({
-              ...(yield* buildEventBase({
-                threadId: context.session.threadId,
-                turnId,
-                raw: event,
-              })),
-              type: "turn.completed",
-              payload: {
-                state: "completed",
-              },
-            });
+            if (context.idleAwaitingTextRole === turnId) break;
+            if (!hasUnclassifiedText(context, turnId)) {
+              yield* completeIdleTurn(context, turnId, event);
+              break;
+            }
+            // Keep this exact turn open briefly for its ordered SSE tail.
+            // The timeout and the event pump share an admission permit so a
+            // late assistant role can finish publishing before retirement.
+            context.idleAwaitingTextRole = turnId;
+            yield* Effect.sleep(OPENCODE_IDLE_TEXT_ROLE_GRACE_MS).pipe(
+              Effect.andThen(
+                context.eventPermit.withPermits(1)(
+                  Effect.suspend(() =>
+                    context.idleAwaitingTextRole === turnId
+                      ? completeIdleTurn(context, turnId, event)
+                      : Effect.void,
+                  ),
+                ),
+              ),
+              Effect.forkIn(context.sessionScope),
+            );
           }
           break;
         }
@@ -1922,7 +2024,11 @@ export function makeOpenCodeAdapter(
                 detail: openCodeRuntimeErrorDetail(cause),
                 cause,
               }),
-          ).pipe(Stream.runForEach((event) => handleSubscribedEvent(context, event))),
+          ).pipe(
+            Stream.runForEach((event) =>
+              context.eventPermit.withPermits(1)(handleSubscribedEvent(context, event)),
+            ),
+          ),
       ).pipe(
         Effect.exit,
         Effect.flatMap((exit) =>
@@ -2173,6 +2279,7 @@ export function makeOpenCodeAdapter(
             sessionId: started.openCodeSession.id,
           }),
           activeTurnId: undefined,
+          eventPermit: yield* Semaphore.make(1),
           nativeBusy: false,
           activeAgent: undefined,
           activeVariant: undefined,
@@ -2533,11 +2640,18 @@ export function makeOpenCodeAdapter(
         }
         const interruptedTurnId = activeTurnId ?? compaction?.turnId;
         if (!interruptedTurnId) return;
+        const alreadyIdle = context.idleAwaitingTextRole === interruptedTurnId;
         const interruption: OpenCodeInterruption = {
           turnId: interruptedTurnId,
-          nativeIdleObserved: false,
+          nativeIdleObserved: alreadyIdle,
         };
         context.interruption = interruption;
+        if (alreadyIdle) {
+          // Native idle already settled the provider's work. Discard the
+          // waiting text evidence without aborting later work on the server.
+          yield* settleInterruptedTurn(context, interruptedTurnId);
+          return;
+        }
         yield* cancelOpenCodeTextRoleRead(context);
         yield* runOpenCodeSdk("session.abort", (signal) =>
           context.client.session.abort({ sessionID: context.openCodeSessionId }, { signal }),

@@ -141,6 +141,7 @@ describe("ProviderSessionReaper", () => {
     readonly inactivityThresholdMs?: number;
     readonly overflowInactivityThresholdMs?: number;
     readonly maxWarmIdleSessions?: number;
+    readonly listSessions?: ProviderServiceShape["listSessions"];
     readonly useRealSubscriptionRegistry?: boolean;
     readonly sqlLayer?: Layer.Layer<SqlClient.SqlClient>;
     readonly onGetThreadShellById?: (threadId: ThreadId, callIndex: number) => Effect.Effect<void>;
@@ -185,7 +186,7 @@ describe("ProviderSessionReaper", () => {
       ...input.idleSessionImplementations,
       quiesceThreadForHardDelete: () => unsupported(),
       restartProviderRuntime: () => unsupported(),
-      listSessions: () => Effect.succeed([]),
+      listSessions: input.listSessions ?? (() => Effect.succeed([])),
       getCapabilities: () =>
         Effect.succeed({ sessionModelSwitch: "in-session", liveSteer: "unsupported" }),
       getInstanceInfo: (instanceId) => {
@@ -1985,6 +1986,20 @@ describe("ProviderSessionReaper", () => {
       inactivityThresholdMs: 10 * 60 * 1_000,
       overflowInactivityThresholdMs: 2 * 60 * 1_000,
       maxWarmIdleSessions: 3,
+      listSessions: () =>
+        Effect.succeed(
+          [oldestPending, oldestEvictable, secondEvictable, warmNewestA, warmNewestB].map(
+            (threadId) => ({
+              threadId,
+              provider: ProviderDriverKind.make("opencode"),
+              providerInstanceId: ProviderInstanceId.make("opencode"),
+              status: "ready",
+              runtimeMode: "full-access",
+              createdAt: updatedAt,
+              updatedAt,
+            }),
+          ),
+        ),
       idleSessionImplementations: { reapIdleSession },
       readModel: makeReadModel([
         {
@@ -2052,6 +2067,74 @@ describe("ProviderSessionReaper", () => {
       isoAgo(6 * 60 * 1_000),
       isoAgo(4 * 60 * 1_000),
     ]);
+  });
+
+  it("keeps one native owner warm despite stale runtime bindings", async () => {
+    const nowMs = await Effect.runPromise(Clock.currentTimeMillis);
+    const recent = DateTime.formatIso(DateTime.makeUnsafe(nowMs - 3 * 60_000));
+    const old = DateTime.formatIso(DateTime.makeUnsafe(nowMs - 60 * 60_000));
+    const live = ThreadId.make("audit-only-live-owner");
+    const providerInstanceId = ProviderInstanceId.make("opencode");
+    const reapIdleSession = vi.fn<NonNullable<ProviderServiceShape["reapIdleSession"]>>((input) =>
+      Effect.succeed(input.threadId === live),
+    );
+    await createHarness({
+      inactivityThresholdMs: 10 * 60_000,
+      overflowInactivityThresholdMs: 2 * 60_000,
+      maxWarmIdleSessions: 3,
+      idleSessionImplementations: { reapIdleSession },
+      listSessions: () =>
+        Effect.succeed([
+          {
+            threadId: live,
+            provider: ProviderDriverKind.make("opencode"),
+            providerInstanceId,
+            status: "ready",
+            runtimeMode: "full-access",
+            createdAt: recent,
+            updatedAt: recent,
+          },
+        ]),
+      readModel: makeReadModel([
+        {
+          id: live,
+          session: {
+            threadId: live,
+            status: "ready",
+            providerName: "opencode",
+            providerInstanceId,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: recent,
+          },
+        },
+      ]),
+    });
+    const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
+    for (const threadId of [
+      ThreadId.make("audit-stale-a"),
+      ThreadId.make("audit-stale-b"),
+      ThreadId.make("audit-stale-c"),
+      live,
+    ]) {
+      await runtime!.runPromise(
+        repository.upsert({
+          threadId,
+          providerName: "opencode",
+          providerInstanceId,
+          adapterKey: "opencode",
+          runtimeMode: "full-access",
+          status: "running",
+          lastSeenAt: threadId === live ? recent : old,
+          resumeCursor: { sessionId: String(threadId) },
+          runtimePayload: null,
+        }),
+      );
+    }
+    const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
+    await runtime!.runPromise(reaper.runSweepOnce);
+    expect(reapIdleSession).not.toHaveBeenCalled();
   });
 
   it("never falls back to unconditional stopSession when reapIdleSession is unavailable", async () => {

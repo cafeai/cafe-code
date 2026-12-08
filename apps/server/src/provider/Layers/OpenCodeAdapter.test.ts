@@ -446,6 +446,167 @@ const drainOpenCodeEvents = (feed: ReturnType<typeof makeLiveEventFeed>) =>
   });
 
 it.layer(IsolatedOpenCodeAdapterTestLayer)("OpenCodeAdapterLive", (it) => {
+  it.effect("suppresses an old completed OpenCode part after the recent ID window rolls over", () =>
+    Effect.gen(function* () {
+      const adapter = yield* OpenCodeAdapter;
+      const threadId = asThreadId("thread-audit-old-part");
+      const sessionID = "http://127.0.0.1:9999/session";
+      const messageID = "message-audit-long";
+      const feed = makeLiveEventFeed();
+      runtimeMock.state.liveEvents = feed;
+      let occurrences = 0;
+      let implicitCompletions = 0;
+      let completeCount = 0;
+      let markerCount = 0;
+      yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.threadId === threadId),
+        Stream.runForEach((event) =>
+          Effect.sync(() => {
+            if (
+              event.type === "content.delta" &&
+              event.payload.delta === "first unique fixture part"
+            )
+              occurrences += 1;
+            if (event.type === "item.completed") {
+              completeCount += 1;
+              if (event.itemId === "part-audit-0") implicitCompletions += 1;
+            }
+            if (
+              event.type === "runtime.warning" &&
+              event.payload.message === "OpenCode is retrying the current request."
+            )
+              markerCount += 1;
+          }),
+        ),
+        Effect.forkChild,
+      );
+      yield* adapter.startSession({
+        threadId,
+        runtimeMode: "full-access",
+        modelSelection: createModelSelection(ProviderInstanceId.make("opencode"), "openai/gpt-5"),
+      });
+      yield* adapter.sendTurn({ threadId, input: "Return fixture text" });
+      feed.push({
+        type: "message.updated",
+        properties: { sessionID, info: { id: messageID, role: "assistant" } },
+      });
+      const complete = (i: number) => ({
+        type: "message.part.updated",
+        properties: {
+          sessionID,
+          part: {
+            id: "part-audit-" + i,
+            sessionID,
+            messageID,
+            type: "text",
+            text: i === 0 ? "first unique fixture part" : "x",
+            time: { start: 1700000000000 + i, end: 1700000000001 + i },
+          },
+        },
+      });
+      for (let i = 0; i < 4097; i++) feed.push(complete(i));
+      yield* drainOpenCodeEvents(feed);
+      yield* Effect.promise(() => vi.waitFor(() => assert.equal(completeCount, 4097)));
+      assert.equal(occurrences, 1);
+      feed.push(complete(0), {
+        type: "session.status",
+        properties: { sessionID, status: { type: "retry" } },
+      });
+      yield* drainOpenCodeEvents(feed);
+      yield* Effect.promise(() => vi.waitFor(() => assert.equal(markerCount, 1)));
+      assert.equal(occurrences, 1);
+      assert.equal(implicitCompletions, 1);
+    }),
+  );
+
+  for (const [scenario, name] of [
+    ["role", "publishes late-role text to its original turn before completing native idle"],
+    ["timeout", "warns before completing when idle text cannot be classified"],
+    ["stop", "settles Stop during idle text classification without another native abort"],
+  ] as const) {
+    it.effect(name, () =>
+      Effect.gen(function* () {
+        const adapter = yield* OpenCodeAdapter;
+        const threadId = asThreadId("thread-audit-late-role");
+        const sessionID = "http://127.0.0.1:9999/session";
+        const messageID = "message-audit-late";
+        const feed = makeLiveEventFeed();
+        runtimeMock.state.liveEvents = feed;
+        const observations: Array<{ kind: string; turn: TurnId | undefined; text?: string }> = [];
+        yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.threadId === threadId),
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              if (event.type === "content.delta")
+                observations.push({ kind: "delta", text: event.payload.delta, turn: event.turnId });
+              if (
+                event.type === "turn.completed" ||
+                event.type === "turn.aborted" ||
+                event.type === "runtime.warning"
+              )
+                observations.push({ kind: event.type, turn: event.turnId });
+            }),
+          ),
+          Effect.forkChild,
+        );
+        yield* adapter.startSession({
+          threadId,
+          runtimeMode: "full-access",
+          modelSelection: createModelSelection(ProviderInstanceId.make("opencode"), "openai/gpt-5"),
+        });
+        const turn = yield* adapter.sendTurn({ threadId, input: "Return fixture text" });
+        feed.push(
+          {
+            type: "message.part.updated",
+            properties: {
+              sessionID,
+              part: {
+                id: "part-audit-late",
+                sessionID,
+                messageID,
+                type: "text",
+                text: "fixture reply tail",
+                time: { start: 1700000000000, end: 1700000000001 },
+              },
+            },
+          },
+          { type: "session.status", properties: { sessionID, status: { type: "idle" } } },
+        );
+        yield* drainOpenCodeEvents(feed);
+        assert.deepEqual(observations, []);
+        const role = {
+          type: "message.updated",
+          properties: { sessionID, info: { id: messageID, role: "assistant" } },
+        };
+        if (scenario === "role") {
+          feed.push(role);
+          yield* drainOpenCodeEvents(feed);
+          assert.deepEqual(observations, [
+            { kind: "delta", text: "fixture reply tail", turn: turn.turnId },
+            { kind: "turn.completed", turn: turn.turnId },
+          ]);
+        } else {
+          if (scenario === "stop") {
+            yield* adapter.interruptTurn(threadId, turn.turnId);
+            assert.deepEqual(runtimeMock.state.abortCalls, []);
+          }
+          yield* advanceTestClock(300);
+          feed.push(role);
+          yield* drainOpenCodeEvents(feed);
+          assert.deepEqual(
+            observations,
+            scenario === "stop"
+              ? [{ kind: "turn.aborted", turn: turn.turnId }]
+              : [
+                  { kind: "runtime.warning", turn: turn.turnId },
+                  { kind: "turn.completed", turn: turn.turnId },
+                ],
+          );
+        }
+      }),
+    );
+  }
+
   it.effect(
     "owns one native question reply across overlapping callers and an uncertain acknowledgement",
     () =>

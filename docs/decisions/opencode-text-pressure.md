@@ -23,6 +23,16 @@ concurrent reads. A successful read only releases parts already received for
 that role/turn in their original first-seen order. It grants no replay or
 provider lifecycle authority. Stop or retirement cancels the exact read.
 
+If native idle arrives while parts still await role evidence, Cafe holds that
+turn open for up to 250 ms. The event pump can publish a matching assistant
+role's buffered text during that window. If evidence never arrives, Cafe
+reports the gap before publishing the native turn's completion.
+
+Completed text parts keep 4,096 exact IDs. A lazily allocated 128 KiB
+probabilistic filter remembers older IDs for the rest of the native context.
+A possible replay outside the exact window is suppressed with a warning about
+incomplete output because the filter can also match an unseen part.
+
 When the bounds still cannot admit output, retain known prefixes and publish
 one **OpenCode reply incomplete** warning in the affected turn’s Work Log.
 After refusal, subsequent deltas cannot bridge a text gap. A later ordinary
