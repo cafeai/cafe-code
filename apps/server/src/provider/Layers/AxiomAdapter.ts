@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   RuntimeRequestId,
   SubagentRuntimeId,
+  type ThreadId,
   TurnId,
   type AxiomSettings,
   type ProviderApprovalDecision,

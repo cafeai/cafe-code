@@ -3356,6 +3356,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
         const attachmentSideEffects: AttachmentSideEffects = {
           deletedThreadIds: new Set<string>(),
           prunedThreadRelativePaths: new Map<string, Set<string>>(),
+          unreferencedRelativePaths: new Set<string>(),
         };
 
         yield* sql.withTransaction(
@@ -3381,7 +3382,8 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
 
         if (
           attachmentSideEffects.deletedThreadIds.size > 0 ||
-          attachmentSideEffects.prunedThreadRelativePaths.size > 0
+          attachmentSideEffects.prunedThreadRelativePaths.size > 0 ||
+          attachmentSideEffects.unreferencedRelativePaths.size > 0
         ) {
           yield* runAttachmentSideEffects(attachmentSideEffects).pipe(
             Effect.catch((cause) =>
