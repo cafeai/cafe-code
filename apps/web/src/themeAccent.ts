@@ -15,8 +15,11 @@ const SIDEBAR_STAR_DRIFT_DURATION_VARIABLE = "--cafe-sidebar-star-drift-duration
 const SIDEBAR_STAR_DRIFT_STEPS_VARIABLE = "--cafe-sidebar-star-drift-steps";
 const SIDEBAR_STAR_FADE_STEPS_VARIABLE = "--cafe-sidebar-star-fade-steps";
 export const DEFAULT_SIDEBAR_STAR_DRIFT_DURATION_SECONDS = 60;
-/** The drift advances on every second status beat (lib/statusAnimationBeat.ts). */
-const SIDEBAR_STAR_DRIFT_STEPS_PER_SECOND = 12;
+// Each rate divides the shared 24 Hz status beat. Target about two samples
+// per CSS pixel of the 96px vertical travel; only the shortest cycles reach
+// the original 12 Hz cap. At default speed, each 4 Hz step moves just 0.4px.
+const SIDEBAR_STAR_DRIFT_STEP_RATES = [4, 6, 8, 12] as const;
+const SIDEBAR_STAR_DRIFT_TARGET_STEPS = 192;
 
 export function normalizeAccentColor(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
@@ -126,9 +129,9 @@ export interface SidebarStarDriftTiming {
  *
  * The stars only stay on the shared status beat if every step lasts a whole
  * number of beats, so the cycle is rounded to whole seconds (at most half a
- * second off a cycle of 15 seconds or more). The drift then steps 12 times a
- * second, and each fade, which lasts 1/24 of the cycle, steps 24 times a
- * second: one step per second of cycle length.
+ * second off a cycle of 15 seconds or more). Pick the slowest beat divisor
+ * with enough positions to keep movement small. Each end fade still lasts
+ * 1/24 of the cycle and steps 24 times a second.
  */
 export function sidebarStarDriftTiming(
   value: number | undefined,
@@ -138,9 +141,13 @@ export function sidebarStarDriftTiming(
     return undefined;
   }
   const durationSeconds = Math.max(1, Math.round(exactSeconds));
+  const driftRate =
+    SIDEBAR_STAR_DRIFT_STEP_RATES.find(
+      (rate) => rate * durationSeconds >= SIDEBAR_STAR_DRIFT_TARGET_STEPS,
+    ) ?? SIDEBAR_STAR_DRIFT_STEP_RATES.at(-1)!;
   return {
     durationSeconds,
-    driftSteps: durationSeconds * SIDEBAR_STAR_DRIFT_STEPS_PER_SECOND,
+    driftSteps: durationSeconds * driftRate,
     fadeSteps: durationSeconds,
   };
 }

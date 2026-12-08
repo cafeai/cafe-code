@@ -11,6 +11,7 @@ import {
   themedAccentColor,
 } from "./themeAccent";
 import { hexToOklch } from "./lib/oklab";
+import { STATUS_BEAT_HZ } from "./lib/statusAnimationBeat";
 
 describe("themeAccent", () => {
   it("draws a chosen accent brighter in light mode and deeper in dark mode", () => {
@@ -113,24 +114,20 @@ describe("themeAccent", () => {
     expect(sidebarStarDriftDurationSeconds(0)).toBeUndefined();
   });
 
-  it("keeps star steps on the shared beat at every speed", () => {
-    expect(sidebarStarDriftTiming(1)).toEqual({
-      durationSeconds: 60,
-      driftSteps: 720,
-      fadeSteps: 60,
-    });
-    // 60 / 1.75 is not a whole number of seconds; the cycle rounds so each
-    // drift step still lasts exactly 1/12 s.
-    expect(sidebarStarDriftTiming(1.75)).toEqual({
-      durationSeconds: 34,
-      driftSteps: 408,
-      fadeSteps: 34,
-    });
-    expect(sidebarStarDriftTiming(4)).toEqual({
-      durationSeconds: 15,
-      driftSteps: 180,
-      fadeSteps: 15,
-    });
+  it("bounds idle drift draws while keeping every star step on the shared beat", () => {
+    const standard = sidebarStarDriftTiming(1)!;
+    expect(standard.driftSteps / standard.durationSeconds).toBeLessThanOrEqual(4);
+    // Include non-integral source durations and speeds on both sides of a
+    // cadence change. Faster drift must not turn into multi-pixel jumps.
+    for (const speed of [0.25, 0.5, 1, 1.25, 1.26, 1.75, 2, 2.5, 3, 4]) {
+      const timing = sidebarStarDriftTiming(speed)!;
+      const beats = timing.durationSeconds * STATUS_BEAT_HZ;
+      expect(Math.abs(timing.durationSeconds - 60 / speed)).toBeLessThanOrEqual(0.5);
+      expect(timing.driftSteps / timing.durationSeconds).toBeLessThanOrEqual(12);
+      expect(timing.driftSteps).toBeGreaterThanOrEqual(180);
+      expect(beats % timing.driftSteps).toBe(0);
+      expect(beats / (STATUS_BEAT_HZ * timing.fadeSteps)).toBe(1);
+    }
     expect(sidebarStarDriftTiming(0)).toBeUndefined();
   });
 
@@ -152,7 +149,9 @@ describe("themeAccent", () => {
     applySidebarStarSpeed(2);
 
     expect(element.style.getPropertyValue("--cafe-sidebar-star-drift-duration")).toBe("30s");
-    expect(element.style.getPropertyValue("--cafe-sidebar-star-drift-steps")).toBe("360");
+    expect(element.style.getPropertyValue("--cafe-sidebar-star-drift-steps")).toBe(
+      String(sidebarStarDriftTiming(2)!.driftSteps),
+    );
     expect(element.style.getPropertyValue("--cafe-sidebar-star-fade-steps")).toBe("30");
 
     applySidebarStarSpeed(1);

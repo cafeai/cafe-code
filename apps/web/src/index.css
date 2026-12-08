@@ -262,7 +262,7 @@
   --cafe-surface-tint: var(--cafe-sidebar-accent);
   --background: color-mix(in oklab, var(--background-light), var(--cafe-surface-tint) 1.8%);
   --cafe-sidebar-star-drift-duration: 60s;
-  --cafe-sidebar-star-drift-steps: 720;
+  --cafe-sidebar-star-drift-steps: 240;
   --cafe-sidebar-star-fade-steps: 60;
   --app-chrome-background: var(--background);
   --foreground: var(--color-neutral-800);
@@ -438,12 +438,11 @@ body::after {
 /* The stars drift along one line and fade in and out at the ends of each
    cycle. These are two animations so that each needs a single step count, and
    both stay on the shared status beat (lib/statusAnimationBeat.ts): the drift
-   steps 12 times a second, and each fade lasts 1/24 of the cycle and steps 24
-   times a second. With the drift on the same beat as the spinners, moving
-   stars add no frames of their own while a chat works. themeAccent.ts keeps
-   the duration a whole number of seconds and the step counts in proportion
-   (drift = 12 per second, fade = 1 per second of duration) when the speed
-   setting changes. */
+   steps four times a second at default speed, and each fade lasts 1/24 of
+   the cycle and steps 24 times a second. With the drift on the same beat as
+   the spinners, moving stars add no unsynchronized frames while a chat works.
+   themeAccent.ts picks a denser beat divisor for shorter cycles. Keep 60s
+   and 240 drift steps paired with its default speed. */
 @keyframes cafe-sidebar-star-drift {
   from {
     transform: translate3d(0, 0, 0);
@@ -531,7 +530,7 @@ body::after {
   opacity: var(--cafe-sidebar-star-opacity);
   animation:
     cafe-sidebar-star-drift var(--cafe-sidebar-star-drift-duration, 60s)
-      steps(var(--cafe-sidebar-star-drift-steps, 720), end) infinite,
+      steps(var(--cafe-sidebar-star-drift-steps, 240), end) infinite,
     cafe-sidebar-star-fade var(--cafe-sidebar-star-drift-duration, 60s)
       steps(var(--cafe-sidebar-star-fade-steps, 60), end) infinite;
   will-change: transform, opacity;
@@ -916,7 +915,7 @@ body::after {
   opacity: var(--cafe-sidebar-star-opacity);
   animation:
     cafe-sidebar-star-drift var(--cafe-sidebar-star-drift-duration, 60s)
-      steps(var(--cafe-sidebar-star-drift-steps, 720), end) infinite,
+      steps(var(--cafe-sidebar-star-drift-steps, 240), end) infinite,
     cafe-sidebar-star-fade var(--cafe-sidebar-star-drift-duration, 60s)
       steps(var(--cafe-sidebar-star-fade-steps, 60), end) infinite;
 }
