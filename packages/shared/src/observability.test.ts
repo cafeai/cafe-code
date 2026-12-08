@@ -11,6 +11,7 @@ import * as Tracer from "effect/Tracer";
 
 import {
   compactTraceAttributes,
+  decodeOtlpTraceRecords,
   makeLocalFileTracer,
   makeTraceSink,
   type TraceRecord,
@@ -313,5 +314,62 @@ describe("observability", () => {
         }),
       ),
     );
+
+    it("preserves positive OTLP dropped-field counters when decoding browser spans", () => {
+      const records = decodeOtlpTraceRecords({
+        resourceSpans: [
+          {
+            resource: { attributes: [], droppedAttributesCount: 0 },
+            scopeSpans: [
+              {
+                scope: { name: "cafe-code-web" },
+                spans: [
+                  {
+                    traceId: "1".repeat(32),
+                    spanId: "2".repeat(16),
+                    parentSpanId: undefined,
+                    name: "trimmed-span",
+                    kind: 1,
+                    startTimeUnixNano: "1000000",
+                    endTimeUnixNano: "2000000",
+                    attributes: [],
+                    droppedAttributesCount: 3,
+                    events: [],
+                    droppedEventsCount: 2,
+                    links: [],
+                    droppedLinksCount: 1,
+                    status: { code: 1 },
+                  },
+                  {
+                    traceId: "1".repeat(32),
+                    spanId: "3".repeat(16),
+                    parentSpanId: undefined,
+                    name: "untrimmed-span",
+                    kind: 1,
+                    startTimeUnixNano: "1000000",
+                    endTimeUnixNano: "2000000",
+                    attributes: [],
+                    droppedAttributesCount: 0,
+                    events: [],
+                    droppedEventsCount: 0,
+                    links: [],
+                    droppedLinksCount: 0,
+                    status: { code: 1 },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      assert.equal(records.length, 2);
+      assert.equal(records[0]?.droppedAttributesCount, 3);
+      assert.equal(records[0]?.droppedEventsCount, 2);
+      assert.equal(records[0]?.droppedLinksCount, 1);
+      assert.isUndefined(records[1]?.droppedAttributesCount);
+      assert.isUndefined(records[1]?.droppedEventsCount);
+      assert.isUndefined(records[1]?.droppedLinksCount);
+    });
   });
 });

@@ -1314,7 +1314,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
    * observations are bounded, and an inventory failure remains inconclusive.
    * No provider is restarted and no user input is replayed at this boundary.
    */
-    const reconcileOwnedSessionBindings = (instanceIds?: ReadonlySet<ProviderInstanceId>) =>
+  const reconcileOwnedSessionBindings = (instanceIds?: ReadonlySet<ProviderInstanceId>) =>
     Effect.gen(function* () {
       const bindings = yield* directory.listActiveBindings
         ? directory.listActiveBindings()

@@ -54,9 +54,7 @@ const SampleResponseSchema = Schema.Struct({
   rows: Schema.Array(ProcessRowSchema),
 });
 
-const decodeSampleResponse = Schema.decodeUnknownSync(
-  Schema.fromJsonString(SampleResponseSchema),
-);
+const decodeSampleResponse = Schema.decodeUnknownSync(Schema.fromJsonString(SampleResponseSchema));
 
 function rememberProbeResult(key: string, value: boolean): boolean {
   if (probeCache.size >= MAX_PROBE_CACHE_ENTRIES && !probeCache.has(key)) {
@@ -84,15 +82,16 @@ function readBoundedNoFollowFile(filePath: string, expected: BigIntStats): Buffe
   let fd: number;
   try {
     const flags =
-      process.platform === "win32"
-        ? constants.O_RDONLY
-        : constants.O_RDONLY | constants.O_NOFOLLOW;
+      process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
     fd = openSync(filePath, flags);
   } catch {
     return null;
   }
   try {
-    if (process.platform !== "win32" && !sameRegularFile(expected, fstatSync(fd, { bigint: true }))) {
+    if (
+      process.platform !== "win32" &&
+      !sameRegularFile(expected, fstatSync(fd, { bigint: true }))
+    ) {
       return null;
     }
     const expectedBytes = Number(expected.size);
@@ -154,7 +153,11 @@ function verifySiblingSourceReceipt(
   } catch {
     return { ok: false };
   }
-  if (typeof parsed !== "object" || parsed === null || !Array.isArray((parsed as { files?: unknown }).files)) {
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !Array.isArray((parsed as { files?: unknown }).files)
+  ) {
     return { ok: false };
   }
   const candidateName = basename(candidate);
@@ -294,7 +297,9 @@ interface LiveMonitorChild {
   pending: PendingSample | null;
 }
 
-function normalizeRows(rows: ReadonlyArray<Schema.Schema.Type<typeof ProcessRowSchema>>): ProcessRow[] {
+function normalizeRows(
+  rows: ReadonlyArray<Schema.Schema.Type<typeof ProcessRowSchema>>,
+): ProcessRow[] {
   const valid: ProcessRow[] = [];
   for (const row of rows) {
     if (

@@ -24,9 +24,8 @@ describe("NativeProcessMonitor", () => {
       tempRoot,
       process.platform === "win32" ? "cafe-process-monitor.exe" : "cafe-process-monitor",
     );
-    const { ensureNativeProcessMonitor } = await import(
-      "../../scripts/build-native-process-monitor.mjs"
-    );
+    const { ensureNativeProcessMonitor } =
+      await import("../../scripts/build-native-process-monitor.mjs");
     compiledBinary = ensureNativeProcessMonitor({ outputPath, optional: false });
   }, 120_000);
 
@@ -67,9 +66,7 @@ describe("NativeProcessMonitor", () => {
         expect(selfRow!.rssBytes).toBeGreaterThan(0);
         expect(firstRows.some((row) => row.pid === sleeper.pid)).toBe(true);
         // The helper excludes itself so it never appears as an active descendant.
-        expect(
-          firstRows.some((row) => row.command.includes("cafe-process-monitor")),
-        ).toBe(false);
+        expect(firstRows.some((row) => row.command.includes("cafe-process-monitor"))).toBe(false);
 
         const second = await Effect.runPromise(monitor.sampleRows(process.pid));
         expect(Option.isSome(second)).toBe(true);

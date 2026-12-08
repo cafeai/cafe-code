@@ -71,6 +71,7 @@ export interface DesktopWindowShape {
   readonly activate: Effect.Effect<void, DesktopWindowError>;
   readonly createMainIfBackendReady: Effect.Effect<void, DesktopWindowError>;
   readonly handleBackendReady: Effect.Effect<void, DesktopWindowError>;
+  readonly invalidateLocalEnvironmentBootstrap?: Effect.Effect<void>;
   readonly dispatchMenuAction: (action: string) => Effect.Effect<void, DesktopWindowError>;
   readonly syncAppearance: Effect.Effect<void>;
 }
@@ -401,6 +402,7 @@ const make = Effect.gen(function* () {
     const backendConfig = yield* serverExposure.backendConfig;
     const window = yield* createWindow(backendConfig.httpBaseUrl);
     yield* electronWindow.setMain(window);
+    yield* Ref.set(state.mainWindowCreated, true);
     yield* logWindowInfo("main window created");
     return window;
   }).pipe(Effect.withSpan("desktop.window.createMain"));
@@ -445,6 +447,11 @@ const make = Effect.gen(function* () {
       yield* logWindowInfo("backend ready", { source: "http" });
       yield* createMainIfBackendReady;
     }).pipe(Effect.withSpan("desktop.window.handleBackendReady")),
+    invalidateLocalEnvironmentBootstrap: Effect.suspend(() =>
+      electronWindow.sendAllWindows
+        ? electronWindow.sendAllWindows(IpcChannels.LOCAL_ENVIRONMENT_BOOTSTRAP_CHANGED_CHANNEL)
+        : electronWindow.sendAll(IpcChannels.LOCAL_ENVIRONMENT_BOOTSTRAP_CHANGED_CHANNEL),
+    ),
     dispatchMenuAction: Effect.fn("desktop.window.dispatchMenuAction")(function* (action) {
       yield* Effect.annotateCurrentSpan({ action });
       const existingWindow = yield* electronWindow.focusedMainOrFirst;

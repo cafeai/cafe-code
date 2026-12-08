@@ -9,6 +9,7 @@ import { page, userEvent } from "vitest/browser";
 import { applyInterfaceScalePercent } from "../interfaceScale";
 import { GANTT_SCHEDULE } from "./mermaidGantt.test.fixture";
 import { observeNativeInput } from "./nativeInput.browser.fixture";
+import { createScopedBrowserRender } from "./scopedRender.browser.fixture";
 
 const {
   confirmMock,
@@ -148,10 +149,13 @@ function renderTableViewerFixture(text = TABLE_VIEWER_MARKDOWN) {
 // A timed-out browser case must retire and join its own render and font load
 // before the shared cleanup below removes DOM or restores global fixtures.
 let emojiFixtureCleanup: (() => Promise<void>) | undefined;
+let codeBlockFixtureCleanup: (() => Promise<void>) | undefined;
 
 describe("ChatMarkdown", () => {
   afterEach(async () => {
     if (emojiFixtureCleanup) await emojiFixtureCleanup();
+    if (codeBlockFixtureCleanup) await codeBlockFixtureCleanup();
+    codeBlockFixtureCleanup = undefined;
     workspaceFixture.environmentId = null;
     confirmMock.mockClear();
     openInPreferredEditorMock.mockClear();
@@ -1714,6 +1718,28 @@ describe("ChatMarkdown", () => {
     expect(container.innerHTML).not.toContain("javascript:");
     expect(container.textContent).toContain("safe text");
     expect(container.textContent).toContain("token");
+  });
+
+  it("renders the exact source of a streaming code block after a different block was highlighted", async (context) => {
+    const fixture = createScopedBrowserRender(context);
+    codeBlockFixtureCleanup = fixture.cleanup;
+    // These equal-length blocks collided under the former FNV-1a cache key.
+    const first = 'const code = "00f14jp";';
+    const second = 'const code = "0jbv1ik";';
+    const fence = (code: string) => `\`\`\`js\n${code}\n\`\`\``;
+    const screen = await fixture.render(<ChatMarkdown text={fence(first)} cwd={undefined} />);
+    await fixture.run(() =>
+      vi.waitFor(() => {
+        expect(screen.container.querySelector(".chat-markdown-shiki code")?.textContent).toContain(
+          first,
+        );
+      }),
+    );
+
+    await fixture.run(() =>
+      screen.rerender(<ChatMarkdown text={fence(second)} cwd={undefined} isStreaming />),
+    );
+    expect(screen.container.querySelector("pre code")?.textContent?.trimEnd()).toBe(second);
   });
 
   it("renders a closed Mermaid fence while the remainder of the message is streaming", async () => {

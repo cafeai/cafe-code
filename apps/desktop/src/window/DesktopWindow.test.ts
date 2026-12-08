@@ -226,7 +226,9 @@ describe("DesktopWindow", () => {
       yield* Effect.gen(function* () {
         const windows = yield* DesktopWindow.DesktopWindow;
         const state = yield* DesktopState.DesktopState;
+        assert.isFalse(yield* Ref.get(state.mainWindowCreated));
         yield* windows.handleBackendReady;
+        assert.isTrue(yield* Ref.get(state.mainWindowCreated));
 
         const on = fixture.window.on as ReturnType<typeof vi.fn>;
         const close = on.mock.calls.find(([event]) => event === "close")?.[1];

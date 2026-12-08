@@ -63,6 +63,9 @@ export interface OtlpTraceRecord extends BaseTraceRecord {
     readonly version?: string;
     readonly attributes: Readonly<Record<string, unknown>>;
   }>;
+  readonly droppedAttributesCount?: number;
+  readonly droppedEventsCount?: number;
+  readonly droppedLinksCount?: number;
   readonly status?:
     | {
         readonly code?: string;
@@ -452,6 +455,21 @@ function otlpSpanToTraceRecord(input: {
     },
     events: decodeEvents(input.span.events),
     links: decodeLinks(input.span.links),
+    ...(typeof input.span.droppedAttributesCount === "number" &&
+    Number.isFinite(input.span.droppedAttributesCount) &&
+    input.span.droppedAttributesCount > 0
+      ? { droppedAttributesCount: input.span.droppedAttributesCount }
+      : {}),
+    ...(typeof input.span.droppedEventsCount === "number" &&
+    Number.isFinite(input.span.droppedEventsCount) &&
+    input.span.droppedEventsCount > 0
+      ? { droppedEventsCount: input.span.droppedEventsCount }
+      : {}),
+    ...(typeof input.span.droppedLinksCount === "number" &&
+    Number.isFinite(input.span.droppedLinksCount) &&
+    input.span.droppedLinksCount > 0
+      ? { droppedLinksCount: input.span.droppedLinksCount }
+      : {}),
     status: decodeStatus(input.span.status),
   };
 }

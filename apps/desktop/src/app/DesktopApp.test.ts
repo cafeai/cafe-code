@@ -186,6 +186,7 @@ function startupRecoveryFixture(input: {
   return Effect.gen(function* () {
     const quitting = yield* Ref.make(false);
     const backendReady = yield* Ref.make(false);
+    const mainWindowCreated = yield* Ref.make(false);
     const shutdown = yield* DesktopLifecycle.DesktopShutdown;
     const actions: string[] = [];
     const dialogs: Array<Parameters<ElectronDialog.ElectronDialogShape["showMessageBox"]>[0]> = [];
@@ -248,7 +249,11 @@ function startupRecoveryFixture(input: {
     };
     const run = ensureProviderDaemonWithStartupRecovery.pipe(
       Effect.provideService(DesktopProviderDaemonManager.DesktopProviderDaemonManager, manager),
-      Effect.provideService(DesktopState.DesktopState, { quitting, backendReady }),
+      Effect.provideService(DesktopState.DesktopState, {
+        quitting,
+        backendReady,
+        mainWindowCreated,
+      }),
       Effect.provideService(ElectronApp.ElectronApp, app),
       Effect.provideService(DesktopLifecycle.DesktopShutdown, shutdown),
       Effect.provideService(ElectronDialog.ElectronDialog, {
@@ -768,6 +773,7 @@ describe("DesktopApp provider daemon bootstrap credentials", () => {
         const shutdown = yield* DesktopLifecycle.DesktopShutdown;
         const quitting = yield* Ref.make(false);
         const backendReady = yield* Ref.make(false);
+        const mainWindowCreated = yield* Ref.make(false);
         const actions: string[] = [];
         const unexpected = () => Effect.die("fatal startup must not invoke other app APIs");
         const app: ElectronApp.ElectronAppShape = {
@@ -801,7 +807,11 @@ describe("DesktopApp provider daemon bootstrap credentials", () => {
             Effect.tap(() => Effect.sync(() => actions.push("shutdown-observed"))),
           ),
         }).pipe(
-          Effect.provideService(DesktopState.DesktopState, { backendReady, quitting }),
+          Effect.provideService(DesktopState.DesktopState, {
+            backendReady,
+            mainWindowCreated,
+            quitting,
+          }),
           Effect.provideService(ElectronApp.ElectronApp, app),
           Effect.provideService(ElectronDialog.ElectronDialog, {
             pickFolder: unexpected,
