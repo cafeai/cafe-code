@@ -72,8 +72,13 @@ export interface ProviderPipelinePolicy {
   readonly webSocketMaxFrameBytes: number;
 }
 
+const sharedTextEncoder = new TextEncoder();
+
 export function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
+  if (typeof Buffer !== "undefined" && typeof Buffer.byteLength === "function") {
+    return Buffer.byteLength(value, "utf8");
+  }
+  return sharedTextEncoder.encode(value).byteLength;
 }
 
 /** Encoded JSON size helper kept outside Effectful hot paths and diagnostics. */

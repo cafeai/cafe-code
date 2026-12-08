@@ -1269,16 +1269,19 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     Effect.map((map) => Array.from(map.entries())),
   );
 
-  const isOwnedActiveBinding = (binding: ProviderRuntimeBinding): boolean => {
+  const matchesThisRuntimeOwner = (binding: ProviderRuntimeBinding): boolean => {
     const payload = binding.runtimePayload;
     return (
-      (binding.status === "starting" || binding.status === "running") &&
       isRecord(payload) &&
       payload.runtimeOwnerId === runtimeOwner.runtimeOwnerId &&
       payload.runtimeOwnerPid === runtimeOwner.runtimeOwnerPid &&
       payload.runtimeOwnerStartedAt === runtimeOwner.runtimeOwnerStartedAt
     );
   };
+
+  const isOwnedActiveBinding = (binding: ProviderRuntimeBinding): boolean =>
+    (binding.status === "starting" || binding.status === "running") &&
+    matchesThisRuntimeOwner(binding);
 
   const isSameBindingGeneration = (
     before: ProviderRuntimeBinding,
@@ -1311,9 +1314,11 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
    * observations are bounded, and an inventory failure remains inconclusive.
    * No provider is restarted and no user input is replayed at this boundary.
    */
-  const reconcileOwnedSessionBindings = (instanceIds?: ReadonlySet<ProviderInstanceId>) =>
+    const reconcileOwnedSessionBindings = (instanceIds?: ReadonlySet<ProviderInstanceId>) =>
     Effect.gen(function* () {
-      const bindings = yield* directory.listBindings();
+      const bindings = yield* directory.listActiveBindings
+        ? directory.listActiveBindings()
+        : directory.listBindings();
       const candidatesByInstance = new Map<ProviderInstanceId, ProviderRuntimeBinding[]>();
       for (const binding of bindings) {
         const instanceId = binding.providerInstanceId;
@@ -3336,10 +3341,11 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
   const isForeignOwnedActiveBinding = (binding: ProviderRuntimeBinding): boolean => {
     const payload = binding.runtimePayload;
     return (
+      binding.status !== "stopped" &&
       isRecord(payload) &&
       typeof payload.runtimeOwnerId === "string" &&
       payload.runtimeOwnerId.length > 0 &&
-      !isOwnedActiveBinding(binding)
+      !matchesThisRuntimeOwner(binding)
     );
   };
 
@@ -3624,15 +3630,58 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       )
       .pipe(Effect.asVoid);
 
-  const listSessions: ProviderServiceShape["listSessions"] = Effect.fn("listSessions")(
-    function* () {
-      const { sessions: activeSessions, adapters } = yield* readAdapterSessions;
-      // Persisted history cannot add an active native session to this inventory. Read
-      // only the bindings used below, once per active thread, so repeated health
-      // requests do not enumerate or load every saved thread. An empty active
-      // inventory therefore requires no binding reads at all.
+  const enrichSessionWithBinding = (
+    operation: string,
+    session: ProviderSession,
+    binding: ProviderRuntimeBinding | undefined,
+  ): Effect.Effect<ProviderSession> =>
+    Effect.gen(function* () {
+      if (!binding) {
+        return session;
+      }
+
+      const overrides: {
+        resumeCursor?: ProviderSession["resumeCursor"];
+        runtimeMode?: ProviderSession["runtimeMode"];
+        providerInstanceId?: ProviderSession["providerInstanceId"];
+      } = {};
+      overrides.providerInstanceId = dieOnMissingBindingInstanceId(operation, binding);
+      if (binding.provider !== session.provider) {
+        return yield* Effect.die(
+          new Error(
+            `${operation}: thread '${session.threadId}' is active on provider '${session.provider}' but persisted binding names provider '${binding.provider}'.`,
+          ),
+        );
+      }
+      if (overrides.providerInstanceId !== session.providerInstanceId) {
+        return yield* Effect.die(
+          new Error(
+            `${operation}: thread '${session.threadId}' is active on provider instance '${session.providerInstanceId}' but persisted binding names '${overrides.providerInstanceId}'.`,
+          ),
+        );
+      }
+      if (session.resumeCursor === undefined && binding.resumeCursor !== undefined) {
+        overrides.resumeCursor = binding.resumeCursor;
+      }
+      if (binding.runtimeMode !== undefined) {
+        overrides.runtimeMode = binding.runtimeMode;
+      }
+      return Object.assign({}, session, overrides);
+    });
+
+  const readBindingsForThreadIds = (threadIds: ReadonlyArray<ThreadId>) =>
+    Effect.gen(function* () {
+      if (threadIds.length === 0) {
+        return new Map<ThreadId, ProviderRuntimeBinding>();
+      }
+      if (directory.getBindings) {
+        const batched = yield* directory.getBindings(threadIds).pipe(Effect.option);
+        if (Option.isSome(batched)) {
+          return batched.value;
+        }
+      }
       const persistedBindings = yield* Effect.forEach(
-        new Set(activeSessions.map((session) => session.threadId)),
+        threadIds,
         (threadId) =>
           directory
             .getBinding(threadId)
@@ -3646,48 +3695,61 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           bindingsByThreadId.set(binding.threadId, binding);
         }
       }
+      return bindingsByThreadId;
+    });
+
+  const listSessions: ProviderServiceShape["listSessions"] = Effect.fn("listSessions")(
+    function* () {
+      const { sessions: activeSessions, adapters } = yield* readAdapterSessions;
+      // Persisted history cannot add an active native session to this inventory. Read
+      // only the bindings used below, batched across active threads, so repeated health
+      // requests do not enumerate or load every saved thread or issue N+1 SQLite queries.
+      // An empty active inventory therefore requires no binding reads at all.
+      const uniqueThreadIds = [...new Set(activeSessions.map((session) => session.threadId))];
+      const bindingsByThreadId = yield* readBindingsForThreadIds(uniqueThreadIds);
 
       const sessions: ProviderSession[] = [];
       for (const session of activeSessions) {
-        const binding = bindingsByThreadId.get(session.threadId);
-        if (!binding) {
-          sessions.push(session);
-          continue;
-        }
-
-        const overrides: {
-          resumeCursor?: ProviderSession["resumeCursor"];
-          runtimeMode?: ProviderSession["runtimeMode"];
-          providerInstanceId?: ProviderSession["providerInstanceId"];
-        } = {};
-        overrides.providerInstanceId = dieOnMissingBindingInstanceId(
-          "ProviderService.listSessions",
-          binding,
+        sessions.push(
+          yield* enrichSessionWithBinding(
+            "ProviderService.listSessions",
+            session,
+            bindingsByThreadId.get(session.threadId),
+          ),
         );
-        if (binding.provider !== session.provider) {
-          return yield* Effect.die(
-            new Error(
-              `ProviderService.listSessions: thread '${session.threadId}' is active on provider '${session.provider}' but persisted binding names provider '${binding.provider}'.`,
-            ),
-          );
-        }
-        if (overrides.providerInstanceId !== session.providerInstanceId) {
-          return yield* Effect.die(
-            new Error(
-              `ProviderService.listSessions: thread '${session.threadId}' is active on provider instance '${session.providerInstanceId}' but persisted binding names '${overrides.providerInstanceId}'.`,
-            ),
-          );
-        }
-        if (session.resumeCursor === undefined && binding.resumeCursor !== undefined) {
-          overrides.resumeCursor = binding.resumeCursor;
-        }
-        if (binding.runtimeMode !== undefined) {
-          overrides.runtimeMode = binding.runtimeMode;
-        }
-        sessions.push(Object.assign({}, session, overrides));
       }
       yield* refreshRuntimeOwnerHeartbeats(sessions, adapters);
       return sessions;
+    },
+  );
+
+  const getSession: NonNullable<ProviderServiceShape["getSession"]> = Effect.fn("getSession")(
+    function* (threadId: ThreadId) {
+      const currentAdapters = yield* getAdapterEntries;
+      let activeSession: ProviderSession | undefined;
+      for (const [instanceId, adapter] of currentAdapters) {
+        const candidate = adapter.getSession
+          ? Option.getOrUndefined(yield* adapter.getSession(threadId))
+          : (yield* adapter.listSessions()).find((session) => session.threadId === threadId);
+        if (candidate) {
+          activeSession = {
+            ...candidate,
+            providerInstanceId: instanceId,
+          };
+          break;
+        }
+      }
+      if (!activeSession) {
+        return Option.none<ProviderSession>();
+      }
+      const binding = Option.getOrUndefined(
+        yield* directory
+          .getBinding(threadId)
+          .pipe(Effect.orElseSucceed(() => Option.none<ProviderRuntimeBinding>())),
+      );
+      return Option.some(
+        yield* enrichSessionWithBinding("ProviderService.getSession", activeSession, binding),
+      );
     },
   );
 
@@ -4548,6 +4610,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     quiesceThreadForHardDelete,
     restartProviderRuntime,
     listSessions,
+    getSession,
     getCapabilities,
     getInstanceInfo,
     getGoal: (input) =>

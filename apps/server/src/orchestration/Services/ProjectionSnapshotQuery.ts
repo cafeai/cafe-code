@@ -341,6 +341,16 @@ export interface ProjectionSnapshotQueryShape {
   ) => Effect.Effect<Option.Option<OrchestrationProjectShell>, ProjectionRepositoryError>;
 
   /**
+   * Read all persisted project rows (including soft-deleted projects) without
+   * hydrating threads, messages, activities, or checkpoints.
+   * Optional so narrow test doubles need not implement it.
+   */
+  readonly listProjects?: () => Effect.Effect<
+    ReadonlyArray<OrchestrationProject>,
+    ProjectionRepositoryError
+  >;
+
+  /**
    * Read the earliest active thread for a project.
    */
   readonly getFirstActiveThreadIdByProjectId: (
@@ -369,6 +379,19 @@ export interface ProjectionSnapshotQueryShape {
   readonly getThreadShellByIdIncludingArchived?: (
     threadId: ThreadId,
   ) => Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError>;
+
+  /**
+   * Read the narrow runtime thread state (thread id, latest turn, and session)
+   * needed by provider runtime ingestion without loading liveWork, sidebar
+   * organization, or owned-group display metadata.
+   * Optional so narrow test doubles fall back to `getThreadShellById`.
+   */
+  readonly getThreadRuntimeShellById?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    Option.Option<Pick<OrchestrationThreadShell, "id" | "latestTurn" | "session">>,
+    ProjectionRepositoryError
+  >;
 
   /**
    * Thread organization read for management discovery: every retained group

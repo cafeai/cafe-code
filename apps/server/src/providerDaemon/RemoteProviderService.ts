@@ -734,9 +734,30 @@ async function readRemoteHealth(
  * without retaining their cause, before downstream diagnostics can render it.
  * Authentication already has a sanitized typed error and retains its identity.
  */
-export const recoverRemoteSessionInventory = <A, E extends { readonly message: string }, R>(
-  read: Effect.Effect<ReadonlyArray<A>, E, R>,
-): Effect.Effect<ReadonlyArray<A>, never, R> =>
+const UNSUPPORTED_RPC_DECODE_MESSAGE = "Provider request is unavailable or invalid.";
+const UNSUPPORTED_RPC_DECODE_PREFIXED_MESSAGE = `ProviderValidationError: ${UNSUPPORTED_RPC_DECODE_MESSAGE}`;
+
+export function isUnsupportedRemoteMethodError(error: unknown): boolean {
+  const cause =
+    // @effect-diagnostics-next-line instanceOfSchema:off
+    error instanceof ProviderAdapterRequestError ? error.cause : error;
+  // Older daemons reject an unknown RPC method during request schema decoding
+  // with HTTP 400 or this exact fixed decode refusal (which `rpc` prefixes
+  // with `ProviderValidationError: `). Never treat retirement or other
+  // ProviderValidationError responses from a live daemon as missing method
+  // support.
+  return (
+    (cause instanceof ProviderDaemonHttpStatusError && cause.statusCode === 400) ||
+    (cause instanceof ProviderDaemonRpcResponseError &&
+      cause.remoteErrorTag === "ProviderValidationError" &&
+      (cause.message === UNSUPPORTED_RPC_DECODE_PREFIXED_MESSAGE ||
+        cause.message === UNSUPPORTED_RPC_DECODE_MESSAGE))
+  );
+}
+
+const recoverRemoteSessionInventoryValue = <A, E extends { readonly message: string }, R>(
+  read: Effect.Effect<A, E, R>,
+): Effect.Effect<A, never, R> =>
   read.pipe(
     Effect.catch((error) =>
       remoteAuthenticationStatus(error) !== undefined
@@ -744,6 +765,10 @@ export const recoverRemoteSessionInventory = <A, E extends { readonly message: s
         : Effect.die(new ProviderDaemonSessionInventoryUnavailableError()),
     ),
   );
+
+export const recoverRemoteSessionInventory = <A, E extends { readonly message: string }, R>(
+  read: Effect.Effect<ReadonlyArray<A>, E, R>,
+): Effect.Effect<ReadonlyArray<A>, never, R> => recoverRemoteSessionInventoryValue(read);
 
 /** Retry only the event subscription; never reload credentials or replay RPCs. */
 export const retryRemoteProviderEventStream = <R>(input: {
@@ -1411,6 +1436,41 @@ const makeRemoteProviderService = Effect.gen(function* () {
       clearDrainingThreadOwnership(threadId, handle);
     });
 
+  const getSessionSupport = new WeakMap<ProviderDaemonClientConfig, "confirmed" | "unsupported">();
+
+  const listSessions: ProviderServiceShape["listSessions"] = () =>
+    Effect.gen(function* () {
+      const mergedByThreadId = new Map<string, ProviderSession>();
+      for (const handle of drainingHandles) {
+        if (handle.retired) continue;
+        const result = yield* guardedRpcOn(handle.config, {
+          method: "listSessions",
+          payload: {},
+        }).pipe(Effect.result);
+        if (result._tag === "Failure") {
+          const cleanGone =
+            handle.ownedThreadIds.size === 0 &&
+            (yield* Effect.promise(() => isCleanDrainSocketGone(result.failure, handle.config)));
+          if (cleanGone) {
+            retireDrainingHandle(handle);
+            continue;
+          }
+          return yield* Effect.fail(result.failure);
+        }
+        replaceDrainingHandleSessions(handle, result.success);
+        for (const session of result.success) {
+          mergedByThreadId.set(String(session.threadId), session);
+        }
+      }
+      const primarySessions = yield* guardedRpc({ method: "listSessions", payload: {} });
+      for (const session of primarySessions) {
+        mergedByThreadId.set(String(session.threadId), session);
+      }
+      return Array.from(mergedByThreadId.values()).filter(
+        (session) => !hardDeleteRetiredThreadIds.has(String(session.threadId)),
+      );
+    }).pipe(recoverRemoteSessionInventory);
+
   const service: ProviderServiceShape = {
     startSession: (threadId, input) =>
       guardRemoteProviderThreadOperation({
@@ -1650,38 +1710,85 @@ const makeRemoteProviderService = Effect.gen(function* () {
           stoppedSessionCount,
         };
       }),
-    listSessions: () =>
-      Effect.gen(function* () {
-        const mergedByThreadId = new Map<string, ProviderSession>();
+    listSessions,
+    getSession: (threadId) => {
+      if (hardDeleteRetiredThreadIds.has(String(threadId))) {
+        return Effect.succeed(Option.none());
+      }
+      const querySessionOnConfig = (config: ProviderDaemonClientConfig) => {
+        const fallbackOnConfig = () =>
+          guardedRpcOn(config, { method: "listSessions", payload: {} }).pipe(
+            Effect.map((sessions) =>
+              Option.fromNullishOr(
+                sessions.find(
+                  (session) =>
+                    session.threadId === threadId &&
+                    !hardDeleteRetiredThreadIds.has(String(session.threadId)),
+                ),
+              ),
+            ),
+          );
+        if (getSessionSupport.get(config) === "unsupported") {
+          return fallbackOnConfig();
+        }
+        return guardedRpcOn(config, { method: "getSession", payload: { threadId } }).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              getSessionSupport.set(config, "confirmed");
+            }),
+          ),
+          Effect.map((session) =>
+            session === null || hardDeleteRetiredThreadIds.has(String(session.threadId))
+              ? Option.none()
+              : Option.some(session),
+          ),
+          Effect.catch((error) => {
+            if (
+              getSessionSupport.get(config) !== "confirmed" &&
+              isUnsupportedRemoteMethodError(error)
+            ) {
+              getSessionSupport.set(config, "unsupported");
+              return fallbackOnConfig();
+            }
+            return Effect.fail(error);
+          }),
+        );
+      };
+
+      const ownedHandle = targetHandleForThread(threadId);
+      if (ownedHandle !== undefined) {
+        return querySessionOnConfig(ownedHandle.config).pipe(recoverRemoteSessionInventoryValue);
+      }
+
+      return Effect.gen(function* () {
+        const primarySession = yield* querySessionOnConfig(daemonConfig);
+        if (Option.isSome(primarySession)) {
+          return primarySession;
+        }
         for (const handle of drainingHandles) {
           if (handle.retired) continue;
-          const result = yield* guardedRpcOn(handle.config, {
-            method: "listSessions",
-            payload: {},
-          }).pipe(Effect.result);
-          if (result._tag === "Failure") {
+          const drainingResult = yield* querySessionOnConfig(handle.config).pipe(Effect.result);
+          if (drainingResult._tag === "Failure") {
             const cleanGone =
               handle.ownedThreadIds.size === 0 &&
-              (yield* Effect.promise(() => isCleanDrainSocketGone(result.failure, handle.config)));
+              (yield* Effect.promise(() =>
+                isCleanDrainSocketGone(drainingResult.failure, handle.config),
+              ));
             if (cleanGone) {
               retireDrainingHandle(handle);
               continue;
             }
-            return yield* Effect.fail(result.failure);
+            return yield* Effect.fail(drainingResult.failure);
           }
-          replaceDrainingHandleSessions(handle, result.success);
-          for (const session of result.success) {
-            mergedByThreadId.set(String(session.threadId), session);
+          if (Option.isSome(drainingResult.success)) {
+            handle.ownedThreadIds.add(String(threadId));
+            drainingThreadOwner.set(String(threadId), handle);
+            return drainingResult.success;
           }
         }
-        const primarySessions = yield* guardedRpc({ method: "listSessions", payload: {} });
-        for (const session of primarySessions) {
-          mergedByThreadId.set(String(session.threadId), session);
-        }
-        return Array.from(mergedByThreadId.values()).filter(
-          (session) => !hardDeleteRetiredThreadIds.has(String(session.threadId)),
-        );
-      }).pipe(recoverRemoteSessionInventory),
+        return Option.none();
+      }).pipe(recoverRemoteSessionInventoryValue);
+    },
     getCapabilities: (instanceId) =>
       guardRemoteProviderThreadOperation({
         retiredThreadIds: hardDeleteRetiredThreadIds,

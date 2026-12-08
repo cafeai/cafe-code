@@ -42,6 +42,7 @@ export function providerDaemonRequestThreadIds(
     case "commitConversationRollback":
     case "finishConversationRollback":
     case "readSubagentDetail":
+    case "getSession":
       return [request.payload.threadId];
     case "forkSession":
       return [request.payload.sourceThreadId, request.payload.targetThreadId];

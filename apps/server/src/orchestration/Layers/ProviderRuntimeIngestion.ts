@@ -435,7 +435,8 @@ function itemLifecycleActivitySummary(
     typeof payload.title === "string" &&
     payload.title.trim().length > 0
   ) {
-    return lifecycle === "started" ? `${payload.title} started` : payload.title;
+    const title = payload.title.trim();
+    return lifecycle === "started" ? `${title} started` : title;
   }
 
   return lifecycle === "started" ? "Tool started" : "Tool";
@@ -1154,7 +1155,7 @@ function runtimeEventToActivities(
           createdAt: event.createdAt,
           tone: "tool",
           kind: "tool.updated",
-          summary: event.payload.title ?? "Tool updated",
+          summary: event.payload.title?.trim() || "Tool updated",
           payload: {
             ...geminiDetachedToolPresentation(event),
             ...(taskOwner ? { taskOwner } : {}),
@@ -1883,9 +1884,10 @@ const make = Effect.gen(function* () {
   });
 
   const resolveThreadShell = Effect.fn("resolveThreadShell")(function* (threadId: ThreadId) {
-    return yield* projectionSnapshotQuery
-      .getThreadShellById(threadId)
-      .pipe(Effect.map(Option.getOrUndefined));
+    const read =
+      projectionSnapshotQuery.getThreadRuntimeShellById ??
+      projectionSnapshotQuery.getThreadShellById;
+    return yield* read(threadId).pipe(Effect.map(Option.getOrUndefined));
   });
 
   const rememberAssistantMessageId = (threadId: ThreadId, turnId: TurnId, messageId: MessageId) =>
@@ -2606,18 +2608,27 @@ const make = Effect.gen(function* () {
     } as const;
   });
 
+  const getProviderSessionForThread = (threadId: ThreadId) =>
+    providerService.getSession
+      ? providerService.getSession(threadId)
+      : providerService
+          .listSessions()
+          .pipe(
+            Effect.map((sessions) =>
+              Option.fromNullishOr(sessions.find((entry) => entry.threadId === threadId)),
+            ),
+          );
+
   const getExpectedProviderTurnIdForThread = Effect.fn("getExpectedProviderTurnIdForThread")(
     function* (threadId: ThreadId) {
-      const sessions = yield* providerService.listSessions();
-      const session = sessions.find((entry) => entry.threadId === threadId);
+      const session = Option.getOrUndefined(yield* getProviderSessionForThread(threadId));
       return session?.activeTurnId;
     },
   );
 
   const getRunningProviderTurnIdForThread = Effect.fn("getRunningProviderTurnIdForThread")(
     function* (threadId: ThreadId) {
-      const sessions = yield* providerService.listSessions();
-      const session = sessions.find((entry) => entry.threadId === threadId);
+      const session = Option.getOrUndefined(yield* getProviderSessionForThread(threadId));
       return session?.status === "running" ? session.activeTurnId : undefined;
     },
   );
@@ -2637,7 +2648,7 @@ const make = Effect.gen(function* () {
     "hasRegisteredSessionForFailureRecovery",
   )(function* (event: ProviderRuntimeEvent, failedAt: string) {
     if (!(Date.parse(event.createdAt) > Date.parse(failedAt))) return false;
-    const sessions = yield* providerService.listSessions().pipe(
+    const sessionOption = yield* getProviderSessionForThread(event.threadId).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("provider runtime ingestion could not verify failed-session recovery", {
           threadId: event.threadId,
@@ -2646,17 +2657,20 @@ const make = Effect.gen(function* () {
           eventId: event.eventId,
           eventType: event.type,
           cause: Cause.pretty(cause),
-        }).pipe(Effect.as([])),
+        }).pipe(Effect.as(Option.none())),
       ),
     );
-    return sessions.some(
-      (session) =>
-        session.threadId === event.threadId &&
-        session.provider === event.provider &&
-        (event.providerInstanceId === undefined ||
-          session.providerInstanceId === event.providerInstanceId) &&
-        Date.parse(session.updatedAt) > Date.parse(failedAt) &&
-        (session.status === "ready" || session.status === "running"),
+    if (Option.isNone(sessionOption)) {
+      return false;
+    }
+    const session = sessionOption.value;
+    return (
+      session.threadId === event.threadId &&
+      session.provider === event.provider &&
+      (event.providerInstanceId === undefined ||
+        session.providerInstanceId === event.providerInstanceId) &&
+      Date.parse(session.updatedAt) > Date.parse(failedAt) &&
+      (session.status === "ready" || session.status === "running")
     );
   });
 
@@ -2747,17 +2761,20 @@ const make = Effect.gen(function* () {
           : sameRuntimeBinding && incomingRuntimeId === currentRuntimeId
             ? true
             : isRuntimeAdmissionEvent &&
-              (yield* providerService.listSessions().pipe(
-                Effect.map((sessions) =>
-                  sessions.some(
-                    (session) =>
-                      session.threadId === event.threadId &&
-                      session.provider === event.provider &&
-                      session.providerInstanceId === event.providerInstanceId &&
-                      session.subagentRuntimeId === incomingRuntimeId &&
-                      session.status !== "closed",
-                  ),
-                ),
+              (yield* getProviderSessionForThread(event.threadId).pipe(
+                Effect.map((sessionOption) => {
+                  if (Option.isNone(sessionOption)) {
+                    return false;
+                  }
+                  const session = sessionOption.value;
+                  return (
+                    session.threadId === event.threadId &&
+                    session.provider === event.provider &&
+                    session.providerInstanceId === event.providerInstanceId &&
+                    session.subagentRuntimeId === incomingRuntimeId &&
+                    session.status !== "closed"
+                  );
+                }),
                 Effect.catchCause((cause) =>
                   Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(false),
                 ),
@@ -4417,37 +4434,43 @@ const make = Effect.gen(function* () {
           // synchronously scan millions of activities/events during daemon
           // replay and starve desktop readiness. Each candidate below is then
           // revalidated through its immutable event/activity primary keys.
-          const [acceptedCandidates, providerSessionsOption] = yield* Effect.all([
-            readAcceptedCodexSteerRecoveryBarriers(sql, [thread.id]),
-            providerService.listSessions().pipe(Effect.option),
+          const acceptedCandidates = yield* readAcceptedCodexSteerRecoveryBarriers(sql, [
+            thread.id,
           ]);
           const terminalAcceptedCandidates = acceptedCandidates.filter(
             (candidate) =>
               candidate.threadId === thread.id && candidate.acceptedTurnId === terminalTurnId,
           );
-          const projectionEvidence = (yield* Effect.forEach(
-            terminalAcceptedCandidates,
-            (candidate) =>
-              projectionSnapshotQuery.getCodexSteerAcceptanceEvidence({
-                exactAcceptedBarrier: {
-                  _tag: "accepted",
-                  threadId: candidate.threadId,
-                  eventSequence: candidate.sequence,
-                  intentSequence: candidate.intentSequence,
-                  intentCreatedAt: candidate.intentCreatedAt,
-                  activityId: candidate.activityId,
-                  acceptedTurnId: candidate.acceptedTurnId,
-                  clientCorrelationId: candidate.clientCorrelationId,
-                  messageId: candidate.messageId,
-                  acceptedAt: candidate.acceptedAt,
-                },
-              }),
-            // The compact ledger is normally empty or contains one row for
-            // this turn. Serialize exact primary-key reads so corrupted
-            // local state cannot amplify SQLite work during startup replay.
-            { concurrency: 1 },
-          )).flat();
-          if (Option.isNone(providerSessionsOption)) {
+          if (terminalAcceptedCandidates.length === 0) {
+            return;
+          }
+          const [projectionEvidenceNested, providerSessionResultOption] = yield* Effect.all([
+            Effect.forEach(
+              terminalAcceptedCandidates,
+              (candidate) =>
+                projectionSnapshotQuery.getCodexSteerAcceptanceEvidence({
+                  exactAcceptedBarrier: {
+                    _tag: "accepted",
+                    threadId: candidate.threadId,
+                    eventSequence: candidate.sequence,
+                    intentSequence: candidate.intentSequence,
+                    intentCreatedAt: candidate.intentCreatedAt,
+                    activityId: candidate.activityId,
+                    acceptedTurnId: candidate.acceptedTurnId,
+                    clientCorrelationId: candidate.clientCorrelationId,
+                    messageId: candidate.messageId,
+                    acceptedAt: candidate.acceptedAt,
+                  },
+                }),
+              // The compact ledger is normally empty or contains one row for
+              // this turn. Serialize exact primary-key reads so corrupted
+              // local state cannot amplify SQLite work during startup replay.
+              { concurrency: 1 },
+            ),
+            getProviderSessionForThread(thread.id).pipe(Effect.option),
+          ]);
+          const projectionEvidence = projectionEvidenceNested.flat();
+          if (Option.isNone(providerSessionResultOption)) {
             yield* Effect.logWarning(
               "Codex terminal steer recovery skipped without provider session evidence",
               {
@@ -4457,10 +4480,7 @@ const make = Effect.gen(function* () {
             );
             return;
           }
-          const providerSessions = providerSessionsOption.value;
-          const providerSession = providerSessions.find(
-            (session) => session.threadId === thread.id,
-          );
+          const providerSession = Option.getOrUndefined(providerSessionResultOption.value);
           const providerActiveTurnId =
             providerSession?.status === "running" && providerSession.activeTurnId !== undefined
               ? providerSession.activeTurnId
@@ -4606,18 +4626,19 @@ const make = Effect.gen(function* () {
     );
 
   let workTurnRecords = 0;
-  let workTurnStartedAt = performance.now();
-  const accountIngestionWork = (): Effect.Effect<void> =>
+  let workTurnElapsedMs = 0;
+  const accountIngestionWork = (itemElapsedMs: number): Effect.Effect<void> =>
     Effect.suspend(() => {
       workTurnRecords += 1;
+      workTurnElapsedMs += Math.max(0, itemElapsedMs);
       if (
         workTurnRecords < PROVIDER_PIPELINE_POLICY.workTurnMaxRecords &&
-        performance.now() - workTurnStartedAt < PROVIDER_PIPELINE_POLICY.workTurnMaxElapsedMs
+        workTurnElapsedMs < PROVIDER_PIPELINE_POLICY.workTurnMaxElapsedMs
       ) {
         return Effect.void;
       }
       workTurnRecords = 0;
-      workTurnStartedAt = performance.now();
+      workTurnElapsedMs = 0;
       // Persist at the same bounded work-turn boundary that yields HTTP a
       // macrotask. A count-only 1,000-event checkpoint loses all useful
       // progress when a replay contains fewer records and a later pathological
@@ -4632,20 +4653,23 @@ const make = Effect.gen(function* () {
     });
 
   const processInputSafely = (input: RuntimeIngestionInput) =>
-    processInput(input).pipe(
-      Effect.catchCause((cause) => {
-        if (Cause.hasInterruptsOnly(cause)) {
-          return Effect.failCause(cause);
-        }
-        return Effect.logWarning("provider runtime ingestion failed to process event", {
-          source: input.source,
-          eventId: input.event.eventId,
-          eventType: input.event.type,
-          cause: Cause.pretty(cause),
-        });
-      }),
-      Effect.flatMap(() => accountIngestionWork()),
-    );
+    Effect.suspend(() => {
+      const itemStartedAt = performance.now();
+      return processInput(input).pipe(
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) {
+            return Effect.failCause(cause);
+          }
+          return Effect.logWarning("provider runtime ingestion failed to process event", {
+            source: input.source,
+            eventId: input.event.eventId,
+            eventType: input.event.type,
+            cause: Cause.pretty(cause),
+          });
+        }),
+        Effect.flatMap(() => accountIngestionWork(performance.now() - itemStartedAt)),
+      );
+    });
 
   const worker = yield* makeDrainableWorker(processInputSafely);
 

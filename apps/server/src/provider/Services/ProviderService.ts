@@ -58,6 +58,7 @@ import type {
 } from "@cafecode/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
+import type * as Option from "effect/Option";
 import type * as Stream from "effect/Stream";
 
 import type { ProviderServiceError } from "../Errors.ts";
@@ -237,6 +238,12 @@ export interface ProviderServiceShape {
    * Aggregates runtime session lists from all registered adapters.
    */
   readonly listSessions: () => Effect.Effect<ReadonlyArray<ProviderSession>>;
+
+  /**
+   * Read the active provider session for a single thread, if any.
+   * Optional so narrow test doubles fall back to `listSessions`.
+   */
+  readonly getSession?: (threadId: ThreadId) => Effect.Effect<Option.Option<ProviderSession>>;
 
   /**
    * Read capabilities for the adapter bound to a configured provider instance.

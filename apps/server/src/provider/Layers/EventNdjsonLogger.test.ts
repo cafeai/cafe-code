@@ -207,4 +207,97 @@ describe("EventNdjsonLogger", () => {
       }
     }),
   );
+
+  it.effect("batches records without rotating away lines that still fit", () =>
+    Effect.gen(function* () {
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cafe-provider-log-retention-"));
+      const basePath = path.join(tempDir, "provider-native.ndjson");
+      const threadId = ThreadId.make("thread-retention");
+      const threadPath = path.join(tempDir, `${threadId}.log`);
+      try {
+        // Two records fit per file. When B and C flush together, only B fits
+        // beside the existing A. D then fits beside C without another rotation.
+        for (const batch of [["a"], ["b", "c"], ["d"]]) {
+          const logger = yield* makeEventNdjsonLogger(basePath, {
+            stream: "native",
+            maxBytes: 140,
+            maxFiles: 1,
+          });
+          assert.isDefined(logger);
+          for (const id of batch) yield* logger!.write({ id, text: "ββββ" }, threadId);
+          yield* logger!.close();
+        }
+
+        const payloads = (filePath: string) =>
+          fs
+            .readFileSync(filePath, "utf8")
+            .trimEnd()
+            .split("\n")
+            .map(parseLogLine)
+            .map((line) => line.payload);
+        assert.deepEqual(payloads(`${threadPath}.1`), [
+          '{"id":"a","text":"ββββ"}',
+          '{"id":"b","text":"ββββ"}',
+        ]);
+        assert.deepEqual(payloads(threadPath), [
+          '{"id":"c","text":"ββββ"}',
+          '{"id":"d","text":"ββββ"}',
+        ]);
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  it.effect("flushes evicted LRU writers cleanly without losing buffered lines", () =>
+    Effect.gen(function* () {
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-provider-log-"));
+      const basePath = path.join(tempDir, "provider-native.ndjson");
+
+      try {
+        const logger = yield* makeEventNdjsonLogger(basePath, {
+          stream: "native",
+          maxActiveWriters: 2,
+          batchWindowMs: 5_000,
+        });
+        assert.notEqual(logger, undefined);
+        if (!logger) {
+          return;
+        }
+
+        // Writing 3 distinct threads with maxActiveWriters=2 must flush thread-a on eviction.
+        yield* logger.write({ id: "a-1" }, ThreadId.make("thread-a"));
+        yield* logger.write({ id: "b-1" }, ThreadId.make("thread-b"));
+        yield* logger.write({ id: "c-1" }, ThreadId.make("thread-c"));
+
+        const threadAPath = path.join(tempDir, "thread-a.log");
+        assert.equal(fs.existsSync(threadAPath), true);
+        assert.equal(
+          parseLogLine(fs.readFileSync(threadAPath, "utf8").trim()).payload,
+          '{"id":"a-1"}',
+        );
+
+        // Re-opening an evicted segment appends cleanly alongside prior records.
+        yield* logger.write({ id: "a-2" }, ThreadId.make("thread-a"));
+        yield* logger.close();
+
+        const aLines = fs
+          .readFileSync(threadAPath, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => parseLogLine(line).payload);
+        assert.deepEqual(aLines, ['{"id":"a-1"}', '{"id":"a-2"}']);
+        assert.equal(
+          parseLogLine(fs.readFileSync(path.join(tempDir, "thread-b.log"), "utf8").trim()).payload,
+          '{"id":"b-1"}',
+        );
+        assert.equal(
+          parseLogLine(fs.readFileSync(path.join(tempDir, "thread-c.log"), "utf8").trim()).payload,
+          '{"id":"c-1"}',
+        );
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    }),
+  );
 });

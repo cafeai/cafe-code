@@ -1192,6 +1192,17 @@ const executeRpcRequest = (
       return providerService.restartProviderRuntime(request.payload);
     case "listSessions":
       return providerService.listSessions();
+    case "getSession":
+      return providerService.getSession
+        ? providerService.getSession(request.payload.threadId).pipe(Effect.map(Option.getOrNull))
+        : providerService
+            .listSessions()
+            .pipe(
+              Effect.map(
+                (sessions) =>
+                  sessions.find((session) => session.threadId === request.payload.threadId) ?? null,
+              ),
+            );
     case "getCapabilities":
       return providerService.getCapabilities(request.payload.instanceId);
     case "getInstanceInfo":

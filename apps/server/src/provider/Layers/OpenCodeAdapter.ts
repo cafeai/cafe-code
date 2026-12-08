@@ -2305,6 +2305,12 @@ export function makeOpenCodeAdapter(
         }
       });
 
+    const getSession: NonNullable<OpenCodeAdapterShape["getSession"]> = (threadId) =>
+      Effect.sync(() => {
+        const context = sessions.get(threadId);
+        return context !== undefined ? Option.some({ ...context.session }) : Option.none();
+      });
+
     return {
       provider: PROVIDER,
       capabilities: {
@@ -2322,6 +2328,7 @@ export function makeOpenCodeAdapter(
       stopSession,
       reapIdleSession,
       listSessions,
+      getSession,
       hasSession,
       readThread,
       rollbackThread,

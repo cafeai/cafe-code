@@ -77,6 +77,12 @@ export type GetProviderSubagentHistoryBindingInput =
 export const GetProviderSessionRuntimeInput = Schema.Struct({ threadId: ThreadId });
 export type GetProviderSessionRuntimeInput = typeof GetProviderSessionRuntimeInput.Type;
 
+export const GetProviderSessionRuntimesByThreadIdsInput = Schema.Struct({
+  threadIds: Schema.Array(ThreadId),
+});
+export type GetProviderSessionRuntimesByThreadIdsInput =
+  typeof GetProviderSessionRuntimesByThreadIdsInput.Type;
+
 export const DeleteProviderSessionRuntimeInput = Schema.Struct({ threadId: ThreadId });
 export type DeleteProviderSessionRuntimeInput = typeof DeleteProviderSessionRuntimeInput.Type;
 
@@ -104,11 +110,28 @@ export interface ProviderSessionRuntimeRepositoryShape {
   ) => Effect.Effect<Option.Option<ProviderSessionRuntime>, ProviderSessionRuntimeRepositoryError>;
 
   /**
+   * Batch read provider runtime state for a set of canonical thread ids.
+   * Optional so narrow test doubles need not implement it.
+   */
+  readonly getByThreadIds?: (
+    input: GetProviderSessionRuntimesByThreadIdsInput,
+  ) => Effect.Effect<ReadonlyArray<ProviderSessionRuntime>, ProviderSessionRuntimeRepositoryError>;
+
+  /**
    * List all provider runtime rows.
    *
    * Returned in ascending last-seen order.
    */
   readonly list: () => Effect.Effect<
+    ReadonlyArray<ProviderSessionRuntime>,
+    ProviderSessionRuntimeRepositoryError
+  >;
+
+  /**
+   * List non-stopped provider runtime rows (`status != 'stopped'`).
+   * Optional so narrow test doubles need not implement it.
+   */
+  readonly listActive?: () => Effect.Effect<
     ReadonlyArray<ProviderSessionRuntime>,
     ProviderSessionRuntimeRepositoryError
   >;

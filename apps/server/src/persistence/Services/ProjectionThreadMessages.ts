@@ -56,6 +56,18 @@ export const DeleteProjectionThreadMessagesInput = Schema.Struct({
 });
 export type DeleteProjectionThreadMessagesInput = typeof DeleteProjectionThreadMessagesInput.Type;
 
+export const AppendStreamingProjectionThreadMessageDeltaInput = Schema.Struct({
+  messageId: MessageId,
+  threadId: ThreadId,
+  turnId: Schema.NullOr(TurnId),
+  role: OrchestrationMessageRole,
+  deltaText: Schema.String,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type AppendStreamingProjectionThreadMessageDeltaInput =
+  typeof AppendStreamingProjectionThreadMessageDeltaInput.Type;
+
 export const CloseStreamingProjectionThreadMessagesByTurnInput = Schema.Struct({
   threadId: ThreadId,
   turnId: TurnId,
@@ -75,6 +87,15 @@ export interface ProjectionThreadMessageRepositoryShape {
    */
   readonly upsert: (
     message: ProjectionThreadMessage,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+
+  /**
+   * Append a streaming text delta directly in SQLite without reading,
+   * decoding, and rewriting the full accumulated message text through JS.
+   * Optional so narrow test doubles need not implement it.
+   */
+  readonly appendStreamingDelta?: (
+    input: AppendStreamingProjectionThreadMessageDeltaInput,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
 
   /**

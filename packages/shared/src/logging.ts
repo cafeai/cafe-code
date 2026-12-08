@@ -57,6 +57,27 @@ export class RotatingFileSink {
     }
   }
 
+  /** Batch complete records that would land in the same file with individual writes. */
+  writeRecords(records: ReadonlyArray<string>): void {
+    let start = 0;
+    while (start < records.length) {
+      const first = records[start]!;
+      const remaining = this.maxBytes - this.currentSize;
+      let size = Buffer.byteLength(first);
+      const capacity = size > remaining ? this.maxBytes : remaining;
+      let end = start + 1;
+      while (end < records.length) {
+        const nextSize = size + Buffer.byteLength(records[end]!);
+        if (nextSize > capacity) break;
+        size = nextSize;
+        end += 1;
+      }
+
+      this.write(end === start + 1 ? first : records.slice(start, end).join(""));
+      start = end;
+    }
+  }
+
   private rotate(): void {
     try {
       const oldest = this.withSuffix(this.maxFiles);

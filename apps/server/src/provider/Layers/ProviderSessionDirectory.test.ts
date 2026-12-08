@@ -915,4 +915,41 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
 
       fs.rmSync(tempDir, { recursive: true, force: true });
     }));
+
+  it("listActiveBindings returns only non-stopped sessions", () =>
+    Effect.gen(function* () {
+      const directory = yield* ProviderSessionDirectory;
+      const stoppedThread = ThreadId.make("thread-stopped-row");
+      const startingThread = ThreadId.make("thread-starting-row");
+      const runningThread = ThreadId.make("thread-running-row");
+
+      yield* directory.upsert({
+        provider: ProviderDriverKind.make("codex"),
+        threadId: stoppedThread,
+        status: "stopped",
+      });
+      yield* directory.upsert({
+        provider: ProviderDriverKind.make("codex"),
+        threadId: startingThread,
+        status: "starting",
+      });
+      yield* directory.upsert({
+        provider: ProviderDriverKind.make("claudeAgent"),
+        threadId: runningThread,
+        status: "running",
+      });
+
+      const allBindings = yield* directory.listBindings();
+      assert.equal(allBindings.length, 3);
+
+      const activeBindings = yield* directory.listActiveBindings!();
+      assert.deepEqual(
+        activeBindings.map((binding) => binding.threadId).toSorted(),
+        [runningThread, startingThread].toSorted(),
+      );
+      assert.equal(
+        activeBindings.some((binding) => binding.status === "stopped"),
+        false,
+      );
+    }));
 });

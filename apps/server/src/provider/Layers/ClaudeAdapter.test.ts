@@ -2537,11 +2537,17 @@ describe("ClaudeAdapterLive", () => {
           let managementDisposed = false;
           const management = {
             name: "cafe-code-fixture",
-            launch: {
-              command: process.execPath,
-              args: [path.join(process.cwd(), "inert-management.mjs")],
-              env: { ELECTRON_RUN_AS_NODE: "1" },
-            },
+            launch: configuredInstance
+              ? {
+                  command: path.join(process.cwd(), "inert-cafe-mcp-bridge"),
+                  args: ["cafe-code", "synthetic-private-connection.json"],
+                  env: {},
+                }
+              : {
+                  command: process.execPath,
+                  args: [path.join(process.cwd(), "inert-management.mjs")],
+                  env: { ELECTRON_RUN_AS_NODE: "1" },
+                },
             dispose: Effect.sync(() => {
               managementDisposed = true;
             }),

@@ -38,6 +38,14 @@ export interface ProjectionStateRepositoryShape {
   readonly upsert: (row: ProjectionState) => Effect.Effect<void, ProjectionRepositoryError>;
 
   /**
+   * Batch insert or replace multiple projection cursor rows in a single statement.
+   * Optional so narrow test doubles need not implement it.
+   */
+  readonly upsertMany?: (
+    rows: ReadonlyArray<ProjectionState>,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+
+  /**
    * Read projection cursor state for a projector key.
    */
   readonly getByProjector: (

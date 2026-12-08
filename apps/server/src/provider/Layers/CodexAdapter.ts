@@ -8082,6 +8082,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       { concurrency: 1 },
     );
 
+  const getSession: NonNullable<CodexAdapterShape["getSession"]> = (threadId) =>
+    Effect.suspend(() => {
+      const session = sessions.get(threadId);
+      if (!session || session.stopped) {
+        return Effect.succeed(Option.none<ProviderSession>());
+      }
+      return session.runtime.getSession.pipe(Effect.map(Option.some));
+    });
+
   const hasSession: CodexAdapterShape["hasSession"] = (threadId) =>
     Effect.succeed(Boolean(sessions.get(threadId) && !sessions.get(threadId)?.stopped));
 
@@ -8147,6 +8156,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     stopSession,
     reapIdleSession,
     listSessions,
+    getSession,
     hasSession,
     stopAll,
     get streamEvents() {

@@ -12320,7 +12320,18 @@ describe("ProviderRuntimeIngestion", () => {
   });
 
   it("persists independent projection_state cursors per daemonId without clobbering", async () => {
-    const harness = await createHarness();
+    let monotonicNowMs = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => monotonicNowMs);
+    const harness = await createHarness({
+      dispatchGate: (command, dispatch) => {
+        if (command.type === "thread.session.set" && command.session.status === "ready") {
+          // Cross one bounded work-turn budget on the second event so both
+          // dirty daemon cursors flush deterministically regardless of host speed.
+          monotonicNowMs += PROVIDER_PIPELINE_POLICY.workTurnMaxElapsedMs + 1;
+        }
+        return dispatch(command);
+      },
+    });
     const daemonAProjector = providerDaemonCursorProjector("1111222233334444");
     const daemonBProjector = providerDaemonCursorProjector("5555666677778888");
     const threadId = asThreadId("thread-1");

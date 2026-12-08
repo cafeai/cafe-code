@@ -397,4 +397,50 @@ describe("OrchestrationSubscriptionHub", () => {
       ),
     );
   });
+
+  it("parks fallback tail polling while zero subscribers are connected and resumes on subscribe", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          let durableReadCount = 0;
+          const live = yield* PubSub.unbounded<OrchestrationEvent>();
+          const engine: OrchestrationEngineShape = {
+            readEvents: () => {
+              durableReadCount += 1;
+              return Stream.empty;
+            },
+            dispatch: () => Effect.die("unused"),
+            retireThreadForHardDelete: () => Effect.die("unused"),
+            purgeHardDeletedThread: () => Effect.die("unused"),
+            diagnosticsSnapshot: Effect.die("unused"),
+            streamDomainEvents: Stream.fromPubSub(live),
+          };
+          const hub = yield* makeOrchestrationSubscriptionHub({
+            orchestrationEngine: engine,
+            initialCursor: 0,
+            pollInterval: Duration.millis(20),
+          });
+
+          yield* Effect.sleep(Duration.millis(80));
+          expect(durableReadCount).toBe(1);
+
+          const subscriber = yield* Stream.runHead(
+            hub.eventsFrom({
+              fromSequenceExclusive: 0,
+              route: { kind: "shell" },
+            }),
+          ).pipe(Effect.forkScoped);
+
+          yield* Effect.sleep(Duration.millis(70));
+          expect(durableReadCount).toBeGreaterThan(1);
+
+          yield* Fiber.interrupt(subscriber);
+          yield* yieldHub;
+          const countAfterUnsubscribe = durableReadCount;
+          yield* Effect.sleep(Duration.millis(80));
+          expect(durableReadCount).toBeLessThanOrEqual(countAfterUnsubscribe + 1);
+        }),
+      ),
+    );
+  });
 });

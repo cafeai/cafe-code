@@ -34,6 +34,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -51,6 +52,7 @@ import {
   guardRemoteCodexFailedRootRestart,
   guardRemoteCodexPhasedRecovery,
   isRetryableProviderDaemonControlError,
+  isUnsupportedRemoteMethodError,
   isVoidProviderDaemonRpcMethod,
   ProviderDaemonRpcResponseError,
   ProviderDaemonAuthenticationError,
@@ -1416,6 +1418,47 @@ describe("RemoteProviderService", () => {
     assert.include(error.detail, "provider instance is not configured");
   });
 
+  it("only classifies decode-refusal validation errors or HTTP 400 as unsupported remote methods", () => {
+    const retiringError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "ProviderValidationError: Provider daemon is retiring.",
+      ),
+    );
+    const retiredThreadError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "ProviderValidationError: Thread 'thread-1' is permanently retired and cannot accept provider work.",
+      ),
+    );
+    const prefixedDecodeRefusalError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "ProviderValidationError: Provider request is unavailable or invalid.",
+      ),
+    );
+    const bareDecodeRefusalError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "Provider request is unavailable or invalid.",
+      ),
+    );
+    const badRequestError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonHttpStatusError(400),
+    );
+
+    assert.isFalse(isUnsupportedRemoteMethodError(retiringError));
+    assert.isFalse(isUnsupportedRemoteMethodError(retiredThreadError));
+    assert.isTrue(isUnsupportedRemoteMethodError(prefixedDecodeRefusalError));
+    assert.isTrue(isUnsupportedRemoteMethodError(bareDecodeRefusalError));
+    assert.isTrue(isUnsupportedRemoteMethodError(badRequestError));
+  });
+
   it.effect(
     "multiplexes primary and draining daemons across listSessions, RPC routing, idle start retirement, restart refresh, and clean ENOENT detach",
     () =>
@@ -1547,6 +1590,9 @@ describe("RemoteProviderService", () => {
                 let value: unknown = null;
                 if (rpcReq.method === "listSessions") {
                   value = Array.from(sessions.values());
+                } else if (rpcReq.method === "getSession") {
+                  const tid = rpcReq.payload.threadId as ThreadId;
+                  value = sessions.get(tid) ?? null;
                 } else if (rpcReq.method === "startSession") {
                   const tid = rpcReq.payload.threadId as ThreadId;
                   const created: ProviderSession = {
@@ -1662,6 +1708,35 @@ describe("RemoteProviderService", () => {
             initialSessions.map((s) => s.threadId),
             [threadPrimary, threadDrainBusy, threadDrainIdle, threadDrainOther],
           );
+
+          // 1b. getSession finds both hydrated and un-hydrated sessions on a non-retired draining daemon.
+          callOrder.length = 0;
+          assert.equal(
+            Option.getOrUndefined(yield* provider.getSession!(threadDrainBusy))?.activeTurnId,
+            TurnId.make("turn-busy-1"),
+          );
+          assert.deepEqual(callOrder, ["draining:getSession"]);
+
+          const unhydratedDrainingThread = ThreadId.make("thread-rps-drain-unhydrated");
+          drainingSessions.set(unhydratedDrainingThread, {
+            provider: ProviderDriverKind.make("codex"),
+            providerInstanceId: codexInstance,
+            status: "running",
+            activeTurnId: TurnId.make("turn-unhydrated"),
+            runtimeMode: "full-access",
+            threadId: unhydratedDrainingThread,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          });
+          callOrder.length = 0;
+          const foundUnhydrated = yield* provider.getSession!(unhydratedDrainingThread);
+          assert.isTrue(Option.isSome(foundUnhydrated));
+          assert.equal(
+            Option.getOrThrow(foundUnhydrated).activeTurnId,
+            TurnId.make("turn-unhydrated"),
+          );
+          assert.deepEqual(callOrder, ["primary:getSession", "draining:getSession"]);
+          drainingSessions.delete(unhydratedDrainingThread);
 
           // 2. Active draining thread routes sendTurn to draining daemon; new start goes to primary.
           callOrder.length = 0;
