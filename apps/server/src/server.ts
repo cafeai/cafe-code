@@ -311,13 +311,19 @@ const ServerClientSettingsLayerLive = ServerClientSettingsLive.pipe(
 
 const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   // Core Services
-  Layer.provideMerge(Layer.mergeAll(ChatImagesLive, ThreadDetailSubscriptionRegistryLive)),
+  Layer.provideMerge(ChatImagesLive),
   Layer.provideMerge(CheckpointingLayerLive),
   Layer.provideMerge(SourceControlProviderRegistryLayerLive),
   Layer.provideMerge(GitLayerLive),
   Layer.provideMerge(VcsLayerLive),
   Layer.provideMerge(ProviderRuntimeLayerLive),
-  Layer.provideMerge(Layer.mergeAll(SchedulingSessionRuntimeLive, VisualizationSessionRuntimeLive)),
+  Layer.provideMerge(
+    Layer.mergeAll(
+      ThreadDetailSubscriptionRegistryLive,
+      SchedulingSessionRuntimeLive,
+      VisualizationSessionRuntimeLive,
+    ),
+  ),
   Layer.provideMerge(PersistenceLayerLive),
   Layer.provideMerge(KeybindingsLive),
   Layer.provideMerge(ProviderRegistryLive),
@@ -471,7 +477,6 @@ export const makeServerLayer = Layer.unwrap(
       Layer.provideMerge(RelayRuntimeLive),
       Layer.provideMerge(RuntimeServicesLive),
       Layer.provideMerge(BrandingImageStoreLive),
-      Layer.provideMerge(ThreadDetailSubscriptionRegistryLive),
       Layer.provideMerge(HttpServerLive),
       Layer.provide(ObservabilityLive),
       Layer.provideMerge(FetchHttpClient.layer),

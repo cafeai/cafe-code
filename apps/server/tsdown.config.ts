@@ -2,6 +2,8 @@ import { defineConfig } from "tsdown";
 // This bundler callback is outside an Effect runtime and binds emitted files
 // to the native host namespace used by the version/ownership receipt writer.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
+import { readFileSync } from "node:fs";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
 import { relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import {
@@ -16,6 +18,7 @@ import {
   resolveApplicationBuildVersion,
 } from "../../packages/shared/src/applicationBuildVersion.ts";
 import packageJson from "./package.json" with { type: "json" };
+import { ensureNativeMcpBridge } from "./scripts/build-native-mcp-bridge.mjs";
 import { prepareRuntimeDependencies } from "../../scripts/lib/prepare-runtime-dependencies.ts";
 
 const internalPackagePrefixes = ["@cafecode/", "effect-acp", "effect-codex-app-server"];
@@ -68,12 +71,21 @@ export default defineConfig([
         const root = resolve(options.cwd, options.outDir);
         const output = chunks.filter((chunk) => chunk.type === "chunk");
         const dependencies = prepareRuntimeDependencies(resolve(options.cwd, "../.."), root);
+        // Compile the optional POSIX C11 loopback MCP bridge before publishing
+        // receipts so both source-debug and application-version manifests bind
+        // its exact emitted bytes whenever this host builds it.
+        const nativeBridgePath = ensureNativeMcpBridge({
+          outputPath: resolve(root, "cafe-mcp-bridge"),
+          optional: true,
+        });
+        const nativeBridgeBytes = nativeBridgePath ? readFileSync(nativeBridgePath) : undefined;
         publishSourceDebugBuildManifest(
           resolve(root, "bin.mjs"),
           "server",
           [
             ...output.map((chunk) => resolve(options.cwd, chunk.outDir, chunk.fileName)),
             dependencies.file,
+            ...(nativeBridgePath ? [nativeBridgePath] : []),
           ],
           {
             ...Object.fromEntries(
@@ -83,13 +95,13 @@ export default defineConfig([
               ]),
             ),
             [dependencies.file]: dependencies.code,
+            ...(nativeBridgePath && nativeBridgeBytes
+              ? { [nativeBridgePath]: nativeBridgeBytes }
+              : {}),
           },
         );
-        publishApplicationBuildVersionManifest(
-          root,
-          "server",
-          applicationVersion,
-          Object.fromEntries(
+        publishApplicationBuildVersionManifest(root, "server", applicationVersion, {
+          ...Object.fromEntries(
             output.map((chunk) => [
               relative(root, resolve(options.cwd, chunk.outDir, chunk.fileName))
                 .split(sep)
@@ -97,7 +109,8 @@ export default defineConfig([
               chunk.code,
             ]),
           ),
-        );
+          ...(nativeBridgeBytes ? { "cafe-mcp-bridge": nativeBridgeBytes } : {}),
+        });
       },
     },
     deps: {

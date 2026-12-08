@@ -16,6 +16,22 @@ import {
  * Privileged text actions are still checked against this exact window in
  * desktop main before execution.
  */
+let cachedLocalEnvironmentBootstrap: ReturnType<DesktopBridge["getLocalEnvironmentBootstrap"]> =
+  null;
+let subscribedLocalEnvironmentBootstrapInvalidation = false;
+
+function ensureLocalEnvironmentBootstrapInvalidationListener(): void {
+  if (subscribedLocalEnvironmentBootstrapInvalidation) {
+    return;
+  }
+  subscribedLocalEnvironmentBootstrapInvalidation = true;
+  const invalidate = () => {
+    cachedLocalEnvironmentBootstrap = null;
+  };
+  ipcRenderer.on(IpcChannels.LOCAL_ENVIRONMENT_BOOTSTRAP_CHANGED_CHANNEL, invalidate);
+  ipcRenderer.on(DESKTOP_UI_LOCALE_CHANGED_CHANNEL, invalidate);
+}
+
 const panelBridge: Pick<
   DesktopBridge,
   | "getLocalEnvironmentBootstrap"
@@ -34,9 +50,16 @@ const panelBridge: Pick<
     return () => ipcRenderer.removeListener(DESKTOP_UI_LOCALE_CHANGED_CHANNEL, wrapped);
   },
   getLocalEnvironmentBootstrap: () => {
+    ensureLocalEnvironmentBootstrapInvalidationListener();
+    if (cachedLocalEnvironmentBootstrap !== null) {
+      return cachedLocalEnvironmentBootstrap;
+    }
     const result = ipcRenderer.sendSync(IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAP_CHANNEL);
     if (typeof result !== "object" || result === null) return null;
-    return result as ReturnType<DesktopBridge["getLocalEnvironmentBootstrap"]>;
+    cachedLocalEnvironmentBootstrap = result as ReturnType<
+      DesktopBridge["getLocalEnvironmentBootstrap"]
+    >;
+    return cachedLocalEnvironmentBootstrap;
   },
   onGlobalDictationEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, raw: unknown) => {

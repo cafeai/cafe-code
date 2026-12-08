@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopBridge } from "@cafecode/contracts";
+import * as IpcChannels from "./ipc/channels.ts";
 import { DESKTOP_UI_LOCALE_CHANGED_CHANNEL } from "./settings/DesktopUiLocaleBridge.ts";
 const electron = vi.hoisted(() => ({
   expose: vi.fn(),
@@ -55,5 +56,51 @@ describe("restricted dictation presentation metadata", () => {
     ]);
     stop();
     expect(electron.removeListener).toHaveBeenCalledWith(eventChannel, accept);
+  });
+
+  it("caches non-null local environment bootstrap and invalidates on push notification", async () => {
+    vi.resetModules();
+    await import("./globalDictationPreload.ts");
+    const [, bridge] = electron.expose.mock.calls.at(-1) as [string, Partial<DesktopBridge>];
+
+    const first = {
+      label: "Local environment",
+      httpBaseUrl: "http://127.0.0.1:3773/",
+      wsBaseUrl: "ws://127.0.0.1:3773/",
+    };
+    const second = {
+      label: "Local environment",
+      httpBaseUrl: "https://127.0.0.1:3775/",
+      wsBaseUrl: "wss://127.0.0.1:3775/",
+    };
+
+    electron.sendSync.mockReturnValueOnce(first);
+    expect(bridge.getLocalEnvironmentBootstrap!()).toEqual(first);
+    expect(bridge.getLocalEnvironmentBootstrap!()).toEqual(first);
+    expect(electron.sendSync).toHaveBeenCalledTimes(1);
+
+    const invalidationCall = electron.on.mock.calls.find(
+      ([channel]) => channel === IpcChannels.LOCAL_ENVIRONMENT_BOOTSTRAP_CHANGED_CHANNEL,
+    );
+    expect(invalidationCall).toBeDefined();
+    (invalidationCall![1] as () => void)();
+
+    electron.sendSync.mockReturnValueOnce(second);
+    expect(bridge.getLocalEnvironmentBootstrap!()).toEqual(second);
+    expect(electron.sendSync).toHaveBeenCalledTimes(2);
+
+    const localeInvalidationCall = electron.on.mock.calls.find(
+      ([channel]) => channel === DESKTOP_UI_LOCALE_CHANGED_CHANNEL,
+    );
+    expect(localeInvalidationCall).toBeDefined();
+    (localeInvalidationCall![1] as () => void)();
+
+    const third = {
+      ...second,
+      label: "ローカル環境",
+    };
+    electron.sendSync.mockReturnValueOnce(third);
+    expect(bridge.getLocalEnvironmentBootstrap!()).toEqual(third);
+    expect(electron.sendSync).toHaveBeenCalledTimes(3);
   });
 });

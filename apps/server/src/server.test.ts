@@ -177,6 +177,7 @@ import type { ProviderInstance } from "./provider/ProviderDriver.ts";
 import { ThreadDetailSubscriptionRegistryLive } from "./orchestration/Layers/ThreadDetailSubscriptionRegistry.ts";
 import { SqlitePersistenceTest } from "./persistence/Sqlite.test.fixture.ts";
 import { PersistenceSqlError } from "./persistence/Errors.ts";
+import { ProviderAdapterRequestError } from "./provider/Errors.ts";
 import {
   CheckpointStore,
   type CheckpointStoreShape,
@@ -7615,11 +7616,18 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     );
   }
 
-  it.effect("filters thread subscription events already covered by the snapshot", () =>
+  it.effect("streams chat history when a Codex reap is unresolved", () =>
     Effect.gen(function* () {
       const now = "2026-01-01T00:00:00.000Z";
       const threadId = ThreadId.make("thread-1");
       const turnId = TurnId.make("turn-1");
+      const reapId = "pending-reap-for-thread-1";
+      const fenceAttempt = yield* Deferred.make<string>();
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO pending_idle_codex_reaps (thread_id, reap_id, created_at)
+        VALUES (${threadId}, ${reapId}, ${now})
+      `;
       const thread = {
         id: threadId,
         projectId: ProjectId.make("project-a"),
@@ -7685,6 +7693,21 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
       yield* buildAppUnderTest({
         layers: {
+          sqlClient: sql,
+          providerService: {
+            fenceIdleCodexReap: (input) =>
+              Deferred.succeed(fenceAttempt, input.reapId).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new ProviderAdapterRequestError({
+                      provider: "codex",
+                      method: "fenceIdleCodexReap",
+                      detail: "Daemon unavailable",
+                    }),
+                  ),
+                ),
+              ),
+          },
           projectionSnapshotQuery: {
             getThreadWorkStatusById: () => Effect.die("unused management status read"),
             getThreadMessageTail: () => Effect.die("unused management message read"),
@@ -7728,7 +7751,13 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       if (items[1]?.kind === "event") {
         assert.equal(items[1].event.sequence, 11);
       }
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
+      assert.equal(yield* Deferred.await(fenceAttempt), reapId);
+      const pending =
+        yield* sql`SELECT reap_id FROM pending_idle_codex_reaps WHERE thread_id = ${threadId}`;
+      assert.equal(pending.length, 1);
+    }).pipe(
+      Effect.provide(SqlitePersistenceTest.pipe(Layer.provideMerge(makeHttpServerTestLayer()))),
+    ),
   );
 
   it.effect(

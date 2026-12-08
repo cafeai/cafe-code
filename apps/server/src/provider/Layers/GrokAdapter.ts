@@ -398,6 +398,8 @@ function settlePendingUserInputsAsCancelled(
   );
 }
 
+const MAX_GROK_RETAINED_TURNS = 200;
+
 function appendPromptResultToTurn(
   ctx: GrokSessionContext,
   turnId: TurnId,
@@ -405,13 +407,14 @@ function appendPromptResultToTurn(
   result: EffectAcpSchema.PromptResponse,
 ): void {
   const existingTurnRecord = ctx.turns.find((turn) => turn.id === turnId);
-  ctx.turns = existingTurnRecord
-    ? ctx.turns.map((turn) =>
-        turn.id === turnId
-          ? { ...turn, items: [...turn.items, { prompt: promptParts, result }] }
-          : turn,
-      )
-    : [...ctx.turns, { id: turnId, items: [{ prompt: promptParts, result }] }];
+  if (existingTurnRecord) {
+    existingTurnRecord.items.push({ prompt: promptParts, result });
+    return;
+  }
+  ctx.turns.push({ id: turnId, items: [{ prompt: promptParts, result }] });
+  if (ctx.turns.length > MAX_GROK_RETAINED_TURNS) {
+    ctx.turns.splice(0, ctx.turns.length - MAX_GROK_RETAINED_TURNS);
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -3335,35 +3338,38 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         yield* Effect.ignore(Scope.close(retired.scope, Exit.void));
       });
 
-    const reapIdleSession: NonNullable<GrokAdapterShape["reapIdleSession"]> = (
-      threadId,
-      expectedRuntimeId,
-    ) =>
-      Effect.gen(function* () {
-        const retired = yield* withThreadLock(
-          threadId,
-          Effect.gen(function* () {
-            const ctx = sessions.get(threadId);
-            if (
-              !ctx ||
-              ctx.stopped ||
-              ctx.session.subagentRuntimeId !== expectedRuntimeId ||
-              ctx.session.status === "running" ||
-              ctx.promptsInFlight > 0 ||
-              ctx.activeTurnId !== undefined ||
-              ctx.pendingApprovals.size > 0 ||
-              ctx.pendingUserInputs.size > 0
-            ) {
-              return undefined;
-            }
-            yield* stopSessionInternal(ctx, { deferScopeClose: true });
-            return ctx;
-          }),
-        );
-        if (!retired) return false;
-        yield* Effect.ignore(Scope.close(retired.scope, Exit.void));
-        return true;
-      });
+    const reapIdleContext = (threadId: ThreadId, expectedRuntimeId?: SubagentRuntimeId) =>
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          const retired = yield* withThreadLock(
+            threadId,
+            Effect.gen(function* () {
+              const ctx = sessions.get(threadId);
+              if (
+                !ctx ||
+                ctx.stopped ||
+                (expectedRuntimeId !== undefined &&
+                  ctx.session.subagentRuntimeId !== expectedRuntimeId) ||
+                ctx.session.status === "running" ||
+                (expectedRuntimeId === undefined && ctx.session.status !== "ready") ||
+                ctx.promptsInFlight > 0 ||
+                ctx.activeTurnId !== undefined ||
+                ctx.session.activeTurnId !== undefined ||
+                ctx.pendingApprovals.size > 0 ||
+                ctx.pendingUserInputs.size > 0 ||
+                ctx.publicThought !== undefined
+              ) {
+                return undefined;
+              }
+              yield* stopSessionInternal(ctx, { deferScopeClose: true });
+              return ctx;
+            }),
+          );
+          if (!retired) return false;
+          yield* Effect.ignore(Scope.close(retired.scope, Exit.void));
+          return true;
+        }),
+      );
 
     const listSessions: GrokAdapterShape["listSessions"] = () =>
       Effect.sync(() => Array.from(sessions.values(), (c) => ({ ...c.session })));
@@ -3422,7 +3428,8 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
       respondToRequest,
       respondToUserInput,
       stopSession,
-      reapIdleSession,
+      reapIdleSession: reapIdleContext,
+      reapIdleSessionIfIdle: reapIdleContext,
       listSessions,
       hasSession,
       stopAll,

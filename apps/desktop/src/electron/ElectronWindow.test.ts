@@ -79,6 +79,16 @@ describe("ElectronWindow", () => {
       assert.deepEqual(vi.mocked(main.webContents.send).mock.calls, [["main-only", 42]]);
       assert.equal(vi.mocked(panel.webContents.send).mock.calls.length, 0);
 
+      const destroyed = makeBrowserWindow({ destroyed: true });
+      getAllWindowsMock.mockReturnValue([panel, main, destroyed]);
+      yield* electronWindow.sendAllWindows!("all-live-windows");
+      assert.deepEqual(vi.mocked(main.webContents.send).mock.calls, [
+        ["main-only", 42],
+        ["all-live-windows"],
+      ]);
+      assert.deepEqual(vi.mocked(panel.webContents.send).mock.calls, [["all-live-windows"]]);
+      assert.equal(vi.mocked(destroyed.webContents.send).mock.calls.length, 0);
+
       getAllWindowsMock.mockReturnValue([panel]);
       const withoutMain = yield* electronWindow.currentMainOrFirst;
       assert.equal(withoutMain._tag, "None");

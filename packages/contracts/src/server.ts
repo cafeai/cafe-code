@@ -610,6 +610,8 @@ export const ServerProcessResourceHistoryBucket = Schema.Struct({
   avgCpuPercent: Schema.Number,
   maxCpuPercent: Schema.Number,
   maxRssBytes: NonNegativeInt,
+  // Zero means no process samples in this bucket. The other metrics then
+  // carry zero placeholders for wire compatibility.
   maxProcessCount: NonNegativeInt,
 });
 export type ServerProcessResourceHistoryBucket = typeof ServerProcessResourceHistoryBucket.Type;

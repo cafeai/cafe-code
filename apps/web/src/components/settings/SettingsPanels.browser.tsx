@@ -60,6 +60,7 @@ import {
   setServerConfigSnapshot,
 } from "../../rpc/serverState";
 import { toastManager } from "../ui/toast";
+import { createScopedBrowserRender } from "../scopedRender.browser.fixture";
 import { useUiStateStore } from "../../uiStateStore";
 import { ConnectionsSettings } from "./ConnectionsSettings";
 import { DiagnosticsSettingsPanel } from "./DiagnosticsSettings";
@@ -365,15 +366,32 @@ function makeUtc(value: string) {
   return DateTime.makeUnsafe(value);
 }
 
-function createEmptyProcessResourceHistoryResult(): ServerProcessResourceHistoryResult {
+function createProcessResourceHistoryResult(): ServerProcessResourceHistoryResult {
+  const unsampled = {
+    startedAt: makeUtc("2036-04-06T23:58:00.000Z"),
+    endedAt: makeUtc("2036-04-06T23:59:00.000Z"),
+    avgCpuPercent: 0,
+    maxCpuPercent: 0,
+    maxRssBytes: 0,
+    maxProcessCount: 0,
+  };
   return {
     readAt: makeUtc("2036-04-07T00:00:00.000Z"),
     windowMs: 15 * 60_000,
     bucketMs: 60_000,
     sampleIntervalMs: 5_000,
-    retainedSampleCount: 0,
+    retainedSampleCount: 1,
     totalCpuSecondsApprox: 0,
-    buckets: [],
+    buckets: [
+      unsampled,
+      {
+        ...unsampled,
+        startedAt: unsampled.endedAt,
+        endedAt: makeUtc("2036-04-07T00:00:00.000Z"),
+        maxRssBytes: 1_000,
+        maxProcessCount: 1,
+      },
+    ],
     topProcesses: [],
     error: Option.none(),
   };
@@ -871,6 +889,7 @@ function createCodexLoginSettings(deviceCodeLogin: boolean): ServerConfig {
 
 describe("settings panels", () => {
   let closeIconFixture: (() => Promise<void>) | null = null;
+  let closeDiagnosticsFixture: (() => Promise<void>) | null = null;
   function iconFixture(context: Pick<TestContext, "signal" | "onTestFinished">) {
     const pending = new Set<Promise<unknown>>();
     const renderedIcons: Promise<unknown>[] = [];
@@ -1028,6 +1047,8 @@ describe("settings panels", () => {
   });
 
   afterEach(async () => {
+    await closeDiagnosticsFixture?.();
+    closeDiagnosticsFixture = null;
     await closeIconFixture?.();
     closeIconFixture = null;
     await closePowerFixture?.();
@@ -2946,8 +2967,13 @@ describe("settings panels", () => {
       .not.toBeInTheDocument();
   });
 
-  it("opens the logs folder in the preferred editor", async () => {
+  it("shows unsampled intervals separately from zero CPU and opens the logs folder", async (context) => {
+    const fixture = createScopedBrowserRender(context);
+    closeDiagnosticsFixture = fixture.cleanup;
     const openInEditor = vi.fn<LocalApi["shell"]["openInEditor"]>().mockResolvedValue(undefined);
+    const getProcessResourceHistory = vi
+      .fn()
+      .mockResolvedValue(createProcessResourceHistoryResult());
     window.nativeApi = {
       persistence: {
         getClientSettings: vi.fn().mockResolvedValue(null),
@@ -2966,9 +2992,7 @@ describe("settings panels", () => {
           processes: [],
           error: Option.none(),
         }),
-        getProcessResourceHistory: vi
-          .fn()
-          .mockResolvedValue(createEmptyProcessResourceHistoryResult()),
+        getProcessResourceHistory,
         getRuntimeLayerDiagnostics: vi
           .fn()
           .mockResolvedValue(createRuntimeLayerDiagnosticsResult()),
@@ -2998,7 +3022,7 @@ describe("settings panels", () => {
 
     setServerConfigSnapshot(createBaseServerConfig());
 
-    mounted = await render(
+    await fixture.render(
       <AppAtomRegistryProvider>
         <DiagnosticsSettingsPanel />
       </AppAtomRegistryProvider>,
@@ -3037,7 +3061,24 @@ describe("settings panels", () => {
         ),
       )
       .toBeInTheDocument();
-    await openLogsButton.click();
+    await fixture.run(() =>
+      expect
+        .element(page.getByRole("img", { name: "No samples in this interval." }))
+        .toBeInTheDocument(),
+    );
+    await fixture.run(() =>
+      expect
+        .element(page.getByRole("img", { name: "Average CPU 0.0%, peak CPU 0.0%" }))
+        .toBeInTheDocument(),
+    );
+    const beforeVisibility = getProcessResourceHistory.mock.calls.length;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await fixture.run(() =>
+      vi.waitFor(() =>
+        expect(getProcessResourceHistory).toHaveBeenCalledTimes(beforeVisibility + 1),
+      ),
+    );
+    await fixture.run(() => openLogsButton.click());
 
     expect(openInEditor).toHaveBeenCalledWith("/repo/project/.t3/logs", "cursor");
   });

@@ -12,6 +12,7 @@ import {
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import type {
   ServerProcessDiagnosticsEntry,
+  ServerProcessResourceHistoryBucket,
   ServerProcessResourceHistorySummary,
   ServerProcessSignal,
   ServerRuntimeLayerDiagnosticsError,
@@ -727,59 +728,67 @@ function ResourceHistoryProcessNameCell({
 function ProcessResourceHistoryChart({
   buckets,
 }: {
-  buckets: ReadonlyArray<{
-    readonly startedAt: DateTime.Utc;
-    readonly avgCpuPercent: number;
-    readonly maxCpuPercent: number;
-  }>;
+  buckets: ReadonlyArray<ServerProcessResourceHistoryBucket>;
 }) {
   const uiLocale = useUiLocale();
-
-  const maxCpuPercent = Math.max(1, ...buckets.map((bucket) => bucket.maxCpuPercent));
+  const noSamples = uiText("No samples in this interval.", undefined, undefined, uiLocale);
+  const maxCpuPercent = buckets.reduce(
+    (max, bucket) => (bucket.maxProcessCount > 0 ? Math.max(max, bucket.maxCpuPercent) : max),
+    1,
+  );
 
   return (
     <div className="border-t border-border-subtle px-4 py-3 sm:px-5">
       <div className="flex h-28 items-end gap-1 overflow-hidden rounded-sm bg-muted/10 p-2">
         {buckets.map((bucket) => {
-          const peakHeight = Math.max(2, (bucket.maxCpuPercent / maxCpuPercent) * 100);
-          const averageHeight = Math.max(2, (bucket.avgCpuPercent / maxCpuPercent) * 100);
+          const hasSamples = bucket.maxProcessCount > 0;
+          const cpuLabel = hasSamples
+            ? uiText(
+                "Average CPU {value0}%, peak CPU {value1}%",
+                {
+                  value0: bucket.avgCpuPercent.toFixed(1),
+                  value1: bucket.maxCpuPercent.toFixed(1),
+                },
+                undefined,
+                uiLocale,
+              )
+            : noSamples;
           return (
             <Tooltip key={DateTime.formatIso(bucket.startedAt)}>
               <TooltipTrigger
                 render={
-                  <div className="flex h-full min-w-1 flex-1 items-end">
-                    <div
-                      className="relative h-full w-full"
-                      aria-label={uiText(
-                        "Average CPU {value0}%, peak CPU {value1}%",
-                        {
-                          value0: bucket.avgCpuPercent.toFixed(1),
-                          value1: bucket.maxCpuPercent.toFixed(1),
-                        },
-                        undefined,
-                        uiLocale,
-                      )}
-                    >
-                      <div
-                        className="absolute inset-x-0 bottom-0 rounded-t-sm bg-foreground/15 transition-colors"
-                        style={{ height: `${peakHeight}%` }}
-                      />
-                      <div
-                        className="absolute inset-x-0 bottom-0 rounded-t-sm bg-foreground/60 transition-colors"
-                        style={{ height: `${averageHeight}%` }}
-                      />
-                    </div>
+                  <div role="img" aria-label={cpuLabel} className="relative h-full min-w-1 flex-1">
+                    {hasSamples ? (
+                      <>
+                        <div
+                          className="absolute inset-x-0 bottom-0 rounded-t-sm bg-foreground/15 transition-colors"
+                          style={{
+                            height: `${Math.max(2, (bucket.maxCpuPercent / maxCpuPercent) * 100)}%`,
+                          }}
+                        />
+                        <div
+                          className="absolute inset-x-0 bottom-0 rounded-t-sm bg-foreground/60 transition-colors"
+                          style={{
+                            height: `${Math.max(2, (bucket.avgCpuPercent / maxCpuPercent) * 100)}%`,
+                          }}
+                        />
+                      </>
+                    ) : null}
                   </div>
                 }
               />
               <TooltipPopup side="top">
-                <UiMessage
-                  message="Avg <slot1></slot1>%, peak <slot3></slot3>%"
-                  slots={{
-                    slot1: bucket.avgCpuPercent.toFixed(1),
-                    slot3: bucket.maxCpuPercent.toFixed(1),
-                  }}
-                />
+                {hasSamples ? (
+                  <UiMessage
+                    message="Avg <slot1></slot1>%, peak <slot3></slot3>%"
+                    slots={{
+                      slot1: bucket.avgCpuPercent.toFixed(1),
+                      slot3: bucket.maxCpuPercent.toFixed(1),
+                    }}
+                  />
+                ) : (
+                  noSamples
+                )}
               </TooltipPopup>
             </Tooltip>
           );
@@ -2379,7 +2388,7 @@ export function DiagnosticsSettingsPanel() {
           <StatBlock
             label={uiText("CPU time", undefined, undefined, uiLocale)}
             value={
-              resourceData
+              resourceData && resourceData.topProcesses.length > 0
                 ? uiPresentation.formatCpuTime(resourceData.totalCpuSecondsApprox)
                 : resourcePlaceholder
             }

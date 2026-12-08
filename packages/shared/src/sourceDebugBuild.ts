@@ -182,7 +182,7 @@ export function publishSourceDebugBuildManifest(
   entryPath: string,
   role: SourceDebugBuildRole,
   outputFiles: readonly string[],
-  expectedCode?: Readonly<Record<string, string>>,
+  expectedCode?: Readonly<Record<string, string | Uint8Array>>,
 ): void {
   const root = path.dirname(entryPath);
   const files = [...new Set(outputFiles)].toSorted();
@@ -202,9 +202,15 @@ export function publishSourceDebugBuildManifest(
     const digest = digestFile(filename, bytes);
     if (expectedCode !== undefined) {
       const code = expectedCode[file];
+      const expectedBytes =
+        typeof code === "string"
+          ? Buffer.byteLength(code)
+          : code instanceof Uint8Array
+            ? code.byteLength
+            : -1;
       if (
-        typeof code !== "string" ||
-        Buffer.byteLength(code) !== digest.bytes ||
+        expectedBytes !== digest.bytes ||
+        (typeof code !== "string" && !(code instanceof Uint8Array)) ||
         createHash("sha256").update(code).digest("hex") !== digest.sha256
       )
         throw new SourceDebugBuildError();
@@ -298,9 +304,14 @@ export function assertSourceDebugBuild(entryPath: string, role: SourceDebugBuild
   }
 }
 
+/** Host-only files verified in local source builds but omitted from portable
+ * npm tarballs (builder-private dependency metadata and platform binaries). */
+const PORTABLE_OMITTED_FILES = new Set<string>([SOURCE_RUNTIME_DEPENDENCIES, "cafe-mcp-bridge"]);
+
 /** A published npm source launcher uses consumer-installed dependencies. Copy
- * qualification precedes removing its builder-private dependency pointer, then
- * bind the unchanged JavaScript closure again without persisting a host path.
+ * qualification precedes removing its builder-private dependency pointer and
+ * any host-specific native bridge binary, then binds the unchanged portable
+ * JavaScript closure again without persisting a host path or platform binary.
  */
 export function publishPortableSourceDebugBuild(
   entryPath: string,
@@ -314,13 +325,15 @@ export function publishPortableSourceDebugBuild(
     files: Array<{ file: string }>;
   };
   const files = manifest.files
-    .filter((entry) => entry.file !== SOURCE_RUNTIME_DEPENDENCIES)
+    .filter((entry) => !PORTABLE_OMITTED_FILES.has(entry.file))
     .map((entry) => localFile(path.dirname(entryPath), entry.file));
   publishSourceDebugBuildManifest(entryPath, role, files);
-  try {
-    unlinkSync(path.join(path.dirname(entryPath), SOURCE_RUNTIME_DEPENDENCIES));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  for (const omitted of PORTABLE_OMITTED_FILES) {
+    try {
+      unlinkSync(path.join(path.dirname(entryPath), omitted));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
 }
 

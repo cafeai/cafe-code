@@ -54,6 +54,8 @@ import {
   ProviderAdapterRewindOutcomeUnknownError,
 } from "../provider/Errors.ts";
 import { ProviderValidationError } from "../provider/Errors.ts";
+import { ThreadDetailSubscriptionRegistryLive } from "../orchestration/Layers/ThreadDetailSubscriptionRegistry.ts";
+import { ThreadDetailSubscriptionRegistry } from "../orchestration/Services/ThreadDetailSubscriptionRegistry.ts";
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
 import {
   ProviderService,
@@ -4048,6 +4050,248 @@ describe("ProviderDaemonServer", () => {
         assert.equal(health.runtimeEvents?.recentTurnTimings[0]?.turnId, "turn-journal-resilience");
       }).pipe(Effect.scoped, Effect.provide(layer));
     }),
+  );
+
+  it.effect(
+    "admits reapIdleCodexSession and fenceIdleCodexReap over HTTP without triggering failed-root recovery field reservation",
+    () => {
+      const fencedReapIds: string[] = [];
+      const reapedPayloads: Array<{ readonly threadId: ThreadId; readonly reapId?: string }> = [];
+      const providerService: ProviderServiceShape = {
+        ...mockProviderService,
+        reapIdleCodexSession: (input) =>
+          Effect.sync(() => {
+            reapedPayloads.push({
+              threadId: input.threadId,
+              ...(input.reapId !== undefined ? { reapId: input.reapId } : {}),
+            });
+            return input.reapId === undefined || !fencedReapIds.includes(input.reapId);
+          }),
+        fenceIdleCodexReap: (input) =>
+          Effect.sync(() => {
+            fencedReapIds.push(input.reapId);
+          }),
+      };
+
+      return Effect.gen(function* () {
+        const port = yield* startProviderDaemonServerOnEphemeralPort({
+          host: "127.0.0.1",
+          token: TEST_TOKEN,
+          version: "0.0.0-test",
+        });
+        const threadId = ThreadId.make("thread-http-codex-idle-reap");
+        const providerInstanceId = ProviderInstanceId.make("codex");
+        const runtimeId = SubagentRuntimeId.make("be87bfb6-1802-48d4-898a-f0d4fe976a22");
+
+        const reapResponse = yield* Effect.promise(() =>
+          fetch(`http://127.0.0.1:${port}/api/provider-daemon/rpc`, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${TEST_TOKEN}`,
+              "content-type": "application/json",
+            },
+            body: encodeProviderDaemonRpcRequestJson({
+              method: "reapIdleCodexSession",
+              commandId: "cmd-reap-codex-http-01",
+              payload: {
+                threadId,
+                providerInstanceId,
+                runtimeId,
+                reapId: "reap-http-1",
+              },
+            }),
+          }),
+        );
+        assert.equal(reapResponse.status, 200);
+        const reapEnvelope = decodeProviderDaemonRpcEnvelopeJson(
+          yield* Effect.promise(() => reapResponse.text()),
+        );
+        assert.isTrue(reapEnvelope.ok);
+        if (reapEnvelope.ok) {
+          assert.equal(reapEnvelope.value, true);
+        }
+
+        const fenceResponse = yield* Effect.promise(() =>
+          fetch(`http://127.0.0.1:${port}/api/provider-daemon/rpc`, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${TEST_TOKEN}`,
+              "content-type": "application/json",
+            },
+            body: encodeProviderDaemonRpcRequestJson({
+              method: "fenceIdleCodexReap",
+              commandId: "cmd-fence-codex-http-01",
+              payload: {
+                threadId,
+                reapId: "reap-http-2",
+              },
+            }),
+          }),
+        );
+        assert.equal(fenceResponse.status, 200);
+        const fenceEnvelope = decodeProviderDaemonRpcEnvelopeJson(
+          yield* Effect.promise(() => fenceResponse.text()),
+        );
+        assert.isTrue(fenceEnvelope.ok);
+        if (fenceEnvelope.ok) {
+          assert.equal(fenceEnvelope.value, null);
+        }
+
+        const fencedReapResponse = yield* Effect.promise(() =>
+          fetch(`http://127.0.0.1:${port}/api/provider-daemon/rpc`, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${TEST_TOKEN}`,
+              "content-type": "application/json",
+            },
+            body: encodeProviderDaemonRpcRequestJson({
+              method: "reapIdleCodexSession",
+              commandId: "cmd-reap-codex-http-02",
+              payload: {
+                threadId,
+                providerInstanceId,
+                runtimeId,
+                reapId: "reap-http-2",
+              },
+            }),
+          }),
+        );
+        assert.equal(fencedReapResponse.status, 200);
+        const fencedReapEnvelope = decodeProviderDaemonRpcEnvelopeJson(
+          yield* Effect.promise(() => fencedReapResponse.text()),
+        );
+        assert.isTrue(fencedReapEnvelope.ok);
+        if (fencedReapEnvelope.ok) {
+          assert.equal(fencedReapEnvelope.value, false);
+        }
+
+        assert.deepEqual(fencedReapIds, ["reap-http-2"]);
+        assert.deepEqual(reapedPayloads, [
+          { threadId, reapId: "reap-http-1" },
+          { threadId, reapId: "reap-http-2" },
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(makeProviderDaemonServerTestLayer(providerService)));
+    },
+  );
+
+  it.effect(
+    "fences an outstanding HTTP Codex reap after backend replacement via durable SQLite write-ahead",
+    () => {
+      const threadId = ThreadId.make("thread-codex-reap-restart-http");
+      const providerInstanceId = ProviderInstanceId.make("codex_default");
+      const runtimeId = SubagentRuntimeId.make("44444444-4444-4444-8444-444444444444");
+      const fencedReapIds = new Set<string>();
+      let sessionAlive = true;
+
+      const providerService: ProviderServiceShape = {
+        ...mockProviderService,
+        reapIdleCodexSession: (input) =>
+          Effect.sync(() => {
+            if (input.reapId !== undefined && fencedReapIds.has(input.reapId)) {
+              return false;
+            }
+            if (!sessionAlive) {
+              return false;
+            }
+            sessionAlive = false;
+            return true;
+          }),
+        fenceIdleCodexReap: (input) =>
+          Effect.sync(() => {
+            fencedReapIds.add(input.reapId);
+          }),
+      };
+
+      return Effect.gen(function* () {
+        const port = yield* startProviderDaemonServerOnEphemeralPort({
+          host: "127.0.0.1",
+          token: TEST_TOKEN,
+          version: "0.0.0-test",
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const sharedSqlLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        // Backend #1 durably writes ahead reapId before sending the HTTP reap,
+        // then exits while the HTTP request is still delayed in transit.
+        const reapId = "reap-restart-http-1";
+        yield* Effect.gen(function* () {
+          const backend1Registry = yield* ThreadDetailSubscriptionRegistry;
+          yield* backend1Registry.recordUncertainReapAttempt!(threadId, reapId);
+        }).pipe(
+          Effect.provide(ThreadDetailSubscriptionRegistryLive.pipe(Layer.provide(sharedSqlLayer))),
+        );
+
+        // Backend #2 starts fresh against the same SQLite DB, sees reapId on
+        // reopen, fences it over the real daemon HTTP handler, and clears it.
+        yield* Effect.gen(function* () {
+          const backend2Registry = yield* ThreadDetailSubscriptionRegistry;
+          const lease = yield* backend2Registry.acquire!(threadId);
+          assert.deepEqual(lease.uncertainReapAttemptIds, [reapId]);
+
+          const fenceResponse = yield* Effect.promise(() =>
+            fetch(`http://127.0.0.1:${port}/api/provider-daemon/rpc`, {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${TEST_TOKEN}`,
+                "content-type": "application/json",
+              },
+              body: encodeProviderDaemonRpcRequestJson({
+                method: "fenceIdleCodexReap",
+                commandId: "cmd-fence-restart-http-01",
+                payload: { threadId, reapId },
+              }),
+            }),
+          );
+          assert.equal(fenceResponse.status, 200);
+          const fenceEnvelope = decodeProviderDaemonRpcEnvelopeJson(
+            yield* Effect.promise(() => fenceResponse.text()),
+          );
+          assert.isTrue(fenceEnvelope.ok);
+          yield* backend2Registry.clearUncertainReapAttempt!(threadId, reapId);
+          yield* lease.commit;
+          yield* lease.release;
+        }).pipe(
+          Effect.provide(ThreadDetailSubscriptionRegistryLive.pipe(Layer.provide(sharedSqlLayer))),
+        );
+
+        // Backend #1's delayed HTTP reap finally reaches the daemon and must be
+        // rejected so the reopened session remains live.
+        const delayedReapResponse = yield* Effect.promise(() =>
+          fetch(`http://127.0.0.1:${port}/api/provider-daemon/rpc`, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${TEST_TOKEN}`,
+              "content-type": "application/json",
+            },
+            body: encodeProviderDaemonRpcRequestJson({
+              method: "reapIdleCodexSession",
+              commandId: "cmd-reap-restart-http-01",
+              payload: {
+                threadId,
+                providerInstanceId,
+                runtimeId,
+                reapId,
+              },
+            }),
+          }),
+        );
+        assert.equal(delayedReapResponse.status, 200);
+        const delayedReapEnvelope = decodeProviderDaemonRpcEnvelopeJson(
+          yield* Effect.promise(() => delayedReapResponse.text()),
+        );
+        assert.isTrue(delayedReapEnvelope.ok);
+        if (delayedReapEnvelope.ok) {
+          assert.equal(delayedReapEnvelope.value, false);
+        }
+        assert.isTrue(sessionAlive);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(makeProviderDaemonServerTestLayer(providerService), SqlitePersistenceTest),
+        ),
+      );
+    },
   );
 
   it.effect(

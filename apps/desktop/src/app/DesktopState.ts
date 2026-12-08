@@ -5,6 +5,7 @@ import * as Ref from "effect/Ref";
 
 export interface DesktopStateShape {
   readonly backendReady: Ref.Ref<boolean>;
+  readonly mainWindowCreated: Ref.Ref<boolean>;
   readonly quitting: Ref.Ref<boolean>;
 }
 
@@ -16,6 +17,7 @@ export const layer = Layer.effect(
   DesktopState,
   Effect.all({
     backendReady: Ref.make(false),
+    mainWindowCreated: Ref.make(false),
     quitting: Ref.make(false),
   }),
 );

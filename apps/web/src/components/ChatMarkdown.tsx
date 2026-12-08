@@ -31,7 +31,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { anchoredToastManager, stackedThreadToast, toastManager } from "./ui/toast";
 import { openInPreferredEditor } from "../editorPreferences";
 import { resolveDiffThemeName, type DiffThemeName } from "../lib/diffRendering";
-import { fnv1a32 } from "../lib/diffRendering";
 import { LRUCache } from "../lib/lruCache";
 import { copyTextToClipboard } from "../lib/copyToClipboard";
 import { useTheme } from "../hooks/useTheme";
@@ -94,8 +93,9 @@ const EMPTY_MARKDOWN_SKILLS: ReadonlyArray<Pick<ServerProviderSkill, "name" | "d
 const EMPTY_ADDITIONAL_WORKSPACE_ROOTS: ReadonlyArray<string> = [];
 
 const CODE_FENCE_LANGUAGE_REGEX = /(?:^|\s)language-([^\s]+)/;
-const MAX_HIGHLIGHT_CACHE_ENTRIES = 500;
-const MAX_HIGHLIGHT_CACHE_MEMORY_BYTES = 50 * 1024 * 1024;
+const MAX_HIGHLIGHT_CACHE_ENTRIES = 200;
+const MAX_HIGHLIGHT_CACHE_MEMORY_BYTES = 16 * 1024 * 1024;
+const STREAMING_CODE_HIGHLIGHT_DEBOUNCE_MS = 250;
 const highlightedCodeCache = new LRUCache<string>(
   MAX_HIGHLIGHT_CACHE_ENTRIES,
   MAX_HIGHLIGHT_CACHE_MEMORY_BYTES,
@@ -162,11 +162,7 @@ function extractCodeBlock(children: ReactNode): {
 }
 
 function createHighlightCacheKey(code: string, language: string, themeName: DiffThemeName): string {
-  return `${fnv1a32(code).toString(36)}:${code.length}:${language}:${themeName}`;
-}
-
-function estimateHighlightedSize(html: string, code: string): number {
-  return Math.max(html.length * 2, code.length * 3);
+  return `${themeName}:${language.length}:${language}${code}`;
 }
 
 function escapeHtmlText(input: string): string {
@@ -282,7 +278,7 @@ interface SuspenseShikiCodeBlockProps {
   isStreaming: boolean;
 }
 
-function SuspenseShikiCodeBlock({
+const SuspenseShikiCodeBlock = memo(function SuspenseShikiCodeBlock({
   className,
   code,
   themeName,
@@ -290,14 +286,41 @@ function SuspenseShikiCodeBlock({
 }: SuspenseShikiCodeBlockProps) {
   const language = extractFenceLanguage(className);
   const cacheKey = createHighlightCacheKey(code, language, themeName);
-  const cachedHighlightedHtml = !isStreaming ? highlightedCodeCache.get(cacheKey) : null;
+  // Read cached HTML even while streaming so already-completed earlier code
+  // blocks in a streaming response hit the cache without re-highlighting.
+  // `highlightedCodeCache` is module-private and only ever stores HTML already
+  // sanitized by `sanitizeHighlightedCodeHtml`.
+  const cachedHighlightedHtml = highlightedCodeCache.get(cacheKey);
+  const [settledStreamingKey, setSettledStreamingKey] = useState<string | null>(null);
+
+  // While tokens are actively streaming into an open code fence, avoid O(N²)
+  // Shiki tokenization and HTML sanitization on every delta. Highlight once
+  // the fence stays unchanged for STREAMING_CODE_HIGHLIGHT_DEBOUNCE_MS (e.g.,
+  // an earlier closed fence in the same streaming reply) or streaming finishes.
+  useEffect(() => {
+    if (!isStreaming || cachedHighlightedHtml != null) {
+      return;
+    }
+    const timer = globalThis.setTimeout(() => {
+      setSettledStreamingKey(cacheKey);
+    }, STREAMING_CODE_HIGHLIGHT_DEBOUNCE_MS);
+    return () => globalThis.clearTimeout(timer);
+  }, [cacheKey, cachedHighlightedHtml, isStreaming]);
 
   if (cachedHighlightedHtml != null) {
     return (
       <div
         className="chat-markdown-shiki"
-        dangerouslySetInnerHTML={{ __html: sanitizeHighlightedCodeHtml(cachedHighlightedHtml) }}
+        dangerouslySetInnerHTML={{ __html: cachedHighlightedHtml }}
       />
+    );
+  }
+
+  if (isStreaming && settledStreamingKey !== cacheKey) {
+    return (
+      <pre className="chat-markdown-shiki-streaming">
+        <code className={className}>{code}</code>
+      </pre>
     );
   }
 
@@ -307,17 +330,15 @@ function SuspenseShikiCodeBlock({
       language={language}
       themeName={themeName}
       cacheKey={cacheKey}
-      isStreaming={isStreaming}
     />
   );
-}
+});
 
 interface UncachedShikiCodeBlockProps {
   code: string;
   language: string;
   themeName: DiffThemeName;
   cacheKey: string;
-  isStreaming: boolean;
 }
 
 interface MarkdownRenderingContextValue {
@@ -464,7 +485,6 @@ function UncachedShikiCodeBlock({
   language,
   themeName,
   cacheKey,
-  isStreaming,
 }: UncachedShikiCodeBlockProps) {
   const highlighter = use(getChatCodeHighlighter(language));
   const highlightedHtml = useMemo(() => {
@@ -486,14 +506,11 @@ function UncachedShikiCodeBlock({
   );
 
   useEffect(() => {
-    if (!isStreaming) {
-      highlightedCodeCache.set(
-        cacheKey,
-        safeHighlightedHtml,
-        estimateHighlightedSize(safeHighlightedHtml, code),
-      );
+    const size = (cacheKey.length + safeHighlightedHtml.length) * 2;
+    if (size <= MAX_HIGHLIGHT_CACHE_MEMORY_BYTES) {
+      highlightedCodeCache.set(cacheKey, safeHighlightedHtml, size);
     }
-  }, [cacheKey, code, safeHighlightedHtml, isStreaming]);
+  }, [cacheKey, safeHighlightedHtml]);
 
   return (
     <div

@@ -33,6 +33,7 @@ import {
   resolveMockUpdateServerPort,
   resolveMockUpdateServerUrl,
   renderMacPrivacyStrings,
+  shouldOmitStagedNativeMcpBridge,
   stageMacPrivacyLocalizations,
   shouldStageWindowsManagedRuntime,
   verifyDesktopApplicationBuildVersions,
@@ -254,6 +255,63 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     assert.equal(shouldStageWindowsManagedRuntime("win", "portable"), false);
     assert.equal(shouldStageWindowsManagedRuntime("mac", "dmg"), false);
     assert.equal(shouldStageWindowsManagedRuntime("linux", "AppImage"), false);
+  });
+
+  it("omits staged native MCP bridge on Windows, cross-OS Linux, and cross-arch Linux", () => {
+    assert.equal(
+      shouldOmitStagedNativeMcpBridge({
+        targetPlatform: "win",
+        targetArch: "x64",
+        hostPlatform: "win32",
+        hostArch: "x64",
+      }),
+      true,
+    );
+    assert.equal(
+      shouldOmitStagedNativeMcpBridge({
+        targetPlatform: "linux",
+        targetArch: "arm64",
+        hostPlatform: "darwin",
+        hostArch: "arm64",
+      }),
+      true,
+    );
+    assert.equal(
+      shouldOmitStagedNativeMcpBridge({
+        targetPlatform: "linux",
+        targetArch: "x64",
+        hostPlatform: "darwin",
+        hostArch: "x64",
+      }),
+      true,
+    );
+    assert.equal(
+      shouldOmitStagedNativeMcpBridge({
+        targetPlatform: "linux",
+        targetArch: "arm64",
+        hostPlatform: "linux",
+        hostArch: "x64",
+      }),
+      true,
+    );
+    assert.equal(
+      shouldOmitStagedNativeMcpBridge({
+        targetPlatform: "linux",
+        targetArch: "x64",
+        hostPlatform: "linux",
+        hostArch: "x64",
+      }),
+      false,
+    );
+    assert.equal(
+      shouldOmitStagedNativeMcpBridge({
+        targetPlatform: "mac",
+        targetArch: "universal",
+        hostPlatform: "darwin",
+        hostArch: "arm64",
+      }),
+      false,
+    );
   });
 
   it("materializes catalog protocols before embedding the desktop package manifest", () => {

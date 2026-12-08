@@ -1959,9 +1959,10 @@ it.each([80, 100, 130] as const)(
         <MessagesTimeline
           {...buildProps()}
           activeProvider={ProviderDriverKind.make("claudeAgent")}
+          timestampFormat="12-hour"
           onForkMessage={vi.fn()}
           timelineEntries={[
-            buildUserTimelineEntry("Open YouTube and check my subscriber count."),
+            buildUserTimelineEntry("im back"),
             buildAssistantTimelineEntry({ text: "I’ll open YouTube and check your channel." }),
             {
               id: "spacing-compaction",
@@ -1982,7 +1983,7 @@ it.each([80, 100, 130] as const)(
       expect(document.documentElement.classList.contains("dark")).toBe(scale !== 80);
       const user = document.querySelector<HTMLElement>('[data-message-role="user"]')!;
       const body = user.querySelector<HTMLElement>("[data-user-message-body]")!;
-      const bubble = body.closest<HTMLElement>(".group")!;
+      const bubble = body.closest<HTMLElement>("[data-user-message-bubble]")!;
       const assistant = document.querySelector<HTMLElement>('[data-message-role="assistant"]')!;
       const next = document.querySelector<HTMLElement>('[data-timeline-row-kind="work"]')!;
       const userFooter = user.querySelector<HTMLElement>("[data-user-message-footer]")!;
@@ -2005,9 +2006,8 @@ it.each([80, 100, 130] as const)(
       expect(userFooter.getBoundingClientRect().bottom).toBeLessThanOrEqual(
         assistant.getBoundingClientRect().top,
       );
-      // Fractional rem sizes can round adjacent edges by a fraction of a pixel.
-      expect(userFooter.getBoundingClientRect().top + 0.1).toBeGreaterThanOrEqual(
-        body.getBoundingClientRect().bottom,
+      expect(userFooter.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        bubble.getBoundingClientRect().bottom,
       );
 
       await page.elementLocator(assistant).hover();

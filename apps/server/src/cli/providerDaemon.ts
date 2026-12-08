@@ -1,6 +1,8 @@
 import { ProviderDaemonBootstrap } from "@cafecode/contracts";
+import { cafeCodeConfigWithDefault } from "@cafecode/shared/compatEnv";
 import { resolveBootstrappedDataProfile } from "@cafecode/shared/dataProfile";
 import { prepareDebugDataProfile } from "@cafecode/shared/dataProfileStorage";
+import * as Config from "effect/Config";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -29,9 +31,16 @@ class ProviderDaemonCliError extends Data.TaggedError("ProviderDaemonCliError")<
   readonly message: string;
 }> {}
 
+const providerDaemonTraceMinLevelConfig = cafeCodeConfigWithDefault(
+  "CAFE_CODE_TRACE_MIN_LEVEL",
+  Config.logLevel,
+  "Info",
+);
+
 export const resolveProviderDaemonServerConfig = (input: {
   readonly bootstrap: ProviderDaemonBootstrap;
   readonly logLevel: LogLevel.LogLevel;
+  readonly traceMinLevel?: LogLevel.LogLevel;
   readonly runtimeRole: "provider-daemon" | "provider-supervisor";
   readonly providerSupervisor?: ServerConfigShape["providerSupervisor"];
 }): Effect.Effect<
@@ -41,6 +50,11 @@ export const resolveProviderDaemonServerConfig = (input: {
 > =>
   Effect.gen(function* () {
     const path = yield* Path.Path;
+    const traceMinLevel =
+      input.traceMinLevel ??
+      (yield* providerDaemonTraceMinLevelConfig
+        .asEffect()
+        .pipe(Effect.catch(() => Effect.succeed("Info" as const))));
     const { dataProfile, configuredBaseDir, baseDir } = yield* Effect.try({
       try: () => resolveBootstrappedDataProfile(input.bootstrap, path),
       catch: () =>
@@ -64,7 +78,7 @@ export const resolveProviderDaemonServerConfig = (input: {
 
     return {
       logLevel: input.logLevel,
-      traceMinLevel: "Info",
+      traceMinLevel,
       traceTimingEnabled: true,
       traceBatchWindowMs: 200,
       traceMaxBytes: 10 * 1024 * 1024,

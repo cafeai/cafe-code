@@ -15,7 +15,12 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerConfig } from "../config.ts";
-import { makeSessionMcpFiles, type SessionMcpFiles } from "../mcp/sessionFiles.ts";
+import { prepareNativeMcpBridgeLaunch, resolveNativeMcpBridgeBinary } from "../mcp/nativeBridge.ts";
+import {
+  makeSessionMcpFiles,
+  type SessionMcpConnectionFile,
+  type SessionMcpFiles,
+} from "../mcp/sessionFiles.ts";
 
 export const SCHEDULING_SESSION_DAEMON_PATH = "/scheduling/session/authorize";
 const tokenPattern = /^[a-f0-9]{64}$/;
@@ -51,12 +56,13 @@ export interface SchedulingSessionBinding {
   readonly activate: () => Promise<void>;
   readonly dispose: () => Promise<void>;
 }
+export interface SchedulingSessionBindInput {
+  readonly threadId: ThreadId;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly provider: "codex" | "claudeAgent" | "grok";
+}
 export interface SchedulingSessionBroker {
-  readonly bind: (input: {
-    readonly threadId: ThreadId;
-    readonly providerInstanceId: ProviderInstanceId;
-    readonly provider: "codex" | "claudeAgent" | "grok";
-  }) => Promise<SchedulingSessionBinding>;
+  readonly bind: (input: SchedulingSessionBindInput) => Promise<SchedulingSessionBinding>;
 }
 let broker: SchedulingSessionBroker | undefined;
 export const readSchedulingSessionBroker = () => broker;
@@ -105,7 +111,7 @@ interface RuntimeBinding {
   readonly authority: SchedulingSessionAuthority;
   readonly previousGeneration: string | null;
   readonly provider: "codex" | "claudeAgent" | "grok";
-  readonly files: SessionMcpFiles;
+  readonly files: SessionMcpConnectionFile;
   active: boolean;
   revoked: boolean;
   disposed: boolean;
@@ -121,6 +127,7 @@ export const makeSchedulingSessionRuntime = (options: {
   readonly bridgeSource: string;
   readonly mcpPort: number;
   readonly executable?: string;
+  readonly nativeBridgeBinary?: string | undefined;
   readonly daemonId?: string;
   readonly preserveDaemonIds?: ReadonlyArray<string>;
 }) =>
@@ -212,40 +219,57 @@ export const makeSchedulingSessionRuntime = (options: {
         }),
       );
     };
-    const runtime: SchedulingSessionRuntime = {
-      bind: (input) =>
-        serialized(
-          Effect.gen(function* () {
-            const provider =
-              input.provider === "codex"
-                ? "codex"
-                : input.provider === "claudeAgent"
-                  ? "claudeAgent"
-                  : input.provider === "grok"
-                    ? "grok"
-                    : undefined;
-            if (!provider) return yield* denied();
-            const previous = yield* sql.withTransaction(
-              Effect.gen(function* () {
-                yield* requireOwner;
-                const deleted =
-                  yield* sql`SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${input.threadId}`;
-                if (deleted.length) return yield* denied();
-                const rows = yield* sql<{
-                  session_generation: string;
-                }>`SELECT session_generation FROM scheduling_session_capabilities WHERE thread_id = ${input.threadId}`;
-                return rows[0]?.session_generation ?? null;
+    const bind = (input: SchedulingSessionBindInput) =>
+      serialized(
+        Effect.gen(function* () {
+          const provider =
+            input.provider === "codex"
+              ? "codex"
+              : input.provider === "claudeAgent"
+                ? "claudeAgent"
+                : input.provider === "grok"
+                  ? "grok"
+                  : undefined;
+          if (!provider) return yield* denied();
+          if (!Number.isInteger(options.mcpPort) || options.mcpPort < 1 || options.mcpPort > 65535)
+            return yield* denied();
+          const previous = yield* sql.withTransaction(
+            Effect.gen(function* () {
+              yield* requireOwner;
+              const deleted =
+                yield* sql`SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${input.threadId}`;
+              if (deleted.length) return yield* denied();
+              const rows = yield* sql<{
+                session_generation: string;
+              }>`SELECT session_generation FROM scheduling_session_capabilities WHERE thread_id = ${input.threadId}`;
+              return rows[0]?.session_generation ?? null;
+            }),
+          );
+          const token = randomBytes(32).toString("hex");
+          const sessionGeneration = randomUUID();
+          const authority: SchedulingSessionAuthority = {
+            threadId: input.threadId,
+            providerInstanceId: input.providerInstanceId,
+            sessionGeneration,
+            tokenDigest: digest(token),
+          };
+          let files: SessionMcpConnectionFile;
+          let launch: SchedulingSessionBinding["launch"];
+          const nativePrepared = yield* Effect.tryPromise({
+            try: () =>
+              prepareNativeMcpBridgeLaunch({
+                nativeBridgeBinary: options.nativeBridgeBinary,
+                audience: "cafe-scheduling",
+                port: options.mcpPort,
+                token,
               }),
-            );
-            const token = randomBytes(32).toString("hex");
-            const sessionGeneration = randomUUID();
-            const authority: SchedulingSessionAuthority = {
-              threadId: input.threadId,
-              providerInstanceId: input.providerInstanceId,
-              sessionGeneration,
-              tokenDigest: digest(token),
-            };
-            const files = yield* Effect.tryPromise({
+            catch: () => denied(),
+          });
+          if (nativePrepared) {
+            files = nativePrepared.files;
+            launch = nativePrepared.launch;
+          } else {
+            const jsFiles: SessionMcpFiles = yield* Effect.tryPromise({
               try: () =>
                 makeSessionMcpFiles({
                   bridgeSource: options.bridgeSource,
@@ -254,74 +278,76 @@ export const makeSchedulingSessionRuntime = (options: {
                 }),
               catch: () => denied(),
             });
-            yield* sql
-              .withTransaction(requireOwner)
-              .pipe(
-                Effect.onError(() =>
-                  Effect.tryPromise({ try: files.remove, catch: () => denied() }).pipe(
-                    Effect.ignore,
-                  ),
-                ),
-              );
-            const binding: RuntimeBinding = {
-              authority,
-              previousGeneration: previous,
-              provider,
-              files,
-              active: false,
-              revoked: false,
-              disposed: false,
+            files = jsFiles;
+            launch = {
+              command: options.executable ?? process.execPath,
+              args: [jsFiles.bridgePath, jsFiles.connectionPath],
+              env: { ELECTRON_RUN_AS_NODE: "1" },
             };
-            bindings.set(authority.tokenDigest, binding);
-            return {
-              // A private random name prevents user/project TOML tables from being
-              // deep-merged into this transport. Keep the complete tool name bounded.
-              name: `cafe-${Buffer.from(sessionGeneration.replaceAll("-", ""), "hex").toString("base64url")}`,
-              launch: {
-                command: options.executable ?? process.execPath,
-                args: [files.bridgePath, files.connectionPath],
-                env: { ELECTRON_RUN_AS_NODE: "1" },
-              },
-              activate: () =>
-                serialized(
+          }
+          yield* sql
+            .withTransaction(requireOwner)
+            .pipe(
+              Effect.onError(() =>
+                Effect.tryPromise({ try: files.remove, catch: () => denied() }).pipe(Effect.ignore),
+              ),
+            );
+          const binding: RuntimeBinding = {
+            authority,
+            previousGeneration: previous,
+            provider,
+            files,
+            active: false,
+            revoked: false,
+            disposed: false,
+          };
+          bindings.set(authority.tokenDigest, binding);
+          // A private random name prevents user/project TOML tables from being
+          // deep-merged into this transport. Keep the complete tool name bounded.
+          const name = `cafe-${Buffer.from(sessionGeneration.replaceAll("-", ""), "hex").toString("base64url")}`;
+          const activate = () =>
+            serialized(
+              Effect.gen(function* () {
+                if (binding.revoked || binding.disposed) return yield* denied();
+                yield* sql.withTransaction(
                   Effect.gen(function* () {
-                    if (binding.revoked || binding.disposed) return yield* denied();
-                    yield* sql.withTransaction(
-                      Effect.gen(function* () {
-                        yield* requireOwner;
-                        if (binding.active)
-                          return yield* requireSchedulingSessionAuthority(sql, authority);
-                        const rows = yield* sql<{
-                          session_generation: string;
-                        }>`SELECT session_generation FROM scheduling_session_capabilities WHERE thread_id = ${authority.threadId}`;
-                        if ((rows[0]?.session_generation ?? null) !== binding.previousGeneration)
-                          return yield* denied();
-                        const deleted =
-                          yield* sql`SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${authority.threadId}`;
-                        if (deleted.length || binding.revoked) return yield* denied();
-                        yield* sql`INSERT INTO scheduling_session_capabilities
+                    yield* requireOwner;
+                    if (binding.active)
+                      return yield* requireSchedulingSessionAuthority(sql, authority);
+                    const rows = yield* sql<{
+                      session_generation: string;
+                    }>`SELECT session_generation FROM scheduling_session_capabilities WHERE thread_id = ${authority.threadId}`;
+                    if ((rows[0]?.session_generation ?? null) !== binding.previousGeneration)
+                      return yield* denied();
+                    const deleted =
+                      yield* sql`SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${authority.threadId}`;
+                    if (deleted.length || binding.revoked) return yield* denied();
+                    yield* sql`INSERT INTO scheduling_session_capabilities
               (thread_id,provider_instance_id,provider,session_generation,runtime_generation,active,token_digest)
               VALUES (${authority.threadId},${authority.providerInstanceId},${binding.provider},${authority.sessionGeneration},${runtimeGeneration},1,${authority.tokenDigest})
               ON CONFLICT(thread_id) DO UPDATE SET provider_instance_id = excluded.provider_instance_id,
                 provider = excluded.provider, session_generation = excluded.session_generation,
                 runtime_generation = excluded.runtime_generation, active = 1, token_digest = excluded.token_digest`;
-                      }),
-                    );
-                    binding.active = true;
-                    // Revoke older active sessions and competing staged candidates only
-                    // after the new generation has successfully committed.
-                    for (const candidate of bindings.values())
-                      if (
-                        candidate !== binding &&
-                        candidate.authority.threadId === authority.threadId
-                      )
-                        candidate.revoked = true;
                   }),
-                ),
-              dispose: () => dispose(binding),
-            } satisfies SchedulingSessionBinding;
-          }),
-        ),
+                );
+                binding.active = true;
+                // Revoke older active sessions and competing staged candidates only
+                // after the new generation has successfully committed.
+                for (const candidate of bindings.values())
+                  if (candidate !== binding && candidate.authority.threadId === authority.threadId)
+                    candidate.revoked = true;
+              }),
+            );
+          return {
+            name,
+            launch,
+            activate,
+            dispose: () => dispose(binding),
+          };
+        }),
+      );
+    const runtime: SchedulingSessionRuntime = {
+      bind,
       authorize: (token) =>
         serialized(
           Effect.gen(function* () {
@@ -487,6 +513,7 @@ export const SchedulingSessionRuntimeLive = Layer.effectDiscard(
         process.platform === "linux" && process.env.APPIMAGE
           ? process.env.APPIMAGE
           : process.execPath,
+      nativeBridgeBinary: resolveNativeMcpBridgeBinary({ moduleUrl: import.meta.url }),
       bridgeSource: fileURLToPath(
         new URL(
           import.meta.url.endsWith(".ts")

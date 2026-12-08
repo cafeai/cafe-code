@@ -34,6 +34,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -51,11 +52,13 @@ import {
   guardRemoteCodexFailedRootRestart,
   guardRemoteCodexPhasedRecovery,
   isRetryableProviderDaemonControlError,
+  isUnsupportedRemoteMethodError,
   isVoidProviderDaemonRpcMethod,
   ProviderDaemonRpcResponseError,
   ProviderDaemonAuthenticationError,
   ProviderDaemonSessionInventoryUnavailableError,
   PROVIDER_DAEMON_AUTHENTICATION_RETRY_MS,
+  PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS,
   providerDaemonReplayCursorForHealth,
   providerDaemonRequestThreadIds,
   remoteProviderCursorProjectorForConfig,
@@ -1187,6 +1190,31 @@ describe("RemoteProviderService", () => {
     }
   });
 
+  it("leaves a disconnected Codex idle reap for fencing", async () => {
+    let attempts = 0;
+    const reset = Object.assign(new Error("synthetic lost acknowledgement"), {
+      code: "ECONNRESET",
+    });
+    const outcome = await requestProviderDaemonRpcJsonWithStableRetry(
+      rewindConfig,
+      {
+        method: "reapIdleCodexSession",
+        payload: {
+          threadId: ThreadId.make("fixture-thread"),
+          providerInstanceId: ProviderInstanceId.make("codex_default"),
+          runtimeId: SubagentRuntimeId.make("77777777-7777-4777-8777-777777777777"),
+          reapId: "reap-lost-ack",
+        },
+      },
+      async () => {
+        attempts++;
+        throw reset;
+      },
+    ).catch((error: unknown) => error);
+    assert.equal(attempts, 1);
+    assert.strictEqual(outcome, reset);
+  });
+
   it("adds commandId to restartProviderRuntime daemon RPC requests", () => {
     const request = attachCommandIdToMutatingProviderDaemonRequest({
       method: "restartProviderRuntime",
@@ -1416,6 +1444,100 @@ describe("RemoteProviderService", () => {
     assert.include(error.detail, "provider instance is not configured");
   });
 
+  it("only classifies decode-refusal validation errors or HTTP 400 as unsupported remote methods", () => {
+    const retiringError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "ProviderValidationError: Provider daemon is retiring.",
+      ),
+    );
+    const retiredThreadError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "ProviderValidationError: Thread 'thread-1' is permanently retired and cannot accept provider work.",
+      ),
+    );
+    const prefixedDecodeRefusalError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "ProviderValidationError: Provider request is unavailable or invalid.",
+      ),
+    );
+    const bareDecodeRefusalError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonRpcResponseError(
+        "ProviderValidationError",
+        "Provider request is unavailable or invalid.",
+      ),
+    );
+    const badRequestError = toRemoteRequestError(
+      "getSession",
+      new ProviderDaemonHttpStatusError(400),
+    );
+
+    assert.isFalse(isUnsupportedRemoteMethodError(retiringError));
+    assert.isFalse(isUnsupportedRemoteMethodError(retiredThreadError));
+    assert.isTrue(isUnsupportedRemoteMethodError(prefixedDecodeRefusalError));
+    assert.isTrue(isUnsupportedRemoteMethodError(bareDecodeRefusalError));
+    assert.isTrue(isUnsupportedRemoteMethodError(badRequestError));
+  });
+
+  it("forwards a bounded timeout for both idle Codex reap and fence RPCs", async () => {
+    const observedTimeouts: Array<{
+      readonly method: string;
+      readonly timeoutMs: number | undefined;
+    }> = [];
+    const endpoint = {
+      httpBaseUrl: "http://127.0.0.1:43111",
+      token: "test-token",
+      leaseId: "lease-test",
+      transport: "tcp" as const,
+    };
+
+    await requestProviderDaemonRpcJsonWithStableRetry(
+      endpoint,
+      {
+        method: "reapIdleCodexSession",
+        payload: {
+          threadId: ThreadId.make("thread-reap-timeout"),
+          providerInstanceId: ProviderInstanceId.make("codex_default"),
+          runtimeId: SubagentRuntimeId.make("77777777-7777-4777-8777-777777777777"),
+          reapId: "reap-timeout-1",
+        },
+      },
+      async (_endpoint, _path, options) => {
+        observedTimeouts.push({ method: "reapIdleCodexSession", timeoutMs: options?.timeoutMs });
+        return { statusCode: 200, body: JSON.stringify({ ok: true, value: true }) };
+      },
+      { timeoutMs: PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS },
+    );
+
+    await requestProviderDaemonRpcJsonWithStableRetry(
+      endpoint,
+      {
+        method: "fenceIdleCodexReap",
+        payload: {
+          threadId: ThreadId.make("thread-reap-timeout"),
+          reapId: "reap-timeout-1",
+        },
+      },
+      async (_endpoint, _path, options) => {
+        observedTimeouts.push({ method: "fenceIdleCodexReap", timeoutMs: options?.timeoutMs });
+        return { statusCode: 200, body: JSON.stringify({ ok: true, value: null }) };
+      },
+      { timeoutMs: PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS },
+    );
+
+    assert.equal(PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS, 5_000);
+    assert.deepEqual(observedTimeouts, [
+      { method: "reapIdleCodexSession", timeoutMs: 5_000 },
+      { method: "fenceIdleCodexReap", timeoutMs: 5_000 },
+    ]);
+  });
+
   it.effect(
     "multiplexes primary and draining daemons across listSessions, RPC routing, idle start retirement, restart refresh, and clean ENOENT detach",
     () =>
@@ -1438,6 +1560,7 @@ describe("RemoteProviderService", () => {
         const threadDrainOther = ThreadId.make("thread-rps-drain-other");
         const codexInstance = ProviderInstanceId.make("codex");
         const claudeInstance = ProviderInstanceId.make("claudeAgent");
+        const codexRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000d19");
         const claudeRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000d20");
 
         const primarySessions = new Map<ThreadId, ProviderSession>([
@@ -1463,6 +1586,7 @@ describe("RemoteProviderService", () => {
               status: "running",
               runtimeMode: "full-access",
               threadId: threadDrainBusy,
+              subagentRuntimeId: codexRuntimeId,
               activeTurnId: TurnId.make("turn-busy-1"),
               createdAt: "2026-01-01T00:00:00.000Z",
               updatedAt: "2026-01-01T00:00:00.000Z",
@@ -1547,6 +1671,10 @@ describe("RemoteProviderService", () => {
                 let value: unknown = null;
                 if (rpcReq.method === "listSessions") {
                   value = Array.from(sessions.values());
+                } else if (rpcReq.method === "getSession") {
+                  value = sessions.get(rpcReq.payload.threadId as ThreadId) ?? null;
+                } else if (rpcReq.method === "reapIdleCodexSession") {
+                  value = false;
                 } else if (rpcReq.method === "startSession") {
                   const tid = rpcReq.payload.threadId as ThreadId;
                   const created: ProviderSession = {
@@ -1662,6 +1790,29 @@ describe("RemoteProviderService", () => {
             initialSessions.map((s) => s.threadId),
             [threadPrimary, threadDrainBusy, threadDrainIdle, threadDrainOther],
           );
+
+          callOrder.length = 0;
+          assert.equal(
+            Option.getOrUndefined(yield* provider.getSession!(threadDrainBusy))?.subagentRuntimeId,
+            codexRuntimeId,
+          );
+          assert.isFalse(
+            yield* provider.reapIdleCodexSession!({
+              threadId: threadDrainBusy,
+              providerInstanceId: codexInstance,
+              runtimeId: codexRuntimeId,
+              reapId: "reap-draining-busy",
+            }),
+          );
+          yield* provider.fenceIdleCodexReap!({
+            threadId: threadDrainBusy,
+            reapId: "reap-draining-busy",
+          });
+          assert.deepEqual(callOrder, [
+            "draining:getSession",
+            "draining:reapIdleCodexSession",
+            "draining:fenceIdleCodexReap",
+          ]);
 
           // 2. Active draining thread routes sendTurn to draining daemon; new start goes to primary.
           callOrder.length = 0;

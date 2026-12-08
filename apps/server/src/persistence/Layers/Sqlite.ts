@@ -16,28 +16,38 @@ type RuntimeSqliteLayerConfig = {
 
 export const SQLITE_BUSY_TIMEOUT_MS = 15_000;
 
+export type SqliteCacheProfile = "server" | "daemon" | "memory";
+
 const makeRuntimeSqliteLayer = (config: RuntimeSqliteLayerConfig) => NodeSqliteClient.layer(config);
 
-const setup = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`PRAGMA busy_timeout = 15000;`;
-    yield* sql`PRAGMA journal_mode = WAL;`;
-    yield* sql`PRAGMA foreign_keys = ON;`;
-    const { runMigrations } = yield* Effect.promise(() => import("../Migrations.ts"));
-    yield* runMigrations();
-  }),
-);
+const makeSetup = (cacheProfile: SqliteCacheProfile) =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA busy_timeout = 15000;`;
+      yield* sql`PRAGMA journal_mode = WAL;`;
+      yield* sql`PRAGMA temp_store = MEMORY;`;
+      if (cacheProfile === "server") {
+        yield* sql`PRAGMA cache_size = -64000;`;
+      } else if (cacheProfile === "daemon") {
+        yield* sql`PRAGMA cache_size = -16000;`;
+      }
+      yield* sql`PRAGMA foreign_keys = ON;`;
+      const { runMigrations } = yield* Effect.promise(() => import("../Migrations.ts"));
+      yield* runMigrations();
+    }),
+  );
 
 export const makeSqlitePersistenceLive = Effect.fn("makeSqlitePersistenceLive")(function* (
   dbPath: string,
+  options?: { readonly cacheProfile?: SqliteCacheProfile },
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
 
   return Layer.provideMerge(
-    setup,
+    makeSetup(options?.cacheProfile ?? "server"),
     makeRuntimeSqliteLayer({
       filename: dbPath,
       busyTimeoutMs: SQLITE_BUSY_TIMEOUT_MS,
@@ -51,7 +61,7 @@ export const makeSqlitePersistenceLive = Effect.fn("makeSqlitePersistenceLive")(
 }, Layer.unwrap);
 
 export const SqlitePersistenceMemory = Layer.provideMerge(
-  setup,
+  makeSetup("memory"),
   makeRuntimeSqliteLayer({
     filename: ":memory:",
     busyTimeoutMs: SQLITE_BUSY_TIMEOUT_MS,
@@ -61,4 +71,10 @@ export const SqlitePersistenceMemory = Layer.provideMerge(
 
 export const layerConfig = Layer.unwrap(
   Effect.map(Effect.service(ServerConfig), ({ dbPath }) => makeSqlitePersistenceLive(dbPath)),
+);
+
+export const layerConfigForProviderDaemon = Layer.unwrap(
+  Effect.map(Effect.service(ServerConfig), ({ dbPath }) =>
+    makeSqlitePersistenceLive(dbPath, { cacheProfile: "daemon" }),
+  ),
 );

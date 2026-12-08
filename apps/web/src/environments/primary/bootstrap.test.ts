@@ -4,9 +4,11 @@ import { EnvironmentId } from "@cafecode/contracts";
 import {
   getPrimaryKnownEnvironment,
   resolveInitialPrimaryEnvironmentDescriptor,
+  resolvePrimaryEnvironmentHttpUrl,
   resetPrimaryEnvironmentDescriptorForTests,
   writePrimaryEnvironmentDescriptor,
 } from ".";
+import { readPrimaryEnvironmentTarget } from "./target";
 
 function jsonResponse(body: unknown, init?: ResponseInit) {
   return new Response(JSON.stringify(body), {
@@ -198,5 +200,49 @@ describe("environmentBootstrap", () => {
       httpBaseUrl: "http://localhost:13773/",
       wsBaseUrl: "ws://localhost:5733/",
     });
+  });
+
+  it("immediately reflects a changed desktop bootstrap endpoint on the same bridge function", () => {
+    let currentBootstrap = {
+      label: "Local environment",
+      httpBaseUrl: "http://127.0.0.1:3773",
+      wsBaseUrl: "ws://127.0.0.1:3773",
+    };
+    const getLocalEnvironmentBootstrap = () => currentBootstrap;
+    vi.stubGlobal("window", {
+      location: new URL("http://127.0.0.1:3773/"),
+      history: { replaceState: vi.fn() },
+      desktopBridge: {
+        getLocalEnvironmentBootstrap,
+      },
+    });
+
+    expect(readPrimaryEnvironmentTarget()).toEqual({
+      source: "desktop-managed",
+      target: {
+        httpBaseUrl: "http://127.0.0.1:3773/",
+        wsBaseUrl: "ws://127.0.0.1:3773/",
+      },
+    });
+    expect(resolvePrimaryEnvironmentHttpUrl("/api/observability/v1/traces")).toBe(
+      "http://127.0.0.1:3773/api/observability/v1/traces",
+    );
+
+    currentBootstrap = {
+      label: "Local environment",
+      httpBaseUrl: "https://127.0.0.1:3775",
+      wsBaseUrl: "wss://127.0.0.1:3775",
+    };
+
+    expect(readPrimaryEnvironmentTarget()).toEqual({
+      source: "desktop-managed",
+      target: {
+        httpBaseUrl: "https://127.0.0.1:3775/",
+        wsBaseUrl: "wss://127.0.0.1:3775/",
+      },
+    });
+    expect(resolvePrimaryEnvironmentHttpUrl("/api/observability/v1/traces")).toBe(
+      "https://127.0.0.1:3775/api/observability/v1/traces",
+    );
   });
 });

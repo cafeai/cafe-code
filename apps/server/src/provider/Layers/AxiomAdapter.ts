@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   RuntimeRequestId,
   SubagentRuntimeId,
+  type ThreadId,
   TurnId,
   type AxiomSettings,
   type ProviderApprovalDecision,
@@ -599,6 +600,35 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           ),
         );
       }),
+    );
+
+  const reapIdleContext = (threadId: ThreadId, expectedRuntimeId?: SubagentRuntimeId) =>
+    lock(
+      threadId,
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          const ctx = sessions.get(threadId);
+          if (
+            !ctx ||
+            ctx.closed ||
+            (expectedRuntimeId !== undefined &&
+              ctx.session.subagentRuntimeId !== expectedRuntimeId) ||
+            ctx.session.status === "running" ||
+            (expectedRuntimeId === undefined && ctx.session.status !== "ready") ||
+            ctx.session.activeTurnId !== undefined ||
+            ctx.turn !== undefined ||
+            ctx.nativeTurn !== undefined ||
+            ctx.verificationBusy ||
+            ctx.approvals.size > 0 ||
+            ctx.questions.size > 0 ||
+            ctx.pendingItems.size > 0
+          ) {
+            return false;
+          }
+          yield* close(ctx);
+          return true;
+        }),
+      ),
     );
 
   const adapter: ProviderAdapterShape<ProviderAdapterError> = {
@@ -1939,28 +1969,8 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           if (ctx) yield* close(ctx);
         }),
       ),
-    reapIdleSession: (threadId, expectedRuntimeId) =>
-      lock(
-        threadId,
-        Effect.gen(function* () {
-          const ctx = sessions.get(threadId);
-          if (
-            !ctx ||
-            ctx.closed ||
-            ctx.session.subagentRuntimeId !== expectedRuntimeId ||
-            ctx.session.status === "running" ||
-            ctx.turn !== undefined ||
-            ctx.verificationBusy ||
-            ctx.approvals.size > 0 ||
-            ctx.questions.size > 0 ||
-            ctx.pendingItems.size > 0
-          ) {
-            return false;
-          }
-          yield* close(ctx);
-          return true;
-        }),
-      ),
+    reapIdleSessionIfIdle: reapIdleContext,
+    reapIdleSession: reapIdleContext,
     stopAll: () =>
       Effect.forEach([...sessions.values()], (ctx) => lock(ctx.session.threadId, close(ctx)), {
         discard: true,

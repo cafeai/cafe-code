@@ -565,11 +565,13 @@ describe("MessagesTimeline with real LegendList", () => {
         expect(host.querySelector("[data-scroll-control-dismissed=true]")).not.toBeNull(),
       );
       // A real content shrink can reach bottom without another wheel event.
-      // Observe the native clamp; do not manufacture a bottom flag or scroll.
+      // Keep two retained messages so their footers fit in the viewport.
+      // Pass the same rows through both hydration states.
+      const shortenedEntries = grown.slice(0, 2);
       await owner.own(() =>
         view.rerender(
           <TimelineFixture
-            entries={messages(scope, 3)}
+            entries={shortenedEntries}
             listRef={listRef}
             scope={scope}
             scrollControl
@@ -579,7 +581,11 @@ describe("MessagesTimeline with real LegendList", () => {
         ),
       );
       await owner.waitFor(() => {
-        expect(listRef.current!.getState().data.length).toBe(3);
+        expect(listRef.current!.getState().data.length).toBe(shortenedEntries.length);
+        expect(
+          readMessage(host, `${scope}-message-1`).getBoundingClientRect().height,
+        ).toBeGreaterThan(0);
+        expect(scroller.scrollHeight).toBe(scroller.clientHeight);
         expect(Math.abs(tailDistance(scroller))).toBeLessThanOrEqual(8);
       });
       // An intermediate short/empty hydration projection is not a completed
@@ -588,7 +594,7 @@ describe("MessagesTimeline with real LegendList", () => {
       await owner.own(() =>
         view.rerender(
           <TimelineFixture
-            entries={messages(scope, 3)}
+            entries={shortenedEntries}
             listRef={listRef}
             scope={scope}
             scrollControl

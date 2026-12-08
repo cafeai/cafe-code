@@ -13,7 +13,7 @@ rules that keep them cheap, and how the numbers were measured.
    visible. Use `Spinner`, or wrap any other icon in `Spin`
    (`apps/web/src/components/ui/spinner.tsx`). Loop `opacity` or `transform`
    rather than colour or background position, which have the same problem.
-2. **One shared beat.** Every looping status animation steps 24 times a second
+2. **One shared beat.** Every looping status animation steps on the 24 Hz beat
    (`--animate-*` tokens in `apps/web/src/index.css`), and
    `apps/web/src/lib/statusAnimationBeat.ts` moves each animation's start back
    to the previous beat so they all step at the same instants. Without that,
@@ -21,6 +21,10 @@ rules that keep them cheap, and how the numbers were measured.
    A custom duration needs a step count that keeps each step a whole number of
    beats (1/24 s). A new looping keyframe must be added to
    `STATUS_BEAT_ANIMATION_NAMES`.
+   At default speed the star drift uses only every sixth beat (4 steps/s).
+   Its full cycle, travel, and end fades stay the same. Faster speeds use
+   6, 8 or 12 steps/s as needed to keep vertical travel at about half a CSS
+   pixel or less per step. The fades still advance on every beat while fading.
 3. **Stars can stand still.** Settings → Appearance → Sidebar stars
    (`sidebarStarMotion`) is Drift, Drift when plugged in (the default) or
    Still. With still stars an idle window draws nothing. "Plugged in" comes
@@ -50,8 +54,9 @@ Before the change:
 The working state drew 100 to 120 frames a second although no single animation
 changed more than 60 times a second.
 
-After the change, with the built stylesheet, the markup the components render
-and the real aligner:
+After the original alignment change (before the later drift-step reduction),
+with the built stylesheet, the markup the components render and the real
+aligner:
 
 | State                                              | Frames/s | CPU   |
 | -------------------------------------------------- | -------- | ----- |
@@ -74,6 +79,25 @@ These are CPU shares of a synthetic page, not watts and not live Cafe. A chat
 that is working also streams text and updates timers, so its real numbers are
 higher. The measurements say nothing about WindowServer, which did not change
 with the test window's contents.
+
+### Lower-rate drift in Electron on Linux
+
+Electron 43.8.4 on the AMD graphics driver, with hardware compositing and
+rasterization enabled, displayed a synthetic idle chat in a visible 1200 × 821
+CSS-pixel window (device pixel ratio 1) on a private KWin virtual Wayland
+output. The page used the built stylesheet and real status beat aligner.
+Alternating the old and new step counts in the same window, two 18-second
+samples per count gave these means:
+
+| Default-speed drift | Total Electron CPU | Graphics-process CPU |
+| ------------------- | ------------------ | -------------------- |
+| 12 steps/s          | 1.61% of one core  | 0.97% of one core    |
+| 4 steps/s           | 1.03% of one core  | 0.53% of one core    |
+
+The reduction is about 36% for the Electron fixture and 46% for its graphics
+process. CPU includes no provider or backend work, compositor CPU, or power
+measurement. The higher device-pixel-ratio measurements above concern the
+earlier alignment change, not this Linux cadence comparison.
 
 ## Checking a change
 

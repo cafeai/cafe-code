@@ -90,8 +90,10 @@ export async function fetchRemoteJson<T>(input: {
   readonly method?: "GET" | "POST";
   readonly bearerToken?: string;
   readonly body?: unknown;
+  readonly signal?: AbortSignal;
 }): Promise<T> {
   const requestUrl = remoteEndpointUrl(input.httpBaseUrl, input.pathname);
+  const timeout = AbortSignal.timeout(15_000);
   let response: Response;
   try {
     response = await fetchAppResource(requestUrl, {
@@ -100,7 +102,7 @@ export async function fetchRemoteJson<T>(input: {
       // Never forward a bootstrap POST body through a server-supplied redirect.
       credentials: "omit",
       redirect: "error",
-      signal: AbortSignal.timeout(15_000),
+      signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
       headers: {
         ...(input.body !== undefined ? { "content-type": "application/json" } : {}),
         ...(input.bearerToken ? { authorization: `Bearer ${input.bearerToken}` } : {}),
@@ -108,6 +110,7 @@ export async function fetchRemoteJson<T>(input: {
       ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
     });
   } catch (error) {
+    input.signal?.throwIfAborted();
     if (error instanceof RelayError) {
       if (["AUTH_REQUIRED", "AUTH_REJECTED", "SECOND_FACTOR_REQUIRED"].includes(error.code))
         throw new RemoteEnvironmentAuthHttpError(
@@ -226,6 +229,7 @@ export async function fetchRemoteSessionState(input: {
 export async function renewRemoteSavedSession(input: {
   readonly httpBaseUrl: string;
   readonly bearerToken: string;
+  readonly signal: AbortSignal;
 }): Promise<AuthBearerBootstrapResult | null> {
   return fetchRemoteJson<AuthBearerBootstrapResult | null>({
     ...input,

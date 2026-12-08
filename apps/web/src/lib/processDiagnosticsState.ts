@@ -7,7 +7,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 
 import { EnvironmentId } from "@cafecode/contracts";
 import { ensureWorkspaceApi } from "../environments/workspaceApi";
@@ -17,6 +17,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 const PROCESS_DIAGNOSTICS_STALE_TIME_MS = 2_000;
 const PROCESS_DIAGNOSTICS_IDLE_TTL_MS = 5 * 60_000;
 const PROCESS_RESOURCE_HISTORY_STALE_TIME_MS = 5_000;
+const PROCESS_RESOURCE_HISTORY_REFRESH_MS = 30_000;
 
 const processDiagnosticsAtom = Atom.family((environmentKey: string) =>
   Atom.make(
@@ -145,6 +146,20 @@ export function useProcessResourceHistory(input: {
   const refresh = useCallback(() => {
     appAtomRegistry.refresh(atom);
   }, [atom]);
+
+  useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible" && !appAtomRegistry.get(atom).waiting) {
+        refresh();
+      }
+    };
+    const timer = window.setInterval(refreshWhenVisible, PROCESS_RESOURCE_HISTORY_REFRESH_MS);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+    };
+  }, [atom, refresh]);
 
   return {
     data,

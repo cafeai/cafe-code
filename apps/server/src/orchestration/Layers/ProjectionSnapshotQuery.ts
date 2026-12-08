@@ -821,7 +821,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       unconfirmedAgentIds: Schema.fromJsonString(Schema.Array(Schema.String)),
     }),
     execute: (threadId) => sql`
-      WITH ${liveWorkBindingCtes(threadId)}
+      WITH ${liveWorkBindingCtes(threadId, false, true)}
       SELECT sessions.thread_id AS "threadId", sessions.subagent_runtime_id AS "runtimeId",
         SUM(CASE WHEN work.is_agent = 0 AND work.active = 1 THEN 1 ELSE 0 END) AS "taskCount",
         SUM(CASE WHEN work.is_agent = 1 AND work.active = 1 THEN 1 ELSE 0 END) AS "agentCount",
@@ -1660,6 +1660,39 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           ON fence.thread_id = threads.thread_id
         WHERE threads.thread_id = ${threadId}
           AND threads.deleted_at IS NULL
+        LIMIT 1
+      `,
+  });
+
+  const getThreadRowForIdleReap = SqlSchema.findOneOption({
+    Request: ThreadIdLookupInput,
+    Result: ProjectionThreadDbRowSchema,
+    execute: ({ threadId }) =>
+      sql`
+        SELECT
+          thread_id AS "threadId",
+          project_id AS "projectId",
+          title,
+          model_selection_json AS "modelSelection",
+          subagent_limits_json AS "subagentLimits",
+          codex_context_window_override AS "codexContextWindowOverride",
+          codex_context_window_override_known AS "codexContextWindowOverrideKnown",
+          runtime_mode AS "runtimeMode",
+          interaction_mode AS "interactionMode",
+          branch,
+          worktree_path AS "worktreePath",
+          latest_turn_id AS "latestTurnId",
+          created_at AS "createdAt",
+          updated_at AS "updatedAt",
+          archived_at AS "archivedAt",
+          latest_user_message_at AS "latestUserMessageAt",
+          pending_approval_count AS "pendingApprovalCount",
+          pending_user_input_count AS "pendingUserInputCount",
+          has_actionable_proposed_plan AS "hasActionableProposedPlan",
+          deleted_at AS "deletedAt"
+        FROM projection_threads
+        WHERE thread_id = ${threadId}
+          AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId})
         LIMIT 1
       `,
   });
@@ -4947,34 +4980,186 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.getThreadOrganization:query")),
     );
 
+  const decodeLatestTurnRow = Schema.decodeUnknownEffect(ProjectionLatestTurnDbRowSchema);
+  const decodeThreadSessionRow = Schema.decodeUnknownEffect(ProjectionThreadSessionDbRowSchema);
+
+  const getThreadRuntimeShellById: NonNullable<
+    ProjectionSnapshotQueryShape["getThreadRuntimeShellById"]
+  > = (threadId) =>
+    Effect.gen(function* () {
+      const rows = yield* sql<{
+        readonly threadId: ThreadId;
+        readonly latestTurnId: unknown;
+        readonly latestTurnState: unknown;
+        readonly latestTurnRequestedAt: unknown;
+        readonly latestTurnStartedAt: unknown;
+        readonly latestTurnCompletedAt: unknown;
+        readonly latestTurnAssistantMessageId: unknown;
+        readonly latestTurnSourceProposedPlanThreadId: unknown;
+        readonly latestTurnSourceProposedPlanId: unknown;
+        readonly sessionThreadId: unknown;
+        readonly sessionStatus: unknown;
+        readonly sessionProviderName: unknown;
+        readonly sessionProviderInstanceId: unknown;
+        readonly sessionRuntimeMode: unknown;
+        readonly sessionMaxConcurrentSubagents: unknown;
+        readonly sessionSubagentRuntimeId: unknown;
+        readonly sessionMaxConcurrentSubagentsKnown: unknown;
+        readonly sessionCodexContextWindowOverride: unknown;
+        readonly sessionCodexContextWindowOverrideKnown: unknown;
+        readonly sessionCodexAutoCompactTokenLimit: unknown;
+        readonly sessionCodexAutoCompactTokenLimitKnown: unknown;
+        readonly sessionActiveTurnId: unknown;
+        readonly sessionLastError: unknown;
+        readonly sessionUpdatedAt: unknown;
+      }>`
+        SELECT
+          threads.thread_id AS "threadId",
+          turns.turn_id AS "latestTurnId",
+          turns.state AS "latestTurnState",
+          turns.requested_at AS "latestTurnRequestedAt",
+          turns.started_at AS "latestTurnStartedAt",
+          turns.completed_at AS "latestTurnCompletedAt",
+          turns.assistant_message_id AS "latestTurnAssistantMessageId",
+          turns.source_proposed_plan_thread_id AS "latestTurnSourceProposedPlanThreadId",
+          turns.source_proposed_plan_id AS "latestTurnSourceProposedPlanId",
+          sessions.thread_id AS "sessionThreadId",
+          sessions.status AS "sessionStatus",
+          sessions.provider_name AS "sessionProviderName",
+          sessions.provider_instance_id AS "sessionProviderInstanceId",
+          sessions.runtime_mode AS "sessionRuntimeMode",
+          sessions.max_concurrent_subagents AS "sessionMaxConcurrentSubagents",
+          sessions.subagent_runtime_id AS "sessionSubagentRuntimeId",
+          sessions.max_concurrent_subagents_known AS "sessionMaxConcurrentSubagentsKnown",
+          sessions.codex_context_window_override AS "sessionCodexContextWindowOverride",
+          sessions.codex_context_window_override_known AS "sessionCodexContextWindowOverrideKnown",
+          sessions.codex_auto_compact_token_limit AS "sessionCodexAutoCompactTokenLimit",
+          sessions.codex_auto_compact_token_limit_known AS "sessionCodexAutoCompactTokenLimitKnown",
+          sessions.active_turn_id AS "sessionActiveTurnId",
+          sessions.last_error AS "sessionLastError",
+          sessions.updated_at AS "sessionUpdatedAt"
+        FROM projection_threads AS threads
+        LEFT JOIN projection_turns AS turns
+          ON turns.thread_id = threads.thread_id
+          AND turns.turn_id = threads.latest_turn_id
+        LEFT JOIN projection_thread_sessions AS sessions
+          ON sessions.thread_id = threads.thread_id
+        WHERE threads.thread_id = ${threadId}
+          AND threads.deleted_at IS NULL
+          AND threads.archived_at IS NULL
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          toPersistenceSqlError("ProjectionSnapshotQuery.getThreadRuntimeShellById:query"),
+        ),
+      );
+
+      const row = rows[0];
+      if (row === undefined) {
+        return Option.none();
+      }
+
+      const decodedThreadId = yield* Schema.decodeUnknownEffect(ThreadId)(row.threadId).pipe(
+        Effect.mapError(
+          toPersistenceDecodeError(
+            "ProjectionSnapshotQuery.getThreadRuntimeShellById:decodeThreadId",
+          ),
+        ),
+      );
+      const latestTurn =
+        row.latestTurnId === null
+          ? null
+          : mapLatestTurn(
+              yield* decodeLatestTurnRow({
+                threadId: row.threadId,
+                turnId: row.latestTurnId,
+                state: row.latestTurnState,
+                requestedAt: row.latestTurnRequestedAt,
+                startedAt: row.latestTurnStartedAt,
+                completedAt: row.latestTurnCompletedAt,
+                assistantMessageId: row.latestTurnAssistantMessageId,
+                sourceProposedPlanThreadId: row.latestTurnSourceProposedPlanThreadId,
+                sourceProposedPlanId: row.latestTurnSourceProposedPlanId,
+              }).pipe(
+                Effect.mapError(
+                  toPersistenceDecodeError(
+                    "ProjectionSnapshotQuery.getThreadRuntimeShellById:decodeLatestTurn",
+                  ),
+                ),
+              ),
+            );
+      const session =
+        row.sessionThreadId === null
+          ? null
+          : mapSessionRowForThread(
+              yield* decodeThreadSessionRow({
+                threadId: row.sessionThreadId,
+                status: row.sessionStatus,
+                providerName: row.sessionProviderName,
+                providerInstanceId: row.sessionProviderInstanceId,
+                runtimeMode: row.sessionRuntimeMode,
+                maxConcurrentSubagents: row.sessionMaxConcurrentSubagents,
+                subagentRuntimeId: row.sessionSubagentRuntimeId,
+                maxConcurrentSubagentsKnown: row.sessionMaxConcurrentSubagentsKnown,
+                codexContextWindowOverride: row.sessionCodexContextWindowOverride,
+                codexContextWindowOverrideKnown: row.sessionCodexContextWindowOverrideKnown,
+                codexAutoCompactTokenLimit: row.sessionCodexAutoCompactTokenLimit,
+                codexAutoCompactTokenLimitKnown: row.sessionCodexAutoCompactTokenLimitKnown,
+                activeTurnId: row.sessionActiveTurnId,
+                lastError: row.sessionLastError,
+                updatedAt: row.sessionUpdatedAt,
+              }).pipe(
+                Effect.mapError(
+                  toPersistenceDecodeError(
+                    "ProjectionSnapshotQuery.getThreadRuntimeShellById:decodeSession",
+                  ),
+                ),
+              ),
+              latestTurn,
+            );
+
+      return Option.some({
+        id: decodedThreadId,
+        latestTurn,
+        session,
+      });
+    });
+
   const readThreadShellById = (
     threadId: ThreadId,
     includeArchived: boolean,
-    operation: "getThreadShellById" | "getThreadShellByIdIncludingArchived",
+    operation:
+      | "getThreadShellById"
+      | "getThreadShellByIdIncludingArchived"
+      | "getThreadShellForIdleReap",
   ): Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError> =>
     Effect.gen(function* () {
+      const operationName = `ProjectionSnapshotQuery.${operation}`;
       const [threadRow, latestTurnRow, sessionRow] = yield* Effect.all([
-        getThreadRowById({ threadId, includeArchived }).pipe(
+        (operation === "getThreadShellForIdleReap"
+          ? getThreadRowForIdleReap({ threadId })
+          : getThreadRowById({ threadId, includeArchived })
+        ).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
-              `ProjectionSnapshotQuery.${operation}:getThread:query`,
-              `ProjectionSnapshotQuery.${operation}:getThread:decodeRow`,
+              `${operationName}:getThread:query`,
+              `${operationName}:getThread:decodeRow`,
             ),
           ),
         ),
         getLatestTurnRowByThread({ threadId, includeArchived }).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
-              `ProjectionSnapshotQuery.${operation}:getLatestTurn:query`,
-              `ProjectionSnapshotQuery.${operation}:getLatestTurn:decodeRow`,
+              `${operationName}:getLatestTurn:query`,
+              `${operationName}:getLatestTurn:decodeRow`,
             ),
           ),
         ),
         getThreadSessionRowByThread({ threadId }).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
-              `ProjectionSnapshotQuery.${operation}:getSession:query`,
-              `ProjectionSnapshotQuery.${operation}:getSession:decodeRow`,
+              `${operationName}:getSession:query`,
+              `${operationName}:getSession:decodeRow`,
             ),
           ),
         ),
@@ -5033,6 +5218,10 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
   const getThreadShellByIdIncludingArchived: NonNullable<
     ProjectionSnapshotQueryShape["getThreadShellByIdIncludingArchived"]
   > = (threadId) => readThreadShellById(threadId, true, "getThreadShellByIdIncludingArchived");
+
+  const getThreadShellForIdleReap: NonNullable<
+    ProjectionSnapshotQueryShape["getThreadShellForIdleReap"]
+  > = (threadId) => readThreadShellById(threadId, true, "getThreadShellForIdleReap");
 
   const getPostTerminalStaleSteerCandidates: ProjectionSnapshotQueryShape["getPostTerminalStaleSteerCandidates"] =
     (providedActiveCodexThreadIds, providedLegacyCandidateThreadIds = []) =>
@@ -6020,9 +6209,33 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     getCounts,
     getActiveProjectByWorkspaceRoot,
     getProjectShellById,
+    listProjects: () =>
+      listProjectRows(undefined).pipe(
+        Effect.mapError(
+          toPersistenceSqlOrDecodeError(
+            "ProjectionSnapshotQuery.listProjects:query",
+            "ProjectionSnapshotQuery.listProjects:decodeRows",
+          ),
+        ),
+        Effect.map((rows) =>
+          rows.map((row): OrchestrationProject => ({
+            id: row.projectId,
+            title: row.title,
+            workspaceRoot: row.workspaceRoot,
+            additionalWorkspaceRoots: row.additionalWorkspaceRoots,
+            defaultModelSelection: row.defaultModelSelection,
+            scripts: row.scripts,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+            deletedAt: row.deletedAt,
+          })),
+        ),
+      ),
     getFirstActiveThreadIdByProjectId,
     getThreadCheckpointContext,
     getThreadShellById,
+    getThreadShellForIdleReap,
+    getThreadRuntimeShellById,
     getThreadShellByIdIncludingArchived,
     getThreadOrganization,
     getThreadContextWindowActivity: (threadId) =>

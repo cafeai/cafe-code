@@ -89,6 +89,7 @@ const VOID_RPC_METHODS = new Set<ProviderDaemonRpcRequest["method"]>([
   "respondToUserInput",
   "snoozeUserInput",
   "stopSession",
+  "fenceIdleCodexReap",
   "quiesceThreadForHardDelete",
   "rollbackConversation",
   "prepareConversationRollback",
@@ -112,6 +113,9 @@ const MUTATING_RPC_METHODS = new Set<ProviderDaemonRpcRequest["method"]>([
   "stopSession",
   "reapIdleGeminiSession",
   "reapIdleClaudeSession",
+  "reapIdleCodexSession",
+  "reapIdleSession",
+  "fenceIdleCodexReap",
   "quiesceThreadForHardDelete",
   "restartProviderRuntime",
   "setGoal",
@@ -124,6 +128,7 @@ const MUTATING_RPC_METHODS = new Set<ProviderDaemonRpcRequest["method"]>([
 ]);
 const PROVIDER_DAEMON_REPLAY_OVERLAP_EVENTS = 1_000;
 const PROVIDER_DAEMON_REPLAY_HEALTH_TIMEOUT_MS = 5_000;
+export const PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS = 5_000;
 // A bridge's capability is immutable for its lifetime. A rejected capability
 // cannot heal through rapid reconnects; retain a slow, bounded retry so a
 // temporarily rejecting endpoint can recover without a log/connection storm.
@@ -412,6 +417,7 @@ export async function requestProviderDaemonRpcJsonWithStableRetry<
   daemonConfig: ProviderDaemonClientConfig,
   request: Extract<ProviderDaemonRpcRequest, { readonly method: M }>,
   requestJson: ProviderDaemonControlRequester = requestProviderDaemonJson,
+  options?: { readonly timeoutMs?: number },
 ) {
   const requestWithCommandId = attachCommandIdToMutatingProviderDaemonRequest(request);
   const body = encodeRpcRequestJson(requestWithCommandId);
@@ -419,6 +425,7 @@ export async function requestProviderDaemonRpcJsonWithStableRetry<
     const response = await requestJson(daemonConfig, PROVIDER_DAEMON_RPC_PATH, {
       method: "POST",
       body,
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     });
     requireAuthorizedDaemonResponse(response.statusCode);
     return response;
@@ -429,10 +436,14 @@ export async function requestProviderDaemonRpcJsonWithStableRetry<
   } catch (cause) {
     // These actions have no durable replay receipt. A lost acknowledgement is
     // inconclusive; it must never repeat native sign-in or security consent.
+    // An uncertain idle reap is settled by its separate fence; a new
+    // pre-execution refusal cannot settle the original request.
     if (
       request.method === "loginProvider" ||
       request.method === "refreshSecurity" ||
       request.method === "manageMcp" ||
+      request.method === "reapIdleCodexSession" ||
+      request.method === "reapIdleSession" ||
       isPrivateFailedRootRecoveryRequest(request) ||
       !isRetryableProviderDaemonControlError(cause)
     ) {
@@ -539,6 +550,7 @@ export const guardRemoteProviderThreadOperation = <A, E, R>(input: {
 const rpc = <M extends ProviderDaemonRpcRequest["method"]>(
   daemonConfig: ProviderDaemonClientConfig,
   request: Extract<ProviderDaemonRpcRequest, { readonly method: M }>,
+  options?: { readonly timeoutMs?: number },
 ) =>
   Effect.tryPromise({
     try: async () => {
@@ -546,7 +558,12 @@ const rpc = <M extends ProviderDaemonRpcRequest["method"]>(
         await requestProviderDaemonConversationRollback(daemonConfig, request);
         return undefined as Schema.Schema.Type<(typeof ProviderDaemonRpcResultByMethod)[M]>;
       }
-      const response = await requestProviderDaemonRpcJsonWithStableRetry(daemonConfig, request);
+      const response = await requestProviderDaemonRpcJsonWithStableRetry(
+        daemonConfig,
+        request,
+        requestProviderDaemonJson,
+        options,
+      );
       const envelope = decodeRpcEnvelopeJson(response.body);
       if (!envelope.ok) {
         const rootCause = envelope.error.diagnostics?.causeChain.find(
@@ -734,9 +751,30 @@ async function readRemoteHealth(
  * without retaining their cause, before downstream diagnostics can render it.
  * Authentication already has a sanitized typed error and retains its identity.
  */
-export const recoverRemoteSessionInventory = <A, E extends { readonly message: string }, R>(
-  read: Effect.Effect<ReadonlyArray<A>, E, R>,
-): Effect.Effect<ReadonlyArray<A>, never, R> =>
+const UNSUPPORTED_RPC_DECODE_MESSAGE = "Provider request is unavailable or invalid.";
+const UNSUPPORTED_RPC_DECODE_PREFIXED_MESSAGE = `ProviderValidationError: ${UNSUPPORTED_RPC_DECODE_MESSAGE}`;
+
+export function isUnsupportedRemoteMethodError(error: unknown): boolean {
+  const cause =
+    // @effect-diagnostics-next-line instanceOfSchema:off
+    error instanceof ProviderAdapterRequestError ? error.cause : error;
+  // Older daemons reject an unknown RPC method during request schema decoding
+  // with HTTP 400 or this exact fixed decode refusal (which `rpc` prefixes
+  // with `ProviderValidationError: `). Never treat retirement or other
+  // ProviderValidationError responses from a live daemon as missing method
+  // support.
+  return (
+    (cause instanceof ProviderDaemonHttpStatusError && cause.statusCode === 400) ||
+    (cause instanceof ProviderDaemonRpcResponseError &&
+      cause.remoteErrorTag === "ProviderValidationError" &&
+      (cause.message === UNSUPPORTED_RPC_DECODE_PREFIXED_MESSAGE ||
+        cause.message === UNSUPPORTED_RPC_DECODE_MESSAGE))
+  );
+}
+
+const recoverRemoteSessionInventoryValue = <A, E extends { readonly message: string }, R>(
+  read: Effect.Effect<A, E, R>,
+): Effect.Effect<A, never, R> =>
   read.pipe(
     Effect.catch((error) =>
       remoteAuthenticationStatus(error) !== undefined
@@ -744,6 +782,10 @@ export const recoverRemoteSessionInventory = <A, E extends { readonly message: s
         : Effect.die(new ProviderDaemonSessionInventoryUnavailableError()),
     ),
   );
+
+export const recoverRemoteSessionInventory = <A, E extends { readonly message: string }, R>(
+  read: Effect.Effect<ReadonlyArray<A>, E, R>,
+): Effect.Effect<ReadonlyArray<A>, never, R> => recoverRemoteSessionInventoryValue(read);
 
 /** Retry only the event subscription; never reload credentials or replay RPCs. */
 export const retryRemoteProviderEventStream = <R>(input: {
@@ -1035,12 +1077,13 @@ const makeRemoteProviderService = Effect.gen(function* () {
   const guardedRpcOn = <M extends ProviderDaemonRpcRequest["method"]>(
     targetConfig: ProviderDaemonClientConfig,
     request: Extract<ProviderDaemonRpcRequest, { readonly method: M }>,
+    options?: { readonly timeoutMs?: number },
   ) =>
     guardRemoteProviderThreadOperation({
       retiredThreadIds: hardDeleteRetiredThreadIds,
       operation: `ProviderDaemonRemoteProviderService.${request.method}`,
       threadIds: providerDaemonRequestThreadIds(request),
-      effect: rpc(targetConfig, request),
+      effect: rpc(targetConfig, request, options),
     });
   const guardedRpc = <M extends ProviderDaemonRpcRequest["method"]>(
     request: Extract<ProviderDaemonRpcRequest, { readonly method: M }>,
@@ -1411,6 +1454,62 @@ const makeRemoteProviderService = Effect.gen(function* () {
       clearDrainingThreadOwnership(threadId, handle);
     });
 
+  const getSessionSupport = new WeakMap<ProviderDaemonClientConfig, "confirmed" | "unsupported">();
+
+  const listSessions: ProviderServiceShape["listSessions"] = () =>
+    Effect.gen(function* () {
+      const mergedByThreadId = new Map<string, ProviderSession>();
+      for (const handle of drainingHandles) {
+        if (handle.retired) continue;
+        const result = yield* guardedRpcOn(handle.config, {
+          method: "listSessions",
+          payload: {},
+        }).pipe(Effect.result);
+        if (result._tag === "Failure") {
+          const cleanGone =
+            handle.ownedThreadIds.size === 0 &&
+            (yield* Effect.promise(() => isCleanDrainSocketGone(result.failure, handle.config)));
+          if (cleanGone) {
+            retireDrainingHandle(handle);
+            continue;
+          }
+          return yield* Effect.fail(result.failure);
+        }
+        replaceDrainingHandleSessions(handle, result.success);
+        for (const session of result.success) {
+          mergedByThreadId.set(String(session.threadId), session);
+        }
+      }
+      const primarySessions = yield* guardedRpc({ method: "listSessions", payload: {} });
+      for (const session of primarySessions) {
+        mergedByThreadId.set(String(session.threadId), session);
+      }
+      return Array.from(mergedByThreadId.values()).filter(
+        (session) => !hardDeleteRetiredThreadIds.has(String(session.threadId)),
+      );
+    }).pipe(recoverRemoteSessionInventory);
+
+  const reapOnCurrentOwner = (
+    threadId: ThreadId,
+    request: Extract<
+      ProviderDaemonRpcRequest,
+      { readonly method: "reapIdleCodexSession" | "reapIdleSession" }
+    >,
+  ) => {
+    const owner = targetHandleForThread(threadId);
+    return guardedRpcOn(owner?.config ?? daemonConfig, request, {
+      timeoutMs: PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS,
+    }).pipe(
+      Effect.tap((reaped) =>
+        Effect.sync(() => {
+          if (reaped && owner !== undefined) {
+            clearDrainingThreadOwnership(threadId, owner);
+          }
+        }),
+      ),
+    );
+  };
+
   const service: ProviderServiceShape = {
     startSession: (threadId, input) =>
       guardRemoteProviderThreadOperation({
@@ -1576,6 +1675,16 @@ const makeRemoteProviderService = Effect.gen(function* () {
         ),
       );
     },
+    reapIdleCodexSession: (input) =>
+      reapOnCurrentOwner(input.threadId, { method: "reapIdleCodexSession", payload: input }),
+    reapIdleSession: (input) =>
+      reapOnCurrentOwner(input.threadId, { method: "reapIdleSession", payload: input }),
+    fenceIdleCodexReap: (input) =>
+      guardedRpcOn(
+        targetHandleForThread(input.threadId)?.config ?? daemonConfig,
+        { method: "fenceIdleCodexReap", payload: input },
+        { timeoutMs: PROVIDER_DAEMON_REAP_FENCE_TIMEOUT_MS },
+      ),
     quiesceThreadForHardDelete: (input) =>
       Effect.sync(() => {
         hardDeleteRetiredThreadIds.add(String(input.threadId));
@@ -1650,38 +1759,45 @@ const makeRemoteProviderService = Effect.gen(function* () {
           stoppedSessionCount,
         };
       }),
-    listSessions: () =>
-      Effect.gen(function* () {
-        const mergedByThreadId = new Map<string, ProviderSession>();
-        for (const handle of drainingHandles) {
-          if (handle.retired) continue;
-          const result = yield* guardedRpcOn(handle.config, {
-            method: "listSessions",
-            payload: {},
-          }).pipe(Effect.result);
-          if (result._tag === "Failure") {
-            const cleanGone =
-              handle.ownedThreadIds.size === 0 &&
-              (yield* Effect.promise(() => isCleanDrainSocketGone(result.failure, handle.config)));
-            if (cleanGone) {
-              retireDrainingHandle(handle);
-              continue;
-            }
-            return yield* Effect.fail(result.failure);
-          }
-          replaceDrainingHandleSessions(handle, result.success);
-          for (const session of result.success) {
-            mergedByThreadId.set(String(session.threadId), session);
-          }
-        }
-        const primarySessions = yield* guardedRpc({ method: "listSessions", payload: {} });
-        for (const session of primarySessions) {
-          mergedByThreadId.set(String(session.threadId), session);
-        }
-        return Array.from(mergedByThreadId.values()).filter(
-          (session) => !hardDeleteRetiredThreadIds.has(String(session.threadId)),
+    listSessions,
+    getSession: (threadId) => {
+      if (hardDeleteRetiredThreadIds.has(String(threadId))) {
+        return Effect.succeed(Option.none());
+      }
+      const fallbackToList = () =>
+        listSessions().pipe(
+          Effect.map((sessions) =>
+            Option.fromNullishOr(sessions.find((session) => session.threadId === threadId)),
+          ),
         );
-      }).pipe(recoverRemoteSessionInventory),
+      const targetConfig = targetHandleForThread(threadId)?.config ?? daemonConfig;
+      if (getSessionSupport.get(targetConfig) === "unsupported") {
+        return fallbackToList();
+      }
+      return guardedRpcOn(targetConfig, { method: "getSession", payload: { threadId } }).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            getSessionSupport.set(targetConfig, "confirmed");
+          }),
+        ),
+        Effect.map((session) =>
+          session === null || hardDeleteRetiredThreadIds.has(String(session.threadId))
+            ? Option.none()
+            : Option.some(session),
+        ),
+        Effect.catch((error) => {
+          if (
+            getSessionSupport.get(targetConfig) !== "confirmed" &&
+            isUnsupportedRemoteMethodError(error)
+          ) {
+            getSessionSupport.set(targetConfig, "unsupported");
+            return fallbackToList();
+          }
+          return Effect.fail(error);
+        }),
+        recoverRemoteSessionInventoryValue,
+      );
+    },
     getCapabilities: (instanceId) =>
       guardRemoteProviderThreadOperation({
         retiredThreadIds: hardDeleteRetiredThreadIds,

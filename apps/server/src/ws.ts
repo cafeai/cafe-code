@@ -25,7 +25,6 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as References from "effect/References";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -54,6 +53,7 @@ import {
   ProviderInteractionError,
   ProviderDriverKind,
   type ProviderSkillsInput,
+  type UsageStatsSnapshot,
   WS_METHODS,
   WsRpcGroup,
 } from "@cafecode/contracts";
@@ -89,6 +89,7 @@ import {
 } from "./observability/RpcInstrumentation.ts";
 import { ProviderRegistry } from "./provider/Services/ProviderRegistry.ts";
 import { ProviderService } from "./provider/Services/ProviderService.ts";
+import { fenceUncertainCodexReapAttemptsForReopen } from "./provider/Layers/ProviderSessionReaper.ts";
 import {
   readBoundProviderCommands,
   subscribeProviderCommands,
@@ -349,6 +350,61 @@ function toAuthAccessStreamEvent(
         payload: { sessionId: change.sessionId },
       };
   }
+}
+
+const USAGE_STATS_STREAM_ACTIVE_POLL_INTERVAL = Duration.millis(250);
+const USAGE_STATS_STREAM_IDLE_POLL_INTERVAL = Duration.millis(1_000);
+
+function usageStatsSnapshotsSemanticallyEqual(
+  left: UsageStatsSnapshot,
+  right: UsageStatsSnapshot,
+): boolean {
+  return (
+    left.activeSessionCount === right.activeSessionCount &&
+    left.collectionEnabled === right.collectionEnabled &&
+    left.today.day === right.today.day &&
+    left.today.generatingMs === right.today.generatingMs &&
+    left.today.userMessages === right.today.userMessages &&
+    left.today.outputTokens === right.today.outputTokens &&
+    left.today.inputTokens === right.today.inputTokens &&
+    left.today.cachedInputTokens === right.today.cachedInputTokens &&
+    left.today.cacheWriteInputTokens === right.today.cacheWriteInputTokens &&
+    left.today.reasoningOutputTokens === right.today.reasoningOutputTokens &&
+    left.totals.generatingMs === right.totals.generatingMs &&
+    left.totals.userMessages === right.totals.userMessages &&
+    left.totals.outputTokens === right.totals.outputTokens &&
+    left.totals.inputTokens === right.totals.inputTokens &&
+    left.totals.cachedInputTokens === right.totals.cachedInputTokens &&
+    left.totals.cacheWriteInputTokens === right.totals.cacheWriteInputTokens &&
+    left.totals.reasoningOutputTokens === right.totals.reasoningOutputTokens
+  );
+}
+
+/**
+ * Adaptive live usage stream: polls at 4 Hz while sessions are actively
+ * generating and drops to 1 Hz while idle, suppressing redundant idle frames
+ * whose only change is `asOfMs`.
+ */
+export function makeUsageStatsStream(
+  readSnapshot: Effect.Effect<UsageStatsSnapshot>,
+): Stream.Stream<UsageStatsSnapshot> {
+  return Stream.paginate(null as UsageStatsSnapshot | null, (previous) =>
+    Effect.gen(function* () {
+      if (previous !== null) {
+        const delay =
+          previous.activeSessionCount > 0 && previous.collectionEnabled
+            ? USAGE_STATS_STREAM_ACTIVE_POLL_INTERVAL
+            : USAGE_STATS_STREAM_IDLE_POLL_INTERVAL;
+        yield* Effect.sleep(delay);
+      }
+      const next = yield* readSnapshot;
+      const shouldEmit =
+        previous === null ||
+        (next.activeSessionCount > 0 && next.collectionEnabled) ||
+        !usageStatsSnapshotsSemanticallyEqual(previous, next);
+      return [shouldEmit ? [next] : [], Option.some(shouldEmit ? next : previous)] as const;
+    }),
+  );
 }
 
 const makeWsRpcLayer = (
@@ -1423,7 +1479,14 @@ const makeWsRpcLayer = (
                 // shutdown, avoiding a lock inversion between provider and
                 // orchestration queues.
                 Effect.andThen(providerRuntimeIngestion.retireThreadForHardDelete(input)),
-                Effect.andThen(hardDeleteThreadLocalData(input)),
+                Effect.andThen(
+                  hardDeleteThreadLocalData(input).pipe(
+                    Effect.provideService(
+                      ThreadDetailSubscriptionRegistry,
+                      threadDetailSubscriptionRegistry,
+                    ),
+                  ),
+                ),
                 Effect.tap(() =>
                   followUpQueueReactor
                     ? followUpQueueReactor.clearThreadEditHolds(input.threadId)
@@ -1672,6 +1735,24 @@ const makeWsRpcLayer = (
           observeRpcStreamEffect(
             ORCHESTRATION_WS_METHODS.subscribeThread,
             Effect.gen(function* () {
+              // The lease excludes new idle-reap reservations while this chat
+              // is open. A failed lookup releases tentative subscription state.
+              const subscriptionLease = threadDetailSubscriptionRegistry.acquire
+                ? yield* Effect.acquireRelease(
+                    threadDetailSubscriptionRegistry.acquire(input.threadId),
+                    (lease) => lease.release,
+                  )
+                : yield* Effect.acquireRelease(
+                    threadDetailSubscriptionRegistry.retain(input.threadId),
+                    () => threadDetailSubscriptionRegistry.release(input.threadId),
+                  ).pipe(
+                    Effect.as({
+                      commit: Effect.void,
+                      release: Effect.void,
+                      uncertainReapAttemptIds: [] as ReadonlyArray<string>,
+                    }),
+                  );
+
               const threadDetailSnapshot = yield* projectionSnapshotQuery
                 .getThreadDetailSnapshotById(input.threadId)
                 .pipe(
@@ -1699,10 +1780,26 @@ const makeWsRpcLayer = (
                 });
               }
 
-              yield* threadDetailSubscriptionRegistry.retain(input.threadId);
-              yield* Effect.addFinalizer(() =>
-                threadDetailSubscriptionRegistry.release(input.threadId),
-              );
+              yield* subscriptionLease.commit;
+
+              // Saved history comes from SQLite. Attempt to settle any earlier
+              // reap in this stream's scope while the provider reactor keeps
+              // native sends and starts gated on that same acknowledgment.
+              if (
+                subscriptionLease.uncertainReapAttemptIds.length > 0 &&
+                providerService.fenceIdleCodexReap
+              ) {
+                yield* fenceUncertainCodexReapAttemptsForReopen({
+                  threadId: input.threadId,
+                  reapIds: subscriptionLease.uncertainReapAttemptIds,
+                  fenceIdleCodexReap: providerService.fenceIdleCodexReap,
+                  clearUncertainReapAttempt:
+                    threadDetailSubscriptionRegistry.clearUncertainReapAttempt,
+                }).pipe(
+                  Effect.ignoreCause({ log: false }),
+                  Effect.forkScoped({ startImmediately: true }),
+                );
+              }
 
               const snapshotItems = yield* Effect.try({
                 try: () => encodeThreadDetailSnapshotStreamItems(threadDetailSnapshot.value),
@@ -2610,14 +2707,7 @@ const makeWsRpcLayer = (
         [WS_METHODS.subscribeUsageStats]: (_input) =>
           observeRpcStreamEffect(
             WS_METHODS.subscribeUsageStats,
-            // Snapshot is a cheap in-memory read; push at ~10 Hz so the client
-            // reflects live in-memory totals in real time (the DB flush cadence
-            // is irrelevant here — reads never touch SQL after startup).
-            Effect.succeed(
-              Stream.fromEffect(usageStats.snapshot).pipe(
-                Stream.repeat(Schedule.spaced(Duration.millis(100))),
-              ),
-            ),
+            Effect.succeed(makeUsageStatsStream(usageStats.snapshot)),
             { "rpc.aggregate": "server" },
           ),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) =>

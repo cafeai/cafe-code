@@ -2122,6 +2122,11 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
     stopAll,
     listSessions: () =>
       Effect.sync(() => [...sessions.values()].filter(owns).map((ctx) => ctx.session)),
+    getSession: (threadId) =>
+      Effect.sync(() => {
+        const ctx = sessions.get(threadId);
+        return ctx !== undefined && owns(ctx) ? Option.some(ctx.session) : Option.none();
+      }),
     hasSession: (threadId) =>
       Effect.sync(() => {
         const ctx = sessions.get(threadId);

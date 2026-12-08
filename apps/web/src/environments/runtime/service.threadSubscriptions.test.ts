@@ -129,6 +129,14 @@ function makeThreadShellSnapshot(params: {
   readonly hasPendingApprovals?: boolean;
   readonly hasPendingUserInput?: boolean;
   readonly hasActionableProposedPlan?: boolean;
+  readonly subagentRuntimeId?: string;
+  readonly liveWork?: {
+    readonly runtimeId: string;
+    readonly taskCount: number;
+    readonly agentCount: number;
+    readonly unconfirmedAgentIds?: readonly string[];
+    readonly unconfirmedAgentIdsTruncated?: boolean;
+  };
 }): OrchestrationShellSnapshot {
   const projectId = ProjectId.make("project-1");
   const turnId = TurnId.make("turn-1");
@@ -171,6 +179,9 @@ function makeThreadShellSnapshot(params: {
               status: params.sessionStatus,
               providerName: "codex",
               runtimeMode: "full-access",
+              ...(params.subagentRuntimeId !== undefined
+                ? { subagentRuntimeId: params.subagentRuntimeId }
+                : {}),
               activeTurnId: params.sessionStatus === "running" ? turnId : null,
               lastError: null,
               updatedAt: "2026-04-13T00:00:00.000Z",
@@ -180,6 +191,7 @@ function makeThreadShellSnapshot(params: {
         hasPendingApprovals: params.hasPendingApprovals ?? false,
         hasPendingUserInput: params.hasPendingUserInput ?? false,
         hasActionableProposedPlan: params.hasActionableProposedPlan ?? false,
+        ...(params.liveWork !== undefined ? { liveWork: params.liveWork } : {}),
       },
     ],
   };
@@ -625,6 +637,131 @@ describe("retainThreadDetailSubscription", () => {
     await resetEnvironmentServiceForTests();
   });
 
+  it("evicts quiet ready thread subscriptions once idle while keeping live background work sticky", async () => {
+    const {
+      retainThreadDetailSubscription,
+      startEnvironmentConnectionService,
+      resetEnvironmentServiceForTests,
+    } = await import("./service");
+
+    const stop = startEnvironmentConnectionService(new QueryClient());
+    const environmentId = EnvironmentId.make("env-1");
+    const threadId = ThreadId.make("thread-ready-background");
+
+    const connectionInput = mockCreateEnvironmentConnection.mock.calls[0]?.[0];
+    expect(connectionInput).toBeDefined();
+
+    // A "ready" session with active liveWork must remain subscribed after blur.
+    connectionInput.syncShellSnapshot(
+      makeThreadShellSnapshot({
+        threadId,
+        sessionStatus: "ready",
+        subagentRuntimeId: "runtime-1",
+        liveWork: { runtimeId: "runtime-1", taskCount: 0, agentCount: 1 },
+      }),
+      environmentId,
+    );
+
+    const release = retainThreadDetailSubscription(environmentId, threadId);
+    expect(mockSubscribeThread).toHaveBeenCalledTimes(1);
+
+    release();
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    expect(mockThreadUnsubscribe).not.toHaveBeenCalled();
+
+    // Once background liveWork finishes on the quiet "ready" session, the
+    // subscription must evict after the 15-minute idle window so backend
+    // Codex reaping can reclaim the idle process.
+    connectionInput.applyShellEvent(
+      {
+        kind: "thread-upserted",
+        sequence: 2,
+        thread: makeThreadShellSnapshot({
+          threadId,
+          sessionStatus: "ready",
+          subagentRuntimeId: "runtime-1",
+          liveWork: { runtimeId: "runtime-1", taskCount: 0, agentCount: 0 },
+        }).threads[0]!,
+      },
+      environmentId,
+    );
+
+    await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+    expect(mockThreadUnsubscribe).toHaveBeenCalledTimes(1);
+
+    stop();
+    await resetEnvironmentServiceForTests();
+  });
+
+  it("keeps quiet ready thread subscriptions sticky when native agent liveness is unconfirmed or truncated", async () => {
+    const {
+      retainThreadDetailSubscription,
+      startEnvironmentConnectionService,
+      resetEnvironmentServiceForTests,
+    } = await import("./service");
+
+    const stop = startEnvironmentConnectionService(new QueryClient());
+    const environmentId = EnvironmentId.make("env-1");
+    const unconfirmedThreadId = ThreadId.make("thread-ready-unconfirmed-agent");
+    const truncatedThreadId = ThreadId.make("thread-ready-truncated-agents");
+
+    const connectionInput = mockCreateEnvironmentConnection.mock.calls[0]?.[0];
+    expect(connectionInput).toBeDefined();
+
+    connectionInput.syncShellSnapshot(
+      {
+        ...makeThreadShellSnapshot({
+          threadId: unconfirmedThreadId,
+          sessionStatus: "ready",
+          subagentRuntimeId: "runtime-1",
+          liveWork: {
+            runtimeId: "runtime-1",
+            taskCount: 0,
+            agentCount: 0,
+            unconfirmedAgentIds: ["agent-unknown-1"],
+          },
+        }),
+        threads: [
+          makeThreadShellSnapshot({
+            threadId: unconfirmedThreadId,
+            sessionStatus: "ready",
+            subagentRuntimeId: "runtime-1",
+            liveWork: {
+              runtimeId: "runtime-1",
+              taskCount: 0,
+              agentCount: 0,
+              unconfirmedAgentIds: ["agent-unknown-1"],
+            },
+          }).threads[0]!,
+          makeThreadShellSnapshot({
+            threadId: truncatedThreadId,
+            sessionStatus: "ready",
+            subagentRuntimeId: "runtime-2",
+            liveWork: {
+              runtimeId: "runtime-2",
+              taskCount: 0,
+              agentCount: 0,
+              unconfirmedAgentIdsTruncated: true,
+            },
+          }).threads[0]!,
+        ],
+      },
+      environmentId,
+    );
+
+    const releaseUnconfirmed = retainThreadDetailSubscription(environmentId, unconfirmedThreadId);
+    const releaseTruncated = retainThreadDetailSubscription(environmentId, truncatedThreadId);
+    expect(mockSubscribeThread).toHaveBeenCalledTimes(2);
+
+    releaseUnconfirmed();
+    releaseTruncated();
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    expect(mockThreadUnsubscribe).not.toHaveBeenCalled();
+
+    stop();
+    await resetEnvironmentServiceForTests();
+  });
+
   it("reattaches retained thread detail subscriptions after a saved environment reconnect replaces the client", async () => {
     const environmentId = EnvironmentId.make("env-remote");
     const threadId = ThreadId.make("thread-reconnect");
@@ -826,5 +963,225 @@ describe("retainThreadDetailSubscription", () => {
     expect(mockThreadUnsubscribe).toHaveBeenCalledTimes(1);
 
     stop();
+  });
+
+  it("evicts detail slices from the store on idle disposal and rehydrates cleanly on reopen", async () => {
+    const {
+      retainThreadDetailSubscription,
+      startEnvironmentConnectionService,
+      resetEnvironmentServiceForTests,
+    } = await import("./service");
+    const { useStore, selectThreadDetailHydratedByRef } = await import("../../store");
+
+    const stop = startEnvironmentConnectionService(new QueryClient());
+    const environmentId = EnvironmentId.make("env-1");
+    const threadId = ThreadId.make("thread-evict-reopen");
+    const ref = { environmentId, threadId };
+    const messageId = MessageId.make("msg-evict-reopen");
+
+    const releaseFirst = retainThreadDetailSubscription(environmentId, threadId);
+    const firstCallback = mockSubscribeThread.mock.calls[0]?.[1] as
+      | ((item: OrchestrationThreadStreamItem) => void)
+      | undefined;
+    expect(firstCallback).toBeDefined();
+    firstCallback?.({
+      kind: "snapshot",
+      snapshot: {
+        snapshotSequence: 42,
+        thread: {
+          ...makeThreadDetail({ threadId, sessionStatus: "ready" }),
+          messages: [
+            {
+              id: messageId,
+              role: "assistant",
+              text: "Retained history",
+              turnId: TurnId.make("turn-1"),
+              streaming: false,
+              createdAt: "2026-04-13T00:00:00.000Z",
+              updatedAt: "2026-04-13T00:00:00.000Z",
+            },
+          ],
+        },
+      },
+    });
+    expect(selectThreadDetailHydratedByRef(useStore.getState(), ref)).toBe(true);
+
+    // Release and advance past the 3-minute idle eviction TTL.
+    releaseFirst();
+    await vi.advanceTimersByTimeAsync(3 * 60 * 1000 + 100);
+    expect(mockThreadUnsubscribe).toHaveBeenCalledTimes(1);
+    expect(selectThreadDetailHydratedByRef(useStore.getState(), ref)).toBe(false);
+    expect(
+      useStore.getState().environmentStateById[environmentId]?.threadShellById[threadId],
+    ).toBeDefined();
+
+    // Reopening the thread accepts a fresh snapshot at the same snapshotSequence (42).
+    const releaseSecond = retainThreadDetailSubscription(environmentId, threadId);
+    expect(mockSubscribeThread).toHaveBeenCalledTimes(2);
+    const secondCallback = mockSubscribeThread.mock.calls[1]?.[1] as
+      | ((item: OrchestrationThreadStreamItem) => void)
+      | undefined;
+    secondCallback?.({
+      kind: "snapshot",
+      snapshot: {
+        snapshotSequence: 42,
+        thread: {
+          ...makeThreadDetail({ threadId, sessionStatus: "ready" }),
+          messages: [
+            {
+              id: messageId,
+              role: "assistant",
+              text: "Retained history",
+              turnId: TurnId.make("turn-1"),
+              streaming: false,
+              createdAt: "2026-04-13T00:00:00.000Z",
+              updatedAt: "2026-04-13T00:00:00.000Z",
+            },
+          ],
+        },
+      },
+    });
+    expect(selectThreadDetailHydratedByRef(useStore.getState(), ref)).toBe(true);
+    expect(
+      useStore.getState().environmentStateById[environmentId]?.messageByThreadId[threadId]?.[
+        messageId
+      ]?.text,
+    ).toBe("Retained history");
+
+    releaseSecond();
+    stop();
+    await resetEnvironmentServiceForTests();
+  });
+
+  it("does not re-seed the sequence watermark when a flushed batch evicts an idle thread past cache capacity", async () => {
+    const {
+      retainThreadDetailSubscription,
+      startEnvironmentConnectionService,
+      resetEnvironmentServiceForTests,
+    } = await import("./service");
+    const { useStore, selectThreadDetailHydratedByRef } = await import("../../store");
+
+    const stop = startEnvironmentConnectionService(new QueryClient());
+    const environmentId = EnvironmentId.make("env-1");
+    const victimId = ThreadId.make("thread-batch-evict-victim");
+    const victimRef = { environmentId, threadId: victimId };
+    const messageId = MessageId.make("msg-batch-evict-victim");
+
+    // 1. Open victim while running, hydrate at sequence 10, then release it so it is the
+    // oldest unretained subscription (protected from eviction only while running).
+    const releaseVictim = retainThreadDetailSubscription(environmentId, victimId);
+    const victimFirstCallback = mockSubscribeThread.mock.calls[0]?.[1] as
+      | ((item: OrchestrationThreadStreamItem) => void)
+      | undefined;
+    expect(victimFirstCallback).toBeDefined();
+    victimFirstCallback?.({
+      kind: "snapshot",
+      snapshot: {
+        snapshotSequence: 10,
+        thread: {
+          ...makeThreadDetail({ threadId: victimId, sessionStatus: "running" }),
+          messages: [
+            {
+              id: messageId,
+              role: "assistant",
+              text: "Before batch eviction",
+              turnId: TurnId.make("turn-1"),
+              streaming: false,
+              createdAt: "2026-04-13T00:00:00.000Z",
+              updatedAt: "2026-04-13T00:00:00.000Z",
+            },
+          ],
+        },
+      },
+    });
+    releaseVictim();
+
+    // 2. Fill all 12 cache slots with newer retained threads so total subscriptions = 13 > 12.
+    const releasePeers: Array<() => void> = [];
+    for (let index = 0; index < 12; index += 1) {
+      await vi.advanceTimersByTimeAsync(1);
+      const peerId = ThreadId.make(`thread-batch-evict-peer-${index}`);
+      releasePeers.push(retainThreadDetailSubscription(environmentId, peerId));
+      const peerCallback = mockSubscribeThread.mock.calls[index + 1]?.[1] as
+        | ((item: OrchestrationThreadStreamItem) => void)
+        | undefined;
+      peerCallback?.({
+        kind: "snapshot",
+        snapshot: {
+          snapshotSequence: 10,
+          thread: makeThreadDetail({ threadId: peerId, sessionStatus: "ready" }),
+        },
+      });
+    }
+    expect(selectThreadDetailHydratedByRef(useStore.getState(), victimRef)).toBe(true);
+
+    // 3. Deliver a batched event at sequence 11 that transitions victim to ready, causing
+    // flushPendingThreadDetailEvents -> applyRecoveredEventBatch to evict victim immediately.
+    const settleEvent: OrchestrationEvent = {
+      sequence: 11,
+      eventId: EventId.make("evt-victim-ready"),
+      aggregateKind: "thread",
+      aggregateId: victimId,
+      occurredAt: "2026-04-13T00:01:00.000Z",
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      type: "thread.session-set",
+      payload: {
+        threadId: victimId,
+        session: {
+          threadId: victimId,
+          status: "ready",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: "2026-04-13T00:01:00.000Z",
+        },
+      },
+    };
+    victimFirstCallback?.({ kind: "event", event: settleEvent });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(selectThreadDetailHydratedByRef(useStore.getState(), victimRef)).toBe(false);
+
+    // 4. Reopen victim before any further server events advance the sequence (snapshotSequence = 11).
+    // It must accept the fresh snapshot and hydrate cleanly instead of staying stuck loading.
+    const releaseVictimReopen = retainThreadDetailSubscription(environmentId, victimId);
+    const victimReopenCallback = mockSubscribeThread.mock.calls.at(-1)?.[1] as
+      | ((item: OrchestrationThreadStreamItem) => void)
+      | undefined;
+    expect(victimReopenCallback).toBeDefined();
+    victimReopenCallback?.({
+      kind: "snapshot",
+      snapshot: {
+        snapshotSequence: 11,
+        thread: {
+          ...makeThreadDetail({ threadId: victimId, sessionStatus: "ready" }),
+          messages: [
+            {
+              id: messageId,
+              role: "assistant",
+              text: "Rehydrated at same sequence",
+              turnId: TurnId.make("turn-1"),
+              streaming: false,
+              createdAt: "2026-04-13T00:00:00.000Z",
+              updatedAt: "2026-04-13T00:01:00.000Z",
+            },
+          ],
+        },
+      },
+    });
+    expect(selectThreadDetailHydratedByRef(useStore.getState(), victimRef)).toBe(true);
+    expect(
+      useStore.getState().environmentStateById[environmentId]?.messageByThreadId[victimId]?.[
+        messageId
+      ]?.text,
+    ).toBe("Rehydrated at same sequence");
+
+    releaseVictimReopen();
+    for (const release of releasePeers) release();
+    stop();
+    await resetEnvironmentServiceForTests();
   });
 });

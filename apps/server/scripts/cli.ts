@@ -198,7 +198,7 @@ const copyServerDistRuntimeFiles = Effect.fn("copyServerDistRuntimeFiles")(funct
   const entries = yield* fs.readDirectory(serverDist, { recursive: false });
 
   for (const entry of entries) {
-    if (entry === "apps" || entry === "client") {
+    if (entry === "apps" || entry === "client" || entry === "application-build-version.json") {
       continue;
     }
 
@@ -422,6 +422,15 @@ const assertPublishPrepared = Effect.fn("assertPublishPrepared")(function* (serv
         message: `Package is missing staged npm runtime asset '${relPath}'. Run 'node scripts/cli.ts publish' or 'node scripts/cli.ts pack' instead of npm directly.`,
       });
     }
+  }
+
+  // Portable npm tarballs must never carry host-specific compiled binaries in
+  // the nested staged server runtime; published installs use the JS bridge.
+  if (yield* fs.exists(path.join(serverDir, "dist/apps/server/dist/cafe-mcp-bridge"))) {
+    return yield* new CliError({
+      message:
+        "Staged portable npm runtime must not include host-specific 'dist/apps/server/dist/cafe-mcp-bridge'.",
+    });
   }
 
   for (const relativeManifestPath of [

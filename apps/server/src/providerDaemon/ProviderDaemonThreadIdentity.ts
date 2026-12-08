@@ -32,6 +32,9 @@ export function providerDaemonRequestThreadIds(
     case "stopSession":
     case "reapIdleGeminiSession":
     case "reapIdleClaudeSession":
+    case "reapIdleCodexSession":
+    case "reapIdleSession":
+    case "fenceIdleCodexReap":
     case "quiesceThreadForHardDelete":
     case "compactThread":
     case "getGoal":
@@ -42,6 +45,7 @@ export function providerDaemonRequestThreadIds(
     case "commitConversationRollback":
     case "finishConversationRollback":
     case "readSubagentDetail":
+    case "getSession":
       return [request.payload.threadId];
     case "forkSession":
       return [request.payload.sourceThreadId, request.payload.targetThreadId];

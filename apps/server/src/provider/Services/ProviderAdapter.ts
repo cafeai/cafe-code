@@ -41,6 +41,7 @@ import type {
   TurnId,
 } from "@cafecode/contracts";
 import type * as Effect from "effect/Effect";
+import type * as Option from "effect/Option";
 import type * as Stream from "effect/Stream";
 
 export type ProviderSessionModelSwitchMode = "in-session" | "restart-resume" | "unsupported";
@@ -280,6 +281,9 @@ export interface ProviderAdapterShape<TError> {
     expectedRuntimeId: SubagentRuntimeId,
   ) => Effect.Effect<boolean, TError>;
 
+  /** Lock-checked native idle cleanup for providers without a subagent runtime generation. */
+  readonly reapIdleSessionIfIdle?: (threadId: ThreadId) => Effect.Effect<boolean, TError>;
+
   /**
    * Read the provider-owned goal for a materialized thread.
    *
@@ -307,6 +311,11 @@ export interface ProviderAdapterShape<TError> {
    * List currently active provider sessions for this adapter.
    */
   readonly listSessions: () => Effect.Effect<ReadonlyArray<ProviderSession>>;
+
+  /**
+   * Look up one active provider session by thread id without enumerating peers.
+   */
+  readonly getSession?: (threadId: ThreadId) => Effect.Effect<Option.Option<ProviderSession>>;
 
   /**
    * Check whether this adapter owns an active session id.

@@ -46,7 +46,9 @@ import {
   ProviderSessionStartInput,
   ProviderSteerTurnInput,
   ProviderStopSessionInput,
+  ProviderReapIdleManagedSessionInput,
   ProviderReapIdleSessionInput,
+  ProviderFenceIdleSessionReapInput,
   ProviderTurnSteerResult,
   ProviderTurnStartResult,
 } from "./provider.ts";
@@ -824,6 +826,21 @@ export const ProviderDaemonRpcRequest = Schema.Union([
     payload: ProviderReapIdleSessionInput,
   }),
   Schema.Struct({
+    method: Schema.Literal("reapIdleCodexSession"),
+    commandId: Schema.optional(ProviderDaemonCommandId),
+    payload: ProviderReapIdleSessionInput,
+  }),
+  Schema.Struct({
+    method: Schema.Literal("reapIdleSession"),
+    commandId: Schema.optional(ProviderDaemonCommandId),
+    payload: ProviderReapIdleManagedSessionInput,
+  }),
+  Schema.Struct({
+    method: Schema.Literal("fenceIdleCodexReap"),
+    commandId: Schema.optional(ProviderDaemonCommandId),
+    payload: ProviderFenceIdleSessionReapInput,
+  }),
+  Schema.Struct({
     method: Schema.Literal("quiesceThreadForHardDelete"),
     commandId: Schema.optional(ProviderDaemonCommandId),
     payload: ProviderStopSessionInput,
@@ -836,6 +853,12 @@ export const ProviderDaemonRpcRequest = Schema.Union([
   Schema.Struct({
     method: Schema.Literal("listSessions"),
     payload: Schema.Struct({}),
+  }),
+  Schema.Struct({
+    method: Schema.Literal("getSession"),
+    payload: Schema.Struct({
+      threadId: ThreadId,
+    }),
   }),
   Schema.Struct({
     method: Schema.Literal("getCapabilities"),
@@ -914,9 +937,13 @@ export const ProviderDaemonRpcResultByMethod = {
   stopSession: Schema.Void,
   reapIdleGeminiSession: Schema.Boolean,
   reapIdleClaudeSession: Schema.Boolean,
+  reapIdleCodexSession: Schema.Boolean,
+  reapIdleSession: Schema.Boolean,
+  fenceIdleCodexReap: Schema.Void,
   quiesceThreadForHardDelete: Schema.Void,
   restartProviderRuntime: ProviderDaemonRuntimeRestartResult,
   listSessions: Schema.Array(ProviderSession),
+  getSession: Schema.NullOr(ProviderSession),
   getCapabilities: ProviderDaemonAdapterCapabilities,
   getInstanceInfo: ProviderDaemonInstanceRoutingInfo,
   compactThread: Schema.Void,

@@ -109,8 +109,8 @@ it("keeps message actions visible and inside the normal layout on touch screens"
     await expect.poll(() => getComputedStyle(assistantFooter).opacity).toBe("1");
     expect(getComputedStyle(userFooter).position).toBe("static");
     expect(getComputedStyle(assistantFooter).position).toBe("static");
-    const bubble = userFooter.closest<HTMLElement>(".group")!;
-    expect(userFooter.getBoundingClientRect().bottom).toBeLessThan(
+    const bubble = document.querySelector<HTMLElement>("[data-user-message-bubble]")!;
+    expect(userFooter.getBoundingClientRect().top).toBeGreaterThanOrEqual(
       bubble.getBoundingClientRect().bottom,
     );
     await expect

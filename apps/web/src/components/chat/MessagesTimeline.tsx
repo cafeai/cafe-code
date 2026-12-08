@@ -2057,120 +2057,143 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const copyText = displayText.trim().length > 0 ? displayText : null;
   const canRevertAgentWork = typeof row.revertTurnCount === "number";
 
-  return (
-    <div className="flex justify-end">
+  const canCollapse = shouldCollapseUserMessage(displayText);
+  const footer = (
+    <>
       <div
         className={cn(
-          "group relative max-w-[80%] rounded-2xl rounded-br-sm border bg-secondary px-4 py-3",
-          failed ? "border-destructive" : "border-border",
+          "flex shrink-0 items-center gap-1.5",
+          canCollapse && USER_MESSAGE_META_REVEAL_CLASS_NAME,
         )}
-        data-message-send-failed={failed || undefined}
       >
-        {userImages.length > 0 && (
-          <div className="mb-2 grid max-w-[420px] grid-cols-2 gap-2">
-            {userImages.map((image) => (
-              <div
-                key={image.id}
-                className="overflow-hidden rounded-lg border border-border-subtle bg-muted"
-              >
-                {image.previewUrl ? (
-                  <button
-                    type="button"
-                    className="block w-full cursor-zoom-in"
-                    aria-label={uiText(
-                      "Preview {value0}",
-                      { value0: image.name },
-                      undefined,
-                      uiLocale,
-                    )}
-                    onClick={() => {
-                      const preview = buildExpandedImagePreview(userImages, image.id);
-                      if (!preview) return;
-                      ctx.onImageExpand(preview);
-                    }}
+        {copyText && <MessageCopyButton text={copyText} />}
+        {canRevertAgentWork && <RevertUserMessageButton messageId={row.message.id} />}
+        {!row.message.streaming && <ForkMessageButton messageId={row.message.id} />}
+      </div>
+      <p
+        className={cn(
+          "shrink-0 whitespace-nowrap text-right text-2xs text-subtle-foreground tabular-nums",
+          canCollapse && USER_MESSAGE_META_REVEAL_CLASS_NAME,
+        )}
+        data-message-meta="true"
+      >
+        {formatTimestamp(row.message.createdAt, ctx.timestampFormat)}
+      </p>
+    </>
+  );
+
+  return (
+    <div className="flex justify-end">
+      <div className="group/user-message flex max-w-[80%] flex-col items-end">
+        <div
+          className={cn(
+            "max-w-full rounded-2xl rounded-br-sm border bg-secondary px-4 py-3",
+            failed ? "border-destructive" : "border-border",
+          )}
+          data-user-message-bubble="true"
+          data-message-send-failed={failed || undefined}
+        >
+          {userImages.length > 0 && (
+            <div className="mb-2 grid max-w-[420px] grid-cols-2 gap-2">
+              {userImages.map((image) => (
+                <div
+                  key={image.id}
+                  className="overflow-hidden rounded-lg border border-border-subtle bg-muted"
+                >
+                  {image.previewUrl ? (
+                    <button
+                      type="button"
+                      className="block w-full cursor-zoom-in"
+                      aria-label={uiText(
+                        "Preview {value0}",
+                        { value0: image.name },
+                        undefined,
+                        uiLocale,
+                      )}
+                      onClick={() => {
+                        const preview = buildExpandedImagePreview(userImages, image.id);
+                        if (!preview) return;
+                        ctx.onImageExpand(preview);
+                      }}
+                    >
+                      <TimelineUserImage src={image.previewUrl} alt={image.name} />
+                    </button>
+                  ) : (
+                    <div className="flex aspect-[4/3] items-center justify-center px-2 py-3 text-center text-2xs text-muted-foreground">
+                      {image.name}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {userFiles.length > 0 ? (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {userFiles.map((attachment) => (
+                <FileAttachmentPill
+                  key={attachment.id}
+                  attachment={attachment}
+                  environmentId={ctx.activeThreadEnvironmentId}
+                />
+              ))}
+            </div>
+          ) : null}
+          <CollapsibleUserMessageBody
+            text={displayText}
+            skills={ctx.skills}
+            canCollapse={canCollapse}
+            footer={canCollapse ? footer : undefined}
+          />
+          {failed ? (
+            <div className="mt-2 flex justify-end">
+              <span className="sr-only">
+                {uiText("Message failed", undefined, undefined, uiLocale)}
+              </span>
+              {ctx.onResendUserMessage ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="outline"
+                        className={cn(
+                          MESSAGE_ACTION_BUTTON_CLASS_NAME,
+                          "rounded-full text-status-error before:rounded-full hover:border-status-error hover:bg-status-error/10 hover:text-status-error",
+                        )}
+                        aria-label={resendLabel}
+                        aria-busy={resending}
+                        disabled={activity.messageResendDisabled || resending}
+                        onClick={() => ctx.onResendUserMessage?.(row.message.id)}
+                      />
+                    }
                   >
-                    <TimelineUserImage src={image.previewUrl} alt={image.name} />
-                  </button>
-                ) : (
-                  <div className="flex aspect-[4/3] items-center justify-center px-2 py-3 text-center text-2xs text-muted-foreground">
-                    {image.name}
-                  </div>
-                )}
-              </div>
-            ))}
+                    <Spin
+                      active={showResendingIndicator}
+                      className="size-4 motion-reduce:animate-none"
+                    >
+                      <RotateCcwIcon aria-hidden="true" />
+                    </Spin>
+                  </TooltipTrigger>
+                  <TooltipPopup>
+                    {resending ? uiText("Resending…", undefined, undefined, uiLocale) : resendLabel}
+                  </TooltipPopup>
+                </Tooltip>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {!canCollapse && (
+          <div
+            className={cn(
+              "mt-1.5 flex max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1",
+              USER_MESSAGE_META_REVEAL_CLASS_NAME,
+            )}
+            data-user-message-footer="true"
+          >
+            {footer}
           </div>
         )}
-        {userFiles.length > 0 ? (
-          <div className="mb-2 flex flex-wrap gap-2">
-            {userFiles.map((attachment) => (
-              <FileAttachmentPill
-                key={attachment.id}
-                attachment={attachment}
-                environmentId={ctx.activeThreadEnvironmentId}
-              />
-            ))}
-          </div>
-        ) : null}
-        <CollapsibleUserMessageBody
-          text={displayText}
-          skills={ctx.skills}
-          footer={
-            <>
-              <div className={USER_MESSAGE_META_REVEAL_CLASS_NAME}>
-                {copyText && <MessageCopyButton text={copyText} />}
-                {canRevertAgentWork && <RevertUserMessageButton messageId={row.message.id} />}
-                {!row.message.streaming && <ForkMessageButton messageId={row.message.id} />}
-              </div>
-              <p
-                className={cn(
-                  "text-right text-2xs text-subtle-foreground tabular-nums",
-                  USER_MESSAGE_META_REVEAL_CLASS_NAME,
-                )}
-                data-message-meta="true"
-              >
-                {formatTimestamp(row.message.createdAt, ctx.timestampFormat)}
-              </p>
-            </>
-          }
-        />
-        {failed ? (
-          <div className="mt-2 flex justify-end">
-            <span className="sr-only">
-              {uiText("Message failed", undefined, undefined, uiLocale)}
-            </span>
-            {ctx.onResendUserMessage ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="outline"
-                      className={cn(
-                        MESSAGE_ACTION_BUTTON_CLASS_NAME,
-                        "rounded-full text-status-error before:rounded-full hover:border-status-error hover:bg-status-error/10 hover:text-status-error",
-                      )}
-                      aria-label={resendLabel}
-                      aria-busy={resending}
-                      disabled={activity.messageResendDisabled || resending}
-                      onClick={() => ctx.onResendUserMessage?.(row.message.id)}
-                    />
-                  }
-                >
-                  <Spin
-                    active={showResendingIndicator}
-                    className="size-4 motion-reduce:animate-none"
-                  >
-                    <RotateCcwIcon aria-hidden="true" />
-                  </Spin>
-                </TooltipTrigger>
-                <TooltipPopup>
-                  {resending ? uiText("Resending…", undefined, undefined, uiLocale) : resendLabel}
-                </TooltipPopup>
-              </Tooltip>
-            ) : null}
-          </div>
-        ) : null}
       </div>
     </div>
   );
@@ -2180,7 +2203,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
 // message. Devices without hover (touch) keep them visible, matching the
 // existing fork button.
 const USER_MESSAGE_META_REVEAL_CLASS_NAME =
-  "flex items-center gap-1.5 opacity-0 transition-opacity duration-(--duration-fast) focus-within:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100";
+  "opacity-0 transition-opacity duration-(--duration-fast) group-hover/user-message:opacity-100 group-focus-within/user-message:opacity-100 [@media(hover:none)]:opacity-100";
 const ASSISTANT_MESSAGE_META_REVEAL_CLASS_NAME =
   "opacity-0 transition-opacity duration-(--duration-fast) focus-within:opacity-100 group-hover/assistant:opacity-100 group-focus-within/assistant:opacity-100 [@media(hover:none)]:opacity-100";
 const MESSAGE_ACTION_BUTTON_CLASS_NAME =
@@ -2309,7 +2332,9 @@ function useSmoothedAssistantText(messageId: MessageId, sourceText: string) {
     targetTextRef.current = sourceText;
     const currentText = displayedTextRef.current;
     const appendedCharCount = sourceText.length - currentText.length;
+    const isDocumentHidden = typeof document !== "undefined" && document.hidden;
     const canSmoothAppend =
+      !isDocumentHidden &&
       currentText.length > 0 &&
       appendedCharCount >= SYNTHETIC_ASSISTANT_STREAM_MIN_JUMP_CHARS &&
       sourceText.startsWith(currentText);
@@ -2330,7 +2355,7 @@ function useSmoothedAssistantText(messageId: MessageId, sourceText: string) {
     timerRef.current = setInterval(() => {
       const target = targetTextRef.current;
       const current = displayedTextRef.current;
-      if (!target.startsWith(current)) {
+      if ((typeof document !== "undefined" && document.hidden) || !target.startsWith(current)) {
         displayedTextRef.current = target;
         setDisplayedText(target);
         setIsAnimating(false);
@@ -2646,9 +2671,23 @@ function WorkingTimer({ createdAt }: { createdAt: string }) {
         textRef.current.textContent = uiPresentation.formatWorkingTimerNow(createdAt);
       }
     };
+    const updateWhenVisible = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        return;
+      }
+      updateText();
+    };
     updateText();
-    const id = setInterval(updateText, 1000);
-    return () => clearInterval(id);
+    const id = setInterval(updateWhenVisible, 1000);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", updateWhenVisible);
+    }
+    return () => {
+      clearInterval(id);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", updateWhenVisible);
+      }
+    };
   }, [createdAt]);
 
   return <span ref={textRef}>{initialText}</span>;
@@ -2683,12 +2722,26 @@ function LiveMessageMeta({
         );
       }
     };
+    const updateWhenVisible = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        return;
+      }
+      updateText();
+    };
     updateText();
     if (!durationStart) {
       return;
     }
-    const id = setInterval(updateText, 1000);
-    return () => clearInterval(id);
+    const id = setInterval(updateWhenVisible, 1000);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", updateWhenVisible);
+    }
+    return () => {
+      clearInterval(id);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", updateWhenVisible);
+      }
+    };
   }, [createdAt, durationStart, timestampFormat]);
 
   return <span ref={textRef}>{initialText}</span>;
@@ -3877,12 +3930,13 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
   text: string;
   skills: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">>;
   footer?: ReactNode;
+  canCollapse: boolean;
 }) {
   const uiLocale = useUiLocale();
 
   const [expanded, setExpanded] = useState(false);
   const hasVisibleBody = props.text.trim().length > 0;
-  const canCollapse = hasVisibleBody && shouldCollapseUserMessage(props.text);
+  const canCollapse = props.canCollapse;
   const isCollapsed = canCollapse && !expanded;
 
   return (
@@ -3911,10 +3965,6 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
           className={cn(
             "mt-1.5 flex items-center gap-2",
             canCollapse && props.footer ? "justify-between" : "justify-end",
-            !canCollapse &&
-              props.footer &&
-              "[@media(hover:hover)]:absolute [@media(hover:hover)]:right-3 [@media(hover:hover)]:-bottom-0.5 [@media(hover:hover)]:mt-0 [@media(hover:hover)]:translate-y-1/2",
-            !canCollapse && props.footer && USER_MESSAGE_META_REVEAL_CLASS_NAME,
           )}
           data-user-message-footer="true"
         >

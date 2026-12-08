@@ -27,6 +27,7 @@ import {
   applyShellEvent,
   applyOrchestrationEvent,
   applyOrchestrationEvents,
+  evictServerThreadDetail,
   removeEnvironmentState,
   selectBootstrapCompleteForEnvironment,
   selectEnvironmentState,
@@ -4137,6 +4138,146 @@ describe("incremental orchestration updates", () => {
       streaming: false,
       completedAt: "2026-02-27T00:00:06.000Z",
     });
+  });
+
+  it("evictServerThreadDetail releases detail slices while preserving shell, sidebar, session, and turn state", () => {
+    const thread = makeThread({
+      id: ThreadId.make("thread-evict"),
+      messages: [
+        {
+          id: MessageId.make("msg-evict-1"),
+          role: "user",
+          text: "Large prompt payload",
+          createdAt: "2026-02-27T00:00:00.000Z",
+          streaming: false,
+        },
+      ],
+      activities: [
+        {
+          id: EventId.make("act-evict-1"),
+          tone: "info",
+          kind: "tool.completed",
+          summary: "Ran tool",
+          payload: {},
+          turnId: null,
+          createdAt: "2026-02-27T00:00:01.000Z",
+        },
+      ],
+    });
+    const ref = scopeThreadRef(localEnvironmentId, thread.id);
+    const baseState = makeState(thread);
+    const baseEnv = baseState.environmentStateById[localEnvironmentId]!;
+    const hydratedState: AppState = {
+      ...baseState,
+      environmentStateById: {
+        ...baseState.environmentStateById,
+        [localEnvironmentId]: {
+          ...baseEnv,
+          sidebarThreadSummaryById: {
+            [thread.id]: {
+              id: thread.id,
+              environmentId: localEnvironmentId,
+              projectId: thread.projectId,
+              title: thread.title,
+              interactionMode: thread.interactionMode,
+              session: thread.session,
+              createdAt: thread.createdAt,
+              archivedAt: thread.archivedAt,
+              updatedAt: thread.updatedAt,
+              latestTurn: thread.latestTurn,
+              branch: thread.branch,
+              worktreePath: thread.worktreePath,
+              latestUserMessageAt: "2026-02-27T00:00:00.000Z",
+              hasPendingApprovals: false,
+              hasPendingUserInput: false,
+              hasActionableProposedPlan: false,
+            },
+          },
+        },
+      },
+    };
+    expect(selectThreadDetailHydratedByRef(hydratedState, ref)).toBe(true);
+    expect(
+      hydratedState.environmentStateById[localEnvironmentId]?.messageIdsByThreadId[thread.id],
+    ).toEqual([MessageId.make("msg-evict-1")]);
+
+    const evictedState = evictServerThreadDetail(hydratedState, thread.id, localEnvironmentId);
+    const envState = evictedState.environmentStateById[localEnvironmentId]!;
+    expect(selectThreadDetailHydratedByRef(evictedState, ref)).toBe(false);
+    expect(envState.messageIdsByThreadId[thread.id]).toBeUndefined();
+    expect(envState.messageByThreadId[thread.id]).toBeUndefined();
+    expect(envState.activityIdsByThreadId[thread.id]).toBeUndefined();
+    expect(envState.activityByThreadId[thread.id]).toBeUndefined();
+    expect(envState.proposedPlanIdsByThreadId[thread.id]).toBeUndefined();
+    expect(envState.proposedPlanByThreadId[thread.id]).toBeUndefined();
+    expect(envState.turnDiffIdsByThreadId[thread.id]).toBeUndefined();
+    expect(envState.turnDiffSummaryByThreadId[thread.id]).toBeUndefined();
+    // Shell, sidebar summary, session, and turn state stay intact.
+    expect(envState.threadShellById[thread.id]?.title).toBe(thread.title);
+    expect(envState.sidebarThreadSummaryById[thread.id]?.id).toBe(thread.id);
+    expect(envState.threadTurnStateById[thread.id]).toBeDefined();
+
+    // Repeated eviction is a reference-preserving no-op.
+    expect(evictServerThreadDetail(evictedState, thread.id, localEnvironmentId)).toBe(evictedState);
+  });
+
+  it("keeps threadShellById stable during streaming assistant deltas and updates on completion", () => {
+    const turnId = TurnId.make("turn-stream-shell");
+    const messageId = MessageId.make("msg-stream-shell");
+    const thread = makeThread({
+      id: ThreadId.make("thread-stream-shell"),
+      updatedAt: "2026-02-27T00:00:00.000Z",
+    });
+    const initial = makeState(thread);
+    const initialShellMap = initial.environmentStateById[localEnvironmentId]?.threadShellById;
+
+    const afterDelta = applyOrchestrationEvent(
+      initial,
+      makeEvent(
+        "thread.message-sent",
+        {
+          threadId: thread.id,
+          messageId,
+          role: "assistant",
+          text: "Streaming chunk",
+          turnId,
+          streaming: true,
+          createdAt: "2026-02-27T00:00:01.000Z",
+          updatedAt: "2026-02-27T00:00:01.000Z",
+        },
+        { occurredAt: "2026-02-27T00:00:01.000Z" },
+      ),
+      localEnvironmentId,
+    );
+    expect(afterDelta.environmentStateById[localEnvironmentId]?.threadShellById).toBe(
+      initialShellMap,
+    );
+    expect(
+      afterDelta.environmentStateById[localEnvironmentId]?.messageByThreadId[thread.id]?.[messageId]
+        ?.text,
+    ).toBe("Streaming chunk");
+
+    const afterComplete = applyOrchestrationEvent(
+      afterDelta,
+      makeEvent(
+        "thread.message-sent",
+        {
+          threadId: thread.id,
+          messageId,
+          role: "assistant",
+          text: "",
+          turnId,
+          streaming: false,
+          createdAt: "2026-02-27T00:00:01.000Z",
+          updatedAt: "2026-02-27T00:00:05.000Z",
+        },
+        { occurredAt: "2026-02-27T00:00:05.000Z" },
+      ),
+      localEnvironmentId,
+    );
+    expect(
+      afterComplete.environmentStateById[localEnvironmentId]?.threadShellById[thread.id]?.updatedAt,
+    ).toBe("2026-02-27T00:00:05.000Z");
   });
 
   it("projects all 7 follow-up queue events, pause/resume transitions, and snapshot hydration", () => {

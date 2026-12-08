@@ -38,13 +38,12 @@ export function useSidebarImage(
   const sidebarColor = useSettings((settings) => settings.appAccentColor);
   const customImage =
     overrides.customImage === undefined ? savedCustomImage : overrides.customImage;
-  const customSrc = useSidebarBrandImageSrc(customImage);
-
   const mode = resolveSidebarImageMode({
     showSidebarMascot,
     sidebarImageSource,
     hasCustomImage: customImage !== null,
   });
+  const customSrc = useSidebarBrandImageSrc(mode === "custom" ? customImage : null);
   const colorId = resolveSidebarImageColor(sidebarColor, resolvedTheme);
   if (mode === "custom" && customSrc !== null) {
     return {

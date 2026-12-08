@@ -7283,6 +7283,279 @@ it.effect(
 );
 
 it.effect(
+  "fenceIdleCodexReap joins an in-flight reap and keeps delayed reaps blocked at capacity",
+  () =>
+    Effect.gen(function* () {
+      const codex = makeFakeCodexAdapter(CODEX_DRIVER);
+      const events: string[] = [];
+      const inFlightEntered = yield* Deferred.make<void>();
+      const releaseInFlight = yield* Deferred.make<void>();
+      const reapCalls: Array<{
+        readonly threadId: ThreadId;
+        readonly runtimeId: SubagentRuntimeId;
+      }> = [];
+      const codexAdapterWithReap = {
+        ...codex.adapter,
+        reapIdleSession: (threadId: ThreadId, runtimeId: SubagentRuntimeId) =>
+          Effect.gen(function* () {
+            reapCalls.push({ threadId, runtimeId });
+            events.push("reap-started");
+            yield* Deferred.succeed(inFlightEntered, undefined);
+            yield* Deferred.await(releaseInFlight);
+            events.push("reap-finished");
+            return true;
+          }),
+      };
+      const registry = makeAdapterRegistryMock({
+        [CODEX_DRIVER]: codexAdapterWithReap,
+      });
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provide(runtimeRepositoryLayer),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provide(directoryLayer),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const threadId = asThreadId("thread-codex-fence-reap");
+        const runtimeId = SubagentRuntimeId.make("be87bfb6-1802-48d4-898a-f0d4fe976a99");
+        yield* provider.startSession(threadId, {
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+
+        // 1. Fencing a reapId blocks a delayed reapIdleCodexSession carrying that id.
+        yield* provider.fenceIdleCodexReap!({ threadId, reapId: "reap-delayed" });
+        const delayedResult = yield* provider.reapIdleCodexSession!({
+          threadId,
+          providerInstanceId: codexInstanceId,
+          runtimeId,
+          reapId: "reap-delayed",
+        });
+        assert.isFalse(delayedResult);
+        assert.equal(reapCalls.length, 0);
+
+        // 2. A concurrent fenceIdleCodexReap waits until an in-flight reap settles.
+        const reapFiber = yield* provider.reapIdleCodexSession!({
+          threadId,
+          providerInstanceId: codexInstanceId,
+          runtimeId,
+          reapId: "reap-in-flight",
+        }).pipe(Effect.forkChild);
+        yield* Deferred.await(inFlightEntered);
+
+        const fenceFiber = yield* provider.fenceIdleCodexReap!({
+          threadId,
+          reapId: "reap-in-flight",
+        }).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              events.push("fence-finished");
+            }),
+          ),
+          Effect.forkChild,
+        );
+
+        yield* Effect.yieldNow;
+        assert.deepEqual(events, ["reap-started"]);
+
+        yield* Deferred.succeed(releaseInFlight, undefined);
+        assert.isTrue(yield* Fiber.join(reapFiber));
+        yield* Fiber.join(fenceFiber);
+        assert.deepEqual(events, ["reap-started", "reap-finished", "fence-finished"]);
+
+        const secondThreadId = asThreadId("thread-codex-fence-capacity");
+        yield* provider.startSession(secondThreadId, {
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          threadId: secondThreadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+        yield* provider.fenceIdleCodexReap!({ threadId: secondThreadId, reapId: "late-reap" });
+        for (let index = 0; index < 1_024; index += 1) {
+          yield* provider.fenceIdleCodexReap!({
+            threadId: secondThreadId,
+            reapId: `additional-reap-${index}`,
+          });
+        }
+        assert.isFalse(
+          yield* provider.reapIdleCodexSession!({
+            threadId: secondThreadId,
+            providerInstanceId: codexInstanceId,
+            runtimeId,
+            reapId: "late-reap",
+          }),
+        );
+        assert.equal(reapCalls.length, 1);
+      }).pipe(Effect.provide(providerLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "reapIdleCodexSession finishes directory stopped transition even if interrupted mid-reap",
+  () =>
+    Effect.gen(function* () {
+      const codex = makeFakeCodexAdapter(CODEX_DRIVER);
+      const reapEntered = yield* Deferred.make<void>();
+      const releaseReap = yield* Deferred.make<void>();
+      const codexAdapterWithReap = {
+        ...codex.adapter,
+        reapIdleSession: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(reapEntered, undefined);
+            yield* Deferred.await(releaseReap);
+            return true;
+          }),
+      };
+      const registry = makeAdapterRegistryMock({
+        [CODEX_DRIVER]: codexAdapterWithReap,
+      });
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provide(runtimeRepositoryLayer),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provide(directoryLayer),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-codex-uninterruptible-reap");
+        const runtimeId = SubagentRuntimeId.make("be87bfb6-1802-48d4-898a-f0d4fe976a98");
+        yield* provider.startSession(threadId, {
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+
+        const reapFiber = yield* provider.reapIdleCodexSession!({
+          threadId,
+          providerInstanceId: codexInstanceId,
+          runtimeId,
+          reapId: "reap-uninterruptible",
+        }).pipe(Effect.forkChild);
+        yield* Deferred.await(reapEntered);
+
+        const interruptFiber = yield* Fiber.interrupt(reapFiber).pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(releaseReap, undefined);
+        yield* Fiber.join(interruptFiber);
+
+        const binding = yield* directory.getBinding(threadId);
+        assert.isTrue(Option.isSome(binding));
+        if (Option.isSome(binding)) {
+          assert.equal(binding.value.status, "stopped");
+        }
+      }).pipe(Effect.provide(Layer.merge(providerLayer, directoryLayer)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "reapIdleSession verifies expectedLastSeenAt and native adapter idleness atomically under lock",
+  () =>
+    Effect.gen(function* () {
+      const openCodeDriver = ProviderDriverKind.make("opencode");
+      const openCodeInstanceId = ProviderInstanceId.make("opencode");
+      const openCode = makeFakeCodexAdapter(openCodeDriver);
+      let nativeIdle = false;
+      const reapCalls: Array<ThreadId> = [];
+      const adapterWithIdleReap = {
+        ...openCode.adapter,
+        reapIdleSessionIfIdle: (threadId: ThreadId) =>
+          Effect.sync(() => {
+            reapCalls.push(threadId);
+            return nativeIdle;
+          }),
+      };
+      const registry = makeAdapterRegistryMock({
+        [openCodeDriver]: adapterWithIdleReap,
+      });
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provide(runtimeRepositoryLayer),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provide(directoryLayer),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-opencode-atomic-reap");
+        yield* provider.startSession(threadId, {
+          provider: openCodeDriver,
+          providerInstanceId: openCodeInstanceId,
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+
+        const initialBinding = Option.getOrThrow(
+          yield* directory.getBindingWithMetadata!(threadId),
+        );
+
+        // 1. Stale expectedLastSeenAt (e.g. concurrent turn activity) aborts before calling adapter.
+        const staleResult = yield* provider.reapIdleSession!({
+          threadId,
+          provider: openCodeDriver,
+          providerInstanceId: openCodeInstanceId,
+          expectedLastSeenAt: "2020-01-01T00:00:00.000Z",
+        });
+        assert.isFalse(staleResult);
+        assert.equal(reapCalls.length, 0);
+
+        // 2. Native adapter reporting busy keeps the binding running.
+        nativeIdle = false;
+        const busyResult = yield* provider.reapIdleSession!({
+          threadId,
+          provider: openCodeDriver,
+          providerInstanceId: openCodeInstanceId,
+          expectedLastSeenAt: initialBinding.lastSeenAt,
+        });
+        assert.isFalse(busyResult);
+        assert.equal(reapCalls.length, 1);
+        assert.equal(Option.getOrThrow(yield* directory.getBinding(threadId)).status, "running");
+
+        // 3. Matching lastSeenAt + idle native adapter retires cleanly and marks directory stopped.
+        nativeIdle = true;
+        const reaped = yield* provider.reapIdleSession!({
+          threadId,
+          provider: openCodeDriver,
+          providerInstanceId: openCodeInstanceId,
+          expectedLastSeenAt: initialBinding.lastSeenAt,
+        });
+        assert.isTrue(reaped);
+        assert.equal(reapCalls.length, 2);
+        assert.equal(Option.getOrThrow(yield* directory.getBinding(threadId)).status, "stopped");
+      }).pipe(Effect.provide(Layer.merge(providerLayer, directoryLayer)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
   "preserves foreign runtimeOwnerId session bindings during restartProviderRuntime and runStopAll",
   () =>
     Effect.gen(function* () {

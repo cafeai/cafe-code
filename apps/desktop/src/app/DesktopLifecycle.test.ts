@@ -20,16 +20,19 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopLifecycle from "./DesktopLifecycle.ts";
 import * as DesktopState from "./DesktopState.ts";
+import * as DesktopStartupWindow from "../window/DesktopStartupWindow.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 import { createDesktopRestartRequest } from "./DesktopProfileControl.ts";
 import { DesktopDataProfileStartup } from "./DesktopDataProfile.ts";
 import {
+  ensureProviderDaemonWithStartupRecovery,
   runDesktopStartupUntilShutdown,
   startBackendAfterProviderDaemonReady,
 } from "./DesktopApp.ts";
 
 type BeforeQuitListener = (event: Electron.Event) => void;
+type WindowAllClosedListener = () => void;
 type SecondInstanceListener = (
   event: Electron.Event,
   argv: readonly string[],
@@ -69,10 +72,12 @@ function makeProviderDaemonHealth(activeSessionCount: number): ProviderDaemonHea
 }
 
 function makeLifecycleHarness(options?: {
+  readonly platform?: NodeJS.Platform;
   readonly activeProviderSessionCount?: number;
   readonly aggregatedActiveSessionCount?: Effect.Effect<Option.Option<number>>;
   readonly providerDaemonDialogResponse?: number;
   readonly backendReady?: boolean;
+  readonly mainWindowCreated?: boolean;
   readonly daemonHealthRead?: Effect.Effect<Option.Option<ProviderDaemonHealth>>;
   readonly dataProfile?: "production" | "debug";
   readonly stateDir?: string;
@@ -80,6 +85,7 @@ function makeLifecycleHarness(options?: {
   readonly nativeSourceHostVersion?: string;
 }) {
   let beforeQuitListener: BeforeQuitListener | undefined;
+  let windowAllClosedListener: WindowAllClosedListener | undefined;
   let secondInstanceListener: SecondInstanceListener | undefined;
   let activateCount = 0;
   let quitCount = 0;
@@ -124,6 +130,8 @@ function makeLifecycleHarness(options?: {
         Effect.sync(() => {
           if (eventName === "before-quit") {
             beforeQuitListener = listener as unknown as BeforeQuitListener;
+          } else if (eventName === "window-all-closed") {
+            windowAllClosedListener = listener as unknown as WindowAllClosedListener;
           } else if (eventName === "second-instance") {
             secondInstanceListener = listener as unknown as SecondInstanceListener;
           }
@@ -186,7 +194,7 @@ function makeLifecycleHarness(options?: {
     } satisfies DesktopWindow.DesktopWindowShape);
 
     const desktopEnvironmentLayer = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
-      platform: "darwin",
+      platform: options?.platform ?? "darwin",
       isDevelopment: false,
       isPackaged: options?.dataProfile === "production",
       nativeSourceHostVersion: options?.nativeSourceHostVersion,
@@ -224,6 +232,7 @@ function makeLifecycleHarness(options?: {
         DesktopState.DesktopState,
         Effect.all({
           backendReady: Ref.make(options?.backendReady ?? true),
+          mainWindowCreated: Ref.make(options?.mainWindowCreated ?? options?.backendReady ?? true),
           quitting: Ref.make(false),
         }),
       ),
@@ -251,6 +260,7 @@ function makeLifecycleHarness(options?: {
       relaunched,
       exited,
       getBeforeQuitListener: () => beforeQuitListener,
+      getWindowAllClosedListener: () => windowAllClosedListener,
       getSecondInstanceListener: () => secondInstanceListener,
       getActivateCount: () => activateCount,
       getQuitCount: () => quitCount,
@@ -610,6 +620,167 @@ describe("DesktopLifecycle", () => {
         assert.equal(harness.getProviderDaemonDialogCount(), 1);
         assert.equal(harness.getShutdownOverlayCount(), 0);
         assert.equal(harness.getProviderDaemonStopCount(), 0);
+        assert.equal(harness.getQuitCount(), 0);
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect(
+    "does not quit on window-all-closed during Linux startup before backend readiness so startup recovery dialogs can open",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeLifecycleHarness({
+          platform: "linux",
+          backendReady: false,
+          providerDaemonDialogResponse: 1,
+        });
+
+        yield* Effect.gen(function* () {
+          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+          const shutdown = yield* DesktopLifecycle.DesktopShutdown;
+          const state = yield* DesktopState.DesktopState;
+          yield* lifecycle.register;
+
+          const windowAllClosed = harness.getWindowAllClosedListener();
+          assert.isDefined(windowAllClosed);
+          if (!windowAllClosed) {
+            throw new Error("window-all-closed listener was not registered.");
+          }
+
+          windowAllClosed();
+          yield* flushMicrotasks;
+          assert.equal(harness.getQuitCount(), 0);
+
+          let ensureAttempts = 0;
+          let startupWindowClosed = 0;
+          const recoveredEndpoint = {
+            httpBaseUrl: "http://provider-daemon.local",
+            transport: "ipc" as const,
+            socketPath: "/tmp/cafe-provider-daemon-test.sock",
+            token: "provider-daemon-test-token-000000000000000000000000",
+            leaseId: "provider-daemon-test-lease-00000000000000000000",
+          };
+          const daemonManager: DesktopProviderDaemonManager.DesktopProviderDaemonManagerShape = {
+            ensureRunning: Effect.suspend(() => {
+              ensureAttempts += 1;
+              if (ensureAttempts === 1) {
+                return Effect.die(
+                  new DesktopProviderDaemonManager.ProviderDaemonStartupRecoveryRequiredError({
+                    phase: "health",
+                    recoveryId: "linux-startup-recovery",
+                  }),
+                );
+              }
+              return Effect.succeed(recoveredEndpoint);
+            }),
+            recover: () => Effect.die("unexpected recover"),
+            currentConfig: Effect.succeed(Option.none()),
+            probeLiveness: Effect.succeed(Option.none()),
+            refreshHealth: Effect.succeed(Option.none()),
+            snapshot: Effect.die("unexpected snapshot"),
+            stop: Effect.void,
+          };
+
+          const result = yield* runDesktopStartupUntilShutdown({
+            startup: ensureProviderDaemonWithStartupRecovery.pipe(
+              Effect.provideService(
+                DesktopProviderDaemonManager.DesktopProviderDaemonManager,
+                daemonManager,
+              ),
+              Effect.provideService(DesktopStartupWindow.DesktopStartupWindow, {
+                begin: Effect.void,
+                update: () => Effect.void,
+                close: Effect.sync(() => {
+                  startupWindowClosed += 1;
+                  windowAllClosed();
+                }).pipe(Effect.andThen(flushMicrotasks)),
+              }),
+            ),
+            awaitShutdown: shutdown.awaitRequest,
+          });
+
+          assert.deepStrictEqual(result, recoveredEndpoint);
+          assert.equal(startupWindowClosed, 1);
+          assert.equal(harness.getProviderDaemonDialogCount(), 1);
+          assert.equal(ensureAttempts, 2);
+          assert.equal(harness.getQuitCount(), 0);
+          assert.equal(yield* Ref.get(state.quitting), false);
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "quits on window-all-closed on Linux after backend readiness when not already quitting",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeLifecycleHarness({
+          platform: "linux",
+          backendReady: true,
+        });
+
+        yield* Effect.gen(function* () {
+          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+          yield* lifecycle.register;
+
+          const windowAllClosed = harness.getWindowAllClosedListener();
+          assert.isDefined(windowAllClosed);
+          if (!windowAllClosed) {
+            throw new Error("window-all-closed listener was not registered.");
+          }
+
+          windowAllClosed();
+          yield* flushMicrotasks;
+          assert.equal(harness.getQuitCount(), 1);
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "quits on window-all-closed on Linux after main window creation even if backendReady cleared during an outage",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeLifecycleHarness({
+          platform: "linux",
+          backendReady: false,
+          mainWindowCreated: true,
+        });
+
+        yield* Effect.gen(function* () {
+          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+          yield* lifecycle.register;
+
+          const windowAllClosed = harness.getWindowAllClosedListener();
+          assert.isDefined(windowAllClosed);
+          if (!windowAllClosed) {
+            throw new Error("window-all-closed listener was not registered.");
+          }
+
+          windowAllClosed();
+          yield* flushMicrotasks;
+          assert.equal(harness.getQuitCount(), 1);
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect("does not quit on window-all-closed on macOS even after backend readiness", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeLifecycleHarness({
+        platform: "darwin",
+        backendReady: true,
+      });
+
+      yield* Effect.gen(function* () {
+        const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+        yield* lifecycle.register;
+
+        const windowAllClosed = harness.getWindowAllClosedListener();
+        assert.isDefined(windowAllClosed);
+        if (!windowAllClosed) {
+          throw new Error("window-all-closed listener was not registered.");
+        }
+
+        windowAllClosed();
+        yield* flushMicrotasks;
         assert.equal(harness.getQuitCount(), 0);
       }).pipe(Effect.scoped, Effect.provide(harness.layer));
     }),
