@@ -50,6 +50,7 @@ import * as Stream from "effect/Stream";
 import { Command, Flag } from "effect/unstable/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import {
+  rebindServerNativeHelperInApplicationBuildVersion,
   rebindServerNativeMcpBridgeInApplicationBuildVersion,
   resolveApplicationBuildVersion,
   verifyApplicationBuildVersionManifest,
@@ -1105,8 +1106,13 @@ const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     artifactName: "Cafe-Code-${version}-${arch}.${ext}",
     files: DESKTOP_RUNTIME_FILES,
     // Relayed web assets use native no-follow and per-file identity checks;
-    // the native POSIX MCP bridge binary must execute directly outside app.asar.
-    asarUnpack: ["apps/server/dist/client/**/*", "apps/server/dist/cafe-mcp-bridge"],
+    // native server helper binaries must execute directly outside app.asar.
+    asarUnpack: [
+      "apps/server/dist/client/**/*",
+      "apps/server/dist/cafe-mcp-bridge",
+      "apps/server/dist/cafe-process-monitor",
+      "apps/server/dist/cafe-process-monitor.exe",
+    ],
     electronLanguages: DESKTOP_ELECTRON_LANGUAGES,
     directories: {
       buildResources: "apps/desktop/resources",
@@ -1370,44 +1376,99 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
         { cwd: repoRoot, ...commandOutputOptions(options.verbose), shell: false },
       ),
     );
-    // Verify the pre-signing staged target-arch Mach-O against the build
+    yield* runCommand(
+      ChildProcess.make(
+        process.execPath,
+        [
+          path.join(repoRoot, "apps/server/scripts/build-native-process-monitor.mjs"),
+          "--arch",
+          options.arch,
+          "--output",
+          path.join(stageServerDist, "cafe-process-monitor"),
+          "--force",
+          "--required",
+        ],
+        { cwd: repoRoot, ...commandOutputOptions(options.verbose), shell: false },
+      ),
+    );
+    // Verify the pre-signing staged target-arch Mach-O binaries against the build
     // version receipt before electron-builder packs app.asar (which omits the
     // build-staging manifests via DESKTOP_RUNTIME_FILES) and @electron/osx-sign
-    // signs app.asar.unpacked/apps/server/dist/cafe-mcp-bridge in place.
+    // signs app.asar.unpacked/apps/server/dist/* in place.
     yield* Effect.try({
       try: () => {
         rebindServerNativeMcpBridgeInApplicationBuildVersion(stageServerDist, appVersion, "rebind");
+        rebindServerNativeHelperInApplicationBuildVersion(
+          stageServerDist,
+          appVersion,
+          "cafe-process-monitor",
+          "rebind",
+        );
         verifyDesktopApplicationBuildVersions(stageServerDist, appVersion);
       },
       catch: () =>
         new BuildScriptError({
-          message: "Staged macOS native MCP bridge version evidence is invalid.",
+          message: "Staged macOS native helper version evidence is invalid.",
         }),
     });
-  } else if (
-    shouldOmitStagedNativeMcpBridge({
-      targetPlatform: options.platform,
-      targetArch: options.arch,
-    })
-  ) {
-    // Never ship a host-platform or wrong-architecture POSIX binary inside a
-    // Windows or cross-OS/cross-architecture Linux artifact; those builds fall
-    // back cleanly to JS.
+  } else {
     const stageServerDist = path.join(stageAppDir, "apps/server/dist");
-    const stagedNativeBridge = path.join(stageServerDist, "cafe-mcp-bridge");
-    if (yield* fs.exists(stagedNativeBridge)) {
-      yield* fs.remove(stagedNativeBridge);
-      yield* Effect.try({
-        try: () => {
-          rebindServerNativeMcpBridgeInApplicationBuildVersion(stageServerDist, appVersion, "omit");
-          verifyDesktopApplicationBuildVersions(stageServerDist, appVersion);
-        },
-        catch: () =>
-          new BuildScriptError({
-            message:
-              "Staged desktop server version evidence is invalid after omitting native bridge.",
-          }),
-      });
+    if (
+      shouldOmitStagedNativeMcpBridge({
+        targetPlatform: options.platform,
+        targetArch: options.arch,
+      })
+    ) {
+      // Never ship a host-platform or wrong-architecture POSIX binary inside a
+      // Windows or cross-OS/cross-architecture Linux artifact; those builds fall
+      // back cleanly to JS.
+      const stagedNativeBridge = path.join(stageServerDist, "cafe-mcp-bridge");
+      if (yield* fs.exists(stagedNativeBridge)) {
+        yield* fs.remove(stagedNativeBridge);
+        yield* Effect.try({
+          try: () => {
+            rebindServerNativeMcpBridgeInApplicationBuildVersion(
+              stageServerDist,
+              appVersion,
+              "omit",
+            );
+            verifyDesktopApplicationBuildVersions(stageServerDist, appVersion);
+          },
+          catch: () =>
+            new BuildScriptError({
+              message:
+                "Staged desktop server version evidence is invalid after omitting native bridge.",
+            }),
+        });
+      }
+    }
+    const targetNodePlatform = options.platform === "win" ? "win32" : "linux";
+    const crossTargetMonitor =
+      targetNodePlatform !== process.platform || options.arch !== process.arch;
+    for (const monitorName of ["cafe-process-monitor", "cafe-process-monitor.exe"] as const) {
+      const expectedName =
+        targetNodePlatform === "win32" ? "cafe-process-monitor.exe" : "cafe-process-monitor";
+      if (!crossTargetMonitor && monitorName === expectedName) continue;
+      const stagedMonitor = path.join(stageServerDist, monitorName);
+      if (yield* fs.exists(stagedMonitor)) {
+        yield* fs.remove(stagedMonitor);
+        yield* Effect.try({
+          try: () => {
+            rebindServerNativeHelperInApplicationBuildVersion(
+              stageServerDist,
+              appVersion,
+              monitorName,
+              "omit",
+            );
+            verifyDesktopApplicationBuildVersions(stageServerDist, appVersion);
+          },
+          catch: () =>
+            new BuildScriptError({
+              message:
+                "Staged desktop server version evidence is invalid after omitting native process monitor.",
+            }),
+        });
+      }
     }
   }
 

@@ -104,6 +104,12 @@ function outputRoot(directory: string): string {
   return path.resolve(directory);
 }
 
+const SERVER_NATIVE_BINARY_NAMES = new Set([
+  "cafe-mcp-bridge",
+  "cafe-process-monitor",
+  "cafe-process-monitor.exe",
+]);
+
 function outputFile(
   root: string,
   relative: unknown,
@@ -120,7 +126,7 @@ function outputFile(
       .some((segment) => !OUTPUT_SEGMENT.test(segment) || segment === "." || segment === "..") ||
     (versionBearing &&
       !/\.(?:[cm]?js|html)$/u.test(relative) &&
-      !(component === "server" && relative === "cafe-mcp-bridge"))
+      !(component === "server" && SERVER_NATIVE_BINARY_NAMES.has(relative)))
   )
     refuse();
   return path.join(root, ...relative.split("/"));
@@ -544,13 +550,19 @@ export function verifyApplicationBuildVersionManifest(
   }
 }
 
-/** Rebind only the target-architecture native MCP bridge binary (or omit it
- * when removed for Windows/cross-arch packaging) in a staged server build
- * manifest. Every non-bridge entry in the existing manifest must still match
- * its exact recorded bytes and sha256 before republishing. */
-export function rebindServerNativeMcpBridgeInApplicationBuildVersion(
+export type ServerNativeHelperFileName =
+  | "cafe-mcp-bridge"
+  | "cafe-process-monitor"
+  | "cafe-process-monitor.exe";
+
+/** Rebind only one target-architecture native server helper binary (or omit it
+ * when removed for cross-target packaging) in a staged server build manifest.
+ * Every other entry in the existing manifest must still match its exact
+ * recorded bytes and sha256 before republishing. */
+export function rebindServerNativeHelperInApplicationBuildVersion(
   outputDirectory: string,
   expectedVersion: string,
+  helperFileName: ServerNativeHelperFileName,
   mode: "rebind" | "omit",
 ): void {
   try {
@@ -587,7 +599,7 @@ export function rebindServerNativeMcpBridgeInApplicationBuildVersion(
         refuse();
       seen.add(received.file);
       const filename = outputFile(root, received.file, true, "server");
-      if (received.file === "cafe-mcp-bridge") continue;
+      if (received.file === helperFileName) continue;
       total = addBytes(total, received.bytes);
       retainedEntries.push({
         file: received.file,
@@ -603,16 +615,16 @@ export function rebindServerNativeMcpBridgeInApplicationBuildVersion(
       if (createHash("sha256").update(payload).digest("hex") !== entry.sha256) refuse();
       nextFiles[entry.file] = payload;
     }
-    const bridgeFilename = outputFile(root, "cafe-mcp-bridge", true, "server");
+    const helperFilename = outputFile(root, helperFileName, true, "server");
     if (mode === "rebind") {
-      observeDirectories(root, bridgeFilename);
-      const metadata = inspectFile(bridgeFilename, MAX_FILE_BYTES);
-      const bridgeBytes = Number(metadata.size);
-      total = addBytes(total, bridgeBytes);
-      nextFiles["cafe-mcp-bridge"] = readSidecar(root, bridgeFilename, bridgeBytes);
+      observeDirectories(root, helperFilename);
+      const metadata = inspectFile(helperFilename, MAX_FILE_BYTES);
+      const helperBytes = Number(metadata.size);
+      total = addBytes(total, helperBytes);
+      nextFiles[helperFileName] = readSidecar(root, helperFilename, helperBytes);
     } else {
       try {
-        lstatSync(bridgeFilename, { bigint: true });
+        lstatSync(helperFilename, { bigint: true });
         refuse();
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
@@ -623,4 +635,21 @@ export function rebindServerNativeMcpBridgeInApplicationBuildVersion(
     if (error instanceof ApplicationBuildVersionError) throw error;
     throw new ApplicationBuildVersionError();
   }
+}
+
+/** Rebind only the target-architecture native MCP bridge binary (or omit it
+ * when removed for Windows/cross-arch packaging) in a staged server build
+ * manifest. Every non-bridge entry in the existing manifest must still match
+ * its exact recorded bytes and sha256 before republishing. */
+export function rebindServerNativeMcpBridgeInApplicationBuildVersion(
+  outputDirectory: string,
+  expectedVersion: string,
+  mode: "rebind" | "omit",
+): void {
+  rebindServerNativeHelperInApplicationBuildVersion(
+    outputDirectory,
+    expectedVersion,
+    "cafe-mcp-bridge",
+    mode,
+  );
 }

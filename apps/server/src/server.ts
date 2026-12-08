@@ -136,6 +136,7 @@ import {
 import { ServerSecretStoreLive } from "./auth/Layers/ServerSecretStore.ts";
 import { OpenAiRealtimeDictationLive } from "./dictation/Layers/OpenAiRealtimeDictation.ts";
 import { ServerAuthLive } from "./auth/Layers/ServerAuth.ts";
+import * as NativeProcessMonitor from "./diagnostics/NativeProcessMonitor.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as RuntimeLayerDiagnostics from "./diagnostics/RuntimeLayerDiagnostics.ts";
@@ -354,10 +355,14 @@ const RuntimeCoreWithDiagnosticsLive = RuntimeLayerDiagnostics.layer.pipe(
   Layer.provideMerge(RuntimeCoreDependenciesLive),
 );
 
+const ProcessDiagnosticsStackLive = Layer.mergeAll(
+  ProcessDiagnostics.layer,
+  ProcessResourceMonitor.layer,
+).pipe(Layer.provide(NativeProcessMonitor.layer));
+
 const RuntimeDependenciesLive = RuntimeCoreWithDiagnosticsLive.pipe(
   // Misc.
-  Layer.provideMerge(ProcessDiagnostics.layer),
-  Layer.provideMerge(ProcessResourceMonitor.layer),
+  Layer.provideMerge(ProcessDiagnosticsStackLive),
   Layer.provideMerge(TraceDiagnostics.layer),
   Layer.provideMerge(ExternalLauncher.layer),
   Layer.provideMerge(ServerLifecycleEventsLive),

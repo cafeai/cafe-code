@@ -31,7 +31,11 @@
     "!dist/application-build-version.json",
     "!dist/bin.mjs.debug-profile.json",
     "!dist/cafe-mcp-bridge",
+    "!dist/cafe-process-monitor",
+    "!dist/cafe-process-monitor.exe",
     "!dist/apps/server/dist/cafe-mcp-bridge",
+    "!dist/apps/server/dist/cafe-process-monitor",
+    "!dist/apps/server/dist/cafe-process-monitor.exe",
     "README.md"
   ],
   "type": "module",

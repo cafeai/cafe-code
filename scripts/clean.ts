@@ -19,6 +19,7 @@ const generatedPaths = [
   "apps/server/build",
   "apps/server/dist",
   "apps/server/native/cafe-mcp-bridge/target",
+  "apps/server/native/cafe-process-monitor/target",
   "apps/server/node_modules",
   "apps/web/.turbo",
   "apps/web/dist",

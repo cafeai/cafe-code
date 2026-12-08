@@ -19,6 +19,10 @@ import {
 } from "../../packages/shared/src/applicationBuildVersion.ts";
 import packageJson from "./package.json" with { type: "json" };
 import { ensureNativeMcpBridge } from "./scripts/build-native-mcp-bridge.mjs";
+import {
+  ensureNativeProcessMonitor,
+  nativeProcessMonitorBinaryName,
+} from "./scripts/build-native-process-monitor.mjs";
 import { prepareRuntimeDependencies } from "../../scripts/lib/prepare-runtime-dependencies.ts";
 
 const internalPackagePrefixes = ["@cafecode/", "effect-acp", "effect-codex-app-server"];
@@ -71,14 +75,23 @@ export default defineConfig([
         const root = resolve(options.cwd, options.outDir);
         const output = chunks.filter((chunk) => chunk.type === "chunk");
         const dependencies = prepareRuntimeDependencies(resolve(options.cwd, "../.."), root);
-        // Compile the optional POSIX Rust loopback MCP bridge before publishing
+        // Compile the optional native Rust helpers (POSIX loopback MCP bridge
+        // and cross-platform persistent process monitor) before publishing
         // receipts so both source-debug and application-version manifests bind
-        // its exact emitted bytes whenever this host builds it.
+        // their exact emitted bytes whenever this host builds them.
         const nativeBridgePath = ensureNativeMcpBridge({
           outputPath: resolve(root, "cafe-mcp-bridge"),
           optional: true,
         });
         const nativeBridgeBytes = nativeBridgePath ? readFileSync(nativeBridgePath) : undefined;
+        const processMonitorName = nativeProcessMonitorBinaryName();
+        const processMonitorPath = ensureNativeProcessMonitor({
+          outputPath: resolve(root, processMonitorName),
+          optional: true,
+        });
+        const processMonitorBytes = processMonitorPath
+          ? readFileSync(processMonitorPath)
+          : undefined;
         publishSourceDebugBuildManifest(
           resolve(root, "bin.mjs"),
           "server",
@@ -86,6 +99,7 @@ export default defineConfig([
             ...output.map((chunk) => resolve(options.cwd, chunk.outDir, chunk.fileName)),
             dependencies.file,
             ...(nativeBridgePath ? [nativeBridgePath] : []),
+            ...(processMonitorPath ? [processMonitorPath] : []),
           ],
           {
             ...Object.fromEntries(
@@ -97,6 +111,9 @@ export default defineConfig([
             [dependencies.file]: dependencies.code,
             ...(nativeBridgePath && nativeBridgeBytes
               ? { [nativeBridgePath]: nativeBridgeBytes }
+              : {}),
+            ...(processMonitorPath && processMonitorBytes
+              ? { [processMonitorPath]: processMonitorBytes }
               : {}),
           },
         );
@@ -110,6 +127,7 @@ export default defineConfig([
             ]),
           ),
           ...(nativeBridgeBytes ? { "cafe-mcp-bridge": nativeBridgeBytes } : {}),
+          ...(processMonitorBytes ? { [processMonitorName]: processMonitorBytes } : {}),
         });
       },
     },

@@ -306,7 +306,12 @@ export function assertSourceDebugBuild(entryPath: string, role: SourceDebugBuild
 
 /** Host-only files verified in local source builds but omitted from portable
  * npm tarballs (builder-private dependency metadata and platform binaries). */
-const PORTABLE_OMITTED_FILES = new Set<string>([SOURCE_RUNTIME_DEPENDENCIES, "cafe-mcp-bridge"]);
+const PORTABLE_OMITTED_FILES = new Set<string>([
+  SOURCE_RUNTIME_DEPENDENCIES,
+  "cafe-mcp-bridge",
+  "cafe-process-monitor",
+  "cafe-process-monitor.exe",
+]);
 
 /** A published npm source launcher uses consumer-installed dependencies. Copy
  * qualification precedes removing its builder-private dependency pointer and

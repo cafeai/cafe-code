@@ -18,6 +18,7 @@ import {
   type ProcessRow,
   readProcessRows,
 } from "./ProcessDiagnostics.ts";
+import { NativeProcessMonitor } from "./NativeProcessMonitor.ts";
 
 const SAMPLE_INTERVAL_MS = 5_000;
 const RETENTION_MS = 60 * 60_000;
@@ -247,14 +248,20 @@ export function aggregateProcessResourceHistory(input: {
 
 export const make = Effect.fn("makeProcessResourceMonitor")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const nativeMonitor = yield* Effect.serviceOption(NativeProcessMonitor);
   const state = yield* Ref.make<MonitorState>({ samples: [], lastError: null });
 
   const sampleOnce = Effect.gen(function* () {
     const sampledAt = yield* DateTime.now;
     const sampledAtMs = DateTime.toEpochMillis(sampledAt);
-    const rows = yield* readProcessRows().pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    );
+    const nativeRows = Option.isSome(nativeMonitor)
+      ? yield* nativeMonitor.value.sampleRows(process.pid)
+      : Option.none();
+    const rows = Option.isSome(nativeRows)
+      ? nativeRows.value
+      : yield* readProcessRows().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
     const samples = collectMonitoredSamples({
       rows,
       serverPid: process.pid,

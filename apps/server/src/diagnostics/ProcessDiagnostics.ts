@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { collectUint8StreamText } from "../stream/collectUint8StreamText.ts";
+import { NativeProcessMonitor } from "./NativeProcessMonitor.ts";
 
 export interface ProcessRow {
   readonly pid: number;
@@ -270,6 +271,7 @@ export function isDiagnosticsQueryProcess(row: ProcessRow, serverPid: number): b
   const command = row.command.trim();
   return (
     /(?:^|[/\\])ps\s+-axo\s+pid=,ppid=,pgid=,stat=,pcpu=,rss=,etime=,command=/.test(command) ||
+    /(?:^|[/\\])cafe-process-monitor(?:\.exe)?(?:\s|$)/i.test(command) ||
     (/\bpowershell(?:\.exe)?\b/i.test(command) &&
       /\bGet-CimInstance\s+Win32_Process\b/i.test(command))
   );
@@ -421,6 +423,11 @@ export function aggregateProcessDiagnostics(input: {
 
 function assertDescendantPid(
   pid: number,
+  sampleRows: Effect.Effect<
+    ReadonlyArray<ProcessRow>,
+    ProcessDiagnosticsError,
+    ChildProcessSpawner.ChildProcessSpawner
+  >,
 ): Effect.Effect<void, ProcessDiagnosticsError, ChildProcessSpawner.ChildProcessSpawner> {
   if (pid === process.pid) {
     return Effect.fail(
@@ -428,7 +435,7 @@ function assertDescendantPid(
     );
   }
 
-  return readProcessRows().pipe(
+  return sampleRows.pipe(
     Effect.flatMap((rows) => {
       const filteredRows = rows.filter((row) => !isDiagnosticsQueryProcess(row, process.pid));
       const descendant = buildDescendantEntries(filteredRows, process.pid).some(
@@ -447,10 +454,21 @@ function assertDescendantPid(
 
 export const make = Effect.fn("makeProcessDiagnostics")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const nativeMonitor = yield* Effect.serviceOption(NativeProcessMonitor);
+
+  const sampleRows = Effect.gen(function* () {
+    if (Option.isSome(nativeMonitor)) {
+      const nativeRows = yield* nativeMonitor.value.sampleRows(process.pid);
+      if (Option.isSome(nativeRows)) {
+        return nativeRows.value;
+      }
+    }
+    return yield* readProcessRows();
+  });
 
   const read: ProcessDiagnosticsShape["read"] = Effect.gen(function* () {
     const readAt = yield* DateTime.now;
-    const rows = yield* readProcessRows().pipe(
+    const rows = yield* sampleRows.pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
     return makeResult({ serverPid: process.pid, rows, readAt });
@@ -466,7 +484,7 @@ export const make = Effect.fn("makeProcessDiagnostics")(function* () {
 
   const signal: ProcessDiagnosticsShape["signal"] = Effect.fn("ProcessDiagnostics.signal")(
     function* (input) {
-      return yield* assertDescendantPid(input.pid).pipe(
+      return yield* assertDescendantPid(input.pid, sampleRows).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.flatMap(() =>
           Effect.try({

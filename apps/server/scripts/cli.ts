@@ -425,12 +425,17 @@ const assertPublishPrepared = Effect.fn("assertPublishPrepared")(function* (serv
   }
 
   // Portable npm tarballs must never carry host-specific compiled binaries in
-  // the nested staged server runtime; published installs use the JS bridge.
-  if (yield* fs.exists(path.join(serverDir, "dist/apps/server/dist/cafe-mcp-bridge"))) {
-    return yield* new CliError({
-      message:
-        "Staged portable npm runtime must not include host-specific 'dist/apps/server/dist/cafe-mcp-bridge'.",
-    });
+  // the nested staged server runtime; published installs use JS/OS fallbacks.
+  for (const hostBinary of [
+    "dist/apps/server/dist/cafe-mcp-bridge",
+    "dist/apps/server/dist/cafe-process-monitor",
+    "dist/apps/server/dist/cafe-process-monitor.exe",
+  ]) {
+    if (yield* fs.exists(path.join(serverDir, hostBinary))) {
+      return yield* new CliError({
+        message: `Staged portable npm runtime must not include host-specific '${hostBinary}'.`,
+      });
+    }
   }
 
   for (const relativeManifestPath of [
