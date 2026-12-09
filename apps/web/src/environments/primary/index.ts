@@ -19,6 +19,7 @@ export {
   createServerPairingCredential,
   fetchServerAdminPasswordStatus,
   fetchSessionState,
+  getPrimarySessionRole,
   listServerClientSessions,
   listServerPairingLinks,
   peekPairingTokenFromUrl,
@@ -30,10 +31,15 @@ export {
   stripPairingTokenFromUrl,
   submitServerAuthCredential,
   submitServerPasswordCredential,
+  subscribePrimarySessionRole,
+  updateServerClientSessionRole,
+  getServerSecondFactorChallengeReason,
   isServerSecondFactorChallenge,
   takePairingTokenFromUrl,
   type ServerClientSessionRecord,
   type ServerPairingLinkRecord,
+  type ServerSecondFactorChallengeReason,
+  type UpdateServerClientSessionRoleResult,
   __resetServerAuthBootstrapForTests,
 } from "./auth";
 

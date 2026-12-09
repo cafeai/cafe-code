@@ -1,5 +1,10 @@
 import { ProviderAdapterValidationError } from "../provider/Errors.ts";
 import {
+  MANAGEMENT_SESSION_DAEMON_PATH,
+  ManagementSessionAuthorizationRequest,
+  dispatchManagementSessionAuthorization,
+} from "../mcp/sessionRuntime.ts";
+import {
   SCHEDULING_SESSION_DAEMON_PATH,
   SchedulingSessionAuthorizationRequest,
   dispatchSchedulingSessionAuthorization,
@@ -124,6 +129,9 @@ class ProviderDaemonProcessIdentityError extends Data.TaggedError(
   override name = "Error";
 }
 
+const decodeManagementSessionAuthorization = Schema.decodeUnknownSync(
+  ManagementSessionAuthorizationRequest,
+);
 const decodeSchedulingSessionAuthorization = Schema.decodeUnknownSync(
   SchedulingSessionAuthorizationRequest,
 );
@@ -2176,6 +2184,23 @@ const runProviderDaemonServerInternal = (
               });
             },
           );
+          return;
+        }
+        if (url.pathname === MANAGEMENT_SESSION_DAEMON_PATH && method === "POST") {
+          // Capability verification is ephemeral control traffic. It must not
+          // enter the command ledger, event journal, or request diagnostics.
+          if (!hasCapability(request, "rpc")) {
+            writeJson(response, 401, { error: "unauthorized" });
+            return;
+          }
+          try {
+            const input = decodeManagementSessionAuthorization(await readJsonBody(request));
+            if (retirementReserved) throw new Error("Private operation unavailable.");
+            const authority = await dispatchManagementSessionAuthorization(input.token);
+            writeJson(response, 200, authority);
+          } catch {
+            writeJson(response, 403, { error: "Cafe management session is unavailable." });
+          }
           return;
         }
         if (url.pathname === SCHEDULING_SESSION_DAEMON_PATH && method === "POST") {

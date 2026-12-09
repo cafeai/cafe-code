@@ -2,6 +2,7 @@ import type { AuthClientSession, AuthPairingLink } from "@cafecode/contracts/aut
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import type * as Option from "effect/Option";
 
 import { BootstrapCredentialServiceLive } from "./BootstrapCredentialService.ts";
 import { AdminPasswordServiceLive } from "./AdminPasswordService.ts";
@@ -157,6 +158,11 @@ export const makeAuthControlPlane = Effect.gen(function* () {
       .revokeAllExcept(sessionId)
       .pipe(Effect.mapError(toAuthControlPlaneError("Failed to revoke other sessions.")));
 
+  const updateSessionRole: AuthControlPlaneShape["updateSessionRole"] = (sessionId, role) =>
+    sessions
+      .updateRole(sessionId, role)
+      .pipe(Effect.mapError(toAuthControlPlaneError("Failed to update session role.")));
+
   const isAdminPasswordConfigured = adminPassword.isConfigured.pipe(
     Effect.mapError(toAuthControlPlaneError("Failed to inspect admin password configuration.")),
   );
@@ -178,6 +184,7 @@ export const makeAuthControlPlane = Effect.gen(function* () {
     listSessions,
     revokeSession,
     revokeOtherSessionsExcept,
+    updateSessionRole,
     isAdminPasswordConfigured,
     setAdminPassword,
     clearAdminPassword,

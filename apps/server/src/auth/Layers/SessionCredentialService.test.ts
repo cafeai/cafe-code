@@ -6,7 +6,11 @@ import { ProviderInstanceId, ThreadId } from "@cafecode/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -548,5 +552,110 @@ it.layer(NodeServices.layer)("SessionCredentialServiceLive", (it) => {
       expect(afterReconnect[0]?.lastConnectedAt).not.toBeNull();
       expect(afterReconnect[0]?.lastConnectedAt?.toString()).not.toBe(firstConnectedAt?.toString());
     }).pipe(Effect.provide(Layer.merge(makeSessionCredentialLayer(), TestClock.layer()))),
+  );
+
+  it.effect(
+    "updates roles atomically for live verify/renew while rejecting stale sockets and protected/inactive sessions",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionCredentialService;
+        const changes = yield* Queue.unbounded<{
+          readonly type: string;
+          readonly role?: string;
+        }>();
+        const changeFiber = yield* sessions.streamChanges.pipe(
+          Stream.runForEach((change) =>
+            Queue.offer(changes, {
+              type: change.type,
+              ...(change.type === "clientUpserted" ? { role: change.clientSession.role } : {}),
+            }),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+
+        const client = yield* sessions.issue({
+          subject: "one-time-token",
+          method: "bearer-session-token",
+          role: "client",
+          renewable: true,
+          client: { label: "Remote phone", deviceType: "mobile" },
+        });
+        expect((yield* Queue.take(changes)).type).toBe("clientUpserted");
+        const staleClient = yield* sessions.verify(client.token);
+
+        const promoted = yield* sessions.updateRole(client.sessionId, "owner");
+        expect(Option.isSome(promoted)).toBe(true);
+        if (Option.isSome(promoted)) {
+          expect(promoted.value.role).toBe("owner");
+        }
+        expect(yield* Queue.take(changes)).toEqual({ type: "clientUpserted", role: "owner" });
+
+        // Existing token now verifies as owner while the pre-promotion snapshot fails validation.
+        const verifiedOwner = yield* sessions.verify(client.token);
+        expect(verifiedOwner.role).toBe("owner");
+        expect((yield* Effect.flip(sessions.validateActiveSession(staleClient))).message).toBe(
+          "The authenticated session is no longer active.",
+        );
+        yield* sessions.validateActiveSession(verifiedOwner);
+
+        // Idempotent same-role update must not emit a duplicate change event.
+        const noop = yield* sessions.updateRole(client.sessionId, "owner");
+        expect(Option.isSome(noop)).toBe(true);
+        expect(yield* Queue.size(changes)).toBe(0);
+
+        // Renewed token carries the updated owner role.
+        yield* TestClock.adjust(Duration.days(25));
+        const renewed = yield* sessions.renew(verifiedOwner);
+        expect(renewed).not.toBeNull();
+        expect(renewed?.role).toBe("owner");
+        expect((yield* sessions.verify(renewed!.token)).role).toBe("owner");
+        expect(yield* Queue.take(changes)).toEqual({ type: "clientUpserted", role: "owner" });
+
+        // Demoting back to client invalidates the promoted owner snapshot.
+        const demoted = yield* sessions.updateRole(client.sessionId, "client");
+        expect(Option.isSome(demoted)).toBe(true);
+        if (Option.isSome(demoted)) {
+          expect(demoted.value.role).toBe("client");
+        }
+        expect(yield* Queue.take(changes)).toEqual({ type: "clientUpserted", role: "client" });
+        expect((yield* sessions.verify(renewed!.token)).role).toBe("client");
+        expect((yield* Effect.flip(sessions.validateActiveSession(verifiedOwner))).message).toBe(
+          "The authenticated session is no longer active.",
+        );
+
+        // Protected internal subjects cannot change roles.
+        for (const subject of ["cafe-mcp-local-bridge", "provider:grok:test"]) {
+          const protectedSession = yield* sessions.issue({
+            subject,
+            method: "bearer-session-token",
+            role: "owner",
+          });
+          yield* Queue.take(changes);
+          const error = yield* Effect.flip(
+            sessions.updateRole(protectedSession.sessionId, "client"),
+          );
+          expect(error.reason).toBe("protected-session");
+        }
+
+        // Revoked, expired, and unknown sessions return None.
+        expect(yield* sessions.revoke(client.sessionId)).toBe(true);
+        expect(Option.isNone(yield* sessions.updateRole(client.sessionId, "owner"))).toBe(true);
+
+        const expiring = yield* sessions.issue({
+          subject: "one-time-token",
+          role: "client",
+          ttl: Duration.seconds(5),
+        });
+        yield* TestClock.adjust(Duration.seconds(5));
+        expect(Option.isNone(yield* sessions.updateRole(expiring.sessionId, "owner"))).toBe(true);
+        expect(
+          Option.isNone(
+            yield* sessions.updateRole(AuthSessionId.make(crypto.randomUUID()), "owner"),
+          ),
+        ).toBe(true);
+
+        yield* Fiber.interrupt(changeFiber);
+      }).pipe(Effect.provide(Layer.merge(makeSessionCredentialLayer(), TestClock.layer()))),
   );
 });

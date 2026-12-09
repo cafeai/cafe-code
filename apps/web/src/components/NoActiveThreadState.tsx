@@ -45,7 +45,7 @@ export function NoActiveThreadState({
     });
   };
   return (
-    <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none bg-background text-foreground">
+    <SidebarInset className="h-[var(--app-dvh,100dvh)] min-h-0 overflow-hidden overscroll-y-none bg-background text-foreground">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
         {/* The header only carries the sidebar trigger and window chrome; the
             empty state below names the view once. */}

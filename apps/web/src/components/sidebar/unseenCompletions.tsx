@@ -50,7 +50,7 @@ export function SidebarTriggerWithUnreadDot({ className }: { className?: string 
   const sidebarOpen = isMobile ? openMobile : open;
   return (
     <span className={cn("relative inline-flex shrink-0", className)}>
-      <SidebarTrigger className="size-7" />
+      <SidebarTrigger className="size-7 max-md:size-11" />
       {/* Kept inside the trigger bounds: header rows use overflow-hidden, so a
           dot overlapping the button edge gets clipped. */}
       {hasUnseenCompletions && !sidebarOpen ? (

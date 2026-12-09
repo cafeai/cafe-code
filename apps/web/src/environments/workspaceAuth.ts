@@ -3,6 +3,7 @@ import type {
   AuthAdminPasswordStatus,
   AuthPairingCredentialResult,
   AuthSessionId,
+  AuthSessionRole,
   EnvironmentId,
 } from "@cafecode/contracts";
 import * as primary from "./primary";
@@ -48,18 +49,25 @@ export function createWorkspaceAuthApi(environmentId: EnvironmentId | null) {
       }),
     clearServerAdminPassword: () =>
       request<AuthAdminPasswordStatus>("/api/auth/admin-password/clear", "POST"),
-    createServerPairingCredential: (label?: string) =>
-      request<AuthPairingCredentialResult>(
-        "/api/auth/pairing-token",
-        "POST",
-        label?.trim() ? { label: label.trim() } : {},
-      ),
+    createServerPairingCredential: (
+      label?: string,
+      options?: { readonly role?: AuthSessionRole },
+    ) =>
+      request<AuthPairingCredentialResult>("/api/auth/pairing-token", "POST", {
+        ...(label?.trim() ? { label: label.trim() } : {}),
+        ...(options?.role === "owner" ? { role: "owner" } : {}),
+      }),
     revokeServerPairingLink: async (id: string) => {
       await request("/api/auth/pairing-links/revoke", "POST", { id });
     },
     revokeServerClientSession: async (sessionId: AuthSessionId) => {
       await request("/api/auth/clients/revoke", "POST", { sessionId });
     },
+    updateServerClientSessionRole: (sessionId: AuthSessionId, role: AuthSessionRole) =>
+      request<primary.UpdateServerClientSessionRoleResult>("/api/auth/clients/role", "POST", {
+        sessionId,
+        role,
+      }),
     revokeOtherServerClientSessions: async () =>
       (await request<{ revokedCount: number }>("/api/auth/clients/revoke-others", "POST"))
         .revokedCount,

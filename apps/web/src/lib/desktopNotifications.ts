@@ -4,6 +4,7 @@ import type {
   ScopedThreadRef,
 } from "@cafecode/contracts";
 import { useSyncExternalStore } from "react";
+import { readAndroidBridge } from "../environments/android/bridge";
 
 let latestResult: DesktopNotificationResult | null = null;
 let latestRequest = 0;
@@ -12,6 +13,10 @@ const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => listeners.delete(listener);
 };
+
+export function hasNativeNotificationBridge(): boolean {
+  return Boolean(window.desktopBridge?.showNotification || readAndroidBridge()?.showNotification);
+}
 
 export function desktopThreadNotificationTag(ref: ScopedThreadRef): string {
   // Length-prefix the environment so delimiter-bearing IDs from independent
@@ -26,7 +31,7 @@ export async function sendDesktopNotification(
   const request = ++latestRequest;
   let result: DesktopNotificationResult;
   try {
-    const show = window.desktopBridge?.showNotification;
+    const show = window.desktopBridge?.showNotification ?? readAndroidBridge()?.showNotification;
     const response = show ? await show(input) : "unsupported";
     result =
       response === "sent" || response === "unsupported" || response === "cancelled"

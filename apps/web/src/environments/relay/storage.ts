@@ -3,6 +3,7 @@ import { canonicalBytes, Id16, Id32, SafeCounter, readCanonical } from "@cafecod
 import { opaque, unopaque, unopaqueBounded, utf8, decodeUtf8 } from "@cafecode/relay/bytes";
 import { privateIdentityBytes, restoreIdentity, type RelayIdentity } from "@cafecode/relay/crypto";
 import { RelayError, requireRelay } from "@cafecode/relay/errors";
+import { readAndroidBridge } from "../android/bridge";
 import type { SavedRelayTarget } from "./active";
 
 const Target = Schema.Struct({
@@ -116,8 +117,22 @@ function additionalData(id: string): Uint8Array<ArrayBuffer> {
   return utf8.encode("CafeCode/relay/browser-store/v1\0" + id);
 }
 
-/** Metadata alone cannot resume a device: credentials must still be in this tab. */
+/** Metadata alone cannot resume a device: credentials must still be in this tab (or Android Keystore). */
 export async function listRelayTargetIds(): Promise<readonly string[]> {
+  const android = readAndroidBridge();
+  if (android) {
+    try {
+      const ids = await android.listRelayTargetIds();
+      requireRelay(Array.isArray(ids) && ids.length <= 16);
+      return ids.map((key) => {
+        requireRelay(typeof key === "string");
+        unopaque(key, 32);
+        return key;
+      });
+    } catch {
+      throw new RelayError("UNAVAILABLE");
+    }
+  }
   const database = await open();
   try {
     const ids = await new Promise<readonly string[]>((resolve, reject) => {
@@ -165,6 +180,17 @@ export async function saveRelayTarget(
     { target, devicePrivateKey: opaque(privateIdentityBytes(identity)) },
     maximum,
   );
+  const android = readAndroidBridge();
+  if (android) {
+    try {
+      unopaque(target.id, 32);
+      await android.saveRelayTargetRaw(target.id, decodeUtf8(bytes));
+      requireRelay(!signal.aborted, "UNAVAILABLE");
+      return;
+    } catch {
+      throw new RelayError("UNAVAILABLE");
+    }
+  }
   const database = await open();
   try {
     requireRelay(!signal.aborted, "UNAVAILABLE");
@@ -217,6 +243,23 @@ export async function loadRelayTarget(
   id: string,
 ): Promise<{ target: SavedRelayTarget; identity: RelayIdentity }> {
   unopaque(id, 32);
+  const android = readAndroidBridge();
+  if (android) {
+    try {
+      const raw = await android.loadRelayTargetRaw(id);
+      requireRelay(raw !== null, "AUTH_REQUIRED");
+      const encoded = utf8.encode(raw);
+      requireRelay(encoded.byteLength <= maximum, "AUTH_REQUIRED");
+      const payload = readCanonical(Payload, encoded, maximum);
+      requireRelay(payload.target.id === id);
+      return {
+        target: payload.target,
+        identity: restoreIdentity(unopaqueBounded(payload.devicePrivateKey, 128)),
+      };
+    } catch {
+      throw new RelayError("AUTH_REQUIRED");
+    }
+  }
   const database = await open();
   try {
     const raw = sessionStorage.getItem(sessionKey(id));
@@ -247,6 +290,11 @@ export async function loadRelayTarget(
  * caller joins the transport and all admitted writes before invoking removal. */
 export async function removeRelayTarget(id: string): Promise<void> {
   unopaque(id, 32);
+  const android = readAndroidBridge();
+  if (android) {
+    await android.removeRelayTargetRaw(id);
+    return;
+  }
   sessionStorage.removeItem(sessionKey(id));
   const database = await open();
   try {

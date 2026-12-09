@@ -162,7 +162,7 @@ export function StartupSkeleton({
   return (
     <div
       className={cn(
-        "flex h-dvh min-h-0 overflow-hidden bg-background text-foreground",
+        "flex h-[var(--app-dvh,100dvh)] min-h-0 overflow-hidden bg-background text-foreground",
         animateIn && "animate-enter-fade",
       )}
       data-testid="initial-backend-bootstrap-loading"

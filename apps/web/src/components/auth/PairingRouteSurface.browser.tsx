@@ -15,8 +15,13 @@ vi.mock("../../environments/primary", () => ({
   stripPairingTokenFromUrl: vi.fn(),
   submitServerAuthCredential: submitPairingMock,
   submitServerPasswordCredential: submitPasswordMock,
-  isServerSecondFactorChallenge: (error: unknown) =>
-    error instanceof Error && error.name === "SyntheticSecondFactorChallenge",
+  getServerSecondFactorChallengeReason: (error: unknown) => {
+    if (!(error instanceof Error)) return null;
+    if ("reason" in error && typeof error.reason === "string") {
+      return error.reason as "two-factor-required" | "two-factor-invalid" | "two-factor-locked";
+    }
+    return error.name === "SyntheticSecondFactorChallenge" ? "two-factor-required" : null;
+  },
 }));
 
 import { PairingRouteSurface } from "./PairingRouteSurface";
@@ -132,9 +137,15 @@ describe("PairingRouteSurface", () => {
       .mockRejectedValueOnce(
         Object.assign(new Error("Enter an authenticator code or recovery code."), {
           name: "SyntheticSecondFactorChallenge",
+          reason: "two-factor-required",
         }),
       )
-      .mockRejectedValueOnce(new Error("Check your authentication code."));
+      .mockRejectedValueOnce(
+        Object.assign(new Error("Check your authentication code."), {
+          name: "SyntheticSecondFactorChallenge",
+          reason: "two-factor-invalid",
+        }),
+      );
     const onAuthenticated = vi.fn();
     await fixture.mount(
       <PairingRouteSurface
@@ -153,15 +164,23 @@ describe("PairingRouteSurface", () => {
         page.getByRole("button", { name: "Continue", exact: true }).click(),
       );
       await expect.element(page.getByLabelText("Authenticator or recovery code")).toBeVisible();
+      const infoPrompt = page.getByRole("status");
+      await expect
+        .element(infoPrompt)
+        .toHaveTextContent("Enter an authenticator code or recovery code.");
+      await expect.element(infoPrompt).toHaveAttribute("data-tone", "info");
+      await expect.element(infoPrompt).not.toHaveClass(/destructive/u);
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
       await fixture.native(() =>
         page.getByLabelText("Authenticator or recovery code").fill("123456"),
       );
       await fixture.native(() =>
         page.getByRole("button", { name: "Continue", exact: true }).click(),
       );
-      await expect
-        .element(page.getByRole("alert"))
-        .toHaveTextContent("Check your authentication code.");
+      const errorAlert = page.getByRole("alert");
+      await expect.element(errorAlert).toHaveTextContent("Check your authentication code.");
+      await expect.element(errorAlert).toHaveAttribute("data-tone", "error");
+      await expect.element(page.getByRole("status")).not.toBeInTheDocument();
       expect(submitPasswordMock.mock.calls).toEqual([
         [{ password: "correct horse battery staple" }],
         [{ password: "correct horse battery staple", secondFactor: "123456" }],
@@ -200,6 +219,13 @@ describe("PairingRouteSurface", () => {
         page.getByRole("button", { name: "Continue", exact: true }).click(),
       );
       await expect.element(page.getByLabelText("Authenticator or recovery code")).toBeVisible();
+      const infoPrompt = page.getByRole("status");
+      await expect
+        .element(infoPrompt)
+        .toHaveTextContent("Enter an authenticator code or recovery code.");
+      await expect.element(infoPrompt).toHaveAttribute("data-tone", "info");
+      await expect.element(infoPrompt).not.toHaveClass(/destructive/u);
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
       await fixture.native(() =>
         page.getByLabelText("Authenticator or recovery code").fill("synthetic-recovery-code"),
       );

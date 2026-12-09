@@ -75,7 +75,7 @@ describe("toolActivity", () => {
         fallbackSummary: "Web search:",
       }),
     ).toEqual({
-      summary: "Searched files",
+      summary: "Searched the web",
       detail: "current ACP release",
     });
   });
@@ -141,6 +141,105 @@ describe("toolActivity", () => {
     ).toEqual({
       summary: "Changed files",
       detail: "/tmp/app.ts",
+    });
+  });
+
+  it("classifies web searches and web fetches separately from local file searches", () => {
+    expect(
+      deriveToolActivityPresentation({
+        itemType: "web_search",
+        title: "Search the web",
+        detail: "Search the web",
+        data: {
+          kind: "search",
+          rawInput: { query: "顔文字 煽り simeji" },
+        },
+        fallbackSummary: "Search the web",
+      }),
+    ).toEqual({
+      summary: "Searched the web",
+      detail: "顔文字 煽り simeji",
+    });
+
+    expect(
+      deriveToolActivityPresentation({
+        itemType: "web_search",
+        title: "Search",
+        detail: "Search",
+        data: {
+          kind: "search",
+          rawInput: { query: "effect rpc websocket", domain: "effect.website" },
+        },
+        fallbackSummary: "Search",
+      }),
+    ).toEqual({
+      summary: "Searched the web",
+      detail: "effect rpc websocket",
+    });
+
+    expect(
+      deriveToolActivityPresentation({
+        itemType: "web_search",
+        title: "Open URL",
+        detail: "Open URL",
+        data: {
+          kind: "fetch",
+          rawInput: { Url: "https://example.com/docs" },
+        },
+        fallbackSummary: "Open URL",
+      }),
+    ).toEqual({
+      summary: "Opened web page",
+      detail: "https://example.com/docs",
+    });
+
+    expect(
+      deriveToolActivityPresentation({
+        itemType: "web_search",
+        title: "grep_search",
+        detail: "grep_search",
+        data: {
+          kind: "search",
+          rawInput: { Query: "web_search", SearchPath: "/workspace/src" },
+        },
+        fallbackSummary: "grep_search",
+      }),
+    ).toEqual({
+      summary: "Searched files",
+      detail: "web_search",
+    });
+
+    expect(
+      deriveToolActivityPresentation({
+        itemType: "web_search",
+        title: "find_by_name",
+        detail: "find_by_name",
+        data: {
+          kind: "search",
+          rawInput: { Pattern: "*toolActivity*", SearchDirectory: "/workspace" },
+        },
+        fallbackSummary: "find_by_name",
+      }),
+    ).toEqual({
+      summary: "Searched files",
+      detail: "*toolActivity*",
+    });
+
+    expect(
+      deriveToolActivityPresentation({
+        itemType: "web_search",
+        title: "Search fixture · search_text",
+        detail: "Search fixture · search_text",
+        data: {
+          kind: "search",
+          rawInput: { pattern: "web_search", path: "/workspace/packages" },
+          rawOutput: { totalFiles: 4 },
+        },
+        fallbackSummary: "Search fixture · search_text",
+      }),
+    ).toEqual({
+      summary: "Searched files",
+      detail: "web_search",
     });
   });
 });

@@ -1009,9 +1009,18 @@ function AddSavedEnvironmentDialog({ actions }: { actions: SavedEnvironmentActio
                   id="env-second-factor"
                   value={secondFactor}
                   onChange={setSecondFactor}
+                  autoFocus
                   required
                 />
-                <p role="status" className="text-xs text-muted-foreground">
+                <p
+                  role={factorReason === "required" ? "status" : "alert"}
+                  data-tone={factorReason === "required" ? "info" : "error"}
+                  className={
+                    factorReason === "required"
+                      ? "text-xs text-muted-foreground"
+                      : "text-xs text-destructive-foreground"
+                  }
+                >
                   {factorReason === "locked"
                     ? uiText("Authenticator codes are locked. Use an unused recovery code.")
                     : factorReason === "invalid"

@@ -3,6 +3,7 @@ import { uiText } from "@cafecode/shared/i18n";
 import { useEffect, useRef, useState } from "react";
 
 import { isElectron } from "../../env";
+import { readAndroidBridge } from "../../environments/android/bridge";
 import { useClientSettingsHydrated, useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import {
   disableWebPushNotifications,
@@ -47,8 +48,10 @@ export function NotificationsSettingsPanel() {
     readonly message: string;
   } | null>(null);
 
+  const isAndroidNative = !isElectron && Boolean(readAndroidBridge()?.showNotification);
+  const usesNativeNotifications = isElectron || isAndroidNative;
   const webPushSupport = getWebPushSupport();
-  const toggleDisabled = isApplying || (!isElectron && !webPushSupport.supported);
+  const toggleDisabled = isApplying || (!usesNativeNotifications && !webPushSupport.supported);
 
   // The persisted setting is authoritative for this device. Once it has
   // hydrated, if it reads off but a push subscription is still live — e.g. one
@@ -58,7 +61,7 @@ export function NotificationsSettingsPanel() {
   // the setting transiently defaults to off); a no-op when nothing is subscribed.
   useEffect(() => {
     if (
-      isElectron ||
+      usesNativeNotifications ||
       !webPushSupport.supported ||
       !settingsHydrated ||
       isApplying ||
@@ -73,6 +76,7 @@ export function NotificationsSettingsPanel() {
     isApplying,
     settings.notificationsEnabled,
     settings.userInputNotificationsEnabled,
+    usesNativeNotifications,
     webPushSupport.supported,
   ]);
 
@@ -87,8 +91,8 @@ export function NotificationsSettingsPanel() {
     applying.current = true;
     setIsApplying(true);
     try {
-      if (isElectron) {
-        // Explicit opt-in creates the native presenter and its macOS permission
+      if (usesNativeNotifications) {
+        // Explicit opt-in creates the native presenter and its OS permission
         // request. Never claim a saved preference proves OS authorization.
         if (nextEnabled && (await testDesktopNotification()) !== "sent") return;
       } else if (preferences.notificationsEnabled || preferences.userInputNotificationsEnabled) {
@@ -134,7 +138,7 @@ export function NotificationsSettingsPanel() {
   };
 
   const unsupportedReason =
-    !isElectron && !webPushSupport.supported
+    !usesNativeNotifications && !webPushSupport.supported
       ? webPushSupport.reason === "insecure-context"
         ? uiText("Needs an HTTPS connection to the server.", undefined, undefined, uiLocale)
         : uiText(
@@ -144,6 +148,7 @@ export function NotificationsSettingsPanel() {
             uiLocale,
           )
       : null;
+  const unsupportedBrowserToggle = !usesNativeNotifications && !webPushSupport.supported;
 
   return (
     <SettingsPageContainer title={uiText("Notifications", undefined, undefined, uiLocale)}>
@@ -151,12 +156,21 @@ export function NotificationsSettingsPanel() {
         <SettingsRow
           searchId="notifications.chatCompletion"
           title={uiText("Chat completion notifications", undefined, undefined, uiLocale)}
-          description={uiText(
-            "Notify when a chat finishes, even in the background. This device only.",
-            undefined,
-            undefined,
-            uiLocale,
-          )}
+          description={
+            isAndroidNative
+              ? uiText(
+                  "Notify when a chat finishes while Cafe Code is connected. This device only.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )
+              : uiText(
+                  "Notify when a chat finishes, even in the background. This device only.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )
+          }
           status={
             toggleError?.key === "notificationsEnabled" ? (
               <span className="text-destructive-foreground">{toggleError.message}</span>
@@ -166,7 +180,7 @@ export function NotificationsSettingsPanel() {
           }
           control={
             <Switch
-              checked={settings.notificationsEnabled}
+              checked={unsupportedBrowserToggle ? false : settings.notificationsEnabled}
               disabled={toggleDisabled}
               onCheckedChange={(checked) => {
                 void handleToggle("notificationsEnabled", Boolean(checked));
@@ -180,15 +194,24 @@ export function NotificationsSettingsPanel() {
             />
           }
         />
-        {isElectron ? (
+        {usesNativeNotifications ? (
           <SettingsRow
             title={uiText("Test notifications", undefined, undefined, uiLocale)}
-            description={uiText(
-              "Allow notifications when your system asks. On macOS, check System Settings → Notifications for Cafe Code.",
-              undefined,
-              undefined,
-              uiLocale,
-            )}
+            description={
+              isAndroidNative
+                ? uiText(
+                    "Allow notifications when Android asks. You can also manage them in Android app notification settings.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )
+                : uiText(
+                    "Allow notifications when your system asks. On macOS, check System Settings → Notifications for Cafe Code.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )
+            }
             status={
               desktopResult && desktopResult !== "cancelled" ? (
                 <span role="status">
@@ -200,18 +223,32 @@ export function NotificationsSettingsPanel() {
                         uiLocale,
                       )
                     : desktopResult === "unsupported"
-                      ? uiText(
-                          "This desktop build cannot send notifications.",
-                          undefined,
-                          undefined,
-                          uiLocale,
-                        )
-                      : uiText(
-                          "Could not send a notification. Allow Cafe Code in system notification settings, then try again. macOS requires a signed app.",
-                          undefined,
-                          undefined,
-                          uiLocale,
-                        )}
+                      ? isAndroidNative
+                        ? uiText(
+                            "This Android build cannot send notifications.",
+                            undefined,
+                            undefined,
+                            uiLocale,
+                          )
+                        : uiText(
+                            "This desktop build cannot send notifications.",
+                            undefined,
+                            undefined,
+                            uiLocale,
+                          )
+                      : isAndroidNative
+                        ? uiText(
+                            "Could not send a notification. Allow notifications for Cafe Code in Android settings, then try again.",
+                            undefined,
+                            undefined,
+                            uiLocale,
+                          )
+                        : uiText(
+                            "Could not send a notification. Allow Cafe Code in system notification settings, then try again. macOS requires a signed app.",
+                            undefined,
+                            undefined,
+                            uiLocale,
+                          )}
                 </span>
               ) : null
             }
@@ -230,12 +267,21 @@ export function NotificationsSettingsPanel() {
         <SettingsRow
           searchId="notifications.userInput"
           title={uiText("User input notifications", undefined, undefined, uiLocale)}
-          description={uiText(
-            "Notify when a chat asks for your input, even in the background. This device only.",
-            undefined,
-            undefined,
-            uiLocale,
-          )}
+          description={
+            isAndroidNative
+              ? uiText(
+                  "Notify when a chat asks for your input while Cafe Code is connected. This device only.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )
+              : uiText(
+                  "Notify when a chat asks for your input, even in the background. This device only.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )
+          }
           status={
             toggleError?.key === "userInputNotificationsEnabled" ? (
               <span className="text-destructive-foreground">{toggleError.message}</span>
@@ -245,7 +291,7 @@ export function NotificationsSettingsPanel() {
           }
           control={
             <Switch
-              checked={settings.userInputNotificationsEnabled}
+              checked={unsupportedBrowserToggle ? false : settings.userInputNotificationsEnabled}
               disabled={toggleDisabled}
               onCheckedChange={(checked) => {
                 void handleToggle("userInputNotificationsEnabled", Boolean(checked));

@@ -6,6 +6,7 @@ import {
   type AuthPasswordBootstrapInput,
   type AuthPairingCredentialResult,
   type AuthSessionState,
+  type AuthUpdateClientSessionRoleResult,
   type AuthWebSocketTokenResult,
   type ServerAuthDescriptor,
 } from "@cafecode/contracts/auth";
@@ -19,7 +20,7 @@ import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 
 import { isHttpsProxyRequest, trustedProxyHost } from "../../httpTransport.ts";
 import { buildServerPairingUrl } from "../../authPairingUrl.ts";
-import { AuthControlPlane } from "../Services/AuthControlPlane.ts";
+import { AuthControlPlane, AuthControlPlaneError } from "../Services/AuthControlPlane.ts";
 import { AdminPasswordService } from "../Services/AdminPasswordService.ts";
 import { ServerAuthPolicyLive } from "./ServerAuthPolicy.ts";
 import { BootstrapCredentialService } from "../Services/BootstrapCredentialService.ts";
@@ -533,7 +534,7 @@ export const makeServerAuth = Effect.gen(function* () {
     authControlPlane
       .createPairingLink({
         role: input?.role ?? "client",
-        subject: input?.role === "owner" ? "owner-bootstrap" : "one-time-token",
+        subject: input?.subject ?? (input?.role === "owner" ? "owner-bootstrap" : "one-time-token"),
         ...(input?.label ? { label: input.label } : {}),
       })
       .pipe(
@@ -558,7 +559,6 @@ export const makeServerAuth = Effect.gen(function* () {
   const listPairingLinks: ServerAuthShape["listPairingLinks"] = () =>
     authControlPlane
       .listPairingLinks({
-        role: "client",
         excludeSubjects: ["owner-bootstrap"],
       })
       .pipe(
@@ -633,6 +633,49 @@ export const makeServerAuth = Effect.gen(function* () {
           }),
       ),
     );
+
+  const updateClientSessionRole: ServerAuthShape["updateClientSessionRole"] = (
+    currentSessionId,
+    targetSessionId,
+    role,
+  ) =>
+    Effect.gen(function* () {
+      if (currentSessionId === targetSessionId) {
+        return yield* new AuthError({
+          message: "You cannot change the role of the current session.",
+          status: 403,
+        });
+      }
+      const updated = yield* authControlPlane.updateSessionRole(targetSessionId, role).pipe(
+        Effect.mapError((cause) => {
+          if (
+            cause instanceof AuthControlPlaneError &&
+            cause.cause instanceof SessionCredentialError &&
+            cause.cause.reason === "protected-session"
+          ) {
+            return new AuthError({
+              message: "Protected internal session roles cannot be changed.",
+              status: 403,
+              cause,
+            });
+          }
+          return new AuthError({
+            message: "Failed to update client session role.",
+            cause,
+          });
+        }),
+      );
+      if (Option.isNone(updated)) {
+        return { updated: false } satisfies AuthUpdateClientSessionRoleResult;
+      }
+      return {
+        updated: true,
+        clientSession: {
+          ...updated.value,
+          current: false,
+        },
+      } satisfies AuthUpdateClientSessionRoleResult;
+    });
 
   const getAdminPasswordStatus: ServerAuthShape["getAdminPasswordStatus"] = () =>
     adminPassword.isConfigured.pipe(
@@ -775,6 +818,7 @@ export const makeServerAuth = Effect.gen(function* () {
     listClientSessions,
     revokeClientSession,
     revokeOtherClientSessions,
+    updateClientSessionRole,
     getAdminPasswordStatus,
     setAdminPassword,
     clearAdminPassword,

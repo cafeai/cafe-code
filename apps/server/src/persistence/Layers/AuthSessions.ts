@@ -22,6 +22,7 @@ import {
   RevokeAuthSessionInput,
   RevokeOtherAuthSessionsInput,
   SetAuthSessionLastConnectedAtInput,
+  UpdateAuthSessionRoleInput,
 } from "../Services/AuthSessions.ts";
 
 const AuthSessionDbRow = Schema.Struct({
@@ -185,6 +186,7 @@ const makeAuthSessionRepository = Effect.gen(function* () {
     Result: Schema.Struct({
       issuedAt: Schema.DateTimeUtcFromString,
       expiresAt: Schema.DateTimeUtcFromString,
+      role: Schema.Literals(["owner", "client"]),
     }),
     execute: ({ sessionId, credentialExpiresAt, renewedExpiresAt, now }) =>
       sql`
@@ -199,7 +201,7 @@ const makeAuthSessionRepository = Effect.gen(function* () {
           AND revoked_at IS NULL
           AND expires_at >= ${credentialExpiresAt}
           AND ${credentialExpiresAt} > ${now}
-        RETURNING issued_at AS "issuedAt", expires_at AS "expiresAt"
+        RETURNING issued_at AS "issuedAt", expires_at AS "expiresAt", role AS "role"
       `,
   });
 
@@ -225,6 +227,22 @@ const makeAuthSessionRepository = Effect.gen(function* () {
         SET revoked_at = ${revokedAt}
         WHERE session_id <> ${currentSessionId}
           AND revoked_at IS NULL
+        RETURNING session_id AS "sessionId"
+      `,
+  });
+
+  const updateSessionRoleRows = SqlSchema.findAll({
+    Request: UpdateAuthSessionRoleInput,
+    Result: Schema.Struct({ sessionId: AuthSessionId }),
+    execute: ({ sessionId, role, now }) =>
+      sql`
+        UPDATE auth_sessions
+        SET role = ${role}
+        WHERE session_id = ${sessionId}
+          AND revoked_at IS NULL
+          AND expires_at > ${now}
+          AND subject <> 'cafe-mcp-local-bridge'
+          AND subject NOT LIKE 'provider:%'
         RETURNING session_id AS "sessionId"
       `,
   });
@@ -288,6 +306,17 @@ const makeAuthSessionRepository = Effect.gen(function* () {
       Effect.map((rows) => rows.map((row) => row.sessionId)),
     );
 
+  const updateRole: AuthSessionRepositoryShape["updateRole"] = (input) =>
+    updateSessionRoleRows(input).pipe(
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "AuthSessionRepository.updateRole:query",
+          "AuthSessionRepository.updateRole:decodeRows",
+        ),
+      ),
+      Effect.map((rows) => rows.length > 0),
+    );
+
   const setLastConnectedAt: AuthSessionRepositoryShape["setLastConnectedAt"] = (input) =>
     setLastConnectedAtRow(input).pipe(
       Effect.mapError(
@@ -313,6 +342,7 @@ const makeAuthSessionRepository = Effect.gen(function* () {
     listActive,
     revoke,
     revokeAllExcept,
+    updateRole,
     setLastConnectedAt,
   } satisfies AuthSessionRepositoryShape;
 });

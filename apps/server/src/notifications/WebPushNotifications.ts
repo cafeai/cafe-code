@@ -16,7 +16,10 @@ import { ServerClientSettingsService } from "../serverClientSettings.ts";
  * @module WebPushNotifications
  */
 import { AuthSessionId } from "@cafecode/contracts/auth";
-import { SessionCredentialService } from "../auth/Services/SessionCredentialService.ts";
+import {
+  SessionCredentialService,
+  type SessionCredentialChange,
+} from "../auth/Services/SessionCredentialService.ts";
 import type { AuthenticatedSession } from "../auth/Services/ServerAuth.ts";
 import {
   PrivatePushStatePathError,
@@ -295,6 +298,30 @@ const initializeWebPushNotifications = Effect.gen(function* () {
       yield* commitState(next);
     }),
   );
+  const syncSessionChange = (change: SessionCredentialChange) =>
+    stateMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const current = yield* Ref.get(stateRef);
+        const mapped =
+          change.type === "clientUpserted"
+            ? current.subscriptions.map((subscription) =>
+                subscription.owner?.sessionId === change.clientSession.sessionId &&
+                subscription.owner.role !== change.clientSession.role
+                  ? {
+                      ...subscription,
+                      owner: {
+                        ...subscription.owner,
+                        role: change.clientSession.role,
+                      },
+                    }
+                  : subscription,
+              )
+            : current.subscriptions;
+        const subscriptions = yield* Effect.filter(mapped, isActive);
+        const next = { ...current, subscriptions };
+        yield* commitState(next);
+      }),
+    );
   yield* reconcileOwners;
 
   const getPublicKey: WebPushNotificationsShape["getPublicKey"] = Effect.fn("getPublicKey")(
@@ -546,8 +573,8 @@ const initializeWebPushNotifications = Effect.gen(function* () {
     // recent immutable event IDs instead of retaining an entire chat history.
     const recentInputEvents = new Set<string>();
     yield* Effect.forkScoped(
-      Stream.runForEach(sessions.streamChanges, () =>
-        reconcileOwners.pipe(
+      Stream.runForEach(sessions.streamChanges, (change) =>
+        syncSessionChange(change).pipe(
           Effect.catch(() => Effect.logWarning("Push owner reconciliation failed")),
         ),
       ),

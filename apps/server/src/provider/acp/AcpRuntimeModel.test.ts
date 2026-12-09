@@ -289,10 +289,67 @@ describe("AcpRuntimeModel", () => {
     const completedEvent = searchCompleted.events[0];
     if (startedEvent?._tag === "ToolCallUpdated" && completedEvent?._tag === "ToolCallUpdated") {
       expect(mergeToolCallState(startedEvent.toolCall, completedEvent.toolCall)).toMatchObject({
-        title: "Searched files",
+        title: "Searched the web",
         detail: "current Grok ACP release",
       });
     }
+
+    const sparseWebStarted = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "search-web-sparse",
+        title: "search_web",
+        kind: "search",
+        status: "in_progress",
+      },
+    } satisfies EffectAcpSchema.SessionNotification);
+    const sparseWebCompleted = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "search-web-sparse",
+        kind: "search",
+        status: "completed",
+      },
+    } satisfies EffectAcpSchema.SessionNotification);
+    const sparseStartEvent = sparseWebStarted.events[0];
+    const sparseDoneEvent = sparseWebCompleted.events[0];
+    if (
+      sparseStartEvent?._tag === "ToolCallUpdated" &&
+      sparseDoneEvent?._tag === "ToolCallUpdated"
+    ) {
+      expect(sparseStartEvent.toolCall.title).toBe("Searched the web");
+      expect(sparseDoneEvent.toolCall.title).toBe("Searched files");
+      expect(mergeToolCallState(sparseStartEvent.toolCall, sparseDoneEvent.toolCall)).toMatchObject(
+        {
+          title: "Searched the web",
+          status: "completed",
+        },
+      );
+    }
+
+    const localGrep = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "search-files-1",
+        title: "grep_search",
+        kind: "search",
+        status: "completed",
+        rawInput: {
+          Query: "web_search",
+          SearchPath: "/workspace/src",
+        },
+      },
+    } satisfies EffectAcpSchema.SessionNotification);
+    expect(localGrep.events[0]).toMatchObject({
+      _tag: "ToolCallUpdated",
+      toolCall: {
+        title: "Searched files",
+        detail: "web_search",
+      },
+    });
 
     const customTool = parseSessionUpdateEvent({
       sessionId: "session-1",

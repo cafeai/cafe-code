@@ -89,6 +89,11 @@ import {
   resolveInitialServerAuthGateState,
   updatePrimaryEnvironmentDescriptor,
 } from "../environments/primary";
+import {
+  readActiveRelayIdFromSession,
+  saveRelayTargetLabel,
+  saveRelayTargetLastPath,
+} from "../environments/relay/androidMetadata";
 
 export const Route = createRootRouteWithContext<{
   queryClient: QueryClient;
@@ -148,6 +153,21 @@ function RootRouteView() {
   // beat for every looping status indicator.
   useEffect(() => startCafePowerSourceSync(), []);
   useEffect(() => startStatusAnimationBeat(), []);
+
+  useEffect(() => {
+    if (!primaryEnvironmentAuthenticated) {
+      return;
+    }
+    const activeRelayId = readActiveRelayIdFromSession();
+    if (!activeRelayId) {
+      return;
+    }
+    const known = getPrimaryKnownEnvironment();
+    if (known?.label) {
+      saveRelayTargetLabel(activeRelayId, known.label);
+    }
+    saveRelayTargetLastPath(activeRelayId, pathname);
+  }, [pathname, primaryEnvironmentAuthenticated]);
 
   useEffect(() => {
     const onMenuAction = window.desktopBridge?.onMenuAction;
@@ -515,6 +535,10 @@ function EventRouter() {
 
     updatePrimaryEnvironmentDescriptor(payload.environment);
     setActiveEnvironmentId(payload.environment.environmentId);
+    const activeRelayId = readActiveRelayIdFromSession();
+    if (activeRelayId && payload.environment.label) {
+      saveRelayTargetLabel(activeRelayId, payload.environment.label);
+    }
     void (async () => {
       await ensureEnvironmentConnectionBootstrapped(payload.environment.environmentId);
       if (disposedRef.current) {
@@ -652,6 +676,10 @@ function EventRouter() {
 
     updatePrimaryEnvironmentDescriptor(serverConfig.environment);
     setActiveEnvironmentId(serverConfig.environment.environmentId);
+    const activeRelayId = readActiveRelayIdFromSession();
+    if (activeRelayId && serverConfig.environment.label) {
+      saveRelayTargetLabel(activeRelayId, serverConfig.environment.label);
+    }
   }, [serverConfig, setActiveEnvironmentId]);
 
   useEffect(() => {

@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import {
   canReadVisualizationHistory,
   observeVisualizationOwner,
+  useCanReadVisualizationHistory,
   useVisualizationTransportRevision,
 } from "./visualizationOwner";
 import {
@@ -25,7 +26,8 @@ export function useThreadVisualizations(
 ) {
   const scope = JSON.stringify([environmentId, threadId, foreground]);
   const transportRevision = useVisualizationTransportRevision(environmentId);
-  const readable = foreground && threadId !== null && canReadVisualizationHistory(environmentId);
+  const canReadHistory = useCanReadVisualizationHistory(environmentId);
+  const readable = foreground && threadId !== null && canReadHistory;
   const previousRevision = useRef({ scope, revision });
   const committed = useRef(scope);
   const reader = useRef<ReturnType<typeof createVisualizationHistoryController> | null>(null);
@@ -41,13 +43,19 @@ export function useThreadVisualizations(
     };
   }, [scope]);
   useEffect(() => {
-    if (!readable || !threadId) return;
+    if (!readable || !threadId || !transportRevision) return;
     let stopped = false;
     let scopedReader: ReturnType<typeof createVisualizationHistoryController> | undefined;
     const owner = observeVisualizationOwner(environmentId, () => {
       stopped = true;
       scopedReader?.close();
-      setState({ scope, value: { ...EMPTY, failed: true } });
+      // Only surface a refresh error if this environment is still eligible to
+      // read visualizations; disconnects, role downgrades, and server policy
+      // denials clear state instead of leaving a dead Refresh banner.
+      setState({
+        scope,
+        value: { ...EMPTY, failed: canReadVisualizationHistory(environmentId) },
+      });
     });
     scopedReader = createVisualizationHistoryController({
       threadId,

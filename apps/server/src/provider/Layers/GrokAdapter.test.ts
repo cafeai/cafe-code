@@ -34,6 +34,11 @@ import { AuthSessionId } from "@cafecode/contracts/auth";
 
 import { ServerConfig } from "../../config.ts";
 import { storeFileAttachment } from "../../fileAttachmentStore.ts";
+import {
+  MANAGEMENT_SESSION_TOKEN_PREFIX,
+  installManagementSessionRuntime,
+  makeManagementSessionRuntime,
+} from "../../mcp/sessionRuntime.ts";
 import { installSchedulingSessionBroker } from "../../scheduledFollowups/sessionRuntime.ts";
 import type { AcpSessionRuntime } from "../acp/AcpSessionRuntime.ts";
 import type { GrokAdapterShape } from "../Services/GrokAdapter.ts";
@@ -513,6 +518,49 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         }),
     );
   }
+
+  it.effect(
+    "uses the ephemeral management session runtime by default and revokes immediately on stop",
+    () =>
+      Effect.gen(function* () {
+        const fixture = makeSchedulingRuntimeFixture();
+        yield* Effect.addFinalizer(() => Effect.sync(fixture.release));
+        const managementRuntime = makeManagementSessionRuntime();
+        const uninstallManagement = installManagementSessionRuntime(managementRuntime);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            uninstallManagement();
+            managementRuntime.close();
+          }),
+        );
+        const adapter = yield* makeGrokAdapter(decodeGrokSettings({}), {
+          makeRuntime: fixture.makeRuntime,
+        });
+        const threadId = ThreadId.make("grok-ephemeral-mgmt-thread");
+        yield* adapter.startSession({
+          threadId,
+          cwd: process.cwd(),
+          runtimeMode: "approval-required",
+        });
+        const cafeMcpServer = fixture.launches[0]?.mcpServers?.find(
+          (server) => server.name === "cafe-code",
+        );
+        assert.ok(cafeMcpServer && "headers" in cafeMcpServer);
+        const authHeader = cafeMcpServer.headers?.find(
+          (header) => header.name === "Authorization",
+        )?.value;
+        assert.ok(authHeader);
+        assert.ok(authHeader.startsWith(`Bearer ${MANAGEMENT_SESSION_TOKEN_PREFIX}`));
+        const token = authHeader.slice("Bearer ".length);
+        const authority = yield* Effect.promise(() => managementRuntime.authorize(token));
+        assert.equal(authority.managementLaunchContext?.threadId, threadId);
+        yield* adapter.stopSession(threadId);
+        const afterStop = yield* Effect.exit(
+          Effect.tryPromise(() => managementRuntime.authorize(token)),
+        );
+        assert.equal(afterStop._tag, "Failure");
+      }),
+  );
 
   it.effect("replaces Grok scheduling only after candidate startup and prior retirement", () =>
     Effect.gen(function* () {

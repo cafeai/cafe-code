@@ -274,7 +274,7 @@ export function SettingsSearchField({
               <XIcon className="size-3.5" />
             </button>
           ) : (
-            <Kbd className="h-4 min-w-0 animate-enter-fade rounded-sm px-1.5 text-2xs">
+            <Kbd className="hidden h-4 min-w-0 animate-enter-fade rounded-sm px-1.5 text-2xs sm:inline-flex [@media(pointer:coarse)]:hidden">
               {shortcutLabel}
             </Kbd>
           )}

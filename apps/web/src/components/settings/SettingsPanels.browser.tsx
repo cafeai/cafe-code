@@ -52,6 +52,7 @@ import {
 } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
+import { APP_VERSION } from "../../branding";
 import { __resetLocalApiForTests, ensureLocalApi } from "../../localApi";
 import { AppAtomRegistryProvider, resetAppAtomRegistryForTests } from "../../rpc/atomRegistry";
 import {
@@ -567,7 +568,7 @@ function makeClientSession(input: {
   readonly sessionId: string;
   readonly subject: string;
   readonly role: "owner" | "client";
-  readonly method: "browser-session-cookie";
+  readonly method: AuthAccessSnapshot["clientSessions"][number]["method"];
   readonly client?: {
     readonly label?: string;
     readonly ipAddress?: string;
@@ -1321,6 +1322,60 @@ describe("settings panels", () => {
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect.element(addresses).not.toBeInTheDocument();
     expect(updateSettings).toHaveBeenCalledExactlyOnceWith({ httpsCertificateNames });
+  });
+
+  it("keeps a single HTTPS certificate addresses row across rerenders when versions match", async () => {
+    window.desktopBridge = createDesktopBridgeStub({
+      serverExposureState: {
+        mode: "network-accessible",
+        httpsEnabled: true,
+        endpointUrl: "https://192.168.86.39:3773",
+        advertisedHost: "192.168.86.39",
+      },
+    });
+    const base = createBaseServerConfig();
+    setServerConfigSnapshot({
+      ...base,
+      environment: {
+        ...base.environment,
+        serverVersion: APP_VERSION,
+      },
+    });
+    authAccessHarness.setSnapshot({
+      pairingLinks: [],
+      clientSessions: [],
+    });
+
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <ConnectionsSettings />
+      </AppAtomRegistryProvider>,
+    );
+
+    await expect.element(page.getByLabelText("Enable network access")).toBeChecked();
+
+    for (let index = 1; index <= 3; index += 1) {
+      authAccessHarness.emitClientUpserted(
+        makeClientSession({
+          sessionId: `session-rerender-${index}`,
+          subject: `client-${index}`,
+          role: "client",
+          method: "browser-session-cookie",
+          client: { label: `Device ${index}`, deviceType: "desktop" },
+          issuedAt: "2026-04-01T10:00:00.000Z",
+          expiresAt: "2026-05-01T10:00:00.000Z",
+          connected: true,
+          current: false,
+        }),
+      );
+      await expect.element(page.getByText(`Device ${index}`)).toBeVisible();
+    }
+
+    expect(
+      document.querySelectorAll('[data-settings-search-id="connections.httpsCertificateAddresses"]')
+        .length,
+    ).toBe(1);
+    expect(page.getByRole("button", { name: "Edit addresses" }).elements()).toHaveLength(1);
   });
 
   it("shows advertised endpoints by default and lets users hide them", async () => {
@@ -2877,6 +2932,171 @@ describe("settings panels", () => {
     await expect.element(page.getByText("This Mac")).toBeInTheDocument();
     await expect.element(page.getByText("Julius iPhone")).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("promotes a client device with confirmation, demotes an owner, creates owner links, and surfaces Relay devices on local-only hosts", async () => {
+    window.desktopBridge = createDesktopBridgeStub({
+      serverExposureState: {
+        mode: "local-only",
+        httpsEnabled: true,
+        endpointUrl: null,
+        advertisedHost: null,
+      },
+    });
+    let clientSessions: Array<AuthAccessSnapshot["clientSessions"][number]> = [
+      makeClientSession({
+        sessionId: "session-owner",
+        subject: "desktop-bootstrap",
+        role: "owner",
+        method: "browser-session-cookie",
+        client: {
+          label: "This Mac",
+          deviceType: "desktop",
+          os: "macOS",
+          browser: "Electron",
+        },
+        issuedAt: "2036-04-05T00:00:00.000Z",
+        expiresAt: "2036-05-05T00:00:00.000Z",
+        connected: true,
+        current: true,
+      }),
+      makeClientSession({
+        sessionId: "session-relay",
+        subject: "relay-pairing",
+        role: "client",
+        method: "bearer-session-token",
+        client: {
+          label: "Relay viewer",
+          deviceType: "mobile",
+          os: "Android",
+        },
+        issuedAt: "2036-04-05T00:01:00.000Z",
+        expiresAt: "2036-05-05T00:01:00.000Z",
+        connected: true,
+        current: false,
+      }),
+    ];
+    let pairingLinks: Array<AuthAccessSnapshot["pairingLinks"][number]> = [];
+    authAccessHarness.setSnapshot({
+      pairingLinks,
+      clientSessions,
+    });
+
+    const roleCalls: Array<{ sessionId: string; role: string }> = [];
+    const pairingPayloads: Array<{ label?: string; role?: string }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/api/auth/clients/role") && method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            sessionId: string;
+            role: "owner" | "client";
+          };
+          roleCalls.push(body);
+          clientSessions = clientSessions.map((entry) =>
+            entry.sessionId === body.sessionId ? { ...entry, role: body.role } : entry,
+          );
+          const updated = clientSessions.find((entry) => entry.sessionId === body.sessionId)!;
+          authAccessHarness.setSnapshot({ pairingLinks, clientSessions });
+          authAccessHarness.emitClientUpserted(updated);
+          return new Response(
+            JSON.stringify({
+              updated: true,
+              clientSession: updated,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/api/auth/pairing-token") && method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            label?: string;
+            role?: "owner" | "client";
+          };
+          pairingPayloads.push(body);
+          const link = makePairingLink({
+            id: "pairing-owner-link",
+            credential: "owner-token",
+            role: body.role ?? "client",
+            subject: "one-time-token",
+            ...(body.label ? { label: body.label } : {}),
+            createdAt: "2036-04-07T00:00:00.000Z",
+            expiresAt: "2036-04-10T00:05:00.000Z",
+          });
+          pairingLinks = [link];
+          authAccessHarness.setSnapshot({ pairingLinks, clientSessions });
+          authAccessHarness.emitPairingLinkUpserted(link);
+          return new Response(
+            JSON.stringify({
+              id: link.id,
+              credential: link.credential,
+              ...(body.label ? { label: body.label } : {}),
+              expiresAt: "2036-04-10T00:05:00.000Z",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        throw new Error(`Unhandled fetch ${method} ${url}`);
+      }),
+    );
+
+    setServerConfigSnapshot(createBaseServerConfig());
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <ConnectionsSettings />
+      </AppAtomRegistryProvider>,
+    );
+
+    // Local-only host with a Relay device shows Paired devices, hides Create link, and renders row role buttons.
+    await expect
+      .element(page.getByRole("heading", { name: "Paired devices", exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Create link", exact: true }))
+      .not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Promote to owner" })).toHaveLength(1);
+    await expect.element(page.getByRole("button", { name: "Revoke", exact: true })).toHaveLength(1);
+
+    await page.getByRole("button", { name: "Promote to owner" }).click();
+    await expect.element(page.getByText("Promote device to owner?")).toBeInTheDocument();
+    await page.getByRole("button", { name: "Promote", exact: true }).click();
+    expect(roleCalls).toEqual([{ sessionId: "session-relay", role: "owner" }]);
+    await expect.element(page.getByText("Owner · Mobile · Android")).toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Demote to client" }).click();
+    expect(roleCalls).toEqual([
+      { sessionId: "session-relay", role: "owner" },
+      { sessionId: "session-relay", role: "client" },
+    ]);
+    await expect.element(page.getByText("Client · Mobile · Android")).toBeInTheDocument();
+
+    // Turning on network exposure reveals Create link with the owner grant option.
+    window.desktopBridge = createDesktopBridgeStub({
+      serverExposureState: {
+        mode: "network-accessible",
+        httpsEnabled: true,
+        endpointUrl: "http://192.168.1.44:3773",
+        advertisedHost: "192.168.1.44",
+      },
+    });
+    await mounted.rerender(
+      <AppAtomRegistryProvider key="exposed">
+        <ConnectionsSettings />
+      </AppAtomRegistryProvider>,
+    );
+
+    await page.getByRole("button", { name: "Create link", exact: true }).click();
+    const ownerGrantCheckbox = page.getByRole("checkbox", {
+      name: /Grant owner access to this device/,
+    });
+    await expect.element(ownerGrantCheckbox).not.toBeChecked();
+    await ownerGrantCheckbox.click();
+    await page.getByPlaceholder("e.g. Living room iPad").fill("Trusted phone");
+    await page.getByRole("button", { name: "Create link", exact: true }).click();
+    expect(pairingPayloads).toEqual([{ label: "Trusted phone", role: "owner" }]);
+    await expect.element(page.getByText("Trusted phone")).toBeInTheDocument();
+    await expect.element(page.getByText(/^Owner · Expires/)).toBeInTheDocument();
   });
 
   it("shows a disabled network access toggle with guidance in desktop builds", async () => {

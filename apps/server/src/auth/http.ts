@@ -8,6 +8,7 @@ import {
   AuthRevokeClientSessionInput,
   AuthRevokePairingLinkInput,
   AuthSetAdminPasswordInput,
+  AuthUpdateClientSessionRoleInput,
   type AuthWebSocketTokenResult,
 } from "@cafecode/contracts/auth";
 import * as DateTime from "effect/DateTime";
@@ -304,7 +305,10 @@ export const authPairingCredentialRouteLayer = HttpRouter.add(
           ),
         )
       : {};
-    const result = yield* serverAuth.issuePairingCredential(payload);
+    const result = yield* serverAuth.issuePairingCredential({
+      ...payload,
+      subject: "one-time-token",
+    });
     return HttpServerResponse.jsonUnsafe(result, { status: 200 });
   }).pipe(Effect.catchTag("AuthError", (error) => respondToAuthError(error))),
 );
@@ -438,5 +442,32 @@ export const authClientsRevokeOthersRouteLayer = HttpRouter.add(
     const { serverAuth, session } = yield* authenticateOwnerSession;
     const revokedCount = yield* serverAuth.revokeOtherClientSessions(session.sessionId);
     return HttpServerResponse.jsonUnsafe({ revokedCount }, { status: 200 });
+  }).pipe(Effect.catchTag("AuthError", (error) => respondToAuthError(error))),
+);
+
+export const authClientsRoleRouteLayer = HttpRouter.add(
+  "POST",
+  "/api/auth/clients/role",
+  Effect.gen(function* () {
+    const { serverAuth, session } = yield* authenticateOwnerSession;
+    const payload = yield* readControlJson(AuthUpdateClientSessionRoleInput).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AuthError({
+            message: "Invalid update client role payload.",
+            status: 400,
+            cause,
+          }),
+      ),
+    );
+    const result = yield* serverAuth.updateClientSessionRole(
+      session.sessionId,
+      payload.sessionId,
+      payload.role,
+    );
+    return HttpServerResponse.jsonUnsafe(result, {
+      status: 200,
+      headers: { "cache-control": "no-store" },
+    });
   }).pipe(Effect.catchTag("AuthError", (error) => respondToAuthError(error))),
 );

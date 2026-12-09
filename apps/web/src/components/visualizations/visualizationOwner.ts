@@ -1,6 +1,11 @@
 import type { EnvironmentId } from "@cafecode/contracts";
 import { readEnvironmentApi } from "../../environmentApi";
-import { getPrimaryKnownEnvironment, isLoopbackHostname } from "../../environments/primary";
+import {
+  getPrimaryKnownEnvironment,
+  getPrimarySessionRole,
+  isLoopbackHostname,
+  subscribePrimarySessionRole,
+} from "../../environments/primary";
 import {
   getSavedEnvironmentRecord,
   readEnvironmentConnection,
@@ -9,6 +14,7 @@ import {
   useSavedEnvironmentRuntimeStore,
 } from "../../environments/runtime";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { getServerConfig, serverConfigAtom } from "../../rpc/serverState";
 import { getWsConnectionStatus, wsConnectionStatusAtom } from "../../rpc/wsConnectionState";
 import { useCallback, useSyncExternalStore } from "react";
 
@@ -41,11 +47,30 @@ function hasSecureVisualizationTransport(
   return true;
 }
 
+function readServerVisualizationsReadable(
+  environmentId: EnvironmentId,
+  connection: ReturnType<typeof readEnvironmentConnection>,
+): boolean | undefined {
+  if (connection?.kind === "saved") {
+    return useSavedEnvironmentRuntimeStore.getState().byId[environmentId]?.serverConfig
+      ?.visualizationsReadable;
+  }
+  if (connection?.kind === "primary") {
+    const config = getServerConfig();
+    return config && config.environment.environmentId === environmentId
+      ? config.visualizationsReadable
+      : undefined;
+  }
+  return undefined;
+}
+
 /** Matches the server's `privateVisualizationRead` owner + secure-transport gate
- * so non-owner or cleartext remote HTTP connections don't issue doomed list
- * requests that leave a permanent refresh-failure banner on every chat. */
+ * so non-owner, cleartext, or non-loopback-proxied remote connections don't
+ * issue doomed list requests that leave a permanent refresh-failure banner. */
 export function canReadVisualizationHistory(environmentId: EnvironmentId): boolean {
   const connection = readEnvironmentConnection(environmentId);
+  const serverReadable = readServerVisualizationsReadable(environmentId, connection);
+  if (serverReadable === false) return false;
   if (!hasSecureVisualizationTransport(environmentId, connection)) return false;
   if (connection?.kind === "saved") {
     const state = useSavedEnvironmentRuntimeStore.getState().byId[environmentId];
@@ -56,29 +81,46 @@ export function canReadVisualizationHistory(environmentId: EnvironmentId): boole
     );
   }
   if (connection?.kind === "primary") {
-    return getWsConnectionStatus().phase === "connected";
+    if (getWsConnectionStatus().phase !== "connected") return false;
+    const role = getPrimarySessionRole();
+    if (role === "client") return false;
+    if (role === null) return serverReadable === true;
+    return true;
   }
   return true;
+}
+
+function subscribeVisualizationTransport(changed: () => void): () => void {
+  const connection = subscribeEnvironmentConnections(changed);
+  const saved = useSavedEnvironmentRuntimeStore.subscribe(changed);
+  const savedRegistry = useSavedEnvironmentRegistryStore.subscribe(changed);
+  const primary = appAtomRegistry.subscribe(wsConnectionStatusAtom, changed);
+  const primaryConfig = appAtomRegistry.subscribe(serverConfigAtom, changed);
+  const primaryRole = subscribePrimarySessionRole(changed);
+  return () => {
+    connection();
+    saved();
+    savedRegistry();
+    primary();
+    primaryConfig();
+    primaryRole();
+  };
+}
+
+/** Reactive read-eligibility hook backed by `useSyncExternalStore` so React
+ * Compiler tracks transport, role, and server-capability changes properly. */
+export function useCanReadVisualizationHistory(environmentId: EnvironmentId): boolean {
+  const read = useCallback(() => canReadVisualizationHistory(environmentId), [environmentId]);
+  return useSyncExternalStore(subscribeVisualizationTransport, read, read);
 }
 
 /** Public list recovery may re-read on a fresh authenticated generation. Private
  * readers and native viewers do not use this hook: reconnect still revokes them
  * until the user explicitly opens/runs the exact artifact again. */
 export function useVisualizationTransportRevision(environmentId: EnvironmentId) {
-  const subscribe = useCallback((changed: () => void) => {
-    const connection = subscribeEnvironmentConnections(changed);
-    const saved = useSavedEnvironmentRuntimeStore.subscribe(changed);
-    const savedRegistry = useSavedEnvironmentRegistryStore.subscribe(changed);
-    const primary = appAtomRegistry.subscribe(wsConnectionStatusAtom, changed);
-    return () => {
-      connection();
-      saved();
-      savedRegistry();
-      primary();
-    };
-  }, []);
   const read = useCallback(() => {
     const connection = readEnvironmentConnection(environmentId);
+    const serverReadable = readServerVisualizationsReadable(environmentId, connection);
     let identity = 0;
     if (connection) {
       const known = transportIdentities.get(connection);
@@ -90,7 +132,13 @@ export function useVisualizationTransportRevision(environmentId: EnvironmentId) 
     }
     if (connection?.kind === "primary") {
       const status = getWsConnectionStatus();
-      return JSON.stringify([identity, status.phase, status.connectedAt]);
+      return JSON.stringify([
+        identity,
+        status.phase,
+        status.connectedAt,
+        getPrimarySessionRole(),
+        serverReadable,
+      ]);
     }
     const state = useSavedEnvironmentRuntimeStore.getState().byId[environmentId];
     const record = getSavedEnvironmentRecord(environmentId);
@@ -102,9 +150,10 @@ export function useVisualizationTransportRevision(environmentId: EnvironmentId) 
       state?.connectedAt,
       record?.transport,
       record?.httpBaseUrl,
+      serverReadable,
     ]);
   }, [environmentId]);
-  return useSyncExternalStore(subscribe, read, read);
+  return useSyncExternalStore(subscribeVisualizationTransport, read, read);
 }
 
 /**
@@ -127,10 +176,16 @@ export function observeVisualizationOwner(environmentId: EnvironmentId, revoke: 
   const matchesCurrentOwner = () => {
     if (readEnvironmentApi(environmentId) !== api) return false;
     if (readEnvironmentConnection(environmentId) !== connection) return false;
+    const serverReadable = readServerVisualizationsReadable(environmentId, connection);
+    if (serverReadable === false) return false;
     if (!hasSecureVisualizationTransport(environmentId, connection)) return false;
     if (connection?.kind === "primary") {
       const status = getWsConnectionStatus();
-      return status.phase === "connected" && status.connectedAt === openedAt;
+      if (status.phase !== "connected" || status.connectedAt !== openedAt) return false;
+      const role = getPrimarySessionRole();
+      if (role === "client") return false;
+      if (role === null) return serverReadable === true;
+      return true;
     }
     if (connection?.kind === "saved") {
       const state = useSavedEnvironmentRuntimeStore.getState().byId[environmentId];
@@ -163,19 +218,13 @@ export function observeVisualizationOwner(environmentId: EnvironmentId, revoke: 
     notified = true;
     revoke();
   };
-  const offConnection = subscribeEnvironmentConnections(changed);
-  const offSaved = useSavedEnvironmentRuntimeStore.subscribe(changed);
-  const offSavedRegistry = useSavedEnvironmentRegistryStore.subscribe(changed);
-  const offPrimary = appAtomRegistry.subscribe(wsConnectionStatusAtom, changed);
+  const unsubscribe = subscribeVisualizationTransport(changed);
   return {
     api,
     current,
     dispose() {
       disposed = true;
-      offConnection();
-      offSaved();
-      offSavedRegistry();
-      offPrimary();
+      unsubscribe();
     },
   };
 }

@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { BootstrapHttpError, isServerSecondFactorChallenge } from "./auth";
+import {
+  BootstrapHttpError,
+  getServerSecondFactorChallengeReason,
+  isServerSecondFactorChallenge,
+} from "./auth";
 
 it.each([
   [401, "two-factor-required", true],
@@ -11,23 +15,21 @@ it.each([
 ] as const)(
   "qualifies only an explicit second-factor response (%s, %s)",
   (status, reason, expected) => {
-    expect(
-      isServerSecondFactorChallenge(
-        new BootstrapHttpError({ status, reason, message: "synthetic" }),
-      ),
-    ).toBe(expected);
+    const error = new BootstrapHttpError({ status, reason, message: "synthetic" });
+    expect(isServerSecondFactorChallenge(error)).toBe(expected);
+    expect(getServerSecondFactorChallengeReason(error)).toBe(expected ? reason : null);
   },
 );
 
 it("does not infer a challenge from error prose or an unowned object", () => {
-  expect(
-    isServerSecondFactorChallenge(new Error("Enter an authenticator code or recovery code.")),
-  ).toBe(false);
-  expect(
-    isServerSecondFactorChallenge({
-      _tag: "BootstrapHttpError",
-      status: 401,
-      reason: "two-factor-required",
-    }),
-  ).toBe(false);
+  const proseError = new Error("Enter an authenticator code or recovery code.");
+  expect(isServerSecondFactorChallenge(proseError)).toBe(false);
+  expect(getServerSecondFactorChallengeReason(proseError)).toBeNull();
+  const plainObject = {
+    _tag: "BootstrapHttpError",
+    status: 401,
+    reason: "two-factor-required",
+  };
+  expect(isServerSecondFactorChallenge(plainObject)).toBe(false);
+  expect(getServerSecondFactorChallengeReason(plainObject)).toBeNull();
 });

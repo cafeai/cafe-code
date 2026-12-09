@@ -246,7 +246,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           <SidebarMenuItem>
             <SidebarMenuButton
               size="sm"
-              className="gap-2 px-2 py-2 text-(length:--text-ui) text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="gap-2 px-2 py-2 text-(length:--text-ui) text-muted-foreground hover:bg-accent hover:text-foreground max-md:min-h-11"
               onClick={handleBackClick}
             >
               <ArrowLeftIcon className="size-4" />
@@ -294,8 +294,8 @@ function SettingsNavGroups({
                     // `text-ui` as a colour and drop it beside the colour.
                     className={
                       isActive
-                        ? "gap-2.5 px-2.5 py-2 text-left text-(length:--text-ui) font-medium text-foreground"
-                        : "gap-2.5 px-2.5 py-2 text-left text-(length:--text-ui) text-muted-foreground hover:text-foreground"
+                        ? "gap-2.5 px-2.5 py-2 text-left text-(length:--text-ui) font-medium text-foreground max-md:min-h-11"
+                        : "gap-2.5 px-2.5 py-2 text-left text-(length:--text-ui) text-muted-foreground hover:text-foreground max-md:min-h-11"
                     }
                     onClick={() => onSectionClick(item.to)}
                   >

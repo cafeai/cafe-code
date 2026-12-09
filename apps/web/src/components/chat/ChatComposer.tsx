@@ -34,6 +34,7 @@ import type {
   ThreadId,
 } from "@cafecode/contracts";
 import {
+  CHAT_IMAGE_MAX_BYTES,
   ProviderDriverKind,
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -140,6 +141,7 @@ import {
 import { ComposerActivityStatus } from "./ComposerActivityStatus";
 import type { ChatActivityPresentation } from "./chatActivity";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
+import { useRelayImageResource } from "../../environments/relay/media";
 import { basenameOfPath } from "../../vscode-icons";
 import { cn, newCommandId, randomUUID } from "~/lib/utils";
 import { MenuItem } from "../ui/menu";
@@ -560,6 +562,27 @@ function automaticSteerRetryStatus(item: FollowUpQueueViewItem): {
   };
 }
 
+function RelayAwarePreviewImage({
+  src,
+  alt,
+  className,
+}: {
+  readonly src: string;
+  readonly alt: string;
+  readonly className: string;
+}) {
+  const uiLocale = useUiLocale();
+  const resolved = useRelayImageResource(src, { maxBytes: CHAT_IMAGE_MAX_BYTES });
+  if (!resolved.src) {
+    return (
+      <div className="flex h-full min-h-16 w-full items-center justify-center px-1 text-center text-2xs text-muted-foreground">
+        {resolved.failed ? alt : uiText("Loading…", undefined, undefined, uiLocale)}
+      </div>
+    );
+  }
+  return <img src={resolved.src} alt={alt} className={className} />;
+}
+
 export function FollowUpQueueShelf(props: {
   attached?: boolean;
   items: readonly FollowUpQueueViewItem[];
@@ -834,7 +857,7 @@ export function FollowUpQueueShelf(props: {
                                 props.onExpandImage(preview);
                               }}
                             >
-                              <img
+                              <RelayAwarePreviewImage
                                 src={image.previewUrl}
                                 alt={image.name}
                                 className="block h-24 w-full object-cover"
@@ -4214,7 +4237,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             onExpandImage(preview);
                           }}
                         >
-                          <img
+                          <RelayAwarePreviewImage
                             src={image.previewUrl}
                             alt={image.name}
                             className="h-full w-full object-cover"

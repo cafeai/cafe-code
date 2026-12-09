@@ -946,6 +946,8 @@ export const ServerConfig = Schema.Struct({
   observability: ServerObservability,
   settings: ServerSettings,
   clientSettings: ClientSettingsSchema,
+  /** Exact connection-scoped capability matching `privateVisualizationRead`. */
+  visualizationsReadable: Schema.optionalKey(Schema.Boolean),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 

@@ -10,9 +10,11 @@ import type {
   AuthPairingCredentialResult,
   AuthRevokeClientSessionInput,
   AuthRevokePairingLinkInput,
-  AuthSetAdminPasswordInput,
   AuthSessionId,
+  AuthSessionRole,
   AuthSessionState,
+  AuthSetAdminPasswordInput,
+  AuthUpdateClientSessionRoleInput,
 } from "@cafecode/contracts";
 
 import {
@@ -32,13 +34,29 @@ export class BootstrapHttpError extends Data.TaggedError("BootstrapHttpError")<{
 const isBootstrapHttpError = (u: unknown): u is BootstrapHttpError =>
   Predicate.isTagged(u, "BootstrapHttpError");
 
+export type ServerSecondFactorChallengeReason =
+  | "two-factor-required"
+  | "two-factor-invalid"
+  | "two-factor-locked";
+
+export function getServerSecondFactorChallengeReason(
+  error: unknown,
+): ServerSecondFactorChallengeReason | null {
+  if (!(error instanceof BootstrapHttpError)) return null;
+  if (
+    error.status === 401 &&
+    (error.reason === "two-factor-required" || error.reason === "two-factor-invalid")
+  ) {
+    return error.reason;
+  }
+  if (error.status === 429 && error.reason === "two-factor-locked") {
+    return error.reason;
+  }
+  return null;
+}
+
 export function isServerSecondFactorChallenge(error: unknown): boolean {
-  return (
-    error instanceof BootstrapHttpError &&
-    ((error.status === 401 &&
-      ["two-factor-required", "two-factor-invalid"].includes(error.reason ?? "")) ||
-      (error.status === 429 && error.reason === "two-factor-locked"))
-  );
+  return getServerSecondFactorChallengeReason(error) !== null;
 }
 
 function secondFactorResponseReason(response: Response): BootstrapHttpError["reason"] {
@@ -83,8 +101,31 @@ type ServerAuthGateState =
 
 let bootstrapPromise: Promise<ServerAuthGateState> | null = null;
 let resolvedAuthenticatedGateState: ServerAuthGateState | null = null;
+let primarySessionRole: "owner" | "client" | null = null;
+const primarySessionRoleListeners = new Set<() => void>();
 const AUTH_SESSION_ESTABLISH_TIMEOUT_MS = 2_000;
 const AUTH_SESSION_ESTABLISH_STEP_MS = 100;
+
+function setPrimarySessionRole(role: "owner" | "client" | null): void {
+  if (primarySessionRole === role) {
+    return;
+  }
+  primarySessionRole = role;
+  for (const listener of primarySessionRoleListeners) {
+    listener();
+  }
+}
+
+export function getPrimarySessionRole(): "owner" | "client" | null {
+  return primarySessionRole;
+}
+
+export function subscribePrimarySessionRole(listener: () => void): () => void {
+  primarySessionRoleListeners.add(listener);
+  return () => {
+    primarySessionRoleListeners.delete(listener);
+  };
+}
 
 export function peekPairingTokenFromUrl(): string | null {
   return getPairingTokenFromUrl(new URL(window.location.href));
@@ -128,7 +169,9 @@ export async function fetchSessionState(): Promise<AuthSessionState> {
         status: response.status,
       });
     }
-    return (await response.json()) as AuthSessionState;
+    const session = (await response.json()) as AuthSessionState;
+    setPrimarySessionRole(session.authenticated ? (session.role ?? null) : null);
+    return session;
   });
 }
 
@@ -167,10 +210,43 @@ function parseBootstrapErrorMessage(message: string): string {
   return trimmed;
 }
 
-function toFriendlyBootstrapErrorMessage(status: number, message: string): string {
-  const parsedMessage = parseBootstrapErrorMessage(message);
-  if (status === 429 && parsedMessage === "Authenticator codes are locked. Use a recovery code.")
+function toFriendlySecondFactorErrorMessage(
+  status: number,
+  parsedMessage: string,
+  reason?: BootstrapHttpError["reason"],
+): string | null {
+  if (
+    status === 429 &&
+    (reason === "two-factor-locked" ||
+      parsedMessage === "Authenticator codes are locked. Use a recovery code.")
+  ) {
     return uiText("Authenticator codes are locked. Use an unused recovery code.");
+  }
+  if (
+    status === 401 &&
+    (reason === "two-factor-required" ||
+      parsedMessage === "Enter an authenticator code or recovery code.")
+  ) {
+    return uiText("Enter an authenticator code or recovery code.");
+  }
+  if (
+    status === 401 &&
+    (reason === "two-factor-invalid" ||
+      parsedMessage === "Invalid or already used authentication code.")
+  ) {
+    return uiText("Check your authenticator code or use an unused recovery code.");
+  }
+  return null;
+}
+
+function toFriendlyBootstrapErrorMessage(
+  status: number,
+  message: string,
+  reason?: BootstrapHttpError["reason"],
+): string {
+  const parsedMessage = parseBootstrapErrorMessage(message);
+  const secondFactorMessage = toFriendlySecondFactorErrorMessage(status, parsedMessage, reason);
+  if (secondFactorMessage) return secondFactorMessage;
   if (status === 401 && INVALID_BOOTSTRAP_CREDENTIAL_MESSAGES.has(parsedMessage)) {
     return uiText("Invalid pairing token. Check the token and try again.");
   }
@@ -197,13 +273,18 @@ async function exchangeBootstrapCredential(
     );
 
     if (!response.ok) {
-      const message = toFriendlyBootstrapErrorMessage(response.status, await response.text());
+      const reason = secondFactorResponseReason(response);
+      const message = toFriendlyBootstrapErrorMessage(
+        response.status,
+        await response.text(),
+        reason,
+      );
       throw new BootstrapHttpError({
         message:
           message ||
           uiText("Failed to bootstrap auth session ({status}).", { status: response.status }),
         status: response.status,
-        reason: secondFactorResponseReason(response),
+        reason,
       });
     }
 
@@ -211,17 +292,14 @@ async function exchangeBootstrapCredential(
   });
 }
 
-function toFriendlyPasswordBootstrapErrorMessage(status: number, message: string): string {
+function toFriendlyPasswordBootstrapErrorMessage(
+  status: number,
+  message: string,
+  reason?: BootstrapHttpError["reason"],
+): string {
   const parsedMessage = parseBootstrapErrorMessage(message);
-  if (status === 429 && parsedMessage === "Authenticator codes are locked. Use a recovery code.")
-    return uiText("Authenticator codes are locked. Use an unused recovery code.");
-  if (
-    status === 401 &&
-    (parsedMessage === "Invalid or already used authentication code." ||
-      parsedMessage === "Enter an authenticator code or recovery code.")
-  ) {
-    return uiText("Check your authenticator code or use an unused recovery code.");
-  }
+  const secondFactorMessage = toFriendlySecondFactorErrorMessage(status, parsedMessage, reason);
+  if (secondFactorMessage) return secondFactorMessage;
   if (status === 401) {
     return uiText("Invalid password. Check the password and try again.");
   }
@@ -246,9 +324,11 @@ async function exchangePasswordCredential(
     );
 
     if (!response.ok) {
+      const reason = secondFactorResponseReason(response);
       const message = toFriendlyPasswordBootstrapErrorMessage(
         response.status,
         await response.text(),
+        reason,
       );
       throw new BootstrapHttpError({
         message:
@@ -257,7 +337,7 @@ async function exchangePasswordCredential(
             status: response.status,
           }),
         status: response.status,
-        reason: secondFactorResponseReason(response),
+        reason,
       });
     }
 
@@ -387,9 +467,13 @@ export async function submitServerPasswordCredential(input: {
 
 export async function createServerPairingCredential(
   label?: string,
+  options?: { readonly role?: AuthSessionRole },
 ): Promise<AuthPairingCredentialResult> {
   const trimmedLabel = label?.trim();
-  const payload: AuthCreatePairingCredentialInput = trimmedLabel ? { label: trimmedLabel } : {};
+  const payload: AuthCreatePairingCredentialInput = {
+    ...(trimmedLabel ? { label: trimmedLabel } : {}),
+    ...(options?.role === "owner" ? { role: "owner" } : {}),
+  };
   const response = await fetchAppResource(
     resolvePrimaryEnvironmentHttpUrl("/api/auth/pairing-token"),
     {
@@ -595,6 +679,40 @@ export async function revokeOtherServerClientSessions(): Promise<number> {
   return result.revokedCount ?? 0;
 }
 
+export interface UpdateServerClientSessionRoleResult {
+  readonly updated: boolean;
+  readonly clientSession?: ServerClientSessionRecord;
+}
+
+export async function updateServerClientSessionRole(
+  sessionId: AuthSessionId,
+  role: AuthSessionRole,
+): Promise<UpdateServerClientSessionRoleResult> {
+  const payload: AuthUpdateClientSessionRoleInput = { sessionId, role };
+  const response = await fetchAppResource(
+    resolvePrimaryEnvironmentHttpUrl("/api/auth/clients/role"),
+    {
+      body: JSON.stringify(payload),
+      credentials: "include",
+      headers: {
+        "content-type": "application/json",
+      },
+      method: "POST",
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await readJsonErrorMessage(
+        response,
+        uiText("Failed to update device role ({status}).", { status: response.status }),
+      ),
+    );
+  }
+
+  return (await response.json()) as UpdateServerClientSessionRoleResult;
+}
+
 export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGateState> {
   if (resolvedAuthenticatedGateState?.status === "authenticated") {
     return resolvedAuthenticatedGateState;
@@ -623,4 +741,5 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
 export function __resetServerAuthBootstrapForTests() {
   bootstrapPromise = null;
   resolvedAuthenticatedGateState = null;
+  setPrimarySessionRole(null);
 }

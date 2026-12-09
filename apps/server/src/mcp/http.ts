@@ -15,7 +15,9 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { WorkspacePaths } from "../workspace/Services/WorkspacePaths.ts";
 import { makeCafeMcpServer } from "./CafeMcpServer.ts";
 import { ScheduledFollowups } from "../scheduledFollowups/service.ts";
-import { makeMcpOperations } from "./operations.ts";
+import { makeMcpOperations, type McpOperationOwner } from "./operations.ts";
+import { MANAGEMENT_SESSION_TOKEN_PREFIX, makeManagementSessionService } from "./sessionRuntime.ts";
+import type { ManagementLaunchContext } from "../auth/managementLaunchContext.ts";
 
 // Cafe management only. Desktop Control must use a separate endpoint and
 // session credential, so this owner credential/toggle cannot grant desktop input.
@@ -27,18 +29,47 @@ export const cafeMcpRouteLayer = HttpRouter.add(
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const serverAuth = yield* ServerAuth;
-    if (!request.headers.authorization?.startsWith("Bearer ")) {
+    const authorizationHeader = request.headers.authorization;
+    if (!authorizationHeader?.startsWith("Bearer ")) {
       return yield* new AuthError({
         message: "Cafe Code MCP requires a bearer session.",
         status: 401,
       });
     }
-    const session = yield* serverAuth.authenticateHttpRequest(request, { bearerOnly: true });
-    if (session.role !== "owner" || session.subject === "cafe-mcp-local-bridge") {
-      return yield* new AuthError({
-        message: "Only owner sessions can use the Cafe Code MCP server.",
-        status: 403,
-      });
+    const bearerToken = authorizationHeader.slice("Bearer ".length).trim();
+    let managementLaunchContext: ManagementLaunchContext | undefined;
+    let operationOwner: McpOperationOwner | undefined;
+    if (bearerToken.startsWith(MANAGEMENT_SESSION_TOKEN_PREFIX)) {
+      const managementSessionService = yield* makeManagementSessionService;
+      const authority = yield* managementSessionService.authorize(bearerToken).pipe(
+        Effect.mapError(
+          () =>
+            new AuthError({
+              message: "Cafe management session is unavailable.",
+              status: 401,
+            }),
+        ),
+      );
+      managementLaunchContext = authority.managementLaunchContext;
+      operationOwner = {
+        sessionId: authority.sessionId,
+        expiresAt: authority.expiresAt,
+      };
+    } else {
+      const session = yield* serverAuth.authenticateHttpRequest(request, { bearerOnly: true });
+      if (session.role !== "owner" || session.subject === "cafe-mcp-local-bridge") {
+        return yield* new AuthError({
+          message: "Only owner sessions can use the Cafe Code MCP server.",
+          status: 403,
+        });
+      }
+      managementLaunchContext = session.managementLaunchContext;
+      operationOwner = session.expiresAt
+        ? {
+            sessionId: session.sessionId,
+            expiresAt: DateTime.formatIso(session.expiresAt),
+          }
+        : undefined;
     }
 
     const orchestrationEngine = yield* OrchestrationEngineService;
@@ -75,18 +106,9 @@ export const cafeMcpRouteLayer = HttpRouter.add(
             scheduledFollowups,
           },
           {
-            ...(session.managementLaunchContext
-              ? { managementLaunchContext: session.managementLaunchContext }
-              : {}),
+            ...(managementLaunchContext ? { managementLaunchContext } : {}),
             operations,
-            ...(session.expiresAt
-              ? {
-                  operationOwner: {
-                    sessionId: session.sessionId,
-                    expiresAt: DateTime.formatIso(session.expiresAt),
-                  },
-                }
-              : {}),
+            ...(operationOwner ? { operationOwner } : {}),
             requestSignal: webRequest.signal,
           },
         );

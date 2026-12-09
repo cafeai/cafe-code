@@ -37,6 +37,7 @@ interface EnvironmentConnectionInput extends OrchestrationHandlers {
   readonly knownEnvironment: KnownEnvironment;
   readonly client: WsRpcClient;
   readonly refreshMetadata?: () => Promise<void>;
+  readonly onResubscribe?: () => void;
   readonly onConfigSnapshot?: (config: ServerConfig) => void;
   readonly onProviderStatuses?: (payload: ServerConfigProviderStatusesPayload) => void;
   readonly onSettingsUpdated?: (payload: ServerConfigSettingsUpdatedPayload) => void;
@@ -162,6 +163,7 @@ export function createEnvironmentConnection(
           return;
         }
         bootstrapGate.reset();
+        input.onResubscribe?.();
       },
       // The shell stream is renderer-critical state. If it dies while the
       // provider keeps running, the UI can show a stale active turn even though

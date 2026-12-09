@@ -11,9 +11,12 @@ import { APP_DISPLAY_NAME } from "./branding";
 import { syncDocumentWindowControlsOverlayClass } from "./lib/windowControlsOverlay";
 import { syncDocumentMacTrafficLightsClass } from "./lib/macTrafficLights";
 import { installMobileDebugLogging } from "./lib/mobileDebugLog";
+import { installPwaAutoUpdater } from "./lib/pwaUpdate";
 import { initializeApplicationLanguage } from "./uiLocaleStartup";
 import { installWebPushLocaleSynchronization } from "./lib/webPushNotifications";
 import { initializeWebAppBranding } from "./webAppBranding";
+import { readAndroidBridge } from "./environments/android/bridge";
+import { installAndroidBackHandler } from "./environments/android/backHandler";
 import { hasRelayEntry } from "./environments/relay/intent";
 import { installPrimaryRelay } from "./environments/relay/active";
 import { readEmbeddedViewer } from "./environments/relay/viewerFrame";
@@ -26,11 +29,12 @@ installMobileDebugLogging();
 
 // Register the service worker so the web app is installable as a PWA (Add to
 // Home Screen) and can receive web push. Secure browser contexts only: skipped
-// in Electron (native shell) and on insecure origins where service workers are
+// in Electron/Android (native shells) and on insecure origins where service workers are
 // unavailable. `updateViaCache: "none"` avoids mobile browsers holding on to an
 // older worker script while users are validating PWA installability.
 if (
   !isElectron &&
+  !readAndroidBridge() &&
   !embeddedViewer &&
   typeof navigator !== "undefined" &&
   "serviceWorker" in navigator &&
@@ -41,6 +45,10 @@ if (
       console.warn("Service worker registration failed", error);
     });
   });
+}
+
+if (!isElectron && !readAndroidBridge() && !embeddedViewer && !hasRelayEntry) {
+  installPwaAutoUpdater();
 }
 
 const recordingOverlay =
@@ -82,6 +90,10 @@ if (recordingOverlay) {
         // Hash history avoids path resolution issues in the Electron shell.
         const history = isElectron ? createHashHistory() : createBrowserHistory();
         const router = getRouter(history);
+
+        if (readAndroidBridge()) {
+          installAndroidBackHandler(router);
+        }
 
         if (isElectron) {
           syncDocumentWindowControlsOverlayClass();

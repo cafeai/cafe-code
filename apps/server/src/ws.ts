@@ -263,12 +263,18 @@ function isSecretBearingClientCommand(
   }
 }
 
-function awaitSessionRemoved(
+function awaitSessionInvalidated(
   sessions: SessionCredentialServiceShape,
-  sessionId: AuthSessionId,
+  session: AuthenticatedSession,
 ): Effect.Effect<void> {
   return sessions.streamChanges.pipe(
-    Stream.filter((change) => change.type === "clientRemoved" && change.sessionId === sessionId),
+    Stream.filter(
+      (change) =>
+        (change.type === "clientRemoved" && change.sessionId === session.sessionId) ||
+        (change.type === "clientUpserted" &&
+          change.clientSession.sessionId === session.sessionId &&
+          change.clientSession.role !== session.role),
+    ),
     Stream.take(1),
     Stream.runDrain,
   );
@@ -306,7 +312,7 @@ function awaitSessionTerminated(
   session: AuthenticatedSession,
 ): Effect.Effect<void> {
   return Effect.raceFirst(
-    awaitSessionRemoved(sessions, session.sessionId),
+    awaitSessionInvalidated(sessions, session),
     awaitSessionExpired(sessions, session),
   );
 }
@@ -1101,6 +1107,10 @@ const makeWsRpcLayer = (
           },
           settings,
           clientSettings: syncedClientSettings,
+          visualizationsReadable:
+            Option.isSome(visualizations) &&
+            currentSession.role === "owner" &&
+            secureSecretTransport,
         };
       });
 
@@ -3030,9 +3040,7 @@ const makeWsRpcLayer = (
                   ).pipe(
                     Stream.filter((change) => {
                       if (change.type === "pairingLinkUpserted") {
-                        const visible =
-                          change.pairingLink.role === "client" &&
-                          change.pairingLink.subject !== "owner-bootstrap";
+                        const visible = change.pairingLink.subject !== "owner-bootstrap";
                         if (visible) {
                           visiblePairingLinkIds.add(change.pairingLink.id);
                         }
@@ -3045,7 +3053,13 @@ const makeWsRpcLayer = (
                     }),
                     Stream.takeWhile(
                       (change) =>
-                        !(change.type === "clientRemoved" && change.sessionId === currentSessionId),
+                        !(
+                          (change.type === "clientRemoved" &&
+                            change.sessionId === currentSessionId) ||
+                          (change.type === "clientUpserted" &&
+                            change.clientSession.sessionId === currentSessionId &&
+                            change.clientSession.role !== currentSession.role)
+                        ),
                     ),
                     Stream.mapEffect((change) =>
                       Ref.updateAndGet(revisionRef, (revision) => revision + 1).pipe(
@@ -3123,46 +3137,38 @@ export const websocketRpcRouteLayer = Layer.unwrap(
             onNone: () => false,
             onSome: hasObservedPrivateRpcTransport,
           });
-        const rpcWebSocketHttpEffect = yield* RpcServer.toHttpEffectWebsocket(WsRpcGroup, {
-          disableTracing: true,
-        }).pipe(
-          Effect.provide(
-            makeWsRpcLayer(
-              session,
-              secureSecretTransport,
-              dictation,
-              orchestrationSubscriptionHub,
-              providerMaintenanceRunner,
-              mcpManagement,
-              !isRelay && !viaHttpsProxy && secureSecretTransport,
-              connectionId,
-              followUpQueueReactor,
-            ).pipe(
-              Layer.provideMerge(
-                isRelay ? RpcSerialization.layerNdjson : RpcSerialization.layerJson,
-              ),
-              Layer.provide(ProviderJournalMessageRepairLive),
+        const wsRpcLayer = makeWsRpcLayer(
+          session,
+          secureSecretTransport,
+          dictation,
+          orchestrationSubscriptionHub,
+          providerMaintenanceRunner,
+          mcpManagement,
+          !isRelay && !viaHttpsProxy && secureSecretTransport,
+          connectionId,
+          followUpQueueReactor,
+        ).pipe(
+          Layer.provideMerge(isRelay ? RpcSerialization.layerNdjson : RpcSerialization.layerJson),
+          Layer.provide(ProviderJournalMessageRepairLive),
+          Layer.provide(
+            SourceControlDiscoveryLayer.layer.pipe(
               Layer.provide(
-                SourceControlDiscoveryLayer.layer.pipe(
+                SourceControlProviderRegistry.layer.pipe(
                   Layer.provide(
-                    SourceControlProviderRegistry.layer.pipe(
-                      Layer.provide(
-                        Layer.mergeAll(
-                          AzureDevOpsCli.layer,
-                          BitbucketApi.layer,
-                          GitHubCli.layer,
-                          GitLabCli.layer,
-                        ),
-                      ),
-                      Layer.provideMerge(GitVcsDriver.layer),
-                      Layer.provide(
-                        VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer)),
-                      ),
+                    Layer.mergeAll(
+                      AzureDevOpsCli.layer,
+                      BitbucketApi.layer,
+                      GitHubCli.layer,
+                      GitLabCli.layer,
                     ),
                   ),
-                  Layer.provide(VcsProcess.layer),
+                  Layer.provideMerge(GitVcsDriver.layer),
+                  Layer.provide(
+                    VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer)),
+                  ),
                 ),
               ),
+              Layer.provide(VcsProcess.layer),
             ),
           ),
         );
@@ -3170,7 +3176,21 @@ export const websocketRpcRouteLayer = Layer.unwrap(
           sessions.markConnected(session.sessionId),
           () =>
             Effect.raceFirst(
-              rpcWebSocketHttpEffect,
+              // Own the RPC server and socket protocol in an inner scope inside `raceFirst`
+              // so session invalidation/demotion closes `clients` and tears down RPC fibers
+              // before `markDisconnected` publishes downstream changes, preventing exiting RPC
+              // streams from writing to an already-closed socket latch and deadlocking shutdown.
+              Effect.scoped(
+                Effect.gen(function* () {
+                  const rpcWebSocketHttpEffect = yield* RpcServer.toHttpEffectWebsocket(
+                    WsRpcGroup,
+                    {
+                      disableTracing: true,
+                    },
+                  ).pipe(Effect.provide(wsRpcLayer));
+                  return yield* rpcWebSocketHttpEffect;
+                }),
+              ),
               awaitSessionTerminated(sessions, session).pipe(Effect.as(HttpServerResponse.empty())),
             ),
           () =>

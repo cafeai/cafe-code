@@ -64,6 +64,15 @@ const sessionRoleFlag = Flag.choice("role", ["owner", "client"]).pipe(
   Flag.withDefault("owner"),
 );
 
+const pairingRoleFlag = Flag.choice("role", ["owner", "client"]).pipe(
+  Flag.withDescription("Role granted when the pairing token is redeemed."),
+  Flag.withDefault("client"),
+);
+
+const updateSessionRoleFlag = Flag.choice("role", ["owner", "client"]).pipe(
+  Flag.withDescription("Target role for the active session."),
+);
+
 const labelFlag = Flag.string("label").pipe(
   Flag.withDescription("Optional human-readable label."),
   Flag.optional,
@@ -106,18 +115,19 @@ class PasswordStdinRequiredError extends Data.TaggedError("PasswordStdinRequired
 const pairingCreateCommand = Command.make("create", {
   ...authLocationFlags,
   ttl: ttlFlag,
+  role: pairingRoleFlag,
   label: labelFlag,
   baseUrl: baseUrlFlag,
   json: jsonFlag,
 }).pipe(
-  Command.withDescription("Issue a new client pairing token."),
+  Command.withDescription("Issue a new one-time pairing token."),
   Command.withHandler((flags) =>
     runWithAuthControlPlane(
       flags,
       (authControlPlane) =>
         Effect.gen(function* () {
           const issued = yield* authControlPlane.createPairingLink({
-            role: "client",
+            role: flags.role,
             subject: "one-time-token",
             ...(Option.isSome(flags.ttl) ? { ttl: flags.ttl.value } : {}),
             ...(Option.isSome(flags.label) ? { label: flags.label.value } : {}),
@@ -139,13 +149,15 @@ const pairingListCommand = Command.make("list", {
   ...authLocationFlags,
   json: jsonFlag,
 }).pipe(
-  Command.withDescription("List active client pairing tokens without revealing their secrets."),
+  Command.withDescription("List active pairing tokens without revealing their secrets."),
   Command.withHandler((flags) =>
     runWithAuthControlPlane(
       flags,
       (authControlPlane) =>
         Effect.gen(function* () {
-          const pairingLinks = yield* authControlPlane.listPairingLinks({ role: "client" });
+          const pairingLinks = yield* authControlPlane.listPairingLinks({
+            excludeSubjects: ["owner-bootstrap"],
+          });
           yield* Console.log(formatPairingCredentialList(pairingLinks, { json: flags.json }));
         }),
       {
@@ -256,9 +268,37 @@ const sessionRevokeCommand = Command.make("revoke", {
   ),
 );
 
+const sessionRoleCommand = Command.make("role", {
+  ...authLocationFlags,
+  sessionId: Argument.string("session-id").pipe(
+    Argument.withDescription("Session id to update."),
+    Argument.withSchema(AuthSessionId),
+  ),
+  role: updateSessionRoleFlag,
+}).pipe(
+  Command.withDescription("Update an active session's role."),
+  Command.withHandler((flags) =>
+    runWithAuthControlPlane(flags, (authControlPlane) =>
+      Effect.gen(function* () {
+        const updated = yield* authControlPlane.updateSessionRole(flags.sessionId, flags.role);
+        yield* Console.log(
+          Option.isSome(updated)
+            ? `Updated session ${flags.sessionId} role to ${updated.value.role}.\n`
+            : `No active session found for ${flags.sessionId}.\n`,
+        );
+      }),
+    ),
+  ),
+);
+
 const sessionCommand = Command.make("session").pipe(
   Command.withDescription("Manage bearer sessions."),
-  Command.withSubcommands([sessionIssueCommand, sessionListCommand, sessionRevokeCommand]),
+  Command.withSubcommands([
+    sessionIssueCommand,
+    sessionListCommand,
+    sessionRevokeCommand,
+    sessionRoleCommand,
+  ]),
 );
 
 const passwordStatusCommand = Command.make("status", {

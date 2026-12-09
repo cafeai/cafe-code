@@ -30,6 +30,7 @@ import {
   RelayHostConfig,
   type RelayRuntimeIOShape,
 } from "./relay/runtime.ts";
+import { VisualizationArtifacts } from "./visualizations/service.ts";
 import { readRelayPrivate } from "./relay/privateFiles.ts";
 import { readProviderMcpCredentialIssuer } from "./auth/ProviderMcpCredentialBroker.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -570,6 +571,7 @@ const buildAppUnderTest = (options?: {
     repositoryIdentityResolver?: Partial<RepositoryIdentityResolverShape>;
     usageStats?: Partial<UsageStatsServiceShape>;
     scheduledFollowups?: Partial<ScheduledFollowupsShape>;
+    visualizations?: Partial<VisualizationArtifacts["Service"]>;
   };
 }) =>
   Effect.gen(function* () {
@@ -1177,6 +1179,15 @@ const buildAppUnderTest = (options?: {
       Layer.provide(
         options?.layers?.followUpQueueReactor
           ? Layer.succeed(FollowUpQueueReactor, options.layers.followUpQueueReactor)
+          : Layer.empty,
+      ),
+      Layer.provide(
+        options?.layers?.visualizations
+          ? Layer.mock(VisualizationArtifacts)({
+              inlineFrameDeadline: () => undefined,
+              list: () => Effect.succeed({ entries: [] }),
+              ...options.layers.visualizations,
+            })
           : Layer.empty,
       ),
       Layer.provide(
@@ -3974,6 +3985,48 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         ),
       );
     }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
+  );
+
+  it.effect(
+    "reports visualizationsReadable accurately per connection role and visualization service availability",
+    () =>
+      Effect.gen(function* () {
+        yield* buildAppUnderTest({ layers: { visualizations: {} } });
+
+        const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+        const ownerWsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          ownerCookie,
+        );
+        const ownerConfig = yield* Effect.scoped(
+          withWsRpcClient(ownerWsUrl, (client) => client[WS_METHODS.serverGetConfig]({})),
+        );
+        assert.strictEqual(ownerConfig.visualizationsReadable, true);
+
+        const pairing = yield* HttpClient.post("/api/auth/pairing-token", {
+          headers: { cookie: ownerCookie },
+        });
+        const { credential } = (yield* pairing.json) as { credential: string };
+        const clientCookie = yield* getAuthenticatedSessionCookieHeader(credential);
+        const clientWsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          clientCookie,
+        );
+        yield* Effect.scoped(
+          withWsRpcClient(clientWsUrl, (client) =>
+            Effect.gen(function* () {
+              const clientConfig = yield* client[WS_METHODS.serverGetConfig]({});
+              assert.strictEqual(clientConfig.visualizationsReadable, false);
+              const listError = yield* Effect.flip(
+                client[WS_METHODS.visualizationsList]({
+                  threadId: ThreadId.make("client-role-thread"),
+                }),
+              );
+              assert.include(listError.message, "current owner connection");
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
   );
 
   it.effect(
@@ -9015,6 +9068,245 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             }),
           ),
         );
+      }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
+  );
+
+  it.effect(
+    "enforces owner-only role elevation, cycles WebSockets cleanly, and surfaces owner pairing links",
+    (test) =>
+      Effect.gen(function* () {
+        yield* buildAppUnderTest();
+        const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+        const sameOrigin = new URL(yield* getHttpServerUrl("/")).origin;
+        const baseWsUrl = yield* getWsServerUrl("/ws", { authenticated: false });
+
+        const clientPairing = yield* HttpClient.post("/api/auth/pairing-token", {
+          headers: { cookie: ownerCookie },
+          body: HttpBody.jsonUnsafe({ label: "Remote phone" }),
+        });
+        assert.equal(clientPairing.status, 200);
+        const { credential: clientPairingCredential } = (yield* clientPairing.json) as {
+          readonly credential: string;
+        };
+        const clientCookie = yield* getAuthenticatedSessionCookieHeader(clientPairingCredential);
+
+        const clientsBefore = yield* HttpClient.get("/api/auth/clients", {
+          headers: { cookie: ownerCookie },
+        });
+        assert.equal(clientsBefore.status, 200);
+        const sessionsBefore = (yield* clientsBefore.json) as ReadonlyArray<{
+          readonly sessionId: string;
+          readonly role: "owner" | "client";
+          readonly current: boolean;
+        }>;
+        const ownerSession = sessionsBefore.find((entry) => entry.current);
+        const clientSession = sessionsBefore.find((entry) => !entry.current);
+        assert.isDefined(ownerSession);
+        assert.isDefined(clientSession);
+        assert.equal(clientSession.role, "client");
+
+        // Clients cannot elevate themselves, other sessions, or mint owner links.
+        const clientSelfPromote = yield* HttpClient.post("/api/auth/clients/role", {
+          headers: { cookie: clientCookie },
+          body: HttpBody.jsonUnsafe({ sessionId: clientSession.sessionId, role: "owner" }),
+        });
+        assert.equal(clientSelfPromote.status, 403);
+        const clientMintOwner = yield* HttpClient.post("/api/auth/pairing-token", {
+          headers: { cookie: clientCookie },
+          body: HttpBody.jsonUnsafe({ role: "owner" }),
+        });
+        assert.equal(clientMintOwner.status, 403);
+
+        // Owners cannot change their own current session role.
+        const ownerSelfDemote = yield* HttpClient.post("/api/auth/clients/role", {
+          headers: { cookie: ownerCookie },
+          body: HttpBody.jsonUnsafe({ sessionId: ownerSession.sessionId, role: "client" }),
+        });
+        assert.equal(ownerSelfDemote.status, 403);
+
+        // An open WS under the old client role terminates cleanly upon promotion.
+        const closed = yield* Deferred.make<void>();
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const ws = yield* Effect.acquireRelease(
+              Effect.callback<InstanceType<typeof NodeSocket.NodeWS.WebSocket>, number>(
+                (resume) => {
+                  if (test.signal.aborted) {
+                    resume(Effect.fail(0));
+                    return;
+                  }
+                  const socket = new NodeSocket.NodeWS.WebSocket(baseWsUrl, {
+                    headers: { cookie: clientCookie, origin: sameOrigin },
+                  });
+                  const onAbort = () => socket.terminate();
+                  test.signal.addEventListener("abort", onAbort, { once: true });
+                  socket.on("close", () => {
+                    Effect.runSync(Deferred.succeed(closed, undefined));
+                  });
+                  socket.once("open", () => {
+                    test.signal.removeEventListener("abort", onAbort);
+                    resume(Effect.succeed(socket));
+                  });
+                  socket.once("unexpected-response", (_req, res) => {
+                    test.signal.removeEventListener("abort", onAbort);
+                    res.resume();
+                    const status = res.statusCode ?? 0;
+                    socket.terminate();
+                    resume(Effect.fail(status));
+                  });
+                  socket.once("error", () => {
+                    test.signal.removeEventListener("abort", onAbort);
+                    if (socket.readyState !== NodeSocket.NodeWS.WebSocket.OPEN) {
+                      resume(Effect.fail(0));
+                    }
+                  });
+                  return Effect.sync(() => {
+                    test.signal.removeEventListener("abort", onAbort);
+                    socket.terminate();
+                  });
+                },
+              ),
+              (socket) =>
+                Effect.promise(
+                  () =>
+                    new Promise<void>((resolve) => {
+                      if (socket.readyState === NodeSocket.NodeWS.WebSocket.CLOSED) {
+                        resolve();
+                        return;
+                      }
+                      socket.once("close", () => resolve());
+                      socket.once("error", () => {
+                        if (socket.readyState === NodeSocket.NodeWS.WebSocket.CLOSED) resolve();
+                      });
+                      socket.terminate();
+                    }),
+                ),
+            );
+            assert.equal(ws.readyState, NodeSocket.NodeWS.WebSocket.OPEN);
+
+            const promoteResponse = yield* HttpClient.post("/api/auth/clients/role", {
+              headers: { cookie: ownerCookie },
+              body: HttpBody.jsonUnsafe({ sessionId: clientSession.sessionId, role: "owner" }),
+            });
+            assert.equal(promoteResponse.status, 200);
+            const promoteBody = (yield* promoteResponse.json) as {
+              readonly updated: boolean;
+              readonly clientSession?: { readonly sessionId: string; readonly role: string };
+            };
+            assert.isTrue(promoteBody.updated);
+            assert.equal(promoteBody.clientSession?.role, "owner");
+
+            const closeTimed = yield* Deferred.await(closed).pipe(
+              Effect.timeoutOption(Duration.seconds(5)),
+            );
+            assert.isTrue(Option.isSome(closeTimed), "await-promote-ws-close timed out");
+            assert.notEqual(ws.readyState, NodeSocket.NodeWS.WebSocket.OPEN);
+          }),
+        );
+
+        // Promoted client succeeds on owner HTTP & WS routes using its existing cookie.
+        const clientsAsPromoted = yield* HttpClient.get("/api/auth/clients", {
+          headers: { cookie: clientCookie },
+        });
+        assert.equal(clientsAsPromoted.status, 200);
+
+        const promotedWsUrl = appendSessionCookieToWsUrl(baseWsUrl, clientCookie);
+        const promotedEnded = yield* Deferred.make<void>();
+        let ownerPairingCredential = "";
+        yield* Effect.scoped(
+          withWsRpcClient(promotedWsUrl, (promotedWs) =>
+            Effect.gen(function* () {
+              const events = yield* Queue.unbounded<AuthAccessStreamEvent>();
+              const fiber = yield* promotedWs[WS_METHODS.subscribeAuthAccess]({}).pipe(
+                Stream.tap((event) => Queue.offer(events, event)),
+                Stream.ensuring(Deferred.succeed(promotedEnded, undefined)),
+                Stream.runDrain,
+                Effect.exit,
+                Effect.forkChild,
+              );
+              const snapshotOpt = yield* Queue.take(events).pipe(
+                Effect.timeoutOption(Duration.seconds(5)),
+              );
+              if (Option.isNone(snapshotOpt)) {
+                assert.fail("await-auth-access-snapshot timed out");
+              }
+              assert.equal(snapshotOpt.value.type, "snapshot");
+
+              // Owner-created owner pairing link appears in subscribeAuthAccess & listPairingLinks.
+              const ownerPairing = yield* HttpClient.post("/api/auth/pairing-token", {
+                headers: { cookie: ownerCookie },
+                body: HttpBody.jsonUnsafe({ label: "Trusted phone", role: "owner" }),
+              });
+              assert.equal(ownerPairing.status, 200);
+              const ownerPairingBody = (yield* ownerPairing.json) as {
+                readonly id: string;
+                readonly credential: string;
+              };
+              ownerPairingCredential = ownerPairingBody.credential;
+              let sawOwnerLink = false;
+              while (!sawOwnerLink) {
+                const eventOpt = yield* Queue.take(events).pipe(
+                  Effect.timeoutOption(Duration.seconds(5)),
+                );
+                if (Option.isNone(eventOpt)) {
+                  assert.fail("await-owner-pairing-upsert timed out");
+                }
+                const event = eventOpt.value;
+                if (
+                  event.type === "pairingLinkUpserted" &&
+                  event.payload.id === ownerPairingBody.id
+                ) {
+                  assert.equal(event.payload.role, "owner");
+                  assert.equal(event.payload.subject, "one-time-token");
+                  sawOwnerLink = true;
+                }
+              }
+
+              const linksResponse = yield* HttpClient.get("/api/auth/pairing-links", {
+                headers: { cookie: ownerCookie },
+              });
+              assert.equal(linksResponse.status, 200);
+              const links = (yield* linksResponse.json) as ReadonlyArray<{
+                readonly id: string;
+                readonly role: string;
+                readonly subject: string;
+              }>;
+              assert.isTrue(
+                links.some(
+                  (link) =>
+                    link.id === ownerPairingBody.id &&
+                    link.role === "owner" &&
+                    link.subject === "one-time-token",
+                ),
+              );
+
+              // Demoting back to client terminates subscribeAuthAccess & restores 403.
+              const demoteResponse = yield* HttpClient.post("/api/auth/clients/role", {
+                headers: { cookie: ownerCookie },
+                body: HttpBody.jsonUnsafe({ sessionId: clientSession.sessionId, role: "client" }),
+              });
+              assert.equal(demoteResponse.status, 200);
+              const endedOpt = yield* Deferred.await(promotedEnded).pipe(
+                Effect.timeoutOption(Duration.seconds(5)),
+              );
+              assert.isTrue(Option.isSome(endedOpt), "await-demote-auth-access-end timed out");
+              yield* Fiber.await(fiber);
+            }),
+          ),
+        );
+
+        const clientsAfterDemote = yield* HttpClient.get("/api/auth/clients", {
+          headers: { cookie: clientCookie },
+        });
+        assert.equal(clientsAfterDemote.status, 403);
+
+        // Redeeming the owner pairing link issues an owner session directly.
+        const redeemedOwnerCookie =
+          yield* getAuthenticatedSessionCookieHeader(ownerPairingCredential);
+        const redeemedClients = yield* HttpClient.get("/api/auth/clients", {
+          headers: { cookie: redeemedOwnerCookie },
+        });
+        assert.equal(redeemedClients.status, 200);
       }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
   );
 

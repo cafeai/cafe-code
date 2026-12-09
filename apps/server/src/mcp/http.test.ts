@@ -31,6 +31,7 @@ import { WorkspacePaths } from "../workspace/Services/WorkspacePaths.ts";
 import type { CafeMcpDependencies } from "./CafeMcpServer.ts";
 import { cafeMcpRouteLayer } from "./http.ts";
 import { makeMcpOperations } from "./operations.ts";
+import { installManagementSessionRuntime, makeManagementSessionRuntime } from "./sessionRuntime.ts";
 import type { IssuedSession } from "../auth/Services/SessionCredentialService.ts";
 
 const threadId = ThreadId.make("http-launch-chat");
@@ -369,6 +370,59 @@ describe("management usage HTTP ownership", () => {
         target: { selection: "explicit" },
       });
     } finally {
+      await h.close();
+    }
+  });
+
+  it("authenticates ephemeral daemon-owned management tokens without auth_sessions and revokes immediately on dispose or close", async (context) => {
+    const h = await harness(context);
+    const ephemeralRuntime = makeManagementSessionRuntime();
+    const uninstall = installManagementSessionRuntime(ephemeralRuntime);
+    try {
+      const browser = await h.issue({
+        subject: "browser-owner",
+        role: "owner",
+        method: "browser-session-cookie",
+      });
+      const grant = await Effect.runPromise(
+        ephemeralRuntime.issue({
+          threadId,
+          providerInstanceId: instanceId,
+        }),
+      );
+      const client = await h.connect(grant.token, browser.token);
+      const current = await h.call(client, { name: "get_thread_usage", arguments: {} });
+      expect(current.isError).not.toBe(true);
+      expect(current.structuredContent).toMatchObject({
+        threadId,
+        target: {
+          selection: "authenticated-launch",
+          scope: "cafe-thread",
+          launchMatchesSession: true,
+        },
+      });
+      expect(JSON.stringify(current)).not.toContain(grant.token);
+
+      const malformed = await h.raw("cafe-mgmt-session:not-hex");
+      expect(malformed.status).toBe(401);
+
+      grant.revoke();
+      const revoked = await h.raw(grant.token);
+      expect(revoked.status).toBe(401);
+      expect(await h.text(revoked)).not.toContain(grant.token);
+
+      const second = await Effect.runPromise(
+        ephemeralRuntime.issue({
+          threadId,
+          providerInstanceId: instanceId,
+        }),
+      );
+      ephemeralRuntime.close();
+      const afterClose = await h.raw(second.token);
+      expect(afterClose.status).toBe(401);
+    } finally {
+      uninstall();
+      ephemeralRuntime.close();
       await h.close();
     }
   });

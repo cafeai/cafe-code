@@ -3,6 +3,7 @@ import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import type * as Option from "effect/Option";
 import * as Context from "effect/Context";
 import type { SessionRole } from "./SessionCredentialService.ts";
 
@@ -61,6 +62,10 @@ export interface AuthControlPlaneShape {
   readonly revokeOtherSessionsExcept: (
     sessionId: AuthContracts.AuthSessionId,
   ) => Effect.Effect<number, AuthControlPlaneError>;
+  readonly updateSessionRole: (
+    sessionId: AuthContracts.AuthSessionId,
+    role: SessionRole,
+  ) => Effect.Effect<Option.Option<AuthContracts.AuthClientSession>, AuthControlPlaneError>;
   readonly isAdminPasswordConfigured: Effect.Effect<boolean, AuthControlPlaneError>;
   readonly setAdminPassword: (password: string) => Effect.Effect<void, AuthControlPlaneError>;
   readonly clearAdminPassword: Effect.Effect<void, AuthControlPlaneError>;

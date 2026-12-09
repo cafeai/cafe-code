@@ -9,6 +9,7 @@ import { Button } from "../ui/button";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ExpandedImageViewer } from "./ExpandedImageViewer";
 import { useChatPane } from "../../chatPaneContext";
+import { registerAndroidBackHandler } from "../../environments/android/backHandler";
 
 interface ExpandedImageDialogProps {
   preview: ExpandedImagePreview;
@@ -79,6 +80,14 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   }, [navigateImage, onClose, preview.images.length, pane.active, pane.visible]);
 
   const item = preview.images[preview.index];
+  useEffect(() => {
+    if (!pane.visible || !item) return;
+    return registerAndroidBackHandler(() => {
+      onClose();
+      return true;
+    });
+  }, [item, onClose, pane.visible]);
+
   if (!item || !pane.visible) return null;
   const reserveNativeTitlebar = isElectron && isWindowsPlatform(navigator.platform);
 

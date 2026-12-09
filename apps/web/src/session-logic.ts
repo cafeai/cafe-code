@@ -29,7 +29,7 @@ import {
   type ThreadId,
   type TurnId,
 } from "@cafecode/contracts";
-import { summarizeToolArguments } from "@cafecode/shared/toolActivity";
+import { classifySearchToolActivity, summarizeToolArguments } from "@cafecode/shared/toolActivity";
 import { deriveCurrentNativeAgentStarts } from "@cafecode/shared/liveWork";
 import { codexRecoveryWorkLogLabel, nativeRetryWorkLogLabel } from "./codexRecovery";
 import {
@@ -1636,8 +1636,33 @@ function toDerivedWorkLogEntry(
   if (webMcpInvocation !== undefined) entry.webMcpInvocation = webMcpInvocation;
   if (itemType === "web_search") {
     const nativeToolName = asRecord(payload?.data)?.nativeToolName;
-    if (nativeToolName === "web_search") entry.displayToolTitle = uiText("Searched the web");
-    else if (nativeToolName === "fetch_url") entry.displayToolTitle = uiText("Opened web page");
+    if (title === "Searched the web" || nativeToolName === "web_search") {
+      entry.displayToolTitle = uiText("Searched the web");
+    } else if (title === "Opened web page" || nativeToolName === "fetch_url") {
+      entry.displayToolTitle = uiText("Opened web page");
+    } else if (
+      title === "Searched files" ||
+      (!title &&
+        (activity.summary === "Searched files" ||
+          activity.summary === "Searched files started" ||
+          activity.summary === "Searched files completed"))
+    ) {
+      const searchCategory = classifySearchToolActivity({
+        itemType,
+        data: payload?.data,
+      });
+      if (searchCategory === "web_search") {
+        entry.displayToolTitle = uiText("Searched the web");
+        if (entry.displayLabel && activity.summary === "Searched files started") {
+          delete entry.displayLabel;
+        }
+      } else if (searchCategory === "web_fetch") {
+        entry.displayToolTitle = uiText("Opened web page");
+        if (entry.displayLabel && activity.summary === "Searched files started") {
+          delete entry.displayLabel;
+        }
+      }
+    }
   }
   if (itemType) {
     entry.itemType = itemType;

@@ -299,8 +299,21 @@ export const AuthRevokeClientSessionInput = Schema.Struct({
 });
 export type AuthRevokeClientSessionInput = typeof AuthRevokeClientSessionInput.Type;
 
+export const AuthUpdateClientSessionRoleInput = Schema.Struct({
+  sessionId: AuthSessionId,
+  role: AuthSessionRole,
+});
+export type AuthUpdateClientSessionRoleInput = typeof AuthUpdateClientSessionRoleInput.Type;
+
+export const AuthUpdateClientSessionRoleResult = Schema.Struct({
+  updated: Schema.Boolean,
+  clientSession: Schema.optionalKey(AuthClientSession),
+});
+export type AuthUpdateClientSessionRoleResult = typeof AuthUpdateClientSessionRoleResult.Type;
+
 export const AuthCreatePairingCredentialInput = Schema.Struct({
   label: Schema.optionalKey(TrimmedNonEmptyString),
+  role: Schema.optionalKey(AuthSessionRole),
 });
 export type AuthCreatePairingCredentialInput = typeof AuthCreatePairingCredentialInput.Type;
 

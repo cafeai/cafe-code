@@ -4,7 +4,10 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import type * as EffectAcpSchema from "effect-acp/schema";
-import { deriveToolActivityPresentation } from "@cafecode/shared/toolActivity";
+import {
+  classifySearchToolActivity,
+  deriveToolActivityPresentation,
+} from "@cafecode/shared/toolActivity";
 import type { ToolLifecycleItemType } from "@cafecode/contracts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -362,11 +365,17 @@ function makeToolCallState(
   const rawOutputActionType = isRecord(rawOutputAction)
     ? normalizeToolKind(rawOutputAction.type)
     : undefined;
+  const rawOutputActionTypeLower = rawOutputActionType?.toLowerCase();
   // Grok 1.0.4 can send a completed web-search update with only
   // rawOutput.action.type/query. Recover the stable ACP kind here so a sparse
   // completion still produces presentation detail before state is merged.
   const kind =
-    normalizeToolKind(input.kind) ?? (rawOutputActionType === "search" ? "search" : undefined);
+    normalizeToolKind(input.kind) ??
+    (rawOutputActionTypeLower === "search"
+      ? "search"
+      : rawOutputActionTypeLower === "open_page" || rawOutputActionTypeLower === "fetch"
+        ? "fetch"
+        : undefined);
   if (kind) {
     data.kind = kind;
   }
@@ -440,7 +449,26 @@ export function mergeToolCallState(
 ): AcpToolCallState {
   const nextKind = typeof next.data.kind === "string" ? next.data.kind : undefined;
   const kind = nextKind ?? previous?.kind;
-  const title = next.title ?? previous?.title;
+  const mergedData: Record<string, unknown> = {
+    ...previous?.data,
+    ...next.data,
+  };
+  let title = next.title ?? previous?.title;
+  if (
+    (previous?.title === "Searched the web" || previous?.title === "Opened web page") &&
+    next.title === "Searched files"
+  ) {
+    const mergedCategory = classifySearchToolActivity({
+      itemType: canonicalItemTypeFromAcpToolKind(kind),
+      title: previous.title,
+      data: mergedData,
+    });
+    if (mergedCategory === "web_search") {
+      title = "Searched the web";
+    } else if (mergedCategory === "web_fetch") {
+      title = "Opened web page";
+    }
+  }
   const status = next.status ?? previous?.status;
   const command = next.command ?? previous?.command;
   const detail = next.detail ?? previous?.detail;
@@ -451,10 +479,7 @@ export function mergeToolCallState(
     ...(status ? { status } : {}),
     ...(command ? { command } : {}),
     ...(detail ? { detail } : {}),
-    data: {
-      ...previous?.data,
-      ...next.data,
-    },
+    data: mergedData,
   };
 }
 

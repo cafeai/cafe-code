@@ -16,6 +16,7 @@ import { SessionCredentialService } from "../auth/Services/SessionCredentialServ
 import { TwoFactorService } from "../auth/Services/TwoFactorService.ts";
 import { totpAtStep } from "../auth/totp.ts";
 import { makeRelayAuth } from "./auth.ts";
+import { isRelayAppRoute } from "./runtime.ts";
 
 const dependencies = ServerAuthLive.pipe(
   Layer.provide(ServerSecretStoreLive),
@@ -155,6 +156,39 @@ it.layer(NodeServices.layer)("durable Cafe relay auth", (it) => {
         expect(results.filter((result) => result._tag === "Success")).toHaveLength(1);
         expect((yield* sql`SELECT COUNT(*) AS count FROM relay_device_sessions`)[0]?.count).toBe(1);
         expect((yield* sql`SELECT COUNT(*) AS count FROM auth_sessions`)[0]?.count).toBe(1);
+      }).pipe(Effect.provide(dependencies)),
+  );
+
+  it.effect(
+    "reflects session role elevation and demotion on Relay resume and allows the role endpoint",
+    () =>
+      Effect.gen(function* () {
+        const relay = yield* makeRelayAuth,
+          sessions = yield* SessionCredentialService;
+        const binding = scope(),
+          invitation = yield* relay.issue({ ...binding, role: "client" });
+        const paired = yield* relay.authenticate(binding, {
+          environmentId: binding.environmentId,
+          operation: "pair",
+          credential: invitation.secret,
+        });
+        expect(paired.result.role).toBe("client");
+
+        const resumeInput = {
+          environmentId: binding.environmentId,
+          operation: "resume" as const,
+          credential: paired.result.bearerToken,
+        };
+        yield* sessions.updateRole(paired.session.sessionId, "owner");
+        const promotedResume = yield* relay.authenticate(binding, resumeInput);
+        expect(promotedResume.result.role).toBe("owner");
+        expect(promotedResume.session.role).toBe("owner");
+
+        yield* sessions.updateRole(paired.session.sessionId, "client");
+        const demotedResume = yield* relay.authenticate(binding, resumeInput);
+        expect(demotedResume.result.role).toBe("client");
+        expect(demotedResume.session.role).toBe("client");
+        expect(isRelayAppRoute("POST", "/api/auth/clients/role")).toBe(true);
       }).pipe(Effect.provide(dependencies)),
   );
 });

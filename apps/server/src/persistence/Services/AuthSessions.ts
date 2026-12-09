@@ -78,6 +78,13 @@ export const RenewAuthSessionInput = Schema.Struct({
 });
 export type RenewAuthSessionInput = typeof RenewAuthSessionInput.Type;
 
+export const UpdateAuthSessionRoleInput = Schema.Struct({
+  sessionId: AuthSessionId,
+  role: Schema.Literals(["owner", "client"]),
+  now: Schema.DateTimeUtcFromString,
+});
+export type UpdateAuthSessionRoleInput = typeof UpdateAuthSessionRoleInput.Type;
+
 export interface AuthSessionRepositoryShape {
   readonly create: (
     input: CreateAuthSessionInput,
@@ -88,7 +95,7 @@ export interface AuthSessionRepositoryShape {
   readonly renew: (
     input: RenewAuthSessionInput,
   ) => Effect.Effect<
-    Option.Option<Pick<AuthSessionRecord, "issuedAt" | "expiresAt">>,
+    Option.Option<Pick<AuthSessionRecord, "issuedAt" | "expiresAt" | "role">>,
     AuthSessionRepositoryError
   >;
   readonly listActive: (
@@ -100,6 +107,9 @@ export interface AuthSessionRepositoryShape {
   readonly revokeAllExcept: (
     input: RevokeOtherAuthSessionsInput,
   ) => Effect.Effect<ReadonlyArray<AuthSessionId>, AuthSessionRepositoryError>;
+  readonly updateRole: (
+    input: UpdateAuthSessionRoleInput,
+  ) => Effect.Effect<boolean, AuthSessionRepositoryError>;
   readonly setLastConnectedAt: (
     input: SetAuthSessionLastConnectedAtInput,
   ) => Effect.Effect<void, AuthSessionRepositoryError>;

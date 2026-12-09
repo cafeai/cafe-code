@@ -48,6 +48,7 @@
     "src/components/settings/TwoFactorManagementRow.browser.tsx",
     "src/components/settings/SavedEnvironmentsSettings.browser.tsx",
     "src/components/auth/PairingRouteSurface.browser.tsx",
+    "src/components/auth/RelayEntry.browser.tsx",
     "src/components/settings/DataProfileSettings.browser.tsx",
     "src/components/ContextMenu.browser.tsx",
     "src/components/SidebarChromeHeader.browser.tsx",
@@ -92,7 +93,8 @@
     "src/components/chat/AxiomSecurityControl.browser.tsx",
     "src/components/chat/AxiomMcpControl.browser.tsx",
     "src/components/settings/UsageStatsPanel.browser.tsx",
-    "src/components/chat/MessagesTimeline.images.browser.tsx"
+    "src/components/chat/MessagesTimeline.images.browser.tsx",
+    "src/components/chat/RelayImageResource.browser.tsx"
   ],
   "mermaidSecurityFiles": ["src/components/MermaidSecurity.browser.tsx"],
   "mermaidFamilyFiles": [

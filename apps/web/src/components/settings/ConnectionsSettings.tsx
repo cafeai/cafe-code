@@ -1,4 +1,5 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
+import { AndroidRelayConnectionSettings } from "./AndroidRelayConnectionSettings";
 import { RelayConnectionsSettings } from "./RelayConnectionsSettings";
 import { uiFormatDateTime, uiText, type UiLocale } from "@cafecode/shared/i18n";
 import { UiMessage } from "~/i18n";
@@ -14,6 +15,7 @@ import { type ReactNode, memo, useCallback, useEffect, useMemo, useState } from 
 import {
   type AuthClientSession,
   type AuthPairingLink,
+  type AuthSessionRole,
   type AdvertisedEndpoint,
   type DesktopServerExposureState,
 } from "@cafecode/contracts";
@@ -33,6 +35,7 @@ import {
   useRelativeTimeTick,
 } from "./settingsLayout";
 import { Badge } from "../ui/badge";
+import { Checkbox } from "../ui/checkbox";
 import { InfoTip } from "../ui/info-tip";
 import { Input } from "../ui/input";
 import {
@@ -75,7 +78,10 @@ import {
 import { Textarea } from "../ui/textarea";
 import { setPairingTokenOnUrl } from "../../pairingUrl";
 import {
+  getPrimarySessionRole,
   isLoopbackHostname,
+  readPrimaryEnvironmentDescriptor,
+  subscribePrimarySessionRole,
   type ServerClientSessionRecord,
   type ServerPairingLinkRecord,
 } from "~/environments/primary";
@@ -86,7 +92,6 @@ import {
   readEnvironmentConnection,
 } from "~/environments/runtime";
 import { useWorkspaceEnvironmentId } from "~/environments/workspace";
-import { readPrimaryEnvironmentDescriptor } from "~/environments/primary";
 import { createWorkspaceAuthApi } from "~/environments/workspaceAuth";
 import { TwoFactorManagementRow } from "./TwoFactorManagementRow";
 import { useUiStateStore } from "~/uiStateStore";
@@ -106,6 +111,7 @@ type ConnectionFeedbackCode =
   | "https-update-failed"
   | "pairing-revoke-failed"
   | "client-revoke-failed"
+  | "client-role-update-failed"
   | "other-clients-revoke-failed"
   | "exposure-load-failed"
   | "endpoints-load-failed";
@@ -148,6 +154,8 @@ function formatConnectionFeedback(feedback: ConnectionFeedback, locale: UiLocale
       return uiText("Failed to revoke pairing link.", undefined, undefined, locale);
     case "client-revoke-failed":
       return uiText("Failed to revoke client access.", undefined, undefined, locale);
+    case "client-role-update-failed":
+      return uiText("Failed to update device role.", undefined, undefined, locale);
     case "other-clients-revoke-failed":
       return uiText("Failed to revoke other clients.", undefined, undefined, locale);
     case "exposure-load-failed":
@@ -796,7 +804,12 @@ type ConnectedClientListRowProps = {
   clientSession: ServerClientSessionRecord;
   presentation?: AccessSectionPresentation;
   revokingClientSessionId: string | null;
+  updatingRoleClientSessionId: string | null;
   onRevokeSession: (sessionId: ServerClientSessionRecord["sessionId"]) => void;
+  onUpdateSessionRole: (
+    sessionId: ServerClientSessionRecord["sessionId"],
+    role: AuthSessionRole,
+  ) => Promise<void>;
 };
 
 function clientDeviceTypeLabel(
@@ -822,10 +835,13 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
   clientSession,
   presentation = "current",
   revokingClientSessionId,
+  updatingRoleClientSessionId,
   onRevokeSession,
+  onUpdateSessionRole,
 }: ConnectedClientListRowProps) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
+  const [confirmPromoteOpen, setConfirmPromoteOpen] = useState(false);
 
   const nowMs = useRelativeTimeTick(1_000);
   const isLive = clientSession.current || clientSession.connected;
@@ -864,6 +880,13 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
     ([clientSession.client.os, clientSession.client.browser].filter(Boolean).join(" · ") ||
       clientSession.subject);
 
+  const isProtectedSession =
+    clientSession.subject === "cafe-mcp-local-bridge" ||
+    clientSession.subject.startsWith("provider:");
+  const isUpdatingRole = updatingRoleClientSessionId === clientSession.sessionId;
+  const isRevoking = revokingClientSessionId === clientSession.sessionId;
+  const isSessionBusy = isRevoking || isUpdatingRole;
+
   return (
     <div className={accessRowClassName(presentation)}>
       <div className={ITEM_ROW_INNER_CLASSNAME}>
@@ -885,19 +908,99 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
             {[roleLabel, ...deviceInfoBits].join(" · ")}
           </p>
         </div>
-        <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
+        <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
           {!clientSession.current ? (
-            <Button
-              size="xs"
-              variant="destructive-outline"
-              disabled={revokingClientSessionId === clientSession.sessionId}
-              aria-busy={revokingClientSessionId === clientSession.sessionId || undefined}
-              onClick={() => void onRevokeSession(clientSession.sessionId)}
-            >
-              <BusyButtonLabel busy={revokingClientSessionId === clientSession.sessionId}>
-                {uiText("Revoke", undefined, undefined, uiLocale)}
-              </BusyButtonLabel>
-            </Button>
+            <>
+              {!isProtectedSession ? (
+                clientSession.role === "client" ? (
+                  <>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={isSessionBusy}
+                      aria-busy={isUpdatingRole || undefined}
+                      onClick={() => setConfirmPromoteOpen(true)}
+                    >
+                      <BusyButtonLabel busy={isUpdatingRole}>
+                        {uiText("Promote to owner", undefined, undefined, uiLocale)}
+                      </BusyButtonLabel>
+                    </Button>
+                    <AlertDialog
+                      open={confirmPromoteOpen}
+                      onOpenChange={(open) => {
+                        if (!isUpdatingRole) {
+                          setConfirmPromoteOpen(open);
+                        }
+                      }}
+                    >
+                      <AlertDialogPopup>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>
+                            {uiText("Promote device to owner?", undefined, undefined, uiLocale)}
+                          </AlertDialogTitle>
+                          <AlertDialogDescription>
+                            {uiText(
+                              "Owner devices can manage server settings, issue pairing links, and manage other devices.",
+                              undefined,
+                              undefined,
+                              uiLocale,
+                            )}
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogClose
+                            disabled={isUpdatingRole}
+                            render={<Button variant="outline" disabled={isUpdatingRole} />}
+                          >
+                            {uiText("Cancel", undefined, undefined, uiLocale)}
+                          </AlertDialogClose>
+                          <Button
+                            disabled={isUpdatingRole}
+                            aria-busy={isUpdatingRole || undefined}
+                            onClick={() =>
+                              void onUpdateSessionRole(clientSession.sessionId, "owner")
+                                .then(() => setConfirmPromoteOpen(false))
+                                .catch(() => undefined)
+                            }
+                          >
+                            <BusyButtonLabel busy={isUpdatingRole}>
+                              {uiText("Promote", undefined, undefined, uiLocale)}
+                            </BusyButtonLabel>
+                          </Button>
+                        </AlertDialogFooter>
+                      </AlertDialogPopup>
+                    </AlertDialog>
+                  </>
+                ) : (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={isSessionBusy}
+                    aria-busy={isUpdatingRole || undefined}
+                    onClick={() =>
+                      void onUpdateSessionRole(clientSession.sessionId, "client").catch(
+                        () => undefined,
+                      )
+                    }
+                  >
+                    <BusyButtonLabel busy={isUpdatingRole}>
+                      {uiText("Demote to client", undefined, undefined, uiLocale)}
+                    </BusyButtonLabel>
+                  </Button>
+                )
+              ) : null}
+              <Button
+                size="xs"
+                variant="destructive-outline"
+                disabled={isSessionBusy}
+                aria-busy={isRevoking || undefined}
+                onClick={() => void onRevokeSession(clientSession.sessionId)}
+              >
+                <BusyButtonLabel busy={isRevoking}>
+                  {uiText("Revoke", undefined, undefined, uiLocale)}
+                </BusyButtonLabel>
+              </Button>
+            </>
           ) : null}
         </div>
       </div>
@@ -906,6 +1009,7 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
 });
 
 type AuthorizedClientsHeaderActionProps = {
+  canCreatePairingLink: boolean;
   createPairingCredential: ReturnType<
     typeof createWorkspaceAuthApi
   >["createServerPairingCredential"];
@@ -915,6 +1019,7 @@ type AuthorizedClientsHeaderActionProps = {
 };
 
 const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHeaderAction({
+  canCreatePairingLink,
   createPairingCredential,
   clientSessions,
   isRevokingOtherClients,
@@ -924,13 +1029,15 @@ const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHeaderActio
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [pairingLabel, setPairingLabel] = useState("");
+  const [grantOwner, setGrantOwner] = useState(false);
   const [isCreatingPairingLink, setIsCreatingPairingLink] = useState(false);
 
   const handleCreatePairingLink = useCallback(async () => {
     setIsCreatingPairingLink(true);
     try {
-      await createPairingCredential(pairingLabel);
+      await createPairingCredential(pairingLabel, grantOwner ? { role: "owner" } : undefined);
       setPairingLabel("");
+      setGrantOwner(false);
       setDialogOpen(false);
     } catch (error) {
       const message =
@@ -947,7 +1054,7 @@ const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHeaderActio
     } finally {
       setIsCreatingPairingLink(false);
     }
-  }, [pairingLabel, createPairingCredential, uiLocale]);
+  }, [pairingLabel, grantOwner, createPairingCredential, uiLocale]);
 
   return (
     <div className="flex items-center gap-2">
@@ -964,71 +1071,95 @@ const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHeaderActio
           {uiText("Revoke others", undefined, undefined, uiLocale)}
         </BusyButtonLabel>
       </Button>
-      <Dialog
-        open={dialogOpen}
-        onOpenChange={(open) => {
-          setDialogOpen(open);
-          if (!open) {
-            setPairingLabel("");
-          }
-        }}
-      >
-        <DialogTrigger
-          render={
-            <Button size="xs" variant="default">
-              <PlusIcon className="size-3" />
-              {uiText("Create link", undefined, undefined, uiLocale)}
-            </Button>
-          }
-        />
-        <DialogPopup className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>
-              {uiText("Create pairing link", undefined, undefined, uiLocale)}
-            </DialogTitle>
-            <DialogDescription>
-              {uiText(
-                "Another device can use this one-time link to connect.",
-                undefined,
-                undefined,
-                uiLocale,
-              )}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
-            <label className="block">
-              <span className="mb-1.5 block text-xs font-medium text-foreground">
-                {uiText("Device name (optional)", undefined, undefined, uiLocale)}
-              </span>
-              <Input
-                value={pairingLabel}
-                onChange={(event) => setPairingLabel(event.target.value)}
-                placeholder={uiText("e.g. Living room iPad", undefined, undefined, uiLocale)}
-                disabled={isCreatingPairingLink}
-                autoFocus
-              />
-            </label>
-          </DialogPanel>
-          <DialogFooter variant="bare">
-            <Button
-              variant="outline"
-              disabled={isCreatingPairingLink}
-              onClick={() => setDialogOpen(false)}
-            >
-              {uiText("Cancel", undefined, undefined, uiLocale)}
-            </Button>
-            <Button
-              disabled={isCreatingPairingLink}
-              aria-busy={isCreatingPairingLink || undefined}
-              onClick={() => void handleCreatePairingLink()}
-            >
-              <BusyButtonLabel busy={isCreatingPairingLink}>
+      {canCreatePairingLink ? (
+        <Dialog
+          open={dialogOpen}
+          onOpenChange={(open) => {
+            setDialogOpen(open);
+            if (!open) {
+              setPairingLabel("");
+              setGrantOwner(false);
+            }
+          }}
+        >
+          <DialogTrigger
+            render={
+              <Button size="xs" variant="default">
+                <PlusIcon className="size-3" />
                 {uiText("Create link", undefined, undefined, uiLocale)}
-              </BusyButtonLabel>
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
+              </Button>
+            }
+          />
+          <DialogPopup className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle>
+                {uiText("Create pairing link", undefined, undefined, uiLocale)}
+              </DialogTitle>
+              <DialogDescription>
+                {uiText(
+                  "Another device can use this one-time link to connect.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogPanel className="space-y-3">
+              <label className="block">
+                <span className="mb-1.5 block text-xs font-medium text-foreground">
+                  {uiText("Device name (optional)", undefined, undefined, uiLocale)}
+                </span>
+                <Input
+                  value={pairingLabel}
+                  onChange={(event) => setPairingLabel(event.target.value)}
+                  placeholder={uiText("e.g. Living room iPad", undefined, undefined, uiLocale)}
+                  disabled={isCreatingPairingLink}
+                  autoFocus
+                />
+              </label>
+              <label className="flex items-start gap-2 text-sm">
+                <Checkbox
+                  checked={grantOwner}
+                  onCheckedChange={setGrantOwner}
+                  disabled={isCreatingPairingLink}
+                  className="mt-0.5"
+                />
+                <span className="space-y-0.5">
+                  <span className="block text-xs font-medium text-foreground">
+                    {uiText("Grant owner access to this device", undefined, undefined, uiLocale)}
+                  </span>
+                  <span className="block text-xs text-muted-foreground">
+                    {uiText(
+                      "Owner devices can manage server settings, issue pairing links, and manage other devices.",
+                      undefined,
+                      undefined,
+                      uiLocale,
+                    )}
+                  </span>
+                </span>
+              </label>
+            </DialogPanel>
+            <DialogFooter variant="bare">
+              <Button
+                variant="outline"
+                disabled={isCreatingPairingLink}
+                onClick={() => setDialogOpen(false)}
+              >
+                {uiText("Cancel", undefined, undefined, uiLocale)}
+              </Button>
+              <Button
+                disabled={isCreatingPairingLink}
+                aria-busy={isCreatingPairingLink || undefined}
+                onClick={() => void handleCreatePairingLink()}
+              >
+                <BusyButtonLabel busy={isCreatingPairingLink}>
+                  {uiText("Create link", undefined, undefined, uiLocale)}
+                </BusyButtonLabel>
+              </Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
     </div>
   );
 });
@@ -1297,8 +1428,13 @@ type PairingClientsListProps = {
   clientSessions: ReadonlyArray<ServerClientSessionRecord>;
   revokingPairingLinkId: string | null;
   revokingClientSessionId: string | null;
+  updatingRoleClientSessionId: string | null;
   onRevokePairingLink: (id: string) => void;
   onRevokeClientSession: (sessionId: ServerClientSessionRecord["sessionId"]) => void;
+  onUpdateClientSessionRole: (
+    sessionId: ServerClientSessionRecord["sessionId"],
+    role: AuthSessionRole,
+  ) => Promise<void>;
 };
 
 const PairingClientsList = memo(function PairingClientsList({
@@ -1311,8 +1447,10 @@ const PairingClientsList = memo(function PairingClientsList({
   clientSessions,
   revokingPairingLinkId,
   revokingClientSessionId,
+  updatingRoleClientSessionId,
   onRevokePairingLink,
   onRevokeClientSession,
+  onUpdateClientSessionRole,
 }: PairingClientsListProps) {
   const uiLocale = useUiLocale();
 
@@ -1340,7 +1478,9 @@ const PairingClientsList = memo(function PairingClientsList({
           clientSession={clientSession}
           presentation={presentation}
           revokingClientSessionId={revokingClientSessionId}
+          updatingRoleClientSessionId={updatingRoleClientSessionId}
           onRevokeSession={onRevokeClientSession}
+          onUpdateSessionRole={onUpdateClientSessionRole}
         />
       ))}
 
@@ -1525,6 +1665,7 @@ export function ConnectionsSettings() {
     revokeServerClientSession,
     revokeServerPairingLink,
     setServerAdminPassword,
+    updateServerClientSessionRole,
   } = auth;
   const desktopBridge = isPrimary ? window.desktopBridge : undefined;
   const [currentSessionRole, setCurrentSessionRole] = useState<"owner" | "client" | null>(
@@ -1560,6 +1701,9 @@ export function ConnectionsSettings() {
     null,
   );
   const [revokingDesktopClientSessionId, setRevokingDesktopClientSessionId] = useState<
+    string | null
+  >(null);
+  const [updatingRoleDesktopClientSessionId, setUpdatingRoleDesktopClientSessionId] = useState<
     string | null
   >(null);
   const [isRevokingOtherDesktopClients, setIsRevokingOtherDesktopClients] = useState(false);
@@ -1702,7 +1846,45 @@ export function ConnectionsSettings() {
         setRevokingDesktopClientSessionId(null);
       }
     },
-    [uiLocale],
+    [revokeServerClientSession, uiLocale],
+  );
+
+  const handleUpdateDesktopClientSessionRole = useCallback(
+    async (sessionId: ServerClientSessionRecord["sessionId"], role: AuthSessionRole) => {
+      setUpdatingRoleDesktopClientSessionId(sessionId);
+      setDesktopAccessManagementErrorCode(null);
+      try {
+        const result = await updateServerClientSessionRole(sessionId, role);
+        if (result.updated && result.clientSession) {
+          const updatedSession = result.clientSession;
+          setDesktopClientSessions((current) =>
+            upsertDesktopClientSession(current, updatedSession),
+          );
+          toastManager.add({
+            type: "success",
+            title:
+              role === "owner"
+                ? uiText("Promoted device to owner", undefined, undefined, uiLocale)
+                : uiText("Demoted device to client", undefined, undefined, uiLocale),
+          });
+        }
+      } catch (error) {
+        const feedback = connectionFeedback(error, "client-role-update-failed");
+        const message = formatConnectionFeedback(feedback, uiLocale);
+        setDesktopAccessManagementErrorCode(feedback);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: uiText("Could not update device role", undefined, undefined, uiLocale),
+            description: message,
+          }),
+        );
+        throw error;
+      } finally {
+        setUpdatingRoleDesktopClientSessionId(null);
+      }
+    },
+    [updateServerClientSessionRole, uiLocale],
   );
 
   const handleRevokeOtherDesktopClients = useCallback(async () => {
@@ -1820,6 +2002,13 @@ export function ConnectionsSettings() {
     }
 
     let cancelled = false;
+    const unsubscribe = isPrimary
+      ? subscribePrimarySessionRole(() => {
+          if (cancelled) return;
+          setCurrentSessionRole(getPrimarySessionRole());
+        })
+      : () => undefined;
+
     void fetchSessionState()
       .then((session) => {
         if (cancelled) return;
@@ -1834,8 +2023,9 @@ export function ConnectionsSettings() {
 
     return () => {
       cancelled = true;
+      unsubscribe();
     };
-  }, [desktopBridge]);
+  }, [desktopBridge, fetchSessionState, isPrimary]);
 
   useEffect(() => {
     if (!canManageLocalBackend) {
@@ -1998,9 +2188,12 @@ export function ConnectionsSettings() {
     setDesktopServerExposureErrorCode(null);
   }, [canManageLocalBackend]);
   const visibleDesktopPairingLinks = useMemo(
-    () => desktopPairingLinks.filter((pairingLink) => pairingLink.role === "client"),
+    () => desktopPairingLinks.filter((pairingLink) => pairingLink.subject !== "owner-bootstrap"),
     [desktopPairingLinks],
   );
+  const hasManageableRemoteDevices =
+    desktopClientSessions.some((clientSession) => !clientSession.current) ||
+    visibleDesktopPairingLinks.length > 0;
   const visibleDesktopNetworkAdvertisedEndpoints = useMemo(
     () =>
       isLocalBackendNetworkAccessible
@@ -2100,8 +2293,10 @@ export function ConnectionsSettings() {
         clientSessions={desktopClientSessions}
         revokingPairingLinkId={revokingDesktopPairingLinkId}
         revokingClientSessionId={revokingDesktopClientSessionId}
+        updatingRoleClientSessionId={updatingRoleDesktopClientSessionId}
         onRevokePairingLink={handleRevokeDesktopPairingLink}
         onRevokeClientSession={handleRevokeDesktopClientSession}
+        onUpdateClientSessionRole={handleUpdateDesktopClientSessionRole}
       />
     </>
   );
@@ -2220,6 +2415,7 @@ export function ConnectionsSettings() {
 
   return (
     <SettingsPageContainer title={uiText("Connections", undefined, undefined, uiLocale)}>
+      <AndroidRelayConnectionSettings />
       <SavedEnvironmentsSettings />
       {canManageLocalBackend ? <RelayConnectionsSettings /> : null}
       {canManageLocalBackend ? (
@@ -2261,7 +2457,7 @@ export function ConnectionsSettings() {
               renderDisabledNetworkAccessRow()
             )}
             <HttpsCertificateNamesRow
-              key={environmentId ?? "primary"}
+              key={`https-certificate-names:${environmentId ?? "primary"}`}
               environmentId={environmentId}
             />
             <AdminPasswordManagementRow
@@ -2277,17 +2473,18 @@ export function ConnectionsSettings() {
               onClearPassword={handleClearAdminPassword}
             />
             <TwoFactorManagementRow
-              key={environmentId ?? "primary"}
+              key={`two-factor:${environmentId ?? "primary"}`}
               environmentId={environmentId}
             />
           </SettingsSection>
 
-          {isLocalBackendRemotelyReachable ? (
+          {isLocalBackendRemotelyReachable || hasManageableRemoteDevices ? (
             <SettingsSection
               searchId="connections.pairedDevices"
               title={uiText("Paired devices", undefined, undefined, uiLocale)}
               headerAction={
                 <AuthorizedClientsHeaderAction
+                  canCreatePairingLink={isLocalBackendRemotelyReachable}
                   createPairingCredential={createServerPairingCredential}
                   clientSessions={desktopClientSessions}
                   isRevokingOtherClients={isRevokingOtherDesktopClients}

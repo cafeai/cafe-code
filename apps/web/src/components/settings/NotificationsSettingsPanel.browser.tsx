@@ -48,6 +48,7 @@ afterEach(async () => {
   await mounted?.unmount();
   mounted = undefined;
   expect(fixture.listeners.size).toBe(0);
+  vi.unstubAllGlobals();
 });
 
 describe("notification preferences", () => {
@@ -96,5 +97,24 @@ describe("notification preferences", () => {
       .toBeChecked();
     expect(fixture.update).not.toHaveBeenCalled();
     expect(fixture.disable).not.toHaveBeenCalled();
+  });
+
+  it("enables native notifications on Android WebView without iOS Safari prompts", async () => {
+    const showNotification = vi.fn().mockResolvedValue("sent");
+    vi.stubGlobal("cafeAndroidBridge", {
+      platform: "android",
+      showNotification,
+    });
+    mounted = await render(<NotificationsSettingsPanel />);
+    expect(document.body.textContent).not.toContain("On iOS");
+    await expect
+      .element(page.getByRole("button", { name: "Send test notification" }))
+      .toBeVisible();
+    await page.getByRole("switch", { name: "Enable chat completion notifications" }).click();
+    await expect
+      .element(page.getByRole("switch", { name: "Enable chat completion notifications" }))
+      .toBeChecked();
+    expect(showNotification).toHaveBeenCalledOnce();
+    expect(fixture.enable).not.toHaveBeenCalled();
   });
 });

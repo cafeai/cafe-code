@@ -54,8 +54,11 @@ import type * as EffectAcpSchema from "effect-acp/schema";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { prepareFileAttachmentPrompt } from "../fileAttachmentPrompt.ts";
 import type { SessionCredentialServiceShape } from "../../auth/Services/SessionCredentialService.ts";
-import { readProviderMcpCredentialIssuer } from "../../auth/ProviderMcpCredentialBroker.ts";
 import { makeManagementLaunchContext } from "../../auth/managementLaunchContext.ts";
+import {
+  readManagementSessionBroker,
+  type ManagementSessionBroker,
+} from "../../mcp/sessionRuntime.ts";
 import { ServerConfig, type ServerConfigShape } from "../../config.ts";
 import {
   readSchedulingSessionBroker,
@@ -148,7 +151,9 @@ export interface GrokAdapterLiveOptions {
   readonly instanceId?: ProviderInstanceId;
   /** Isolated runtime factory used by process-free adapter qualification. */
   readonly makeRuntime?: typeof makeGrokAcpRuntime;
-  /** Owner-scoped credential issuer used only for the loopback Cafe MCP endpoint. */
+  /** Ephemeral management session broker used for the loopback Cafe MCP endpoint. */
+  readonly managementSessions?: ManagementSessionBroker;
+  /** Legacy test-only credential issuer override for isolated Grok adapter tests. */
   readonly sessionCredentials?: Pick<SessionCredentialServiceShape, "issue" | "revoke">;
 }
 
@@ -1535,48 +1540,74 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               threadId: input.threadId,
             });
 
-            const credentialIssuer =
-              options?.sessionCredentials ?? readProviderMcpCredentialIssuer();
-            if (!credentialIssuer) {
+            const managementBroker =
+              options?.managementSessions ??
+              (options?.sessionCredentials ? undefined : readManagementSessionBroker());
+            let mcpToken: string;
+            let mcpAuthSessionId: AuthSessionId | undefined;
+            if (managementBroker) {
+              const grant = yield* managementBroker
+                .issue({
+                  threadId: input.threadId,
+                  providerInstanceId: boundInstanceId,
+                })
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderAdapterProcessError({
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        detail: "Failed to create the scoped Cafe MCP credential for Grok.",
+                        cause,
+                      }),
+                  ),
+                );
+              yield* Scope.addFinalizer(sessionScope, Effect.sync(grant.revoke));
+              mcpToken = grant.token;
+            } else if (options?.sessionCredentials) {
+              const credentialIssuer = options.sessionCredentials;
+              const managementLaunchContext = makeManagementLaunchContext({
+                threadId: input.threadId,
+                providerInstanceId: boundInstanceId,
+                launchNonce: yield* randomUUIDv4,
+              });
+              const mcpCredential = yield* credentialIssuer
+                .issue({
+                  ttl: Duration.hours(24),
+                  subject: `provider:grok:${boundInstanceId}`,
+                  method: "bearer-session-token",
+                  role: "owner",
+                  ...(managementLaunchContext ? { managementLaunchContext } : {}),
+                  client: {
+                    label: "Grok ACP",
+                    deviceType: "bot",
+                    userAgent: "cafe-code-grok-acp",
+                  },
+                })
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderAdapterProcessError({
+                        provider: PROVIDER,
+                        threadId: input.threadId,
+                        detail: "Failed to create the scoped Cafe MCP credential for Grok.",
+                        cause,
+                      }),
+                  ),
+                );
+              yield* Scope.addFinalizer(
+                sessionScope,
+                credentialIssuer.revoke(mcpCredential.sessionId).pipe(Effect.ignore),
+              );
+              mcpToken = mcpCredential.token;
+              mcpAuthSessionId = mcpCredential.sessionId;
+            } else {
               return yield* new ProviderAdapterProcessError({
                 provider: PROVIDER,
                 threadId: input.threadId,
                 detail: "Cafe MCP credential service is unavailable for this Grok session.",
               });
             }
-            const managementLaunchContext = makeManagementLaunchContext({
-              threadId: input.threadId,
-              providerInstanceId: boundInstanceId,
-              launchNonce: yield* randomUUIDv4,
-            });
-            const mcpCredential = yield* credentialIssuer
-              .issue({
-                ttl: Duration.hours(24),
-                subject: `provider:grok:${boundInstanceId}`,
-                method: "bearer-session-token",
-                role: "owner",
-                ...(managementLaunchContext ? { managementLaunchContext } : {}),
-                client: {
-                  label: "Grok ACP",
-                  deviceType: "bot",
-                  userAgent: "cafe-code-grok-acp",
-                },
-              })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapterProcessError({
-                      provider: PROVIDER,
-                      threadId: input.threadId,
-                      detail: "Failed to create the scoped Cafe MCP credential for Grok.",
-                      cause,
-                    }),
-                ),
-              );
-            yield* Scope.addFinalizer(
-              sessionScope,
-              credentialIssuer.revoke(mcpCredential.sessionId).pipe(Effect.ignore),
-            );
             const schedulingBroker = readSchedulingSessionBroker();
             const schedulingBinding = schedulingBroker
               ? yield* Effect.acquireRelease(
@@ -1624,7 +1655,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   headers: [
                     {
                       name: "Authorization",
-                      value: `Bearer ${mcpCredential.token}`,
+                      value: `Bearer ${mcpToken}`,
                     },
                   ],
                 },
@@ -1971,7 +2002,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               scope: sessionScope,
               acp,
               sandboxProfile,
-              mcpAuthSessionId: mcpCredential?.sessionId,
+              mcpAuthSessionId,
               schedulingBinding,
               notificationFiber: undefined,
               pendingApprovals,

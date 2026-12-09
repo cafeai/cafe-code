@@ -16,6 +16,7 @@ import { copyTextToClipboard } from "../../lib/copyToClipboard";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
+import { QRCodeSvg } from "../ui/qr-code";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { Input } from "../ui/input";
@@ -41,6 +42,7 @@ export function RelayConnectionsSettings({
   const [status, setStatus] = useState<typeof Status.Type>();
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState<string>();
+  const [showQr, setShowQr] = useState(false);
   const [error, setError] = useState(false);
   const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(null);
   const copyAttempt = useRef<object | undefined>(undefined);
@@ -85,6 +87,7 @@ export function RelayConnectionsSettings({
     networkEdited.current = false;
     setStatus(undefined);
     setLink(undefined);
+    setShowQr(false);
     setError(false);
     copyAttempt.current = undefined;
     setCopyStatus(null);
@@ -129,6 +132,7 @@ export function RelayConnectionsSettings({
     setError(false);
     if (action === "status") {
       setLink(undefined);
+      setShowQr(false);
       invitationId.current = undefined;
     }
     try {
@@ -138,9 +142,11 @@ export function RelayConnectionsSettings({
       if (action === "invite") {
         const invitation = Schema.decodeUnknownSync(Invitation)(result);
         invitationId.current = invitation.id;
+        setShowQr(false);
         setLink(invitation.url);
       } else if (action === "revoke") {
         invitationId.current = undefined;
+        setShowQr(false);
         setLink(undefined);
       } else setStatus(Schema.decodeUnknownSync(Status)(result));
     } catch {
@@ -220,6 +226,24 @@ export function RelayConnectionsSettings({
               {uiText("Create relay invitation")}
             </Button>
           </div>
+          <label className="flex items-start gap-2 text-sm">
+            <Checkbox
+              checked={grantOwner}
+              onCheckedChange={setGrantOwner}
+              disabled={busy}
+              className="mt-0.5"
+            />
+            <span className="space-y-0.5">
+              <span className="block">{uiText("Grant owner access to this device")}</span>
+              {grantOwner ? (
+                <span className="block text-xs text-muted-foreground">
+                  {uiText(
+                    "Owner devices can manage server settings, issue pairing links, and manage other devices.",
+                  )}
+                </span>
+              ) : null}
+            </span>
+          </label>
           {link ? (
             <div className="space-y-2">
               <Input
@@ -233,9 +257,16 @@ export function RelayConnectionsSettings({
                   "On the other device, add a saved environment and choose Relay host. This private one-use link expires within five minutes.",
                 )}
               </p>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <Button variant="outline" disabled={busy} onClick={() => void copyInvitation()}>
                   {copyStatus === "copied" ? uiText("Copied") : uiText("Copy invitation")}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setShowQr((current) => !current)}
+                >
+                  {showQr ? uiText("Hide QR code") : uiText("Show QR code")}
                 </Button>
                 <Button
                   variant="outline"
@@ -251,6 +282,18 @@ export function RelayConnectionsSettings({
                   {uiText("Revoke invitation")}
                 </Button>
               </div>
+              {showQr ? (
+                <div className="inline-flex rounded-lg bg-white p-3">
+                  <QRCodeSvg
+                    value={link}
+                    size={220}
+                    level="L"
+                    foregroundColor="#111111"
+                    backgroundColor="#ffffff"
+                    title={uiText("Relay invitation QR code")}
+                  />
+                </div>
+              ) : null}
               {copyStatus === "failed" ? (
                 <p role="status" className="text-xs text-destructive-foreground">
                   {uiText(
@@ -277,10 +320,6 @@ export function RelayConnectionsSettings({
               <li key={url}>{new URL(url).hostname}</li>
             ))}
           </ul>
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={grantOwner} onCheckedChange={setGrantOwner} />
-            {uiText("Grant owner access to this device")}
-          </label>
           <label className="block space-y-2 text-sm">
             <span>{uiText("Custom relay networks")}</span>
             <Textarea

@@ -13,6 +13,7 @@ import type { ProviderPublicSummary } from "./providerOperationVisibility";
 import { ProviderDiagnosticWorkEntry } from "./ProviderDiagnosticWorkEntry";
 import type { ProviderDiagnosticAction } from "../../providerDiagnostic";
 import {
+  CHAT_IMAGE_MAX_BYTES,
   OrchestrationThreadTurnActivityPage,
   type EnvironmentId,
   type EditorId,
@@ -84,6 +85,7 @@ import { ProposedPlanCard } from "./ProposedPlanCard";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { anchoredToastManager, stackedThreadToast, toastManager } from "../ui/toast";
 import { findCopyableMessageLink } from "./messageLinkContextMenu";
+import { useRelayImageResource } from "../../environments/relay/media";
 import { copyTextToClipboard } from "../../lib/copyToClipboard";
 import {
   computeStableMessagesTimelineRows,
@@ -2184,7 +2186,7 @@ const USER_MESSAGE_META_REVEAL_CLASS_NAME =
 const ASSISTANT_MESSAGE_META_REVEAL_CLASS_NAME =
   "opacity-0 transition-opacity duration-(--duration-fast) focus-within:opacity-100 group-hover/assistant:opacity-100 group-focus-within/assistant:opacity-100 [@media(hover:none)]:opacity-100";
 const MESSAGE_ACTION_BUTTON_CLASS_NAME =
-  "border-border-subtle bg-transparent text-subtle-foreground shadow-none hover:border-border hover:bg-accent hover:text-foreground";
+  "border-border-subtle bg-transparent text-subtle-foreground shadow-none hover:border-border hover:bg-accent hover:text-foreground max-md:min-h-9 max-md:min-w-9";
 
 // Chat image previews are reserved at a fixed 4:3 box (attachments carry no
 // pixel size), filled once loaded, and fade in only on their first load in
@@ -2202,17 +2204,41 @@ function rememberLoadedTimelineImage(src: string): void {
 }
 
 function TimelineUserImage({ src, alt }: { src: string; alt: string }) {
+  const uiLocale = useUiLocale();
   const [loaded, setLoaded] = useState(() => LOADED_TIMELINE_IMAGE_SRCS.has(src));
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const resolved = useRelayImageResource(src, { maxBytes: CHAT_IMAGE_MAX_BYTES });
+
+  if (resolved.failed || failedSrc === src) {
+    return (
+      <div className="flex aspect-[4/3] w-full items-center justify-center px-2 py-3 text-center text-2xs text-muted-foreground">
+        {alt || uiText("Image unavailable", undefined, undefined, uiLocale)}
+      </div>
+    );
+  }
+
+  if (!resolved.src) {
+    return (
+      <div
+        role="img"
+        aria-label={alt}
+        className="flex aspect-[4/3] w-full items-center justify-center bg-muted/40 px-2 py-3 text-center text-2xs text-muted-foreground"
+      />
+    );
+  }
+
   return (
     <img
-      src={src}
+      src={resolved.src}
       alt={alt}
       onLoad={() => {
         rememberLoadedTimelineImage(src);
         setLoaded(true);
       }}
-      // Show the browser's broken-image/alt state rather than an empty box.
-      onError={() => setLoaded(true)}
+      onError={() => {
+        setFailedSrc(src);
+        setLoaded(true);
+      }}
       className={cn(
         "block aspect-[4/3] w-full object-cover transition-opacity duration-(--duration-base) ease-out",
         loaded ? "opacity-100" : "opacity-0",
@@ -2232,6 +2258,7 @@ function RevertUserMessageButton({ messageId }: { messageId: MessageId }) {
       type="button"
       size="xs"
       variant="outline"
+      className="max-md:min-h-9 max-md:min-w-9"
       disabled={activity.isRevertingCheckpoint || activity.isWorking}
       onClick={() => ctx.onRevertUserMessage(messageId)}
       title={uiText("Revert to this message", undefined, undefined, uiLocale)}

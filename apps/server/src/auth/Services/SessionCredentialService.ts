@@ -4,6 +4,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
+import type * as Option from "effect/Option";
 import type * as Stream from "effect/Stream";
 import type { ManagementLaunchContext } from "../managementLaunchContext.ts";
 
@@ -43,6 +44,7 @@ export type SessionCredentialChange =
 
 export class SessionCredentialError extends Data.TaggedError("SessionCredentialError")<{
   readonly message: string;
+  readonly reason?: "protected-session";
   readonly cause?: unknown;
 }> {}
 
@@ -98,6 +100,10 @@ export interface SessionCredentialServiceShape {
   readonly revokeAllExcept: (
     sessionId: AuthContracts.AuthSessionId,
   ) => Effect.Effect<number, SessionCredentialError>;
+  readonly updateRole: (
+    sessionId: AuthContracts.AuthSessionId,
+    role: SessionRole,
+  ) => Effect.Effect<Option.Option<AuthContracts.AuthClientSession>, SessionCredentialError>;
   readonly markConnected: (sessionId: AuthContracts.AuthSessionId) => Effect.Effect<void, never>;
   readonly markDisconnected: (sessionId: AuthContracts.AuthSessionId) => Effect.Effect<void, never>;
 }

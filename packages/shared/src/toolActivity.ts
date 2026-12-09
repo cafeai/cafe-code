@@ -278,11 +278,253 @@ function isEquivalent(left: string | undefined, right: string | undefined): bool
   return normalizedLeft !== undefined && normalizedLeft === normalizedRight;
 }
 
+export type SearchToolCategory = "web_search" | "web_fetch" | "file_search";
+
+const FILE_SEARCH_TOOL_NAMES = new Set([
+  "search_text",
+  "grep",
+  "find",
+  "glob",
+  "rg",
+  "ripgrep",
+  "grep_search",
+  "find_by_name",
+  "find_files",
+  "search_files",
+  "list_files",
+  "search_file_content",
+]);
+
+const WEB_SEARCH_TOOL_NAMES = new Set([
+  "web_search",
+  "search_web",
+  "google_web_search",
+  "websearch",
+  "x_search",
+]);
+
+const WEB_FETCH_TOOL_NAMES = new Set([
+  "fetch_url",
+  "web_fetch",
+  "webfetch",
+  "read_url_content",
+  "open_web_page",
+  "browse_page",
+]);
+
+const FILE_SEARCH_INPUT_KEYS = [
+  "pattern",
+  "Pattern",
+  "glob",
+  "Glob",
+  "filePattern",
+  "file_pattern",
+  "include",
+  "Includes",
+  "path",
+  "Path",
+  "filePath",
+  "directory",
+  "dir",
+  "SearchPath",
+  "SearchDirectory",
+  "searchPath",
+  "searchDirectory",
+  "root",
+  "cwd",
+  "workspace",
+  "Query",
+] as const;
+
+const WEB_SEARCH_TITLE_PATTERN =
+  /(?:^|[\s:·/_-])(?:web[\s_-]?search|search[\s_-]?(?:the[\s_-]?)?web|google[\s_-]?(?:web[\s_-]?)?search|x[\s_-]?search|websearch|googlesearch|searched\s+the\s+web|searching\s+the\s+web)(?:$|[\s:·/_-])/u;
+
+const WEB_FETCH_TITLE_PATTERN =
+  /(?:^|[\s:·/_-])(?:fetch[\s_-]?url|web[\s_-]?fetch|webfetch|read_url_content|open(?:ed|ing)?\s+web\s+page)(?:$|[\s:·/_-])/u;
+
+function hasOwnDefinedStringOrValue(
+  record: Record<string, unknown> | undefined,
+  keys: ReadonlyArray<string>,
+): boolean {
+  if (!record) {
+    return false;
+  }
+  return keys.some((key) => {
+    const value = record[key];
+    return (
+      value !== undefined &&
+      value !== null &&
+      (typeof value !== "string" || value.trim().length > 0)
+    );
+  });
+}
+
+function hasExplicitFileSearchTitle(normalizedTitle: string | undefined): boolean {
+  if (!normalizedTitle) {
+    return false;
+  }
+  if (FILE_SEARCH_TOOL_NAMES.has(normalizedTitle)) {
+    return true;
+  }
+  for (const prefix of [
+    "grep ",
+    "grep:",
+    "grep_search",
+    "find ",
+    "find_by_name",
+    "find_files",
+    "glob ",
+    "search files",
+    "find files",
+    "search text",
+    "search_text",
+  ]) {
+    if (normalizedTitle.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return (
+    normalizedTitle.endsWith(" · search_text") ||
+    normalizedTitle.endsWith(" · grep") ||
+    normalizedTitle.endsWith(" · find") ||
+    normalizedTitle.endsWith(" · glob") ||
+    normalizedTitle.endsWith(" · find_files") ||
+    normalizedTitle.endsWith(" · grep_search") ||
+    normalizedTitle.endsWith(" · find_by_name")
+  );
+}
+
+/**
+ * Distinguishes web search, web page fetches, and local workspace/file search
+ * across ACP and persisted `web_search` tool records without treating every
+ * ACP `kind: "search"` tool call as a local file search.
+ */
+export function classifySearchToolActivity(input: {
+  readonly itemType?: ToolLifecycleItemType | null | undefined;
+  readonly title?: string | null | undefined;
+  readonly data?: unknown;
+}): SearchToolCategory | null {
+  const data = asRecord(input.data);
+  const rawInput = asRecord(data?.rawInput);
+  const nestedToolInput = asRecord(rawInput?.tool_input);
+  const rawOutput = asRecord(data?.rawOutput);
+  const rawOutputAction = asRecord(rawOutput?.action);
+  const kind = asTrimmedString(data?.kind)?.toLowerCase();
+  const normalizedTitle = asTrimmedString(input.title)?.toLowerCase();
+
+  if (input.itemType && input.itemType !== "web_search" && input.itemType !== "dynamic_tool_call") {
+    return null;
+  }
+
+  const toolNameCandidates = [
+    asTrimmedString(data?.nativeToolName),
+    asTrimmedString(rawInput?.variant),
+    asTrimmedString(rawInput?.tool_name),
+    asTrimmedString(rawInput?.toolName),
+    asTrimmedString(data?.toolName),
+    asTrimmedString(data?.tool),
+  ]
+    .filter((value): value is string => value !== undefined)
+    .map((value) => value.toLowerCase());
+
+  const hasExplicitFileToolName = toolNameCandidates.some((name) =>
+    FILE_SEARCH_TOOL_NAMES.has(name),
+  );
+  const hasExplicitWebSearchName = toolNameCandidates.some((name) =>
+    WEB_SEARCH_TOOL_NAMES.has(name),
+  );
+  const hasExplicitWebFetchName = toolNameCandidates.some((name) => WEB_FETCH_TOOL_NAMES.has(name));
+  const hasExplicitWebSearchTitle =
+    normalizedTitle !== undefined && WEB_SEARCH_TITLE_PATTERN.test(normalizedTitle);
+  const hasExplicitWebFetchTitle =
+    normalizedTitle !== undefined && WEB_FETCH_TITLE_PATTERN.test(normalizedTitle);
+
+  const inSearchScope =
+    input.itemType === "web_search" ||
+    kind === "search" ||
+    kind === "fetch" ||
+    normalizedTitle === "find" ||
+    normalizedTitle === "grep" ||
+    hasExplicitFileToolName ||
+    hasExplicitWebSearchName ||
+    hasExplicitWebFetchName ||
+    hasExplicitFileSearchTitle(normalizedTitle) ||
+    hasExplicitWebSearchTitle ||
+    hasExplicitWebFetchTitle;
+
+  if (!inSearchScope) {
+    return null;
+  }
+
+  // 1. Explicit file-search signals win before web-search heuristics when kind !== "fetch"
+  // so grepping source files for terms like "web_search" stays classified as file search.
+  if (kind !== "fetch") {
+    const hasFileSignals =
+      hasExplicitFileToolName ||
+      hasOwnDefinedStringOrValue(rawInput, FILE_SEARCH_INPUT_KEYS) ||
+      hasOwnDefinedStringOrValue(nestedToolInput, FILE_SEARCH_INPUT_KEYS) ||
+      (Array.isArray(data?.locations) && data.locations.length > 0) ||
+      typeof rawOutput?.totalFiles === "number" ||
+      Array.isArray(rawOutput?.files) ||
+      Array.isArray(rawOutput?.matches) ||
+      hasExplicitFileSearchTitle(normalizedTitle);
+    if (hasFileSignals) {
+      return "file_search";
+    }
+  }
+
+  // 2. Explicit web-fetch tools & ACP kind: "fetch"
+  const rawOutputActionType = asTrimmedString(rawOutputAction?.type)?.toLowerCase();
+  if (
+    kind === "fetch" ||
+    hasExplicitWebFetchName ||
+    hasExplicitWebFetchTitle ||
+    rawOutputActionType === "open_page" ||
+    rawOutputActionType === "fetch"
+  ) {
+    return "web_fetch";
+  }
+
+  // 3. Explicit web-search signals
+  const hasWebQuery =
+    asTrimmedString(rawInput?.query) !== undefined ||
+    asTrimmedString(nestedToolInput?.query) !== undefined ||
+    asTrimmedString(rawInput?.q) !== undefined;
+  if (
+    hasExplicitWebSearchName ||
+    rawOutputActionType === "search" ||
+    hasExplicitWebSearchTitle ||
+    asTrimmedString(rawInput?.domain) !== undefined ||
+    ((kind === "search" || input.itemType === "web_search") && hasWebQuery)
+  ) {
+    return "web_search";
+  }
+
+  // 4. URL input without file signals
+  if (
+    (kind === "search" || input.itemType === "web_search") &&
+    (asTrimmedString(rawInput?.url) !== undefined ||
+      asTrimmedString(rawInput?.Url) !== undefined ||
+      asTrimmedString(nestedToolInput?.url) !== undefined ||
+      asTrimmedString(nestedToolInput?.Url) !== undefined)
+  ) {
+    return "web_fetch";
+  }
+
+  // 5. Canonical non-ACP web_search (e.g. Codex/Claude) without ACP kind
+  if (input.itemType === "web_search" && kind === undefined) {
+    return "web_search";
+  }
+
+  // 6. Remaining generic search fallback
+  return "file_search";
+}
+
 function classifyToolAction(input: {
   readonly itemType?: ToolLifecycleItemType | null | undefined;
   readonly title?: string | undefined;
   readonly data?: Record<string, unknown> | undefined;
-}): "command" | "read" | "file_change" | "search" | "other" {
+}): "command" | "read" | "file_change" | "web_search" | "web_fetch" | "file_search" | "other" {
   const itemType = input.itemType ?? undefined;
   const kind = asTrimmedString(input.data?.kind)?.toLowerCase();
   const title = asTrimmedString(input.title)?.toLowerCase();
@@ -301,10 +543,7 @@ function classifyToolAction(input: {
   ) {
     return "file_change";
   }
-  if (itemType === "web_search" || kind === "search" || title === "find" || title === "grep") {
-    return "search";
-  }
-  return "other";
+  return classifySearchToolActivity(input) ?? "other";
 }
 
 export interface ToolActivityPresentationInput {
@@ -328,6 +567,7 @@ export function deriveToolActivityPresentation(
   const fallbackSummary = asTrimmedString(input.fallbackSummary) ?? "Tool";
   const data = asRecord(input.data);
   const rawInput = asRecord(data?.rawInput);
+  const nestedToolInput = asRecord(rawInput?.tool_input);
   const rawOutput = asRecord(data?.rawOutput);
   const rawOutputAction = asRecord(rawOutput?.action);
   const command = extractToolCommand(data, title);
@@ -364,17 +604,52 @@ export function deriveToolActivityPresentation(
     };
   }
 
-  if (action === "search") {
+  if (action === "web_search") {
     const query = summarizeToolArguments(
       asTrimmedString(rawInput?.query) ??
-        asTrimmedString(rawInput?.pattern) ??
         asTrimmedString(rawInput?.searchTerm) ??
-        asTrimmedString(rawInput?.url) ??
-        asTrimmedString(asRecord(rawInput?.tool_input)?.query) ??
-        asTrimmedString(asRecord(rawInput?.tool_input)?.pattern) ??
-        asTrimmedString(asRecord(rawInput?.tool_input)?.searchTerm) ??
+        asTrimmedString(rawInput?.q) ??
+        asTrimmedString(nestedToolInput?.query) ??
+        asTrimmedString(nestedToolInput?.searchTerm) ??
+        asTrimmedString(nestedToolInput?.q) ??
         // Grok 1.0.4's completed web-search update keeps the query beside the
         // sources in rawOutput.action rather than repeating it in rawInput.
+        asTrimmedString(rawOutputAction?.query),
+    );
+    return {
+      summary: "Searched the web",
+      ...(query ? { detail: query } : {}),
+    };
+  }
+
+  if (action === "web_fetch") {
+    const target = summarizeToolArguments(
+      asTrimmedString(rawInput?.url) ??
+        asTrimmedString(rawInput?.Url) ??
+        asTrimmedString(rawInput?.uri) ??
+        asTrimmedString(rawInput?.Uri) ??
+        asTrimmedString(nestedToolInput?.url) ??
+        asTrimmedString(nestedToolInput?.Url) ??
+        asTrimmedString(rawOutputAction?.url) ??
+        asTrimmedString(rawInput?.query) ??
+        asTrimmedString(rawInput?.prompt),
+    );
+    return {
+      summary: "Opened web page",
+      ...(target ? { detail: target } : {}),
+    };
+  }
+
+  if (action === "file_search") {
+    const query = summarizeToolArguments(
+      asTrimmedString(rawInput?.pattern) ??
+        asTrimmedString(rawInput?.Pattern) ??
+        asTrimmedString(rawInput?.query) ??
+        asTrimmedString(rawInput?.Query) ??
+        asTrimmedString(rawInput?.searchTerm) ??
+        asTrimmedString(nestedToolInput?.pattern) ??
+        asTrimmedString(nestedToolInput?.query) ??
+        asTrimmedString(nestedToolInput?.searchTerm) ??
         asTrimmedString(rawOutputAction?.query),
     );
     return {

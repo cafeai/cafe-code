@@ -37,7 +37,7 @@ import { ensureLocalApi } from "~/localApi";
 import { deriveOrchestrationBatchEffects } from "~/orchestrationEventEffects";
 import { projectQueryKeys } from "~/lib/projectReactQuery";
 import { providerQueryKeys } from "~/lib/providerReactQuery";
-import { getPrimaryKnownEnvironment } from "../primary";
+import { fetchSessionState, getPrimaryKnownEnvironment } from "../primary";
 import {
   RemoteEnvironmentCertificateError,
   RemoteCertificateReviewError,
@@ -1692,6 +1692,11 @@ function createPrimaryEnvironmentConnection(): EnvironmentConnection {
       kind: "primary",
       knownEnvironment,
       client: createPrimaryEnvironmentClient(knownEnvironment),
+      onResubscribe: () => {
+        if (!window.desktopBridge) {
+          void fetchSessionState().catch(() => undefined);
+        }
+      },
       ...createEnvironmentConnectionHandlers(),
     }),
   );

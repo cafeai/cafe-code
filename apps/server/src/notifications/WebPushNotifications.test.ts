@@ -99,6 +99,7 @@ async function fixture<E>(
     complete: () => Effect.Effect<void>;
     askForInput: (eventId?: string) => Effect.Effect<void>;
     revoke: () => Effect.Effect<void>;
+    setRole: (role: "owner" | "client") => Effect.Effect<void>;
     reactorStarts: () => { sessions: number; provider: number };
     updateSettings: ServerClientSettingsShape["updateSettings"];
   }) => Effect.Effect<void, E, Scope.Scope>,
@@ -118,15 +119,20 @@ async function fixture<E>(
             eventId?: EventId;
           }>();
           const active = new Set([owner.sessionId]);
+          const roles = new Map<AuthSessionId, "owner" | "client">([[owner.sessionId, owner.role]]);
           const reactorStarts = { sessions: 0, provider: 0 };
           const serviceEffect = (stateDir = root) =>
             makeWebPushNotifications.pipe(
               Effect.provideService(ServerClientSettingsService, settings),
               Effect.provideService(ServerConfig, { stateDir } as never),
               Effect.provideService(SessionCredentialService, {
-                validateActiveSession: (identity: typeof owner) =>
+                validateActiveSession: (identity: {
+                  readonly sessionId: AuthSessionId;
+                  readonly role: "owner" | "client";
+                }) =>
                   Effect.suspend(() =>
-                    active.has(identity.sessionId)
+                    active.has(identity.sessionId) &&
+                    roles.get(identity.sessionId) === identity.role
                       ? Effect.void
                       : Effect.fail(new SessionCredentialError({ message: "Revoked" })),
                   ),
@@ -179,6 +185,27 @@ async function fixture<E>(
               withSessionAdmission(Effect.sync(() => active.clear())).pipe(
                 Effect.andThen(
                   PubSub.publish(changes, { type: "clientRemoved", sessionId: owner.sessionId }),
+                ),
+                Effect.asVoid,
+              ),
+            setRole: (role: "owner" | "client") =>
+              withSessionAdmission(Effect.sync(() => roles.set(owner.sessionId, role))).pipe(
+                Effect.andThen(
+                  PubSub.publish(changes, {
+                    type: "clientUpserted",
+                    clientSession: {
+                      sessionId: owner.sessionId,
+                      subject: owner.subject,
+                      role,
+                      method: owner.method,
+                      client: { deviceType: "desktop" },
+                      issuedAt: owner.expiresAt,
+                      expiresAt: owner.expiresAt,
+                      lastConnectedAt: null,
+                      connected: true,
+                      current: true,
+                    },
+                  }),
                 ),
                 Effect.asVoid,
               ),
@@ -583,6 +610,32 @@ describe("session-owned Web Push", () => {
         yield* complete();
         yield* Effect.yieldNow;
         expect(send).toHaveBeenCalledOnce();
+      }),
+    );
+  });
+
+  it("updates persisted push owner role when an active session is promoted or demoted", async () => {
+    await fixture(({ root, service, complete, setRole }) =>
+      Effect.gen(function* () {
+        yield* service.getPublicKey();
+        yield* service.saveSubscription({ owner, subscription });
+        yield* service.start();
+        yield* Effect.yieldNow;
+
+        yield* setRole("owner");
+        yield* Effect.promise(() =>
+          vi.waitFor(async () => {
+            const parsed = JSON.parse(await readFile(join(root, "web-push.json"), "utf8")) as {
+              readonly subscriptions: ReadonlyArray<{
+                readonly owner?: { readonly role?: string };
+              }>;
+            };
+            expect(parsed.subscriptions).toHaveLength(1);
+            expect(parsed.subscriptions[0]?.owner?.role).toBe("owner");
+          }),
+        );
+        yield* complete();
+        yield* Effect.promise(() => vi.waitFor(() => expect(send).toHaveBeenCalledOnce()));
       }),
     );
   });

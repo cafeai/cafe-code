@@ -66,7 +66,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
 
   return (
     <SidebarProvider
-      className="h-dvh! min-h-0!"
+      className="h-[var(--app-dvh,100dvh)]! min-h-0!"
       open={navigationSidebarOpen}
       onOpenChange={setNavigationSidebarOpen}
     >

@@ -428,6 +428,49 @@ describe("SavedEnvironmentsSettings", () => {
       .not.toBeInTheDocument();
   });
 
+  it("shows the Relay owner access checkbox without opening Advanced settings and creates owner invitations when checked", async () => {
+    const networkId = randomOpaque();
+    const request = vi.fn<RelaySettingsRequest>(async (path, _init) => {
+      if (path === "/api/relay/invitations")
+        return {
+          id: randomOpaque(16),
+          url: "https://relay.cafecode.sh/relay/connect#synthetic-owner-invitation",
+          expiresAt: Date.now() + 60_000,
+        };
+      return {
+        enabled: true,
+        phase: "connected",
+        networks: [{ networkId, serving: 1 }],
+      };
+    });
+    await fixture.mount(<RelayConnectionsSettings request={request} />);
+
+    const grantOwnerCheckbox = page.getByRole("checkbox", {
+      name: /Grant owner access to this device/,
+    });
+    await expect.element(grantOwnerCheckbox).toBeVisible();
+    await expect.element(grantOwnerCheckbox).not.toBeChecked();
+    await expect.element(page.getByLabelText("Custom relay networks")).not.toBeVisible();
+
+    await fixture.native(() => grantOwnerCheckbox.click());
+    await expect.element(grantOwnerCheckbox).toBeChecked();
+    await expect
+      .element(
+        page.getByText(
+          "Owner devices can manage server settings, issue pairing links, and manage other devices.",
+        ),
+      )
+      .toBeVisible();
+
+    await fixture.native(() =>
+      page.getByRole("button", { name: "Create relay invitation" }).click(),
+    );
+    expect(request).toHaveBeenCalledWith("/api/relay/invitations", {
+      method: "POST",
+      body: JSON.stringify({ networkId, role: "owner" }),
+    });
+  });
+
   it("does not apply an old host-toggle acknowledgement after switching environments", async () => {
     let resolveHeld!: (value: unknown) => void;
     const held = {
@@ -746,6 +789,14 @@ describe("SavedEnvironmentsSettings", () => {
       dialog.getByRole("button", { name: "Add environment", exact: true }).click(),
     );
     await expect.element(dialog.getByLabelText("Authenticator or recovery code")).toBeVisible();
+    const factorNotice = dialog.getByRole("status");
+    await expect
+      .element(factorNotice)
+      .toHaveTextContent(
+        "This server requires two-factor authentication. Enter an authenticator code or an unused recovery code.",
+      );
+    await expect.element(factorNotice).toHaveAttribute("data-tone", "info");
+    await expect.element(factorNotice).not.toHaveClass(/destructive/u);
     expect(document.querySelector<HTMLInputElement>("#env-url")?.value ?? "").toBe("");
     await fixture.native(() =>
       dialog.getByLabelText("Authenticator or recovery code").fill("123456"),

@@ -1,5 +1,12 @@
-import { EnvironmentId, type EnvironmentApi } from "@cafecode/contracts";
+import {
+  EnvironmentId,
+  ThreadId,
+  type EnvironmentApi,
+  type ServerConfig,
+} from "@cafecode/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { render } from "vitest-browser-react";
+import { useLayoutEffect } from "react";
 import type { KnownEnvironment } from "@cafecode/client-runtime";
 import type { WsRpcClient } from "../../rpc/wsRpcClient";
 import {
@@ -19,17 +26,26 @@ import {
 } from "../../environments/runtime";
 import {
   getWsConnectionStatus,
+  recordWsConnectionClosed,
   recordWsConnectionOpened,
   resetWsConnectionStateForTests,
   wsConnectionStatusAtom,
 } from "../../rpc/wsConnectionState";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { resetServerStateForTests, serverConfigAtom } from "../../rpc/serverState";
 import { canReadVisualizationHistory, observeVisualizationOwner } from "./visualizationOwner";
+import { useThreadVisualizations } from "./useThreadVisualizations";
 const registeredFixture = vi.hoisted(() => ({
   client: null as WsRpcClient | null,
   known: null as KnownEnvironment | null,
   kind: "primary" as "primary" | "saved",
+  primaryRole: null as "owner" | "client" | null,
+  roleListeners: new Set<() => void>(),
 }));
+function setFixturePrimaryRole(role: "owner" | "client" | null) {
+  registeredFixture.primaryRole = role;
+  for (const listener of registeredFixture.roleListeners) listener();
+}
 vi.mock("../../rpc/wsTransport", () => ({ WsTransport: vi.fn() }));
 vi.mock("../../rpc/wsRpcClient", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../rpc/wsRpcClient")>()),
@@ -41,6 +57,11 @@ vi.mock("../../rpc/wsRpcClient", async (importOriginal) => ({
 vi.mock("../../environments/primary", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../environments/primary")>()),
   getPrimaryKnownEnvironment: () => registeredFixture.known,
+  getPrimarySessionRole: () => registeredFixture.primaryRole,
+  subscribePrimarySessionRole: (listener: () => void) => {
+    registeredFixture.roleListeners.add(listener);
+    return () => registeredFixture.roleListeners.delete(listener);
+  },
 }));
 vi.mock("../../environments/runtime/connection", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../environments/runtime/connection")>();
@@ -62,11 +83,14 @@ function installApi(_details?: undefined, _override = false) {
 afterEach(async () => {
   await resetEnvironmentServiceForTests();
   resetWsConnectionStateForTests();
+  resetServerStateForTests();
   resetSavedEnvironmentRuntimeStoreForTests();
   resetSavedEnvironmentRegistryStoreForTests();
   registeredFixture.client = null;
   registeredFixture.known = null;
   registeredFixture.kind = "primary";
+  registeredFixture.primaryRole = null;
+  registeredFixture.roleListeners.clear();
   __resetEnvironmentApiOverridesForTests();
 });
 function installRegisteredConnection(
@@ -100,6 +124,8 @@ function installRegisteredConnection(
       role: "owner",
       connectedAt: "2026-10-13T01:02:03.000Z",
     });
+  } else {
+    setFixturePrimaryRole("owner");
   }
   registeredFixture.known = {
     id: environmentId,
@@ -251,5 +277,103 @@ describe("registered visualization connection ownership", () => {
       wsBaseUrl: "ws://relay-placeholder.invalid/ws",
     });
     expect(canReadVisualizationHistory(environmentId)).toBe(true);
+  });
+
+  it("blocks visualization history reads for non-owner primary sessions and revokes when role downgrades", () => {
+    const api = installApi(undefined, false);
+    installRegisteredConnection(api, "primary");
+    setFixturePrimaryRole("owner");
+    expect(canReadVisualizationHistory(environmentId)).toBe(true);
+    const revoked = vi.fn(() => expect(owner.current()).toBe(false));
+    const owner = observeVisualizationOwner(environmentId, revoked);
+    try {
+      expect(owner.current()).toBe(true);
+      setFixturePrimaryRole("client");
+      expect(canReadVisualizationHistory(environmentId)).toBe(false);
+      expect(owner.current()).toBe(false);
+      expect(revoked).toHaveBeenCalledOnce();
+    } finally {
+      owner.dispose();
+    }
+  });
+
+  it("fails closed when primary role is unknown unless serverConfig explicitly allows reads, and honors serverConfig.visualizationsReadable=false", () => {
+    const api = installApi(undefined, false);
+    installRegisteredConnection(api, "primary");
+
+    setFixturePrimaryRole(null);
+    expect(canReadVisualizationHistory(environmentId)).toBe(false);
+
+    appAtomRegistry.set(serverConfigAtom, {
+      environment: { environmentId },
+      visualizationsReadable: true,
+    } as unknown as ServerConfig);
+    expect(canReadVisualizationHistory(environmentId)).toBe(true);
+
+    setFixturePrimaryRole("owner");
+    const revoked = vi.fn(() => expect(owner.current()).toBe(false));
+    const owner = observeVisualizationOwner(environmentId, revoked);
+    try {
+      expect(owner.current()).toBe(true);
+      // External non-loopback HTTPS reverse proxy or disabled visualization capability.
+      appAtomRegistry.set(serverConfigAtom, {
+        environment: { environmentId },
+        visualizationsReadable: false,
+      } as unknown as ServerConfig);
+      expect(canReadVisualizationHistory(environmentId)).toBe(false);
+      expect(owner.current()).toBe(false);
+      expect(revoked).toHaveBeenCalledOnce();
+    } finally {
+      owner.dispose();
+    }
+  });
+
+  it("reactively tracks disconnect, reconnect, and role/capability transitions inside useThreadVisualizations without leaving a stuck failure banner", async () => {
+    const api = installApi(undefined, false);
+    installRegisteredConnection(api, "primary");
+    const threadId = ThreadId.make("reactive-visualization-chat");
+    let observed: ReturnType<typeof useThreadVisualizations> | undefined;
+
+    function HookProbe() {
+      const value = useThreadVisualizations(environmentId, threadId, true, "rev-1");
+      useLayoutEffect(() => {
+        observed = value;
+      });
+      return <output data-failed={String(value.failed)} />;
+    }
+
+    const view = await render(<HookProbe />);
+    try {
+      await vi.waitFor(() => {
+        expect(api.artifactApi.visualizations.list).toHaveBeenCalledTimes(1);
+        expect(observed?.loading).toBe(false);
+        expect(observed?.failed).toBe(false);
+      });
+
+      // Disconnect must NOT leave a stuck failure banner even while mounted on the same chat.
+      recordWsConnectionClosed({ code: 1006, reason: "network-drop" });
+      await vi.waitFor(() => {
+        expect(observed?.failed).toBe(false);
+      });
+
+      // Reconnecting on a new generation must re-read cleanly.
+      recordWsConnectionOpened();
+      await vi.waitFor(() => {
+        expect(api.artifactApi.visualizations.list).toHaveBeenCalledTimes(2);
+        expect(observed?.failed).toBe(false);
+      });
+
+      // Server capability denial (e.g. non-loopback HTTPS proxy) revokes cleanly with no error banner.
+      appAtomRegistry.set(serverConfigAtom, {
+        environment: { environmentId },
+        visualizationsReadable: false,
+      } as unknown as ServerConfig);
+      await vi.waitFor(() => {
+        expect(observed?.failed).toBe(false);
+      });
+      expect(api.artifactApi.visualizations.list).toHaveBeenCalledTimes(2);
+    } finally {
+      await view.unmount();
+    }
   });
 });

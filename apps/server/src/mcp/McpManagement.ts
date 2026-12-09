@@ -74,17 +74,31 @@ export async function retireLegacyMcpRegistrations(options: {
   return { incomplete };
 }
 
+const isRetiredProviderMcpSession = (session: {
+  readonly subject: string;
+  readonly client: { readonly userAgent?: string | undefined };
+}): boolean =>
+  (session.subject.startsWith("provider:cafe-management:") &&
+    session.client.userAgent === "cafe-code-session-mcp") ||
+  (session.subject.startsWith("provider:grok:") &&
+    session.client.userAgent === "cafe-code-grok-acp");
+
 export const makeMcpManagement = Effect.gen(function* () {
   const config = yield* ServerConfig;
   const settings = yield* ServerSettingsService;
   const sessions = yield* SessionCredentialService;
   // Old profile registrations stop granting authority even if a user-edited or
   // unsafe config cannot be removed. No renewal/reinstall loop survives migration.
-  if (config.mode === "desktop") {
+  const retireLeakedProviderMcpSessions = (config.drainingProviderDaemons?.length ?? 0) === 0;
+  if (config.mode === "desktop" || retireLeakedProviderMcpSessions) {
     const previousSessions = yield* sessions.listActive().pipe(Effect.option);
     if (previousSessions._tag === "Some") {
       yield* Effect.forEach(
-        previousSessions.value.filter((session) => session.subject === "cafe-mcp-local-bridge"),
+        previousSessions.value.filter(
+          (session) =>
+            (config.mode === "desktop" && session.subject === "cafe-mcp-local-bridge") ||
+            (retireLeakedProviderMcpSessions && isRetiredProviderMcpSession(session)),
+        ),
         (session) =>
           sessions
             .revoke(session.sessionId)
@@ -96,6 +110,8 @@ export const makeMcpManagement = Effect.gen(function* () {
         { discard: true },
       );
     } else yield* Effect.logWarning("Legacy MCP credential retirement is unavailable.");
+  }
+  if (config.mode === "desktop") {
     const connectionPath = path.join(config.stateDir, "mcp", "connection.json");
     const old = yield* Effect.tryPromise(() => readBridgeConnection(connectionPath)).pipe(
       Effect.option,

@@ -83,6 +83,11 @@ import {
 } from "./RemoteProviderService.ts";
 import { ServerConfig } from "../config.ts";
 import {
+  MANAGEMENT_SESSION_DAEMON_PATH,
+  installManagementSessionRuntime,
+  makeManagementSessionRuntime,
+} from "../mcp/sessionRuntime.ts";
+import {
   SCHEDULING_SESSION_DAEMON_PATH,
   installSchedulingSessionRuntime,
   type SchedulingSessionAuthority,
@@ -2154,6 +2159,66 @@ describe("ProviderDaemonServer", () => {
         const accepted = yield* call(true, token);
         assert.equal(accepted.status, 200);
         assert.deepEqual(yield* Effect.promise(() => accepted.json()), authority);
+        const sql = yield* SqlClient.SqlClient;
+        const commands = yield* sql<{
+          count: number;
+        }>`SELECT count(*) AS count FROM provider_daemon_commands`;
+        assert.equal(commands[0]?.count, 0);
+      }).pipe(Effect.scoped, Effect.provide(providerDaemonServerTestLayer)),
+  );
+  it.effect(
+    "authorizes ephemeral management session tokens over daemon IPC without entering the command ledger",
+    () =>
+      Effect.gen(function* () {
+        const runtime = makeManagementSessionRuntime();
+        const uninstall = installManagementSessionRuntime(runtime);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            uninstall();
+            runtime.close();
+          }),
+        );
+        const grant = yield* runtime.issue({
+          threadId: ThreadId.make("daemon-mgmt-thread"),
+          providerInstanceId: ProviderInstanceId.make("codex_daemon"),
+        });
+        const port = yield* startProviderDaemonServerOnEphemeralPort({
+          host: "127.0.0.1",
+          token: TEST_TOKEN,
+          version: "0.0.0-test",
+          protocolVersion: 1,
+        });
+        const call = (authenticated: boolean, candidate: string) =>
+          Effect.promise(() =>
+            fetch(`http://127.0.0.1:${port}${MANAGEMENT_SESSION_DAEMON_PATH}`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                ...(authenticated ? { authorization: `Bearer ${TEST_TOKEN}` } : {}),
+              },
+              body: JSON.stringify({ token: candidate }),
+            }),
+          );
+        const unauthenticated = yield* call(false, grant.token);
+        assert.equal(unauthenticated.status, 401);
+        yield* Effect.promise(() => unauthenticated.arrayBuffer());
+        const malformed = yield* call(true, "not-a-token");
+        assert.equal(malformed.status, 403);
+        yield* Effect.promise(() => malformed.arrayBuffer());
+        const rejected = yield* call(true, `cafe-mgmt-session:${"ef".repeat(32)}`);
+        assert.equal(rejected.status, 403);
+        yield* Effect.promise(() => rejected.arrayBuffer());
+        const accepted = yield* call(true, grant.token);
+        assert.equal(accepted.status, 200);
+        assert.deepEqual(yield* Effect.promise(() => accepted.json()), {
+          sessionId: grant.sessionId,
+          expiresAt: grant.expiresAt,
+          managementLaunchContext: grant.managementLaunchContext,
+        });
+        grant.revoke();
+        const afterRevoke = yield* call(true, grant.token);
+        assert.equal(afterRevoke.status, 403);
+        yield* Effect.promise(() => afterRevoke.arrayBuffer());
         const sql = yield* SqlClient.SqlClient;
         const commands = yield* sql<{
           count: number;

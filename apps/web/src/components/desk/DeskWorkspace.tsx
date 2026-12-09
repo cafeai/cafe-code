@@ -1349,7 +1349,7 @@ export default function DeskWorkspace() {
   }
 
   return (
-    <SidebarInset className="h-dvh min-h-0 min-w-0 overflow-hidden bg-background text-foreground">
+    <SidebarInset className="h-[var(--app-dvh,100dvh)] min-h-0 min-w-0 overflow-hidden bg-background text-foreground">
       <DndContext
         sensors={sensors}
         collisionDetection={(args) => {

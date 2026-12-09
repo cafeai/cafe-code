@@ -6,11 +6,11 @@ import React, { startTransition, useEffect, useRef, useState, useCallback } from
 
 import { APP_DISPLAY_NAME } from "../../branding";
 import {
+  getServerSecondFactorChallengeReason,
   peekPairingTokenFromUrl,
   stripPairingTokenFromUrl,
   submitServerAuthCredential,
   submitServerPasswordCredential,
-  isServerSecondFactorChallenge,
 } from "../../environments/primary";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -66,32 +66,41 @@ export function PairingRouteSurface({
   const [authMode, setAuthMode] = useState<"password" | "pairing-token">(() =>
     supportsPassword && !autoPairTokenRef.current ? "password" : "pairing-token",
   );
-  const [errorMessage, setErrorMessage] = useState(initialErrorMessage ?? "");
+  const [statusMessage, setStatusMessage] = useState<{
+    readonly tone: "error" | "info";
+    readonly text: string;
+  } | null>(() => (initialErrorMessage ? { tone: "error", text: initialErrorMessage } : null));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const autoSubmitAttemptedRef = useRef(false);
+
+  const statusFromRejection = useCallback(
+    (error: unknown) => {
+      const challengeReason = getServerSecondFactorChallengeReason(error);
+      if (challengeReason !== null) setSecondFactorRequired(true);
+      return {
+        tone: challengeReason === "two-factor-required" ? ("info" as const) : ("error" as const),
+        text: uiPresentation.errorMessageFromUnknown(error),
+      };
+    },
+    [uiPresentation],
+  );
 
   const submitCredential = useCallback(
     async (nextCredential: string) => {
       setIsSubmitting(true);
-      setErrorMessage("");
+      setStatusMessage(null);
 
-      const submitError = await (
+      const submitResult = await (
         secondFactorRequired
           ? submitServerAuthCredential(nextCredential, secondFactor)
           : submitServerAuthCredential(nextCredential)
-      ).then(
-        () => null,
-        (error) => {
-          if (isServerSecondFactorChallenge(error)) setSecondFactorRequired(true);
-          return uiPresentation.errorMessageFromUnknown(error);
-        },
-      );
+      ).then(() => null, statusFromRejection);
 
       setIsSubmitting(false);
       setSecondFactor("");
 
-      if (submitError) {
-        setErrorMessage(submitError);
+      if (submitResult) {
+        setStatusMessage(submitResult);
         return;
       }
 
@@ -99,30 +108,24 @@ export function PairingRouteSurface({
         onAuthenticated();
       });
     },
-    [onAuthenticated, uiPresentation, secondFactor, secondFactorRequired],
+    [onAuthenticated, statusFromRejection, secondFactor, secondFactorRequired],
   );
 
   const submitPassword = useCallback(
     async (nextPassword: string) => {
       setIsSubmitting(true);
-      setErrorMessage("");
+      setStatusMessage(null);
 
-      const submitError = await submitServerPasswordCredential({
+      const submitResult = await submitServerPasswordCredential({
         password: nextPassword,
         ...(secondFactorRequired ? { secondFactor } : {}),
-      }).then(
-        () => null,
-        (error) => {
-          if (isServerSecondFactorChallenge(error)) setSecondFactorRequired(true);
-          return uiPresentation.errorMessageFromUnknown(error);
-        },
-      );
+      }).then(() => null, statusFromRejection);
 
       setIsSubmitting(false);
       setSecondFactor("");
 
-      if (submitError) {
-        setErrorMessage(submitError);
+      if (submitResult) {
+        setStatusMessage(submitResult);
         return;
       }
 
@@ -130,7 +133,7 @@ export function PairingRouteSurface({
         onAuthenticated();
       });
     },
-    [onAuthenticated, uiPresentation, secondFactor, secondFactorRequired],
+    [onAuthenticated, statusFromRejection, secondFactor, secondFactorRequired],
   );
 
   const handleSubmit = useCallback(
@@ -181,6 +184,7 @@ export function PairingRouteSurface({
                 setAuthMode(value);
                 setSecondFactorRequired(false);
                 setSecondFactor("");
+                setStatusMessage(null);
               }}
               options={[
                 {
@@ -243,16 +247,22 @@ export function PairingRouteSurface({
               value={secondFactor}
               onChange={setSecondFactor}
               disabled={isSubmitting}
+              autoFocus
               required
             />
           ) : null}
 
-          {errorMessage ? (
+          {statusMessage ? (
             <div
-              role="alert"
-              className="rounded-lg bg-destructive/8 px-3 py-2 text-sm text-destructive-foreground"
+              role={statusMessage.tone === "error" ? "alert" : "status"}
+              data-tone={statusMessage.tone}
+              className={
+                statusMessage.tone === "error"
+                  ? "rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive-foreground"
+                  : "rounded-lg border border-info/40 bg-info/10 px-3 py-2 text-sm text-info-foreground"
+              }
             >
-              {errorMessage}
+              {statusMessage.text}
             </div>
           ) : null}
 

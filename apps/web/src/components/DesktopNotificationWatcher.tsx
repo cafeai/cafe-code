@@ -6,11 +6,16 @@ import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
 import { useWorkspaceSidebarThreads } from "../environments/workspaceData";
 import { useWorkspaceEnvironmentId } from "../environments/workspace";
 import { isElectron } from "../env";
+import { readAndroidBridge } from "../environments/android/bridge";
 import { useSettings } from "../hooks/useSettings";
 import { buildThreadRouteParams, resolveThreadRouteTarget } from "../threadRoutes";
 import { readEnvironmentApi } from "../environmentApi";
 import { shouldNotifyScheduledTurn } from "../lib/scheduledNotification";
-import { desktopThreadNotificationTag, sendDesktopNotification } from "../lib/desktopNotifications";
+import {
+  desktopThreadNotificationTag,
+  hasNativeNotificationBridge,
+  sendDesktopNotification,
+} from "../lib/desktopNotifications";
 import { isAgentCreatedChat } from "./Sidebar.logic";
 import {
   getThreadNotificationKind,
@@ -54,22 +59,57 @@ export function DesktopNotificationWatcher() {
     >(),
   );
   const mountedRef = useRef(true);
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const pendingTapTagRef = useRef<string | null>(null);
+  const nativeSupported = isElectron || hasNativeNotificationBridge();
 
   useEffect(() => {
-    if (!isElectron) return;
-    return window.desktopBridge?.onNotificationClick?.((tag) => {
-      const thread = threads.find(
+    if (!nativeSupported) return;
+    const routeByTag = (tag: string): boolean => {
+      const thread = threadsRef.current.find(
         (candidate) =>
           tag ===
           desktopThreadNotificationTag(scopeThreadRef(candidate.environmentId, candidate.id)),
       );
-      if (!thread) return;
+      if (!thread) return false;
+      pendingTapTagRef.current = null;
       void router.navigate({
         to: "/$environmentId/$threadId",
         params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),
       });
+      return true;
+    };
+    const handleNotificationClick = (tag: string) => {
+      if (!routeByTag(tag)) {
+        pendingTapTagRef.current = tag;
+      }
+    };
+    if (pendingTapTagRef.current) {
+      routeByTag(pendingTapTagRef.current);
+    }
+    const offDesktop = window.desktopBridge?.onNotificationClick?.(handleNotificationClick);
+    const android = readAndroidBridge();
+    const offAndroid = android?.onNativeEvent((event) => {
+      if (event.type === "notification-click") {
+        handleNotificationClick(event.tag);
+      }
     });
-  }, [router, threads]);
+    if (android?.consumePendingNotificationTag) {
+      void android
+        .consumePendingNotificationTag()
+        .then((tag) => {
+          if (mountedRef.current && tag) {
+            handleNotificationClick(tag);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      offDesktop?.();
+      offAndroid?.();
+    };
+  }, [nativeSupported, router, threads]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -82,7 +122,7 @@ export function DesktopNotificationWatcher() {
   }, [environmentId]);
 
   useEffect(() => {
-    if (!isElectron) return;
+    if (!nativeSupported) return;
     const previous = statesByKeyRef.current;
     const next = new Map<string, ThreadNotificationState>();
     for (const thread of threads) {
@@ -129,8 +169,13 @@ export function DesktopNotificationWatcher() {
       if (!kind) continue;
       // Agent-created chats report to their launching agent and never notify.
       if (isAgentCreatedChat(thread)) continue;
-      // Watching the thread with the window focused — nothing to announce.
-      if (key === activeThreadKeyRef.current && document.hasFocus()) continue;
+      // Watching the thread with the window visible and focused — nothing to announce.
+      if (
+        key === activeThreadKeyRef.current &&
+        document.visibilityState === "visible" &&
+        document.hasFocus()
+      )
+        continue;
 
       const turnId = kind === "user-input" ? current.turnId : previousTurn!.turnId;
       const candidate = { kind, turnId };
@@ -149,7 +194,12 @@ export function DesktopNotificationWatcher() {
             ? preferencesRef.current.userInputNotificationsEnabled
             : preferencesRef.current.notificationsEnabled;
         if (!notify || !enabled) return;
-        if (key === activeThreadKeyRef.current && document.hasFocus()) return;
+        if (
+          key === activeThreadKeyRef.current &&
+          document.visibilityState === "visible" &&
+          document.hasFocus()
+        )
+          return;
         void sendDesktopNotification({
           title: thread.title.slice(0, 256),
           // Language is presentation at delivery, not part of the exact-turn

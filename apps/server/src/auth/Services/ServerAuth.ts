@@ -11,6 +11,7 @@ import type {
   AuthSetAdminPasswordInput,
   AuthSessionId,
   AuthSessionState,
+  AuthUpdateClientSessionRoleResult,
   ServerAuthDescriptor,
   ServerAuthSessionMethod,
   AuthWebSocketTokenResult,
@@ -80,6 +81,7 @@ export interface ServerAuthShape {
   readonly issuePairingCredential: (
     input?: AuthCreatePairingCredentialInput & {
       readonly role?: SessionRole;
+      readonly subject?: string;
     },
   ) => Effect.Effect<AuthPairingCredentialResult, AuthError>;
   readonly listPairingLinks: () => Effect.Effect<ReadonlyArray<AuthPairingLink>, AuthError>;
@@ -94,6 +96,11 @@ export interface ServerAuthShape {
   readonly revokeOtherClientSessions: (
     currentSessionId: AuthSessionId,
   ) => Effect.Effect<number, AuthError>;
+  readonly updateClientSessionRole: (
+    currentSessionId: AuthSessionId,
+    targetSessionId: AuthSessionId,
+    role: SessionRole,
+  ) => Effect.Effect<AuthUpdateClientSessionRoleResult, AuthError>;
   readonly getAdminPasswordStatus: () => Effect.Effect<AuthAdminPasswordStatus, AuthError>;
   readonly setAdminPassword: (
     input: AuthSetAdminPasswordInput,

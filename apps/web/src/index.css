@@ -408,6 +408,11 @@ body {
   overscroll-behavior: none;
 }
 
+:root {
+  /* Exact content height of #root after its top safe-area padding. */
+  --app-dvh: calc(100dvh - max(env(safe-area-inset-top), 0px));
+}
+
 body {
   height: 100dvh;
   overflow: hidden;

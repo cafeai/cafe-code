@@ -3458,6 +3458,101 @@ describe("deriveWorkLogEntries", () => {
     });
   });
 
+  it("recovers historically persisted web-search and web-fetch rows saved as Searched files while keeping real file searches", () => {
+    const activities: OrchestrationThreadActivity[] = [
+      makeActivity({
+        id: "persisted-web-updated",
+        createdAt: "2026-02-23T00:00:01.000Z",
+        kind: "tool.updated",
+        summary: "Searched files",
+        payload: {
+          itemType: "web_search",
+          title: "Searched files",
+          detail: "顔文字 煽り simeji",
+          data: {
+            toolCallId: "antigravity-web-1",
+            kind: "search",
+            rawInput: { query: "顔文字 煽り simeji" },
+          },
+        },
+      }),
+      makeActivity({
+        id: "persisted-grok-web-complete",
+        createdAt: "2026-02-23T00:00:02.000Z",
+        kind: "tool.completed",
+        summary: "Searched files",
+        payload: {
+          itemType: "web_search",
+          title: "Searched files",
+          detail: "current Grok ACP release",
+          data: {
+            toolCallId: "grok-web-1",
+            kind: "search",
+            rawInput: { backend: true, variant: "web_search" },
+            rawOutput: {
+              action: { type: "search", query: "current Grok ACP release", sources: [] },
+            },
+          },
+        },
+      }),
+      makeActivity({
+        id: "persisted-fetch-complete",
+        createdAt: "2026-02-23T00:00:03.000Z",
+        kind: "tool.completed",
+        summary: "Searched files",
+        payload: {
+          itemType: "web_search",
+          title: "Searched files",
+          detail: "https://example.com/guide",
+          data: {
+            toolCallId: "acp-fetch-1",
+            kind: "fetch",
+            rawInput: { Url: "https://example.com/guide" },
+          },
+        },
+      }),
+      makeActivity({
+        id: "persisted-file-search-complete",
+        createdAt: "2026-02-23T00:00:04.000Z",
+        kind: "tool.completed",
+        summary: "Searched files",
+        payload: {
+          itemType: "web_search",
+          title: "Searched files",
+          detail: "web_search",
+          data: {
+            toolCallId: "local-grep-1",
+            kind: "search",
+            rawInput: { Query: "web_search", SearchPath: "/workspace/src" },
+            rawOutput: { totalFiles: 3 },
+          },
+        },
+      }),
+    ];
+
+    const entries = deriveWorkLogEntries(activities, undefined);
+    expect(entries.find((entry) => entry.id === "persisted-web-updated")).toMatchObject({
+      displayToolTitle: "Searched the web",
+      detail: "顔文字 煽り simeji",
+    });
+    expect(entries.find((entry) => entry.id === "persisted-grok-web-complete")).toMatchObject({
+      displayToolTitle: "Searched the web",
+      detail: "current Grok ACP release",
+    });
+    expect(entries.find((entry) => entry.id === "persisted-fetch-complete")).toMatchObject({
+      displayToolTitle: "Opened web page",
+      detail: "https://example.com/guide",
+    });
+    const persistedFileSearch = entries.find(
+      (entry) => entry.id === "persisted-file-search-complete",
+    );
+    expect(persistedFileSearch).toMatchObject({
+      toolTitle: "Searched files",
+      detail: "web_search",
+    });
+    expect(persistedFileSearch?.displayToolTitle).toBeUndefined();
+  });
+
   it("uses grep raw output summaries instead of repeating the generic tool label", () => {
     const activities: OrchestrationThreadActivity[] = [
       makeActivity({

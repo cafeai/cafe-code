@@ -373,6 +373,11 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           message: "Session credential exceeds the persisted expiry.",
         });
       }
+      if (claims.managementLaunchContext !== undefined && row.value.role !== "owner") {
+        return yield* new SessionCredentialError({
+          message: "Invalid management launch credential.",
+        });
+      }
 
       const expiresAt = DateTime.make(claims.exp);
       if (Option.isNone(expiresAt)) {
@@ -388,7 +393,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
         client: toClientMetadata(row.value.client),
         expiresAt: expiresAt.value,
         subject: claims.sub,
-        role: claims.role,
+        role: row.value.role,
         ...(row.value.renewable && !claims.managementLaunchContext
           ? { renewable: true as const }
           : {}),
@@ -431,13 +436,13 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       });
       if (Option.isNone(updated)) return null;
 
-      const { issuedAt, expiresAt } = updated.value;
+      const { issuedAt, expiresAt, role } = updated.value;
       const token = yield* signSession({
         v: 1,
         kind: "session",
         sid: session.sessionId,
         sub: session.subject,
-        role: session.role,
+        role,
         method: session.method,
         iat: issuedAt.epochMilliseconds,
         exp: expiresAt.epochMilliseconds,
@@ -445,7 +450,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       const active = yield* loadActiveSession(session.sessionId);
       if (Option.isNone(active)) return null;
       yield* emitUpsert(active.value);
-      return { ...session, token, expiresAt } satisfies IssuedSession;
+      return { ...session, role, token, expiresAt } satisfies IssuedSession;
     }).pipe(
       Effect.mapError(toSessionCredentialError("Failed to renew session credential.")),
       withSessionAdmission,
@@ -672,6 +677,52 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       withSessionAdmission,
     );
 
+  const updateRole: SessionCredentialServiceShape["updateRole"] = (sessionId, role) =>
+    Effect.gen(function* () {
+      const before = yield* authSessions.getById({ sessionId });
+      const now = yield* DateTime.now;
+      if (
+        Option.isNone(before) ||
+        before.value.revokedAt !== null ||
+        before.value.expiresAt.epochMilliseconds <= now.epochMilliseconds
+      ) {
+        return Option.none<AuthClientSession>();
+      }
+      if (
+        before.value.subject === "cafe-mcp-local-bridge" ||
+        before.value.subject.startsWith("provider:")
+      ) {
+        return yield* new SessionCredentialError({
+          message: "Protected internal session roles cannot be changed.",
+          reason: "protected-session",
+        });
+      }
+      if (before.value.role === role) {
+        return yield* loadActiveSession(sessionId);
+      }
+      const updated = yield* authSessions.updateRole({
+        sessionId,
+        role,
+        now,
+      });
+      if (!updated) {
+        return Option.none<AuthClientSession>();
+      }
+      const active = yield* loadActiveSession(sessionId);
+      if (Option.isSome(active)) {
+        yield* emitUpsert(active.value);
+      }
+      return active;
+    }).pipe(
+      Effect.mapError((cause) =>
+        cause instanceof SessionCredentialError
+          ? cause
+          : toSessionCredentialError("Failed to update session role.")(cause),
+      ),
+      Effect.uninterruptible,
+      withSessionAdmission,
+    );
+
   const service: SessionCredentialServiceShape = {
     cookieName,
     httpsCookieName,
@@ -687,6 +738,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
     },
     revoke,
     revokeAllExcept,
+    updateRole,
     markConnected,
     markDisconnected,
   } satisfies SessionCredentialServiceShape;

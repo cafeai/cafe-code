@@ -156,6 +156,7 @@ export function isRelayAppRoute(method: string, path: string, rpc = false): bool
     "GET /api/auth/clients",
     "POST /api/auth/clients/revoke",
     "POST /api/auth/clients/revoke-others",
+    "POST /api/auth/clients/role",
     "GET /api/auth/two-factor",
     "POST /api/auth/two-factor/setup",
     "POST /api/auth/two-factor/enable",

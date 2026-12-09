@@ -621,6 +621,49 @@ describe("resolveInitialServerAuthGateState", () => {
     ).rejects.toThrow("Invalid password. Check the password and try again.");
   });
 
+  it("distinguishes two-factor-required prompts from rejected second-factor codes", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { error: "Enter an authenticator code or recovery code." },
+          { status: 401, headers: { "x-cafe-auth-reason": "two-factor-required" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { error: "Invalid or already used authentication code." },
+          { status: 401, headers: { "x-cafe-auth-reason": "two-factor-invalid" } },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { BootstrapHttpError } = await import("./environments/primary/auth");
+    const { submitServerPasswordCredential } = await import("./environments/primary");
+
+    await expect(
+      submitServerPasswordCredential({ password: "correct horse battery staple" }),
+    ).rejects.toMatchObject({
+      _tag: "BootstrapHttpError",
+      status: 401,
+      reason: "two-factor-required",
+      message: "Enter an authenticator code or recovery code.",
+    });
+
+    await expect(
+      submitServerPasswordCredential({
+        password: "correct horse battery staple",
+        secondFactor: "000000",
+      }),
+    ).rejects.toMatchObject({
+      _tag: "BootstrapHttpError",
+      status: 401,
+      reason: "two-factor-invalid",
+      message: "Check your authenticator code or use an unused recovery code.",
+    });
+    expect(BootstrapHttpError).toBeDefined();
+  });
+
   it("waits for the authenticated session to become observable after silent desktop bootstrap", async () => {
     vi.useFakeTimers();
     const fetchMock = vi
@@ -753,6 +796,70 @@ describe("resolveInitialServerAuthGateState", () => {
     });
     expect(fetchMock).toHaveBeenCalledWith("http://localhost/api/auth/pairing-token", {
       body: JSON.stringify({ label: "Julius iPhone" }),
+      credentials: "include",
+      headers: {
+        "content-type": "application/json",
+      },
+      method: "POST",
+    });
+  });
+
+  it("creates an owner pairing credential and updates another session role through authenticated endpoints", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: "pairing-link-owner",
+          credential: "owner-pairing-token",
+          label: "Trusted phone",
+          expiresAt: "2026-04-05T00:00:00.000Z",
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          updated: true,
+          clientSession: {
+            sessionId: "session-client-1",
+            subject: "one-time-token",
+            role: "owner",
+            method: "bearer-session-token",
+            client: { deviceType: "mobile", label: "Pixel" },
+            issuedAt: "2026-04-05T00:00:00.000Z",
+            expiresAt: "2026-05-05T00:00:00.000Z",
+            lastConnectedAt: null,
+            connected: false,
+            current: false,
+          },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { createServerPairingCredential, updateServerClientSessionRole } =
+      await import("./environments/primary");
+
+    await expect(
+      createServerPairingCredential("Trusted phone", { role: "owner" }),
+    ).resolves.toMatchObject({
+      id: "pairing-link-owner",
+      label: "Trusted phone",
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "http://localhost/api/auth/pairing-token", {
+      body: JSON.stringify({ label: "Trusted phone", role: "owner" }),
+      credentials: "include",
+      headers: {
+        "content-type": "application/json",
+      },
+      method: "POST",
+    });
+
+    await expect(
+      updateServerClientSessionRole("session-client-1" as never, "owner"),
+    ).resolves.toMatchObject({
+      updated: true,
+      clientSession: { sessionId: "session-client-1", role: "owner" },
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "http://localhost/api/auth/clients/role", {
+      body: JSON.stringify({ sessionId: "session-client-1", role: "owner" }),
       credentials: "include",
       headers: {
         "content-type": "application/json",

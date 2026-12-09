@@ -47,6 +47,23 @@ function writeRelayViewerManifest(
   writeFileSync(resolve(root, RELAY_VIEWER_MANIFEST), manifest, { flag: "wx" });
 }
 
+export const WEB_BUILD_META_NAME = "cafe-code-web-build";
+
+export function injectWebBuildMeta(html: string, buildId: string): string {
+  const tag = `<meta name="${WEB_BUILD_META_NAME}" content="${buildId}" />`;
+  const existing = new RegExp(
+    `<meta\\s+name=["']${WEB_BUILD_META_NAME}["']\\s+content=["'][^"']*["']\\s*/?>`,
+    "i",
+  );
+  if (existing.test(html)) {
+    return html.replace(existing, tag);
+  }
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `    ${tag}\n  </head>`);
+  }
+  return `${tag}\n${html}`;
+}
+
 /** Record the version-bearing renderer bytes only after Vite writes them.
  *
  * A release version supplied after the web build cannot repair an older baked
@@ -59,6 +76,24 @@ export function createApplicationBuildVersionPlugin(applicationVersion: string):
   return {
     name: "cafe-application-build-version",
     apply: "build",
+    transformIndexHtml: {
+      order: "post",
+      handler(html, ctx) {
+        if (!ctx.bundle || ctx.path !== "/index.html") return html;
+        const hash = createHash("sha256");
+        hash.update(applicationVersion);
+        hash.update("\0");
+        for (const fileName of Object.keys(ctx.bundle).toSorted()) {
+          const output = ctx.bundle[fileName];
+          if (!output || output.type !== "chunk") continue;
+          hash.update(fileName);
+          hash.update("\0");
+          hash.update(output.code);
+          hash.update("\0");
+        }
+        return injectWebBuildMeta(html, hash.digest("hex"));
+      },
+    },
     writeBundle(options, bundle) {
       if (!options.dir) throw new Error("Application version receipt requires a build directory.");
       const files: Record<string, string | Uint8Array> = {};

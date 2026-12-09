@@ -1,4 +1,5 @@
 import { httpSecurityLayer } from "./httpSecurity.ts";
+import { ManagementSessionRuntimeLive } from "./mcp/sessionRuntime.ts";
 import { SchedulingSessionRuntimeLive } from "./scheduledFollowups/sessionRuntime.ts";
 import { VisualizationSessionRuntimeLive } from "./visualizations/sessionRuntime.ts";
 import { VisualizationArtifactsLive } from "./visualizations/service.ts";
@@ -125,6 +126,7 @@ import {
   authPasswordBootstrapRouteLayer,
   authClientsRevokeOthersRouteLayer,
   authClientsRevokeRouteLayer,
+  authClientsRoleRouteLayer,
   authClientsRouteLayer,
   authPairingLinksRevokeRouteLayer,
   authPairingLinksRouteLayer,
@@ -318,7 +320,13 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(GitLayerLive),
   Layer.provideMerge(VcsLayerLive),
   Layer.provideMerge(ProviderRuntimeLayerLive),
-  Layer.provideMerge(Layer.mergeAll(SchedulingSessionRuntimeLive, VisualizationSessionRuntimeLive)),
+  Layer.provideMerge(
+    Layer.mergeAll(
+      ManagementSessionRuntimeLive,
+      SchedulingSessionRuntimeLive,
+      VisualizationSessionRuntimeLive,
+    ),
+  ),
   Layer.provideMerge(PersistenceLayerLive),
   Layer.provideMerge(KeybindingsLive),
   Layer.provideMerge(ProviderRegistryLive),
@@ -385,6 +393,7 @@ export const makeRoutesLayer = Layer.mergeAll(
   authPasswordBootstrapRouteLayer,
   authClientsRevokeOthersRouteLayer,
   authClientsRevokeRouteLayer,
+  authClientsRoleRouteLayer,
   authClientsRouteLayer,
   authPairingLinksRevokeRouteLayer,
   authPairingLinksRouteLayer,

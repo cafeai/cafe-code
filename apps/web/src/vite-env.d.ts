@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 import type { DesktopBridge, LocalApi } from "@cafecode/contracts";
+import type { CafeAndroidBridge } from "./environments/android/bridge";
 
 interface ImportMetaEnv {
   readonly VITE_HTTP_URL: string;
@@ -16,5 +17,7 @@ declare global {
   interface Window {
     nativeApi?: LocalApi;
     desktopBridge?: DesktopBridge;
+    cafeAndroidBridge?: CafeAndroidBridge;
+    __cafeAndroidHandleBack?: () => boolean;
   }
 }

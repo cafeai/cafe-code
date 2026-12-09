@@ -1,4 +1,5 @@
 import { uiText } from "@cafecode/shared/i18n";
+import { CHAT_IMAGE_MAX_BYTES } from "@cafecode/contracts";
 import { MinusIcon, PlusIcon, XIcon } from "lucide-react";
 import {
   useCallback,
@@ -14,6 +15,7 @@ import {
   scrollViewportOnArrowKey,
 } from "../../lib/viewportKeyboardScroll";
 import { Button } from "../ui/button";
+import { useRelayImageResource } from "../../environments/relay/media";
 import type { ExpandedImageItem } from "./ExpandedImagePreview";
 
 const MAX_ZOOM = 8;
@@ -38,9 +40,12 @@ export function ExpandedImageViewer({
     top: number;
   } | null>(null);
   const [imageSize, setImageSize] = useState({ width: 0, height: 0 });
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [zoom, setZoom] = useState<number | "fit">("fit");
   const [dragging, setDragging] = useState(false);
+  const relayImage = useRelayImageResource(item.src, { maxBytes: CHAT_IMAGE_MAX_BYTES });
+  const imageError = relayImage.failed || failedSrc === item.src;
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
@@ -275,22 +280,35 @@ export function ExpandedImageViewer({
             ready ? { width: imageSize.width * scale, height: imageSize.height * scale } : undefined
           }
         >
-          <img
-            ref={imageRef}
-            src={item.src}
-            alt={item.name}
-            className="max-w-none select-none"
-            draggable={false}
-            style={
-              ready
-                ? { width: imageSize.width * scale, height: imageSize.height * scale }
-                : { maxWidth: "100%", maxHeight: "100%", opacity: 0 }
-            }
-            onLoad={() => {
-              const img = imageRef.current;
-              if (img) setImageSize({ width: img.naturalWidth, height: img.naturalHeight });
-            }}
-          />
+          {imageError ? (
+            <p className="px-4 text-center text-sm text-muted-foreground">
+              {uiText("Image could not be loaded.", undefined, undefined, uiLocale)}
+            </p>
+          ) : relayImage.src ? (
+            <img
+              ref={imageRef}
+              src={relayImage.src}
+              alt={item.name}
+              className="max-w-none select-none"
+              draggable={false}
+              style={
+                ready
+                  ? { width: imageSize.width * scale, height: imageSize.height * scale }
+                  : { maxWidth: "100%", maxHeight: "100%", opacity: 0 }
+              }
+              onLoad={() => {
+                const img = imageRef.current;
+                if (img) setImageSize({ width: img.naturalWidth, height: img.naturalHeight });
+              }}
+              onError={() => {
+                setFailedSrc(item.src);
+              }}
+            />
+          ) : (
+            <p className="px-4 text-center text-sm text-muted-foreground">
+              {uiText("Loading image…", undefined, undefined, uiLocale)}
+            </p>
+          )}
         </div>
       </div>
     </>

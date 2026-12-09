@@ -9,6 +9,7 @@ import { privateIdentityBytes, restoreIdentity, type RelayIdentity } from "@cafe
 import { opaque, unopaqueBounded } from "@cafecode/relay/bytes";
 import { RELAY_LIMITS } from "@cafecode/relay/limits";
 import { saveRelayTarget } from "./storage";
+import { readAndroidBridge } from "../android/bridge";
 import type { RelaySession, ResumeTicket } from "@cafecode/relay/session";
 import * as Schema from "effect/Schema";
 import { RelayWebSocket } from "./socket";
@@ -124,12 +125,16 @@ export class ActiveRelay {
     }
     const connection = (navigator as Navigator & { connection?: EventTarget }).connection;
     connection?.addEventListener?.("change", probe);
+    const unsubAndroid = readAndroidBridge()?.onNativeEvent((event) => {
+      if (event.type === "resume" || event.type === "network-available") probe();
+    });
     return () => {
       window.removeEventListener("online", probe);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
       }
       connection?.removeEventListener?.("change", probe);
+      unsubAndroid?.();
     };
   }
 
@@ -358,6 +363,11 @@ export async function installPrimaryRelay(relay: BrowserRelay): Promise<void> {
   const previous = primary;
   primary = relay;
   if (previous && previous !== relay) await previous.close();
+}
+export async function closePrimaryRelay(): Promise<void> {
+  const previous = primary;
+  primary = undefined;
+  if (previous) await previous.close();
 }
 export function readPrimaryRelay(): BrowserRelay | undefined {
   return primary;
