@@ -357,6 +357,8 @@ function retireLiveChild(live: LiveMonitorChild): Promise<void> {
       clearTimeout(killTimer);
       resolve();
     };
+    // Synchronous native child SIGKILL deadline outside Effect runtime.
+    // @effect-diagnostics-next-line globalTimers:off
     const killTimer = setTimeout(() => {
       try {
         live.child.kill("SIGKILL");
@@ -385,6 +387,8 @@ export const make = Effect.fn("makeNativeProcessMonitor")(function* (
   const ensureChild = (): LiveMonitorChild | null => {
     if (closed) return null;
     if (liveChild && !liveChild.dead) return liveChild;
+    // Synchronous cooldown wall-clock read inside native child spawner.
+    // @effect-diagnostics-next-line globalDate:off
     const now = Date.now();
     if (now < retryAfterMs) return null;
 
@@ -403,6 +407,8 @@ export const make = Effect.fn("makeNativeProcessMonitor")(function* (
         windowsHide: true,
       });
     } catch {
+      // Synchronous cooldown wall-clock read inside native child spawn catch.
+      // @effect-diagnostics-next-line globalDate:off
       retryAfterMs = Date.now() + restartCooldownMs;
       return null;
     }
@@ -424,6 +430,8 @@ export const make = Effect.fn("makeNativeProcessMonitor")(function* (
       live.dead = true;
       if (liveChild === live) {
         liveChild = null;
+        // Synchronous cooldown wall-clock read inside native child lifecycle callback.
+        // @effect-diagnostics-next-line globalDate:off
         retryAfterMs = Date.now() + restartCooldownMs;
       }
       if (live.pending) {
@@ -489,12 +497,16 @@ export const make = Effect.fn("makeNativeProcessMonitor")(function* (
         const live = ensureChild();
         if (!live) return Option.none();
         const rows = await new Promise<ReadonlyArray<ProcessRow> | null>((resolve) => {
+          // Native child IPC response timeout bounded to this single sample request.
+          // @effect-diagnostics-next-line globalTimers:off
           const timer = setTimeout(() => {
             if (live.pending) {
               live.pending = null;
             }
             if (liveChild === live) {
               liveChild = null;
+              // Synchronous cooldown wall-clock read inside native sample timeout callback.
+              // @effect-diagnostics-next-line globalDate:off
               retryAfterMs = Date.now() + restartCooldownMs;
             }
             void retireLiveChild(live);
@@ -511,6 +523,8 @@ export const make = Effect.fn("makeNativeProcessMonitor")(function* (
             }
             if (liveChild === live) {
               liveChild = null;
+              // Synchronous cooldown wall-clock read inside native sample write failure handler.
+              // @effect-diagnostics-next-line globalDate:off
               retryAfterMs = Date.now() + restartCooldownMs;
             }
             void retireLiveChild(live);

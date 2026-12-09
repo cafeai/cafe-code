@@ -1,6 +1,10 @@
+// Native compiled Rust monitor test fixture retains its child-process, fs and path boundary.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
 import { spawn } from "node:child_process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
 import fs from "node:fs";
 import os from "node:os";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
 import path from "node:path";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
