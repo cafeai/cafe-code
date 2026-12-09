@@ -19,9 +19,13 @@ import { epochNow } from "@cafecode/relay/lifetime";
 import { canonicalBytes, readCanonical } from "@cafecode/relay/protocol";
 import { readPrivateFile, readNodeConfig, RelayNodeConfig } from "./config.ts";
 
+const DEFAULT_VALIDITY_DAYS = 365;
 const Spec = Schema.Struct({
   version: Schema.Literal(1),
   viewerOrigin: Schema.String.check(Schema.isMaxLength(256)),
+  validityDays: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(3650)),
+  ),
   nodes: Schema.Array(
     Schema.Struct({
       publicUrl: Schema.String.check(Schema.isMaxLength(256)),
@@ -128,11 +132,12 @@ export async function configureNetwork(directory: string, specFile: string): Pro
       new Set(nodes.map((node) => node.url)).size === nodes.length &&
         new Set(spec.nodes.map((node) => node.wireGuardAddress)).size === nodes.length,
     );
+    const validityDays = spec.validityDays ?? DEFAULT_VALIDITY_DAYS;
     const network: NetworkDescriptor = await signNetwork({
       root,
       nodes,
       revision,
-      expiresAt: epochNow() + 30 * 86_400_000,
+      expiresAt: epochNow() + validityDays * 86_400_000,
     });
     const hostPath = path.join(directory, "host-enrollment.json");
     const Enrollment = Schema.Struct({
@@ -159,7 +164,8 @@ export async function configureNetwork(directory: string, specFile: string): Pro
       const hostWork = previousConfigs[index]?.hostWork;
       const selfService = previousConfigs[index]?.selfService;
       const publicUrl = relayEndpoint(spec.nodes[index]!.publicUrl);
-      const listenPort = publicUrl.port ? Number(publicUrl.port) : 443;
+      const listenPort =
+        previousConfigs[index]?.listen.port ?? (publicUrl.port ? Number(publicUrl.port) : 443);
       const config: RelayNodeConfig = {
         version: 1,
         rootPublicKey: root.publicKey,

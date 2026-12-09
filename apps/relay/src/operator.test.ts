@@ -133,6 +133,36 @@ it.skipIf(process.platform === "win32")(
     await own(() => configureNetwork(directDir, directRecipe));
     const directConfig = await own(() => readNodeConfig(join(directDir, "node-0.json")));
     expect(directConfig.listen.port).toBe(443);
+    expect(directConfig.descriptor.expiresAt - epochNow()).toBeGreaterThan(360 * 86_400_000);
+    // Renewing an existing node preserves its configured listen.port (e.g. 8443 behind a proxy)
+    // and respects explicit validityDays overrides.
+    await own(() =>
+      fs.writeFile(
+        join(directDir, "node-0.json"),
+        canonicalBytes({ ...directConfig, listen: { ...directConfig.listen, port: 8443 } }),
+        { mode: 0o600 },
+      ),
+    );
+    await own(() =>
+      fs.writeFile(
+        directRecipe,
+        canonicalBytes({
+          version: 1,
+          viewerOrigin: "https://relay.cafecode.sh",
+          validityDays: 90,
+          nodes: [
+            { publicUrl: "wss://data-uk.cafecode.sh/v1/relay", wireGuardAddress: "10.200.0.11" },
+          ],
+        }),
+        { mode: 0o600 },
+      ),
+    );
+    await own(() => configureNetwork(directDir, directRecipe));
+    const renewedDirect = await own(() => readNodeConfig(join(directDir, "node-0.json")));
+    expect(renewedDirect.listen.port).toBe(8443);
+    expect(renewedDirect.descriptor.revision).toBe(2);
+    expect(renewedDirect.descriptor.expiresAt - epochNow()).toBeLessThan(91 * 86_400_000);
+    expect(renewedDirect.descriptor.expiresAt - epochNow()).toBeGreaterThan(89 * 86_400_000);
     await write(nodes);
     await own(() => fs.unlink(join(output, "node-0.key")));
     await expect(own(() => configureNetwork(output, recipe))).rejects.toThrow();

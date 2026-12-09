@@ -290,7 +290,11 @@ node removal/credential rotation requires an explicitly reviewed replacement
 configuration under the same root. It is not an automatic operator signup API.
 Existing hosts need refreshed private credentials/configuration and adoption to
 use newly enrolled capacity nodes; host config hot reload is not implemented.
-Likewise renew the host descriptor before its expiry (default thirty days).
+Likewise renew the host descriptor before its expiry (default 365 days; configurable via
+`validityDays` in the operator recipe). Keep `operator-root.key` strictly offline/local—never
+copy it onto public relay VPSs. `ops/relay/renew-descriptor.sh` checks remaining descriptor
+lifetime, runs `configure` only when less than 30 days remain (or with `--force`), validates
+each node config remotely with `--check`, installs it atomically, and triggers `SIGHUP` reload.
 
 Hosts measure their own relay RTT concurrently across all eligible nodes (using a warm
 two-request `/v1/latency` probe), smooth observations, apply hysteresis, and open primary
