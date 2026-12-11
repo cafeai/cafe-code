@@ -24,6 +24,7 @@ import {
   ThreadId,
   type ProviderSession,
   type ProviderSubagentPolicySession,
+  type ProviderPolicyContinuationSession,
   type RuntimeMode,
   TurnId,
   type ThreadTurnRuntimeRecovery,
@@ -1813,6 +1814,8 @@ const make = Effect.gen(function* () {
       readonly applySubagentPolicyForTurn?: boolean;
       /** Ordinary follow-up only, never a copied-history bootstrap or native review. */
       readonly allowSubagentPolicyContinuation?: boolean;
+      /** Only a new human message may use an already-adopted context policy. */
+      readonly allowCodexContextPolicyContinuation?: boolean;
     },
   ) {
     const thread = options?.thread ?? (yield* resolveThread(threadId));
@@ -2074,14 +2077,15 @@ const make = Effect.gen(function* () {
 
     const withSubagentLimitFallback = (
       session: ProviderSession,
-      expectedSubagentPolicySession?: ProviderSubagentPolicySession,
+      expectedSubagentPolicySession?: ProviderPolicyContinuationSession,
     ) => ({
       session,
       expectedSubagentPolicySession,
       // Exact native evidence can already establish that an unchanged request
       // is in force. Do not falsely warn that this existing policy was lost.
       subagentLimitNotApplied:
-        expectedSubagentPolicySession?.maxConcurrentSubagents === subagentLimitNotApplied
+        expectedSubagentPolicySession !== undefined &&
+        session.maxConcurrentSubagents === subagentLimitNotApplied
           ? undefined
           : subagentLimitNotApplied,
     });
@@ -2272,6 +2276,36 @@ const make = Effect.gen(function* () {
         !shouldRestartForModelSelectionChange &&
         (!sessionPolicyChanged || sessionPolicyPending)
       ) {
+        const requestedContext = contextWindowPolicy.requested;
+        const requestedCompaction = contextWindowPolicy.configuredAutoCompactTokenLimit;
+        if (
+          options?.allowCodexContextPolicyContinuation === true &&
+          desiredCapabilities.subagentPolicyContinuation === true &&
+          (desiredCapabilities.codexContextWindow !== true ||
+            desiredCapabilities.codexContextCompaction !== true) &&
+          requestedContext !== undefined &&
+          requestedCompaction !== null &&
+          desiredDriverKind === "codex" &&
+          !contextWindowChanged &&
+          activeSession.subagentRuntimeId !== undefined &&
+          activeThreadSession?.providerInstanceId === desiredInstanceId &&
+          activeThreadSession.subagentRuntimeId === activeSession.subagentRuntimeId
+        ) {
+          const expected = {
+            threadId,
+            providerInstanceId: desiredInstanceId,
+            subagentRuntimeId: activeSession.subagentRuntimeId,
+            codexContextWindowOverride: requestedContext,
+            codexAutoCompactTokenLimit: requestedCompaction,
+          };
+          if (matchesSubagentPolicySession(activeSession, expected)) {
+            // The exact process already adopted the pair. A version probe is
+            // necessary for applying settings, not for sending to this owner.
+            // Preserve the fence through the native send; if the owner goes
+            // away, there is no authority to open a replacement or replay.
+            return withSubagentLimitFallback(activeSession, expected);
+          }
+        }
         yield* assertRequestedContextWindowSupport;
         if (subagentLimitNotApplied !== undefined) {
           const expected: ProviderSubagentPolicySession | undefined =
@@ -2444,6 +2478,7 @@ const make = Effect.gen(function* () {
     readonly codexReview?: ProviderSendTurnInput["codexReview"];
     readonly deliveryPriority?: ProviderSendTurnInput["deliveryPriority"];
     readonly inputOrigin?: ProviderSendTurnInput["inputOrigin"];
+    readonly allowCodexContextPolicyContinuation?: boolean;
     readonly messageId?: MessageId;
     readonly intentSequence?: ProviderSendTurnInput["intentSequence"];
     readonly allowActiveTurnSteerFallback?: boolean;
@@ -2532,6 +2567,10 @@ const make = Effect.gen(function* () {
       applySubagentPolicyForTurn: true,
       allowSubagentPolicyContinuation:
         input.codexReview === undefined && !shouldBootstrapProviderContext,
+      allowCodexContextPolicyContinuation:
+        input.allowCodexContextPolicyContinuation === true &&
+        input.codexReview === undefined &&
+        !shouldBootstrapProviderContext,
     });
     if (input.modelSelection !== undefined && input.rememberModelSelection !== false) {
       threadModelSelections.set(input.threadId, input.modelSelection);
@@ -4148,6 +4187,8 @@ const make = Effect.gen(function* () {
           ? { inputOrigin: "scheduled" as const }
           : {}),
         ...(terminalSteerRecovery !== undefined ? { allowActiveTurnSteerFallback: false } : {}),
+        allowCodexContextPolicyContinuation:
+          terminalSteerRecovery === undefined && event.payload.scheduledFollowUp === undefined,
         messageText: message.text,
         ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
         ...(event.payload.modelSelection !== undefined

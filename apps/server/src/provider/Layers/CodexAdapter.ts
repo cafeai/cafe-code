@@ -6636,7 +6636,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             method: "turn/continue",
             remoteErrorTag: "subagent-policy-continuation-refused",
             detail:
-              "The existing Codex process or its recorded subagent policy changed. The message was not delivered.",
+              "The existing Codex process or its recorded execution policy changed. The message was not delivered.",
           }),
         );
 

@@ -64,7 +64,11 @@ effective policy under the existing exact owner, root/child, ingress and final
 lifecycle lock guard. A native steer uses its expected active turn and carries
 no context or compaction configuration. An unavailable context capability does
 not block this operation. Saved policy stays pending and future openings still
-require qualification to apply it. Unknown native child state
+require qualification to apply it. An ordinary human follow-up can also use an
+existing Codex process when it has already adopted the exact requested context
+and compaction pair. The daemon and native send check the same process and
+pair again at admission. If the process has been replaced or closed, Cafe
+keeps the message and requires a qualified opening. Unknown native child state
 or inconclusive retirement never authorizes a competing process or prompt replay.
 Context-only and combined subagent/context changes share the native guard; only
 typed refusal of a pure policy replacement can preserve the previous process.
@@ -113,8 +117,8 @@ authenticated command identities and durable publication ordering govern writes.
 An execution-affecting context metadata edit, including Reset, invalidates an old
 unattended recovery authority through the existing indexed control ledger. It
 does not synthesize fresh input or historical continuation consent.
-Failed saves preserve local edits; unsupported admission preserves the prompt or
-queue row rather than silently ignoring intent or automatically resubmitting.
+Failed saves preserve local edits. An unsupported opening preserves the prompt
+or queue row rather than silently ignoring intent or automatically resubmitting.
 No new provider calls on render/save, OS policy, permission, launch or native
 platform ownership behavior is introduced.
 

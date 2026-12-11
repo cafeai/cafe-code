@@ -249,6 +249,28 @@ export const ProviderSubagentPolicySession = Schema.Struct({
 });
 export type ProviderSubagentPolicySession = typeof ProviderSubagentPolicySession.Type;
 
+/**
+ * Proof that a context and compaction pair was already sent to this exact
+ * live Codex owner. Numeric capabilities are still required to open another
+ * process or change either value.
+ */
+export const ProviderCodexContextPolicySession = Schema.Struct({
+  threadId: ThreadId,
+  providerInstanceId: ProviderInstanceId,
+  subagentRuntimeId: SubagentRuntimeId,
+  codexContextWindowOverride: CodexContextWindowOverride,
+  codexAutoCompactTokenLimit: CodexContextWindowOverride,
+});
+export type ProviderCodexContextPolicySession = typeof ProviderCodexContextPolicySession.Type;
+
+// Reuse the existing guarded field. An older daemon must decode this object
+// with the required subagent limit and reject a context-only proof at admission.
+export const ProviderPolicyContinuationSession = Schema.Union([
+  ProviderCodexContextPolicySession,
+  ProviderSubagentPolicySession,
+]);
+export type ProviderPolicyContinuationSession = typeof ProviderPolicyContinuationSession.Type;
+
 /** Private daemon-only recovery coordinates. Secrets never belong in session
  * projections, debug metadata, durable command bodies or native events. */
 export const ProviderFailedRootRecoveryAttemptId = TrimmedNonEmptyString.check(
@@ -296,7 +318,7 @@ export const ProviderSendTurnInput = Schema.Struct({
   ),
   // Valid only with the owner's additive Cafe continuation-fence guarantee.
   // Missing inventory must refuse, never recover or launch another process.
-  expectedSubagentPolicySession: Schema.optional(ProviderSubagentPolicySession),
+  expectedSubagentPolicySession: Schema.optional(ProviderPolicyContinuationSession),
   codexReview: Schema.optional(CodexReviewTarget),
   deliveryPriority: Schema.optional(ProviderDeliveryPriority),
   /** Trusted orchestration provenance; scheduled input must never gain human urgency. */
@@ -430,7 +452,7 @@ export const ProviderSteerTurnInput = Schema.Struct({
       Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
     ),
   ),
-  expectedSubagentPolicySession: Schema.optional(ProviderSubagentPolicySession),
+  expectedSubagentPolicySession: Schema.optional(ProviderPolicyContinuationSession),
   deliveryPriority: Schema.optional(ProviderDeliveryPriority),
   expectedPrioritySession: Schema.optional(ProviderPrioritySessionBinding),
   expectedTurnId: TurnId,

@@ -4,6 +4,7 @@ import {
   ProviderInstanceId,
   SubagentRuntimeId,
   ThreadId,
+  type ProviderCodexContextPolicySession,
   type ProviderSession,
   type ProviderSubagentPolicySession,
 } from "@cafecode/contracts";
@@ -54,6 +55,34 @@ describe("exact existing subagent policy continuation", () => {
     expect(matchesSubagentPolicySession(session, expected)).toBe(true);
     expect(matchesSubagentPolicySession({ ...session, status: "running" }, expected)).toBe(true);
     expect(matchesSubagentPolicySession(undefined, expected)).toBe(false);
+  });
+  it("continues the exact Codex owner with the recorded context and compaction pair after a failed turn", () => {
+    const contextPolicy: ProviderCodexContextPolicySession = {
+      threadId: session.threadId,
+      providerInstanceId: expected.providerInstanceId,
+      subagentRuntimeId: expected.subagentRuntimeId,
+      codexContextWindowOverride: 1_000_000,
+      codexAutoCompactTokenLimit: 900_000,
+    };
+    const retained: ProviderSession = {
+      ...session,
+      ...contextPolicy,
+      maxConcurrentSubagents: undefined,
+    };
+    expect(matchesSubagentPolicySession(retained, contextPolicy)).toBe(true);
+    expect(matchesSubagentPolicySession({ ...retained, status: "error" }, contextPolicy)).toBe(
+      true,
+    );
+    // A remembered context number alone does not prove paired compaction
+    // adoption, and no recorded values may be borrowed from another owner.
+    for (const mutation of [
+      { codexContextWindowOverride: 800_000 },
+      { codexAutoCompactTokenLimit: 800_000 },
+      { codexAutoCompactTokenLimit: undefined },
+      { subagentRuntimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000017") },
+    ]) {
+      expect(matchesSubagentPolicySession({ ...retained, ...mutation }, contextPolicy)).toBe(false);
+    }
   });
   it.each(mutations)(
     "rejects a changed %s before native start reservation or steer",

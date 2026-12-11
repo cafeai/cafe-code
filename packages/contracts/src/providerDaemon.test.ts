@@ -3,6 +3,7 @@ import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { ProviderSubagentPolicySession } from "./provider.ts";
 import {
   ProviderDaemonBootstrap,
   ProviderDaemonAdapterCapabilities,
@@ -599,12 +600,24 @@ it("keeps Cafe unchanged-policy continuation distinct from native support and bi
       decodeCapabilities({ ...capabilities, subagentPolicyContinuation: invalid }),
     );
   const decodeRequest = Schema.decodeUnknownSync(ProviderDaemonRpcRequest);
-  const expectedSubagentPolicySession = {
+  const owner = {
     threadId: "thread-1",
     providerInstanceId: "codex",
     subagentRuntimeId: OWNERSHIP_ID,
+  };
+  const expectedSubagentPolicySession = {
+    ...owner,
     maxConcurrentSubagents: 16,
   };
+  const expectedContextPolicy = {
+    ...owner,
+    codexContextWindowOverride: 1_000_000,
+    codexAutoCompactTokenLimit: 800_000,
+  };
+  // The previous decoder must fail rather than lose the context guard and
+  // treat this as an ordinary send that could open a new native process.
+  const decodeLegacyPolicy = Schema.decodeUnknownSync(ProviderSubagentPolicySession);
+  assert.throws(() => decodeLegacyPolicy(expectedContextPolicy));
   for (const method of ["sendTurn", "steerTurn"] as const) {
     const payload = {
       threadId: "thread-1",
@@ -613,6 +626,20 @@ it("keeps Cafe unchanged-policy continuation distinct from native support and bi
       expectedSubagentPolicySession,
     };
     assert.deepEqual(decodeRequest({ method, payload }), { method, payload });
+    const contextPayload = { ...payload, expectedSubagentPolicySession: expectedContextPolicy };
+    assert.deepEqual(decodeRequest({ method, payload: contextPayload }), {
+      method,
+      payload: contextPayload,
+    });
+    assert.throws(() =>
+      decodeRequest({
+        method,
+        payload: {
+          ...payload,
+          expectedSubagentPolicySession: { ...owner, codexContextWindowOverride: 1_000_000 },
+        },
+      }),
+    );
     for (const key of Object.keys(expectedSubagentPolicySession)) {
       const invalid = Object.fromEntries(
         Object.entries(expectedSubagentPolicySession).filter(([field]) => field !== key),
