@@ -197,14 +197,16 @@ describe("repository toolchain policy", () => {
       // Security floors apply to every installed copy, including transitive
       // adapters and Effect's formerly separate TOML dependency. A patched
       // direct dependency must not conceal an older vulnerable nested copy.
-      hono: { 4: [13, 11] },
-      "@hono/node-server": { 2: [1, 3] },
+      hono: { 4: [13, 24] },
+      "@hono/node-server": { 2: [1, 11] },
       "body-parser": { 2: [4, 0] },
-      dompurify: { 3: [4, 17] },
+      "cross-spawn": { 7: [1, 2] },
+      dompurify: { 3: [5, 1] },
       qs: { 6: [16, 1] },
       seroval: { 1: [6, 11] },
       toml: { 5: [0, 1] },
       undici: { 8: [12, 2] },
+      ws: { 8: [23, 2] },
       zod: { 4: [6, 6] },
       // These servers run only during development/verification, but their
       // filesystem admission still protects the machine running Cafe's tools.

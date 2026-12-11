@@ -16,7 +16,7 @@
   "dependencies": {
     "@cafecode/relay": "workspace:*",
     "effect": "catalog:",
-    "ws": "8.21.0"
+    "ws": "8.23.2"
   },
   "devDependencies": {
     "@effect/language-service": "catalog:",
