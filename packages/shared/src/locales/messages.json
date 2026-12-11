@@ -21,7 +21,7 @@
   },
   " ({count}{lowerBound, select, yes {+} other {}})": {
     "message": " ({count}{lowerBound, select, yes {+} other {}})",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.logic.ts:328"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.logic.ts:330"]
   },
   " ({percent} left)": {
     "message": " ({percent} left)",
@@ -53,7 +53,7 @@
   },
   " new · Jump to latest": {
     "message": " new · Jump to latest",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3747"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3748"]
   },
   " · Created ": {
     "message": " · Created ",
@@ -128,7 +128,7 @@
   },
   "+{count} more": {
     "message": "+{count} more",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4404"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4405"]
   },
   ", unexpanded": {
     "message": ", unexpanded",
@@ -609,7 +609,7 @@
   "Add": {
     "message": "Add",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1414",
+      "apps/web/src/components/CommandPalette.tsx:1409",
       "apps/web/src/components/Sidebar.tsx:3753",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:397",
       "apps/web/src/components/settings/ProviderModelsSection.tsx:471"
@@ -682,7 +682,7 @@
   "Add project": {
     "message": "Add project",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:993",
+      "apps/web/src/components/CommandPalette.tsx:991",
       "apps/web/src/components/Sidebar.tsx:4537",
       "apps/web/src/components/Sidebar.tsx:4547"
     ]
@@ -1398,8 +1398,8 @@
   "Back": {
     "message": "Back",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1594",
-      "apps/web/src/components/CommandPalette.tsx:1822",
+      "apps/web/src/components/CommandPalette.tsx:1589",
+      "apps/web/src/components/CommandPalette.tsx:1817",
       "apps/web/src/components/OnboardingScreen.tsx:805",
       "apps/web/src/components/settings/AddProviderInstanceDialog.tsx:625",
       "apps/web/src/components/settings/SettingsSidebarNav.tsx:253"
@@ -1451,7 +1451,7 @@
   "Backspace": {
     "message": "Backspace",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1820",
+      "apps/web/src/components/CommandPalette.tsx:1815",
       "apps/web/src/components/ProjectScriptsControl.tsx:462"
     ]
   },
@@ -1551,7 +1551,7 @@
   },
   "Browse a folder on disk": {
     "message": "Browse a folder on disk",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:786"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:784"]
   },
   "Budget": {
     "message": "Budget",
@@ -2282,7 +2282,7 @@
   },
   "Choose a parent folder or type a destination path and press Enter to clone.": {
     "message": "Choose a parent folder or type a destination path and press Enter to clone.",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1756"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1751"]
   },
   "Choose a project folder": {
     "message": "Choose a project folder",
@@ -2499,38 +2499,38 @@
   "Clipboard write failed.": {
     "message": "Clipboard write failed.",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2458",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2481"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2459",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2482"
     ]
   },
   "Clone": {
     "message": "Clone",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1411"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1406"]
   },
   "Clone failed": {
     "message": "Clone failed",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1259",
-      "apps/web/src/components/CommandPalette.tsx:1275",
-      "apps/web/src/components/CommandPalette.tsx:1313"
+      "apps/web/src/components/CommandPalette.tsx:1254",
+      "apps/web/src/components/CommandPalette.tsx:1270",
+      "apps/web/src/components/CommandPalette.tsx:1308"
     ]
   },
   "Clone from a remote URL": {
     "message": "Clone from a remote URL",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:808"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:806"]
   },
   "Clone {source} {pathHint}": {
     "message": "Clone {source} {pathHint}",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:809"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:807"]
   },
   "Cloning": {
     "message": "Cloning",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1696"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1691"]
   },
   "Close": {
     "message": "Close",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1829",
+      "apps/web/src/components/CommandPalette.tsx:1824",
       "apps/web/src/components/Sidebar.tsx:631",
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:277",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:478",
@@ -2814,8 +2814,8 @@
   "Command palette": {
     "message": "Command palette",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1551",
-      "apps/web/src/components/CommandPalette.tsx:1564"
+      "apps/web/src/components/CommandPalette.tsx:1546",
+      "apps/web/src/components/CommandPalette.tsx:1559"
     ]
   },
   "Command truncated to the retained preview.": {
@@ -3206,10 +3206,10 @@
   "Continue": {
     "message": "Continue",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1420",
-      "apps/web/src/components/CommandPalette.tsx:1618",
-      "apps/web/src/components/CommandPalette.tsx:1634",
-      "apps/web/src/components/CommandPalette.tsx:1807",
+      "apps/web/src/components/CommandPalette.tsx:1415",
+      "apps/web/src/components/CommandPalette.tsx:1613",
+      "apps/web/src/components/CommandPalette.tsx:1629",
+      "apps/web/src/components/CommandPalette.tsx:1802",
       "apps/web/src/components/auth/PairingRouteSurface.tsx:263"
     ]
   },
@@ -3258,7 +3258,7 @@
       "apps/web/src/components/ThreadSecretsDialog.tsx:582",
       "apps/web/src/components/chat/MessageCopyButton.tsx:58",
       "apps/web/src/components/chat/MessageCopyButton.tsx:75",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2537",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2538",
       "apps/web/src/components/chat/ProposedPlanCard.tsx:190",
       "apps/web/src/components/chat/ProviderDiagnosticWorkEntry.tsx:532",
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:223",
@@ -3319,7 +3319,7 @@
   },
   "Copy a file from this command": {
     "message": "Copy a file from this command",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4554"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4555"]
   },
   "Copy chat ID": {
     "message": "Copy chat ID",
@@ -3390,7 +3390,7 @@
   "Copy link": {
     "message": "Copy link",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2429",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2430",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:331",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:393"
     ]
@@ -3407,7 +3407,7 @@
     "locations": [
       "apps/web/src/components/chat/MessageCopyButton.tsx:59",
       "apps/web/src/components/chat/MessageCopyButton.tsx:76",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2433"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2434"
     ]
   },
   "Copy options": {
@@ -3471,9 +3471,9 @@
   "Copy {path}": {
     "message": "Copy {path}",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4444",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4493",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4524"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4445",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4494",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4525"
     ]
   },
   "Copying isn''t available here, so copy this code by hand.": {
@@ -4053,19 +4053,19 @@
   },
   "Couldn’t load earlier work.": {
     "message": "Couldn’t load earlier work.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3084"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3085"]
   },
   "Couldn’t load older entries.": {
     "message": "Couldn’t load older entries.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3162"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3163"]
   },
   "Couldn’t load the full work log.": {
     "message": "Couldn’t load the full work log.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3164"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3165"]
   },
   "Couldn’t load the work log.": {
     "message": "Couldn’t load the work log.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3160"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3161"]
   },
   "Couldn’t refresh. Showing the last loaded transcript.": {
     "message": "Couldn’t refresh. Showing the last loaded transcript.",
@@ -4091,11 +4091,11 @@
   },
   "Create & Add": {
     "message": "Create & Add",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1413"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1408"]
   },
   "Create & Clone": {
     "message": "Create & Clone",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1410"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1405"]
   },
   "Create a private provider home": {
     "message": "Create a private provider home",
@@ -4176,7 +4176,7 @@
   "Ctrl": {
     "message": "Ctrl",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1406",
+      "apps/web/src/components/CommandPalette.tsx:1401",
       "apps/web/src/components/settings/KeybindingsSettings.tsx:84",
       "apps/web/src/keybindings.ts:230"
     ]
@@ -5101,7 +5101,7 @@
   },
   "Earlier work<slot1></slot1>": {
     "message": "Earlier work<slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3016"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3017"]
   },
   "Edit": {
     "message": "Edit",
@@ -5348,11 +5348,11 @@
   "Enter": {
     "message": "Enter",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1417",
-      "apps/web/src/components/CommandPalette.tsx:1647",
-      "apps/web/src/components/CommandPalette.tsx:1704",
-      "apps/web/src/components/CommandPalette.tsx:1805",
-      "apps/web/src/components/CommandPalette.tsx:1812"
+      "apps/web/src/components/CommandPalette.tsx:1412",
+      "apps/web/src/components/CommandPalette.tsx:1642",
+      "apps/web/src/components/CommandPalette.tsx:1699",
+      "apps/web/src/components/CommandPalette.tsx:1800",
+      "apps/web/src/components/CommandPalette.tsx:1807"
     ]
   },
   "Enter 1–64.": {
@@ -5361,11 +5361,11 @@
   },
   "Enter Git clone URL": {
     "message": "Enter Git clone URL",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:237"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:235"]
   },
   "Enter a Git clone URL and press Enter to continue.": {
     "message": "Enter a Git clone URL and press Enter to continue.",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1741"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1736"]
   },
   "Enter a backend URL.": {
     "message": "Enter a backend URL.",
@@ -5427,7 +5427,7 @@
   },
   "Enter a repository path and press Enter to look it up.": {
     "message": "Enter a repository path and press Enter to look it up.",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1747"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1742"]
   },
   "Enter a valid IP address or hostname for {name}.": {
     "message": "Enter a valid IP address or hostname for {name}.",
@@ -5509,7 +5509,7 @@
   },
   "Enter {source} repository ({pathHint})": {
     "message": "Enter {source} repository ({pathHint})",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:239"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:237"]
   },
   "Environment (JSON object; blank preserves secrets, an empty object clears them)": {
     "message": "Environment (JSON object; blank preserves secrets, an empty object clears them)",
@@ -5517,7 +5517,7 @@
   },
   "Environment API is not available.": {
     "message": "Environment API is not available.",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1168"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1163"]
   },
   "Environment API not found for environment {environmentId}": {
     "message": "Environment API not found for environment {environmentId}",
@@ -5562,7 +5562,7 @@
   "Esc": {
     "message": "Esc",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1827",
+      "apps/web/src/components/CommandPalette.tsx:1822",
       "apps/web/src/keybindings.ts:206"
     ]
   },
@@ -5801,9 +5801,9 @@
   "Failed to add project": {
     "message": "Failed to add project",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1033",
-      "apps/web/src/components/CommandPalette.tsx:1049",
-      "apps/web/src/components/CommandPalette.tsx:1115"
+      "apps/web/src/components/CommandPalette.tsx:1031",
+      "apps/web/src/components/CommandPalette.tsx:1047",
+      "apps/web/src/components/CommandPalette.tsx:1110"
     ]
   },
   "Failed to bootstrap auth session ({status}).": {
@@ -6132,7 +6132,7 @@
   "Files": {
     "message": "Files",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:130",
+      "apps/web/src/components/CommandPalette.tsx:128",
       "apps/web/src/components/settings/SettingsPanels.tsx:1642",
       "apps/web/src/components/settings/settingsSearchIndex.ts:38",
       "apps/web/src/editorOpenOptions.ts:67"
@@ -6396,8 +6396,8 @@
   "Git URL": {
     "message": "Git URL",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:193",
-      "apps/web/src/components/CommandPalette.tsx:804"
+      "apps/web/src/components/CommandPalette.tsx:191",
+      "apps/web/src/components/CommandPalette.tsx:802"
     ]
   },
   "Git refs are unavailable.": {
@@ -7321,7 +7321,7 @@
   },
   "Link copied": {
     "message": "Link copied",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2447"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2448"]
   },
   "Link created at {timestamp}": {
     "message": "Link created at {timestamp}",
@@ -7375,7 +7375,7 @@
   },
   "Loading earlier work": {
     "message": "Loading earlier work",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3068"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3069"]
   },
   "Loading image…": {
     "message": "Loading image…",
@@ -7427,14 +7427,14 @@
   },
   "Loading work log": {
     "message": "Loading work log",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3597"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3598"]
   },
   "Loading…": {
     "message": "Loading…",
     "locations": [
       "apps/web/src/components/ThreadMetadataDialog.tsx:195",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3050",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3584",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3051",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3585",
       "apps/web/src/components/visualizations/InlineMcpAppBridge.tsx:289",
       "apps/web/src/components/visualizations/VisualizationCard.tsx:969"
     ]
@@ -7469,7 +7469,7 @@
   },
   "Local folder": {
     "message": "Local folder",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:785"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:783"]
   },
   "Local network": {
     "message": "Local network",
@@ -7504,7 +7504,7 @@
   },
   "Lookup": {
     "message": "Lookup",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1421"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1416"]
   },
   "Loop max": {
     "message": "Loop max",
@@ -7958,7 +7958,7 @@
   },
   "Navigate": {
     "message": "Navigate",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1800"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1795"]
   },
   "Navigation": {
     "message": "Navigation",
@@ -8050,7 +8050,7 @@
     "locations": [
       "apps/web/src/components/ChatView.logic.ts:62",
       "apps/web/src/components/ChatView.tsx:6642",
-      "apps/web/src/components/CommandPalette.tsx:920",
+      "apps/web/src/components/CommandPalette.tsx:918",
       "apps/web/src/components/NoActiveThreadState.tsx:75",
       "apps/web/src/components/Sidebar.tsx:3550",
       "apps/web/src/components/desk/useDeskTabMetadata.ts:26",
@@ -8069,7 +8069,7 @@
   },
   "New chat in <project></project>": {
     "message": "New chat in <project></project>",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:937"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:935"]
   },
   "New chat in active tab group": {
     "message": "New chat in active tab group",
@@ -8081,7 +8081,7 @@
   },
   "New chat in…": {
     "message": "New chat in…",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:959"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:957"]
   },
   "New chat workspace": {
     "message": "New chat workspace",
@@ -8276,7 +8276,7 @@
   },
   "No commands or tools.": {
     "message": "No commands or tools.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3606"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3607"]
   },
   "No default": {
     "message": "No default",
@@ -8292,11 +8292,11 @@
   },
   "No earlier commands in this page.": {
     "message": "No earlier commands in this page.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3076"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3077"]
   },
   "No environment is available.": {
     "message": "No environment is available.",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:896"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:894"]
   },
   "No failed spans found.": {
     "message": "No failed spans found.",
@@ -8843,7 +8843,7 @@
   },
   "Open a file from this command": {
     "message": "Open a file from this command",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4553"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4554"]
   },
   "Open a pairing link, or paste a one-time pairing token.": {
     "message": "Open a pairing link, or paste a one-time pairing token.",
@@ -8889,7 +8889,7 @@
   },
   "Open in {value0}": {
     "message": "Open in {value0}",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1843"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1838"]
   },
   "Open it on the device you want to pair.": {
     "message": "Open it on the device you want to pair.",
@@ -8920,7 +8920,7 @@
   },
   "Open settings": {
     "message": "Open settings",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1005"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1003"]
   },
   "Open tabs": {
     "message": "Open tabs",
@@ -8986,9 +8986,9 @@
   "Open {path}": {
     "message": "Open {path}",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4436",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4492",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:4523"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4437",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4493",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:4524"
     ]
   },
   "Open {value0}": {
@@ -9533,7 +9533,7 @@
   },
   "Press Enter to create this folder and add it as a project.": {
     "message": "Press Enter to create this folder and add it as a project.",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1774"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1769"]
   },
   "Press a shortcut. Use <slot1></slot1> to clear.": {
     "message": "Press a shortcut. Use <slot1></slot1> to clear.",
@@ -9766,7 +9766,7 @@
     "message": "Projects",
     "locations": [
       "apps/web/src/components/CommandPalette.logic.ts:264",
-      "apps/web/src/components/CommandPalette.tsx:965",
+      "apps/web/src/components/CommandPalette.tsx:963",
       "apps/web/src/components/Sidebar.tsx:4311",
       "apps/web/src/components/Sidebar.tsx:4513"
     ]
@@ -9922,7 +9922,7 @@
   },
   "Provider status unavailable. Open Settings -'>' Source Control and rescan.": {
     "message": "Provider status unavailable. Open Settings -'>' Source Control and rescan.",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:272"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:270"]
   },
   "Provider steer failed": {
     "message": "Provider steer failed",
@@ -10177,7 +10177,7 @@
   },
   "Recent": {
     "message": "Recent",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3038"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3039"]
   },
   "Recent chats": {
     "message": "Recent chats",
@@ -10413,9 +10413,9 @@
   "Relative paths require an active project.": {
     "message": "Relative paths require an active project.",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1050",
-      "apps/web/src/components/CommandPalette.tsx:1276",
-      "apps/web/src/components/CommandPalette.tsx:1765"
+      "apps/web/src/components/CommandPalette.tsx:1048",
+      "apps/web/src/components/CommandPalette.tsx:1271",
+      "apps/web/src/components/CommandPalette.tsx:1760"
     ]
   },
   "Relay": {
@@ -10743,11 +10743,11 @@
   },
   "Repository": {
     "message": "Repository",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1714"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1709"]
   },
   "Repository lookup failed": {
     "message": "Repository lookup failed",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1240"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1235"]
   },
   "Request failures": {
     "message": "Request failures",
@@ -10968,7 +10968,7 @@
       "apps/web/src/components/ThreadSecretsDialog.tsx:341",
       "apps/web/src/components/chat/ConnectionStatusIndicator.tsx:291",
       "apps/web/src/components/chat/MarkdownImage.tsx:186",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3097",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3098",
       "apps/web/src/components/chat/SubagentDetailView.tsx:800",
       "apps/web/src/components/chat/SubagentDetailView.tsx:849",
       "apps/web/src/components/settings/DictationSettings.tsx:524",
@@ -11693,7 +11693,7 @@
   },
   "Select": {
     "message": "Select",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1814"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1809"]
   },
   "Select All": {
     "message": "Select All",
@@ -11713,7 +11713,7 @@
   },
   "Select parent folder": {
     "message": "Select parent folder",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1364"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1359"]
   },
   "Select ref": {
     "message": "Select ref",
@@ -11990,7 +11990,7 @@
   },
   "Show all": {
     "message": "Show all",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3573"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3574"]
   },
   "Show all {value0} models": {
     "message": "Show all {value0} models",
@@ -12049,7 +12049,7 @@
   "Show full message": {
     "message": "Show full message",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3933",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3934",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1050",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:2732"
     ]
@@ -12065,8 +12065,8 @@
   "Show less": {
     "message": "Show less",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3802",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3932",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3803",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3933",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:259"
     ]
   },
@@ -12081,8 +12081,8 @@
   "Show older": {
     "message": "Show older",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3051",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3585"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3052",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3586"
     ]
   },
   "Show on the side": {
@@ -12127,7 +12127,7 @@
   },
   "Show {value0} more": {
     "message": "Show {value0} more",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3803"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3804"]
   },
   "Showing the full value instead.": {
     "message": "Showing the full value instead.",
@@ -12453,7 +12453,7 @@
   },
   "Sources": {
     "message": "Sources",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:841"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:839"]
   },
   "Space": {
     "message": "Space",
@@ -12837,7 +12837,7 @@
   },
   "Subagents": {
     "message": "Subagents",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3655"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3656"]
   },
   "Subagents for {value0}": {
     "message": "Subagents for {value0}",
@@ -14147,7 +14147,7 @@
   },
   "Tool calls": {
     "message": "Tool calls",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3776"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3777"]
   },
   "Tool started": {
     "message": "Tool started",
@@ -14311,11 +14311,11 @@
   },
   "Unable to browse projects": {
     "message": "Unable to browse projects",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:895"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:893"]
   },
   "Unable to clone project": {
     "message": "Unable to clone project",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1167"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1162"]
   },
   "Unable to copy keybindings path": {
     "message": "Unable to copy keybindings path",
@@ -14323,7 +14323,7 @@
   },
   "Unable to copy link": {
     "message": "Unable to copy link",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2454"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2455"]
   },
   "Unable to copy logs folder path.": {
     "message": "Unable to copy logs folder path.",
@@ -14331,7 +14331,7 @@
   },
   "Unable to copy message": {
     "message": "Unable to copy message",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2477"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2478"]
   },
   "Unable to copy system prompt path": {
     "message": "Unable to copy system prompt path",
@@ -14409,7 +14409,7 @@
   },
   "Unable to run command": {
     "message": "Unable to run command",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:1510"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:1505"]
   },
   "Unable to save directories": {
     "message": "Unable to save directories",
@@ -15419,8 +15419,8 @@
   "Windows-style paths are only supported on Windows.": {
     "message": "Windows-style paths are only supported on Windows.",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1034",
-      "apps/web/src/components/CommandPalette.tsx:1260"
+      "apps/web/src/components/CommandPalette.tsx:1032",
+      "apps/web/src/components/CommandPalette.tsx:1255"
     ]
   },
   "Won’t run until you approve.": {
@@ -15429,15 +15429,15 @@
   },
   "Work log": {
     "message": "Work log",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3777"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3778"]
   },
   "Work log unavailable while disconnected.": {
     "message": "Work log unavailable while disconnected.",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3158"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3159"]
   },
   "Work log<slot1></slot1>": {
     "message": "Work log<slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3555"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3556"]
   },
   "Work with the lid closed": {
     "message": "Work with the lid closed",
@@ -15471,7 +15471,7 @@
   "Working": {
     "message": "Working",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1642",
+      "apps/web/src/components/CommandPalette.tsx:1637",
       "apps/web/src/components/Sidebar.logic.ts:181",
       "apps/web/src/components/atrium/TaskAtrium.tsx:135",
       "apps/web/src/components/atrium/TaskAtrium.tsx:696",
@@ -15493,12 +15493,12 @@
   },
   "Working for ": {
     "message": "Working for ",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2619"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2620"]
   },
   "Working…": {
     "message": "Working…",
     "locations": [
-      "apps/web/src/components/chat/MessagesTimeline.tsx:2623",
+      "apps/web/src/components/chat/MessagesTimeline.tsx:2624",
       "apps/web/src/components/chat/chatActivity.ts:110",
       "apps/web/src/components/chat/chatActivity.ts:81"
     ]
@@ -16656,8 +16656,8 @@
   "{action} ({shortcut})": {
     "message": "{action} ({shortcut})",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1659",
-      "apps/web/src/components/CommandPalette.tsx:1684"
+      "apps/web/src/components/CommandPalette.tsx:1654",
+      "apps/web/src/components/CommandPalette.tsx:1679"
     ]
   },
   "{action} is only available in the desktop app.": {
@@ -16738,7 +16738,7 @@
   },
   "{count, plural, one {# more changed file} other {# more changed files}}": {
     "message": "{count, plural, one {# more changed file} other {# more changed files}}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4397"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4398"]
   },
   "{count, plural, one {# needs approval} other {# need approval}}": {
     "message": "{count, plural, one {# needs approval} other {# need approval}}",
@@ -16772,7 +16772,7 @@
     "message": "{count, plural, one {# subagent} other {# subagents}}",
     "locations": [
       "apps/web/src/components/atrium/TaskAtrium.tsx:412",
-      "apps/web/src/components/chat/MessagesTimeline.tsx:3642"
+      "apps/web/src/components/chat/MessagesTimeline.tsx:3643"
     ]
   },
   "{count, plural, one {Clear {displayCount} error} other {Clear {displayCount} errors}}": {
@@ -16781,7 +16781,7 @@
   },
   "{count, plural, one {Provider error} other {Provider errors}} · {count}": {
     "message": "{count, plural, one {Provider error} other {Provider errors}} · {count}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3850"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:3851"]
   },
   "{count, plural, one {Provider still needs an update} other {Providers still need updates}}": {
     "message": "{count, plural, one {Provider still needs an update} other {Providers still need updates}}",
@@ -17067,7 +17067,7 @@
   },
   "{path} +{count} more": {
     "message": "{path} +{count} more",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4085"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4086"]
   },
   "{path} is inside another configured directory.": {
     "message": "{path} is inside another configured directory.",
@@ -17119,7 +17119,7 @@
   },
   "{provider} is not authenticated. Open Settings -'>' Source Control for setup guidance.": {
     "message": "{provider} is not authenticated. Open Settings -'>' Source Control for setup guidance.",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:308"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:306"]
   },
   "{provider} limited": {
     "message": "{provider} limited",
@@ -17190,7 +17190,7 @@
   },
   "{source} repository": {
     "message": "{source} repository",
-    "locations": ["apps/web/src/components/CommandPalette.tsx:805"]
+    "locations": ["apps/web/src/components/CommandPalette.tsx:803"]
   },
   "{source}{tier, select, absent {} other { · Service tier: {tierName}}}. {description}": {
     "message": "{source}{tier, select, absent {} other { · Service tier: {tierName}}}. {description}",
@@ -17398,7 +17398,7 @@
   },
   "{timestamp} • {duration}": {
     "message": "{timestamp} • {duration}",
-    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4028"]
+    "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:4029"]
   },
   "{title} (copy)": {
     "message": "{title} (copy)",
@@ -17431,8 +17431,8 @@
   "{value0} (Enter)": {
     "message": "{value0} (Enter)",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1614",
-      "apps/web/src/components/CommandPalette.tsx:1630"
+      "apps/web/src/components/CommandPalette.tsx:1609",
+      "apps/web/src/components/CommandPalette.tsx:1625"
     ]
   },
   "{value0} (computer local time)": {
@@ -17450,8 +17450,8 @@
   "{value0} Enter": {
     "message": "{value0} Enter",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1416",
-      "apps/web/src/components/CommandPalette.tsx:1703"
+      "apps/web/src/components/CommandPalette.tsx:1411",
+      "apps/web/src/components/CommandPalette.tsx:1698"
     ]
   },
   "{value0} URL, checkout command, or #42": {
@@ -17692,7 +17692,7 @@
   "⌘": {
     "message": "⌘",
     "locations": [
-      "apps/web/src/components/CommandPalette.tsx:1405",
+      "apps/web/src/components/CommandPalette.tsx:1400",
       "apps/web/src/components/settings/KeybindingsSettings.tsx:83"
     ]
   },

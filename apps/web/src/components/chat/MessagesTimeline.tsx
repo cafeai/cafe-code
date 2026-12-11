@@ -841,7 +841,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
       values.set(
         row.message.id,
-        prepareChatMessageMarkdownCopyText(row.message.text ?? "", {
+        prepareChatMessageMarkdownCopyText(row.displayMarkdown ?? row.message.text ?? "", {
           provider: activeProvider,
           cwd: markdownCwd,
         }),
@@ -2360,7 +2360,8 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
   const ctx = use(TimelineRowCtx);
-  const sourceMessageText = row.message.text || (row.message.streaming ? "" : "(empty response)");
+  const assistantMarkdown = row.displayMarkdown ?? row.message.text;
+  const sourceMessageText = assistantMarkdown || (row.message.streaming ? "" : "(empty response)");
   const normalizeCodexCitations = ctx.activeProvider === "codex";
   const { displayedText: messageText, isAnimating } = useSmoothedAssistantText(
     row.message.id,
@@ -2463,7 +2464,7 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
       }
 
       if (clicked === "copy-message") {
-        const copyText = prepareChatMessageMarkdownCopyText(row.message.text ?? "", {
+        const copyText = prepareChatMessageMarkdownCopyText(assistantMarkdown, {
           provider: ctx.activeProvider,
           cwd: ctx.markdownCwd,
         });
@@ -2485,7 +2486,7 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
         return;
       }
     },
-    [ctx.activeProvider, ctx.markdownCwd, row.message.text, uiLocale],
+    [assistantMarkdown, ctx.activeProvider, ctx.markdownCwd, uiLocale],
   );
 
   return (
@@ -2559,7 +2560,7 @@ function AssistantCompletionDivider({ completionSummary }: { completionSummary: 
 function AssistantCopyButton({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
   const assistantCopyState = resolveAssistantMessageCopyState({
-    text: row.message.text ?? null,
+    text: row.displayMarkdown ?? row.message.text ?? null,
     showCopyButton: row.showAssistantCopyButton,
     streaming: row.assistantCopyStreaming,
   });

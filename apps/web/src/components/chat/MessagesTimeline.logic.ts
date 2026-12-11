@@ -11,6 +11,7 @@ import { type ChatMessage, type ProposedPlan } from "../../types";
 import { type MessageId, type TurnId } from "@cafecode/contracts";
 import type { SubagentRuntimeContext } from "../../subagent-activity";
 import type { VisualizationTimelineEntry } from "@cafecode/contracts/visualizationApi";
+import { repairAcpAssistantMarkdown } from "../../lib/acpAssistantMarkdown";
 
 export const MAX_VISIBLE_WORK_LOG_ENTRIES = 6;
 
@@ -49,6 +50,7 @@ export type MessagesTimelineRow =
       id: string;
       createdAt: string;
       message: ChatMessage;
+      displayMarkdown?: string;
       durationStart: string;
       showCompletionDivider: boolean;
       completionSummary: string | null;
@@ -350,6 +352,12 @@ export function deriveMessagesTimelineRows(input: {
   revertTurnCountByUserMessageId: ReadonlyMap<MessageId, number>;
   historicalWorkLogSummariesByTurnId?: ReadonlyMap<TurnId, HistoricalWorkLogSummary>;
 }): MessagesTimelineRow[] {
+  const { entries: timelineEntries, completionAfter: completionDividerAfterEntryId } =
+    repairAcpAssistantMarkdown({
+      entries: input.timelineEntries,
+      historicalWork: input.historicalWorkLogSummariesByTurnId,
+      completionAfter: input.completionDividerAfterEntryId,
+    });
   const nextRows: MessagesTimelineRow[] = [];
   const primarySummaryKeys = new Set<string>();
   const primarySummaryCountByTurn = new Map<TurnId, number>();
@@ -434,8 +442,8 @@ export function deriveMessagesTimelineRows(input: {
     }
   };
 
-  for (let index = 0; index < input.timelineEntries.length; index += 1) {
-    const timelineEntry = input.timelineEntries[index];
+  for (let index = 0; index < timelineEntries.length; index += 1) {
+    const timelineEntry = timelineEntries[index];
     if (!timelineEntry) {
       continue;
     }
@@ -454,7 +462,7 @@ export function deriveMessagesTimelineRows(input: {
     if (timelineEntry.kind === "provider-summary") {
       pushHistoricalWorkRow(timelineEntry.turnId, timelineEntry.createdAt);
       nextRows.push(timelineEntry);
-      if (input.completionDividerAfterEntryId === timelineEntry.id) {
+      if (completionDividerAfterEntryId === timelineEntry.id) {
         nextRows.push({
           kind: "completion-divider",
           id: `completion-divider:${timelineEntry.id}`,
@@ -468,8 +476,8 @@ export function deriveMessagesTimelineRows(input: {
     if (timelineEntry.kind === "work") {
       const groupedEntries = [timelineEntry.entry];
       let cursor = index + 1;
-      while (cursor < input.timelineEntries.length) {
-        const nextEntry = input.timelineEntries[cursor];
+      while (cursor < timelineEntries.length) {
+        const nextEntry = timelineEntries[cursor];
         if (!nextEntry || nextEntry.kind !== "work") break;
         const nextAnchor = unanchoredWork[unanchoredIndex];
         if (nextAnchor && nextAnchor.createdAt <= nextEntry.createdAt) break;
@@ -483,12 +491,12 @@ export function deriveMessagesTimelineRows(input: {
         groupedEntries,
       });
       if (
-        input.completionDividerAfterEntryId !== null &&
-        groupedEntries.some((entry) => entry.id === input.completionDividerAfterEntryId)
+        completionDividerAfterEntryId !== null &&
+        groupedEntries.some((entry) => entry.id === completionDividerAfterEntryId)
       ) {
         nextRows.push({
           kind: "completion-divider",
-          id: `completion-divider:${input.completionDividerAfterEntryId}`,
+          id: `completion-divider:${completionDividerAfterEntryId}`,
           createdAt: groupedEntries.at(-1)?.createdAt ?? timelineEntry.createdAt,
           completionSummary: input.completionSummary ?? null,
         });
@@ -504,7 +512,7 @@ export function deriveMessagesTimelineRows(input: {
         createdAt: timelineEntry.createdAt,
         proposedPlan: timelineEntry.proposedPlan,
       });
-      if (input.completionDividerAfterEntryId === timelineEntry.id) {
+      if (completionDividerAfterEntryId === timelineEntry.id) {
         nextRows.push({
           kind: "completion-divider",
           id: `completion-divider:${timelineEntry.id}`,
@@ -522,7 +530,7 @@ export function deriveMessagesTimelineRows(input: {
         createdAt: timelineEntry.createdAt,
         visualization: timelineEntry.visualization,
       });
-      if (input.completionDividerAfterEntryId === timelineEntry.id)
+      if (completionDividerAfterEntryId === timelineEntry.id)
         nextRows.push({
           kind: "completion-divider",
           id: `completion-divider:${timelineEntry.id}`,
@@ -547,6 +555,9 @@ export function deriveMessagesTimelineRows(input: {
       id: timelineEntry.id,
       createdAt: timelineEntry.createdAt,
       message,
+      ...(timelineEntry.displayMarkdown !== undefined
+        ? { displayMarkdown: timelineEntry.displayMarkdown }
+        : {}),
       durationStart: durationStartByMessageId.get(message.id) ?? message.createdAt,
       showCompletionDivider: false,
       completionSummary: null,
@@ -558,7 +569,7 @@ export function deriveMessagesTimelineRows(input: {
     if (message.role === "user") {
       pushHistoricalWorkRow(messageTimelineTurnId(message), message.createdAt);
     }
-    if (input.completionDividerAfterEntryId === timelineEntry.id) {
+    if (completionDividerAfterEntryId === timelineEntry.id) {
       nextRows.push({
         kind: "completion-divider",
         id: `completion-divider:${timelineEntry.id}`,
@@ -685,6 +696,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const bm = b as typeof a;
       return (
         a.message === bm.message &&
+        a.displayMarkdown === bm.displayMarkdown &&
         a.durationStart === bm.durationStart &&
         a.showCompletionDivider === bm.showCompletionDivider &&
         a.completionSummary === bm.completionSummary &&
