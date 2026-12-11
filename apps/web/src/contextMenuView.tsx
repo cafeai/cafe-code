@@ -313,9 +313,7 @@ export function showContextMenu<T extends string>(
   // Each teardown deletes only its own entry, which Set iteration tolerates.
   for (const finishExit of exitingMenuTeardowns) finishExit();
   if (items.length === 0) return Promise.resolve(null);
-  const useBottomDrawer =
-    hasOnScreenKeyboard() ||
-    (typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches);
+  const useBottomDrawer = hasOnScreenKeyboard();
   const host = document.createElement("div");
   host.dataset.contextMenuHost = "true";
   document.body.appendChild(host);

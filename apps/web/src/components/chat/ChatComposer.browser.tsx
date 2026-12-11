@@ -337,6 +337,11 @@ async function mountComposer(
   const host = document.createElement("div");
   resources.host = host;
   host.style.width = `${width}px`;
+  if (overrides.scrollToBottomControl !== undefined) {
+    // Provide headroom above the standalone composer fixture simulating the
+    // message timeline viewport where the floating scroll pill anchors.
+    host.style.paddingTop = "64px";
+  }
   document.body.append(host);
   const props: ChatComposerProps = {
     composerDraftTarget: threadRef,

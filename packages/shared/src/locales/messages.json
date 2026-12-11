@@ -522,7 +522,7 @@
       "apps/web/src/contextMenuView.tsx:233",
       "apps/web/src/contextMenuView.tsx:235",
       "apps/web/src/contextMenuView.tsx:238",
-      "apps/web/src/contextMenuView.tsx:430"
+      "apps/web/src/contextMenuView.tsx:428"
     ]
   },
   "Actions are project-scoped commands you can run from the top bar or keybindings.": {

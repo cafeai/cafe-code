@@ -291,13 +291,6 @@ describe("SidebarStatusBadge", () => {
         expect(settingsBounds.width).toBeGreaterThan(40);
         expect(settingsBounds.right).toBeLessThanOrEqual(chipBounds.left);
         expect(chipBounds.right).toBeLessThanOrEqual(hostBounds.right);
-        for (const name of ["Archive", "Trash"]) {
-          const action = mounted.screen.getByRole("button", { name, exact: true });
-          await expect.element(action).toBeVisible();
-          const bounds = action.element().getBoundingClientRect();
-          expect(bounds.left).toBeGreaterThanOrEqual(hostBounds.left);
-          expect(bounds.right).toBeLessThanOrEqual(hostBounds.right);
-        }
         chip.focus();
         await userEvent.keyboard("{Enter}");
         await expect.element(page.getByText("Disconnected from Local fixture")).toBeVisible();

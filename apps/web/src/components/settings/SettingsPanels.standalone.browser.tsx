@@ -326,7 +326,7 @@ describe("standalone history settings", () => {
     const archive = await render(<ArchivedThreadsPanel />);
     try {
       await expect
-        .element(archive.getByRole("heading", { name: "Archive", exact: true }))
+        .element(archive.getByRole("heading", { name: "Chat history", exact: true }))
         .toBeVisible();
       await expect
         .element(archive.getByRole("link", { name: "Archive", exact: true }))
@@ -345,8 +345,11 @@ describe("standalone history settings", () => {
     const trash = await render(<RecentlyDeletedThreadsPanel />);
     try {
       await expect
-        .element(trash.getByRole("heading", { name: "Trash", exact: true }))
+        .element(trash.getByRole("heading", { name: "Chat history", exact: true }))
         .toBeVisible();
+      await expect
+        .element(trash.getByRole("link", { name: "Trash", exact: true }))
+        .toHaveAttribute("aria-current", "page");
       await trash.getByRole("button", { name: "Restore", exact: true }).click();
       await vi.waitFor(() =>
         expect(mocks.restore).toHaveBeenCalledExactlyOnceWith({

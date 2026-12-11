@@ -258,6 +258,19 @@ describe("Touch gestures and mobile sheets", () => {
 
   it("drills into MobileContextMenuDrawer submenus and unwinds via Android Back", async () => {
     await page.viewport(390, 800);
+    const originalMatchMedia = window.matchMedia.bind(window);
+    const matchMediaSpy = vi.spyOn(window, "matchMedia").mockImplementation((query: string) => {
+      if (query === "(hover: none) and (pointer: coarse)") {
+        return {
+          ...originalMatchMedia(query),
+          matches: true,
+          media: query,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        } as MediaQueryList;
+      }
+      return originalMatchMedia(query);
+    });
     const menuPromise = showContextMenu<"copy" | "move" | "nested-a">([
       { id: "copy", label: "Copy title" },
       {
@@ -285,6 +298,7 @@ describe("Touch gestures and mobile sheets", () => {
     } finally {
       await showContextMenu([]);
       await menuPromise.catch(() => null);
+      matchMediaSpy.mockRestore();
     }
   });
 

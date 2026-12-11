@@ -48,6 +48,7 @@ export function SidebarRowTooltipHost({ children }: { children: ReactNode }) {
   const currentAnchorRef = useRef<HTMLElement | null>(null);
   const lastClosedAtRef = useRef<number>(Number.NEGATIVE_INFINITY);
   const isOpenRef = useRef(false);
+  const openSourceRef = useRef<"pointer" | "focus" | null>(null);
   const [active, setActive] = useState<ActiveSidebarTooltip | null>(null);
 
   const clearPendingTimer = useCallback(() => {
@@ -61,6 +62,7 @@ export function SidebarRowTooltipHost({ children }: { children: ReactNode }) {
     (recordWarmClose: boolean) => {
       clearPendingTimer();
       currentAnchorRef.current = null;
+      openSourceRef.current = null;
       if (isOpenRef.current) {
         if (recordWarmClose) {
           lastClosedAtRef.current = performance.now();
@@ -73,9 +75,10 @@ export function SidebarRowTooltipHost({ children }: { children: ReactNode }) {
   );
 
   const openTooltip = useCallback(
-    (next: ActiveSidebarTooltip) => {
+    (next: ActiveSidebarTooltip, source: "pointer" | "focus") => {
       clearPendingTimer();
       currentAnchorRef.current = next.anchor;
+      openSourceRef.current = source;
       isOpenRef.current = true;
       setActive((current) => {
         if (
@@ -98,19 +101,23 @@ export function SidebarRowTooltipHost({ children }: { children: ReactNode }) {
       const host = hostRef.current;
       const target = findTooltipTarget(event.target);
       if (!target || (host && !host.contains(target))) {
-        closeTooltip(true);
+        if (openSourceRef.current !== "focus") {
+          closeTooltip(true);
+        }
         return;
       }
 
       const next = readTooltipTarget(target);
       if (!next) {
-        closeTooltip(true);
+        if (openSourceRef.current !== "focus") {
+          closeTooltip(true);
+        }
         return;
       }
 
       if (currentAnchorRef.current === target) {
         if (isOpenRef.current) {
-          openTooltip(next);
+          openTooltip(next, "pointer");
         }
         return;
       }
@@ -120,7 +127,7 @@ export function SidebarRowTooltipHost({ children }: { children: ReactNode }) {
       const withinWarmWindow =
         isOpenRef.current || performance.now() - lastClosedAtRef.current <= TOOLTIP_WARM_TIMEOUT_MS;
       if (withinWarmWindow) {
-        openTooltip(next);
+        openTooltip(next, "pointer");
         return;
       }
 
@@ -129,7 +136,7 @@ export function SidebarRowTooltipHost({ children }: { children: ReactNode }) {
         if (!target.isConnected || currentAnchorRef.current !== target) return;
         const latest = readTooltipTarget(target);
         if (!latest) return;
-        openTooltip(latest);
+        openTooltip(latest, "pointer");
       }, TOOLTIP_OPEN_DELAY_MS);
     },
     [clearPendingTimer, closeTooltip, openTooltip],
@@ -138,6 +145,7 @@ export function SidebarRowTooltipHost({ children }: { children: ReactNode }) {
   const handlePointerOutCapture = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
       if (event.pointerType === "touch") return;
+      if (openSourceRef.current === "focus") return;
       const anchor = currentAnchorRef.current;
       if (!anchor) return;
       const related = findTooltipTarget(event.relatedTarget);
@@ -159,7 +167,7 @@ export function SidebarRowTooltipHost({ children }: { children: ReactNode }) {
       }
       const next = readTooltipTarget(target);
       if (!next) return;
-      openTooltip(next);
+      openTooltip(next, "focus");
     },
     [openTooltip],
   );

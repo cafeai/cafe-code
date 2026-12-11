@@ -14,6 +14,10 @@ import {
   getClientSettingsHydratedSnapshot,
   getClientSettingsSnapshot,
 } from "../hooks/clientSettingsState";
+import {
+  __resetDevicePreferencesForTests,
+  DEVICE_PREFERENCES_STORAGE_KEY,
+} from "../hooks/devicePreferencesState";
 import { initializeApplicationLanguage } from "../uiLocaleStartup";
 import { initializeUiLocale } from "../i18n";
 
@@ -24,7 +28,11 @@ const originalBridgeDescriptor = Object.getOwnPropertyDescriptor(window, "deskto
 const originalLocale = getUiLocale();
 const originalLang = document.documentElement.lang;
 const originalDirection = document.documentElement.dir;
-const storageKeys = [CLIENT_SETTINGS_STORAGE_KEY, LEGACY_CLIENT_SETTINGS_STORAGE_KEY] as const;
+const storageKeys = [
+  CLIENT_SETTINGS_STORAGE_KEY,
+  LEGACY_CLIENT_SETTINGS_STORAGE_KEY,
+  DEVICE_PREFERENCES_STORAGE_KEY,
+] as const;
 const originalSettings = new Map(storageKeys.map((key) => [key, localStorage.getItem(key)]));
 const disposers = new Set<() => void>();
 
@@ -94,6 +102,7 @@ async function initialize(isolated: Document, restricted = false) {
 beforeEach(() => {
   setBridge();
   for (const key of storageKeys) localStorage.removeItem(key);
+  __resetDevicePreferencesForTests();
   __resetClientSettingsPersistenceForTests();
   setUiLocale("en");
 });
@@ -101,6 +110,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const dispose of disposers) dispose();
   disposers.clear();
+  __resetDevicePreferencesForTests();
   __resetClientSettingsPersistenceForTests();
   vi.restoreAllMocks();
   if (originalBridgeDescriptor)
