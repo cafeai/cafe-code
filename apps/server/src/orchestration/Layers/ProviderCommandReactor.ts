@@ -4187,8 +4187,12 @@ const make = Effect.gen(function* () {
           ? { inputOrigin: "scheduled" as const }
           : {}),
         ...(terminalSteerRecovery !== undefined ? { allowActiveTurnSteerFallback: false } : {}),
+        // The persisted follow-up queue has its own delivery authority. Only a
+        // direct new message can use this existing-session context exception.
         allowCodexContextPolicyContinuation:
-          terminalSteerRecovery === undefined && event.payload.scheduledFollowUp === undefined,
+          terminalSteerRecovery === undefined &&
+          event.payload.scheduledFollowUp === undefined &&
+          event.payload.queuedFollowUp === undefined,
         messageText: message.text,
         ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
         ...(event.payload.modelSelection !== undefined
