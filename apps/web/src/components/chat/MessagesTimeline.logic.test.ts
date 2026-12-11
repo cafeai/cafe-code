@@ -25,6 +25,129 @@ import {
   resolveAssistantMessageCopyState,
 } from "./MessagesTimeline.logic";
 
+describe("saved ACP Markdown fragments", () => {
+  const turnId = "acp-markdown-turn" as TurnId;
+  const family = "assistant:assistant:session-fixture:runtime:00000000-0000-4000-8000-000000000001";
+  const stamp = (seconds: number) => `2026-01-01T00:00:${String(seconds).padStart(2, "0")}.000Z`;
+  const assistant = (index: number, text: string) => ({
+    role: "assistant" as const,
+    id: `${family}:segment:${index}` as MessageId,
+    turnId,
+    text,
+    streaming: false,
+    createdAt: stamp(index * 2 - 1),
+  });
+  const tool = (index: number): WorkLogEntry => ({
+    id: `acp-markdown-tool-${index}`,
+    turnId,
+    createdAt: stamp(index * 2),
+    tone: "tool",
+    label: "Ran command",
+    itemType: "command_execution",
+    toolCallId: `command-${index}`,
+  });
+  const deriveRows = (
+    messages: Parameters<typeof deriveTimelineEntries>[0],
+    tools: WorkLogEntry[],
+    options: Partial<Parameters<typeof deriveMessagesTimelineRows>[0]> = {},
+  ) =>
+    deriveMessagesTimelineRows({
+      timelineEntries: deriveTimelineEntries(messages, [], tools),
+      completionDividerAfterEntryId: null,
+      isWorking: false,
+      activeTurnStartedAt: null,
+      revertTurnCountByUserMessageId: new Map(),
+      ...options,
+    });
+
+  it("repairs a link across multiple tool boundaries while preserving the canonical fork target and completion", () => {
+    const fragments = [
+      assistant(1, "**[Bridge](./Bri"),
+      assistant(2, "dge.le"),
+      assistant(3, "an)**"),
+    ];
+    const rows = deriveRows(fragments, [tool(1), tool(2)], {
+      completionDividerAfterEntryId: fragments[2]!.id,
+    });
+    expect(rows.map((row) => row.kind)).toEqual(["message", "work", "completion-divider"]);
+    const merged = rows[0]!;
+    expect(merged).toMatchObject({
+      id: fragments[0]!.id,
+      displayMarkdown: "**[Bridge](./Bridge.lean)**",
+      createdAt: fragments[0]!.createdAt,
+    });
+    if (merged.kind !== "message") throw new Error("Expected an assistant message");
+    expect(merged.message).toBe(fragments[2]);
+    expect(rows[1]).toMatchObject({ groupedEntries: [tool(1), tool(2)] });
+  });
+
+  it("uses exact intervening tool evidence from collapsed historical work", () => {
+    const messages = [assistant(1, "Use `ver"), assistant(2, "ify`.")];
+    const historicalSummary = {
+      turnId,
+      isHistoricalTurn: true,
+      previewEntries: [tool(1)],
+      snapshotEntryCount: 1,
+    };
+    const rows = deriveRows(messages, [], {
+      historicalWorkLogSummariesByTurnId: new Map([[turnId, historicalSummary]]),
+    });
+    expect(rows.map((row) => row.kind)).toEqual(["historical-work", "message"]);
+    expect(rows[1]).toMatchObject({ displayMarkdown: "Use `verify`." });
+    const partial = deriveRows(messages, [], {
+      historicalWorkLogSummariesByTurnId: new Map([
+        [turnId, { ...historicalSummary, snapshotEntryCount: 2 }],
+      ]),
+    });
+    expect(partial.filter((row) => row.kind === "message").map((row) => row.message)).toEqual(
+      messages,
+    );
+  });
+
+  it("leaves plain or unproved fragments and separate message ownership intact", () => {
+    const first = assistant(1, "**A continuing");
+    const second = assistant(2, " response**");
+    const ordinaryTool = tool(1);
+    const cases: ReadonlyArray<{
+      messages: Parameters<typeof deriveTimelineEntries>[0];
+      work: WorkLogEntry[];
+    }> = [
+      { messages: [assistant(1, "First."), assistant(2, "Second.")], work: [ordinaryTool] },
+      {
+        messages: [assistant(1, "~A continuing"), assistant(2, " response~")],
+        work: [ordinaryTool],
+      },
+      { messages: [assistant(1, "```sh\nfirst\n"), assistant(2, "second")], work: [ordinaryTool] },
+      { messages: [assistant(1, "![Saved](image.png) **A"), second], work: [ordinaryTool] },
+      { messages: [first, second], work: [] },
+      { messages: [first, assistant(3, second.text)], work: [ordinaryTool] },
+      { messages: [first, { ...second, turnId: "other-turn" as TurnId }], work: [ordinaryTool] },
+      {
+        messages: [first, second],
+        work: [{ ...ordinaryTool, turnId: "other-turn" as TurnId }],
+      },
+      { messages: [first, second], work: [{ ...ordinaryTool, requestKind: "command" }] },
+      {
+        messages: [
+          first,
+          { ...assistant(2, "User steer"), id: "acp-user-steer" as MessageId, role: "user" },
+          second,
+        ],
+        work: [ordinaryTool],
+      },
+    ];
+    for (const { messages, work } of cases) {
+      const rows = deriveRows(messages, work);
+      expect(rows.filter((row) => row.kind === "message").map((row) => row.message)).toEqual(
+        messages,
+      );
+      expect(rows.some((row) => row.kind === "message" && row.displayMarkdown !== undefined)).toBe(
+        false,
+      );
+    }
+  });
+});
+
 describe("MCP question resolution notices", () => {
   it("keeps exact MCP questions and responses visible without promoting intents or unrelated payloads", () => {
     const turnId = "question-turn" as TurnId;

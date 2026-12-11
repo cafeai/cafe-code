@@ -53,7 +53,7 @@ import {
   ThreadTurnSubagentId,
   type ProviderRuntimeEvent,
   type ProviderSession,
-  type ProviderSubagentPolicySession,
+  type ProviderPolicyContinuationSession,
 } from "@cafecode/contracts";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { modelAcceptsImages, UNSUPPORTED_MODEL_IMAGES_MESSAGE } from "@cafecode/shared/model";
@@ -2498,7 +2498,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     readonly guaranteed: boolean | undefined;
     readonly isActive: boolean;
     readonly session: ProviderSession | undefined;
-    readonly expected: ProviderSubagentPolicySession;
+    readonly expected: ProviderPolicyContinuationSession;
   }) =>
     input.guaranteed === true &&
     input.isActive &&
@@ -2508,7 +2508,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       ? Effect.void
       : toValidationError(
           input.operation,
-          "The existing Codex process or its recorded subagent policy changed. The message was not delivered.",
+          "The existing Codex process or its recorded settings changed. The message was not delivered.",
         );
 
   const sendTurn: ProviderServiceShape["sendTurn"] = Effect.fn("sendTurn")(function* (rawInput) {

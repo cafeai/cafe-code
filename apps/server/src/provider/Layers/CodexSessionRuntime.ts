@@ -26,7 +26,7 @@ import {
   type ProviderSession,
   ProviderTaskOwner,
   type ProviderSendTurnInput,
-  type ProviderSubagentPolicySession,
+  type ProviderPolicyContinuationSession,
   ProviderThreadGoal,
   type ProviderThreadGoalClearResult,
   type ProviderThreadGoalSetInput,
@@ -532,7 +532,7 @@ export interface CodexSessionRuntimeOptions {
 }
 
 export interface CodexSessionRuntimeSendTurnInput {
-  readonly expectedSubagentPolicySession?: ProviderSubagentPolicySession | undefined;
+  readonly expectedSubagentPolicySession?: ProviderPolicyContinuationSession | undefined;
   readonly cyberAccessProgram?: EffectCodexSchema.V2TurnStartParams__CyberAccessProgram | undefined;
   /** Internal exact-root recovery guard; never forwarded as app-server params. */
   readonly expectedCompletedRootTurnId?: TurnId | undefined;
@@ -555,7 +555,7 @@ export interface CodexSessionRuntimeSendTurnInput {
 }
 
 export interface CodexSessionRuntimeSteerTurnInput {
-  readonly expectedSubagentPolicySession?: ProviderSubagentPolicySession | undefined;
+  readonly expectedSubagentPolicySession?: ProviderPolicyContinuationSession | undefined;
   readonly expectedTurnId: TurnId;
   /**
    * Fixed-size, content-free correlation derived by CodexAdapter before the
@@ -4651,7 +4651,7 @@ export const assertCodexSubagentPolicySessionBoundary = Effect.fn(
   readonly semaphore: Semaphore.Semaphore;
   readonly closedRef: Ref.Ref<boolean>;
   readonly sessionRef: Ref.Ref<ProviderSession>;
-  readonly expected: ProviderSubagentPolicySession;
+  readonly expected: ProviderPolicyContinuationSession;
 }) {
   yield* input.semaphore.withPermits(1)(
     Effect.gen(function* () {
@@ -4660,7 +4660,7 @@ export const assertCodexSubagentPolicySessionBoundary = Effect.fn(
         !matchesSubagentPolicySession(yield* Ref.get(input.sessionRef), input.expected)
       )
         return yield* CodexErrors.CodexAppServerRequestError.invalidRequest(
-          "The existing Codex process or its recorded subagent policy changed. The message was not delivered.",
+          "The existing Codex process or its recorded execution policy changed. The message was not delivered.",
         );
     }),
   );
@@ -4694,7 +4694,7 @@ export const admitCodexTurnStartLifecycleBoundary = Effect.fn(
   readonly historyUsable?: Effect.Effect<boolean>;
   /** Used only by the private cold recovery path; ordinary admission is unchanged. */
   readonly notificationSettled?: (() => boolean) | undefined;
-  readonly expectedSubagentPolicySession?: ProviderSubagentPolicySession | undefined;
+  readonly expectedSubagentPolicySession?: ProviderPolicyContinuationSession | undefined;
   readonly latestRootTurnIdRef?: Ref.Ref<string | undefined>;
   readonly nativeContextAvailable?: Effect.Effect<boolean>;
   readonly allowActiveTurnSteerFallback?: boolean | undefined;
@@ -4716,7 +4716,7 @@ export const admitCodexTurnStartLifecycleBoundary = Effect.fn(
           !matchesSubagentPolicySession(session, input.expectedSubagentPolicySession)
         )
           return yield* CodexErrors.CodexAppServerRequestError.invalidRequest(
-            "The existing Codex process or its recorded subagent policy changed. The message was not delivered.",
+            "The existing Codex process or its recorded execution policy changed. The message was not delivered.",
           );
         if (nativeTurnStartPending || manualCompactionPending) {
           return yield* CodexErrors.CodexAppServerRequestError.invalidRequest(

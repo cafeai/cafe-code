@@ -283,6 +283,66 @@ it("renders complete assistant file citations with the existing file-open consen
   });
 });
 
+it("keeps a Gemini file link intact across an intervening tool update", async (context) => {
+  const fixture = createPublicSummaryFixture(context);
+  let phase = "initial-render";
+  context.onTestFailed(() => console.info(`Gemini Markdown timeline phase ${phase}`));
+  const turnId = TurnId.make("gemini-link-turn");
+  const prefix = "assistant:assistant:fixture:runtime:00000000-0000-4000-8000-000000000001";
+  const fragment = (index: number, text: string, streaming: boolean) => ({
+    ...buildAssistantTimelineEntry({ text, streaming, turnId }).message,
+    id: MessageId.make(`${prefix}:segment:${index}`),
+    createdAt: `2026-04-13T12:00:0${index * 2 - 1}.000Z`,
+  });
+  const first = fragment(1, "**[Bridge.lean](file:///Users/example/project/Bridge", false);
+  const second = fragment(2, ".lean):** Verified.", true);
+  const tool = {
+    id: "gemini-link-command",
+    turnId,
+    createdAt: "2026-04-13T12:00:02.000Z",
+    label: "Ran command",
+    command: "lake build",
+    toolCallId: "gemini-link-command-item",
+    itemType: "command_execution" as const,
+    tone: "tool" as const,
+  };
+  const props = {
+    ...buildProps(),
+    activeProvider: ProviderDriverKind.make("gemini"),
+    markdownCwd: "/Users/example/project",
+  };
+  const timeline = (hasContinuation: boolean) => (
+    <MessagesTimeline
+      {...props}
+      timelineEntries={deriveTimelineEntries(
+        hasContinuation ? [first, second] : [first],
+        [],
+        [tool],
+      )}
+    />
+  );
+
+  await fixture.run(async () => {
+    const view = await fixture.render(timeline(false));
+    const link = page.getByRole("link", { name: "Bridge.lean", exact: true });
+    phase = "partial-link";
+    await fixture.own(() => expect.element(link).not.toBeInTheDocument());
+
+    phase = "continuation-render";
+    await fixture.own(() => view.rerender(timeline(true)));
+    phase = "complete-link";
+    await fixture.own(() => expect.element(link).toBeVisible());
+    expect(link.element().closest("strong")).not.toBeNull();
+    expect(link.elements()).toHaveLength(1);
+    phase = "work-log";
+    const workLog = document.querySelector('[data-timeline-row-kind="work"]');
+    expect(workLog?.textContent).toContain("lake build");
+    expect(
+      link.element().compareDocumentPosition(workLog!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+});
+
 it.for([
   {
     item: { type: "mcpToolCall", server: "cafe-code-0123456789abcdef", tool: "list_threads" },

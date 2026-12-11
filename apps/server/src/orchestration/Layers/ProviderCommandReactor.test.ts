@@ -3668,6 +3668,89 @@ describe("ProviderCommandReactor", () => {
     );
 
     it.each([false, "unknown"] as const)(
+      "delivers a follow-up through the exact configured Codex owner with %s context capability",
+      async (support) => {
+        const instanceId = ProviderInstanceId.make("codex");
+        const runtimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000031");
+        const harness = await createHarness({ standalone: true, subagentRuntimeId: runtimeId });
+        await contextOverride(harness, "configured-context-seed", 1_000_000);
+        await send(harness, "configured-context-first-send");
+        await harness.markThreadReady(threadId, "2026-01-01T00:00:02.000Z");
+        // A failed native turn can leave an idle owner holding its opening
+        // policy. Reuse sends the new message through that exact owner.
+        harness.runtimeSessions[0] = { ...harness.runtimeSessions[0]!, status: "error" };
+        harness.getCapabilities.mockImplementation(() =>
+          Effect.succeed({
+            sessionModelSwitch: "in-session",
+            liveSteer: "supported",
+            subagentPolicyContinuation: true,
+            ...(support === "unknown"
+              ? {}
+              : { codexContextWindow: false, codexContextCompaction: false }),
+          }),
+        );
+        await send(harness, `configured-context-follow-up-${support}`);
+
+        expect(harness.sendTurn).toHaveBeenCalledTimes(2);
+        expect(harness.sendTurn.mock.calls[1]?.[0]).toMatchObject({
+          messageId: asMessageId(`configured-context-follow-up-${support}`),
+          input: "Hello",
+        });
+        expect(harness.sendTurn.mock.calls[1]?.[0].expectedSubagentPolicySession).toEqual({
+          threadId,
+          providerInstanceId: instanceId,
+          subagentRuntimeId: runtimeId,
+          codexContextWindowOverride: 1_000_000,
+          codexAutoCompactTokenLimit: 1_000_000,
+        });
+        expect(harness.startSession).toHaveBeenCalledTimes(1);
+        expect(harness.steerTurn).not.toHaveBeenCalled();
+        expect(harness.stopSession).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["different runtime", "different compaction", "legacy daemon"] as const)(
+      "refuses an unqualified Codex follow-up with %s",
+      async (mismatch) => {
+        const runtimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000031");
+        const harness = await createHarness({ standalone: true, subagentRuntimeId: runtimeId });
+        await contextOverride(harness, "refused-context-reuse-seed", 1_000_000);
+        await send(harness, "refused-context-reuse-first-send");
+        await harness.markThreadReady(threadId, "2026-01-01T00:00:02.000Z");
+        harness.runtimeSessions[0] = {
+          ...harness.runtimeSessions[0]!,
+          ...(mismatch === "different runtime"
+            ? { subagentRuntimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000032") }
+            : {}),
+          ...(mismatch === "different compaction" ? { codexAutoCompactTokenLimit: 800_000 } : {}),
+        };
+        harness.getCapabilities.mockImplementation(() =>
+          Effect.succeed({
+            sessionModelSwitch: "in-session",
+            liveSteer: "supported",
+            ...(mismatch !== "legacy daemon" ? { subagentPolicyContinuation: true } : {}),
+          }),
+        );
+        const key = `refused-context-reuse-${mismatch}`;
+        await send(harness, key, true, undefined, observeFreshFailurePreparation(harness));
+
+        const detail = await harness.readThreadDetail(threadId);
+        expect(detail?.codexContextWindowOverride).toBe(1_000_000);
+        expect(
+          detail?.activities.find((activity) => activity.kind === "provider.turn.start.failed")
+            ?.payload,
+        ).toMatchObject({
+          messageId: asMessageId(key),
+          detail: expect.stringContaining("does not support configured context-window overrides"),
+        });
+        expect(harness.startSession).toHaveBeenCalledTimes(1);
+        expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+        expect(harness.steerTurn).not.toHaveBeenCalled();
+        expect(harness.stopSession).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([false, "unknown"] as const)(
       "preserves unsupported %s context Reset intent without new native delivery",
       async (support) => {
         const harness = await createHarness({
