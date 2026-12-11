@@ -430,6 +430,8 @@ const assertPublishPrepared = Effect.fn("assertPublishPrepared")(function* (serv
     "dist/apps/server/dist/cafe-mcp-bridge",
     "dist/apps/server/dist/cafe-process-monitor",
     "dist/apps/server/dist/cafe-process-monitor.exe",
+    "dist/apps/server/dist/cafe-webrtc-helper",
+    "dist/apps/server/dist/cafe-webrtc-helper.exe",
   ]) {
     if (yield* fs.exists(path.join(serverDir, hostBinary))) {
       return yield* new CliError({

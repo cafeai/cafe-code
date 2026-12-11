@@ -117,6 +117,13 @@ import {
 } from "./git.ts";
 import { KeybindingsConfigError } from "./keybindings.ts";
 import {
+  ClientReportPresenceInput,
+  NotificationError,
+  OrchestrationMarkThreadReadInput,
+  OrchestrationMarkThreadReadResult,
+  ServerNotificationStreamEvent,
+} from "./notifications.ts";
+import {
   ClientOrchestrationCommand,
   ORCHESTRATION_WS_METHODS,
   OrchestrationDispatchCommandError,
@@ -148,7 +155,9 @@ import {
   ServerProviderRuntimeRestartInput,
   ServerProviderRuntimeRestartResult,
   ServerLifecycleStreamEvent,
+  ServerGetSystemPromptResult,
   ServerOpenSystemPromptFileResult,
+  ServerSetSystemPromptInput,
   ServerRemoveKeybindingInput,
   ServerRemoveKeybindingResult,
   ServerProviderUpdatedPayload,
@@ -182,6 +191,20 @@ import {
 } from "./sourceControl.ts";
 import { UsageStatsGetResult, UsageStatsSnapshot } from "./usageStats.ts";
 import { VcsError } from "./vcs.ts";
+import {
+  WorkspaceDismissErrorsInput,
+  WorkspaceDismissProviderUpdateInput,
+  WorkspaceSetModelPricingOverrideInput,
+  WorkspaceSetProjectGroupingOverrideInput,
+  WorkspaceSetProjectHiddenInput,
+  WorkspaceSetProjectOrderInput,
+  WorkspaceSetProviderModelPreferencesInput,
+  WorkspaceStateError,
+  WorkspaceStateSnapshot,
+  WorkspaceToggleModelFavoriteInput,
+  WorkspaceUpdateDeskInput,
+  WorkspaceUpdatePreferencesInput,
+} from "./workspaceState.ts";
 
 export const WS_METHODS = {
   threadSecretsCapabilities: "threadSecrets.capabilities",
@@ -250,12 +273,25 @@ export const WS_METHODS = {
   serverUpdateProvider: "server.updateProvider",
   serverRestartProviderRuntime: "server.restartProviderRuntime",
   serverOpenSystemPromptFile: "server.openSystemPromptFile",
+  serverGetSystemPrompt: "server.getSystemPrompt",
+  serverSetSystemPrompt: "server.setSystemPrompt",
   serverUpsertKeybinding: "server.upsertKeybinding",
   serverRemoveKeybinding: "server.removeKeybinding",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverGetClientSettings: "server.getClientSettings",
   serverUpdateClientSettings: "server.updateClientSettings",
+  workspaceGetState: "workspace.getState",
+  workspaceUpdatePreferences: "workspace.updatePreferences",
+  workspaceSetProjectOrder: "workspace.setProjectOrder",
+  workspaceSetProjectHidden: "workspace.setProjectHidden",
+  workspaceSetProjectGroupingOverride: "workspace.setProjectGroupingOverride",
+  workspaceToggleModelFavorite: "workspace.toggleModelFavorite",
+  workspaceSetProviderModelPreferences: "workspace.setProviderModelPreferences",
+  workspaceSetModelPricingOverride: "workspace.setModelPricingOverride",
+  workspaceDismissErrors: "workspace.dismissErrors",
+  workspaceDismissProviderUpdate: "workspace.dismissProviderUpdate",
+  workspaceUpdateDesk: "workspace.updateDesk",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
@@ -291,6 +327,8 @@ export const WS_METHODS = {
   subscribeServerLifecycle: "subscribeServerLifecycle",
   subscribeAuthAccess: "subscribeAuthAccess",
   subscribeUsageStats: "subscribeUsageStats",
+  clientReportPresence: "client.reportPresence",
+  subscribeNotifications: "subscribeNotifications",
 } as const;
 
 export const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -444,6 +482,96 @@ export const WsServerOpenSystemPromptFileRpc = Rpc.make(WS_METHODS.serverOpenSys
   payload: Schema.Struct({}),
   success: ServerOpenSystemPromptFileResult,
   error: ServerSystemPromptFileError,
+});
+
+export const WsServerGetSystemPromptRpc = Rpc.make(WS_METHODS.serverGetSystemPrompt, {
+  payload: Schema.Struct({}),
+  success: ServerGetSystemPromptResult,
+  error: ServerSystemPromptFileError,
+});
+
+export const WsServerSetSystemPromptRpc = Rpc.make(WS_METHODS.serverSetSystemPrompt, {
+  payload: ServerSetSystemPromptInput,
+  success: ServerGetSystemPromptResult,
+  error: ServerSystemPromptFileError,
+});
+
+export const WsWorkspaceGetStateRpc = Rpc.make(WS_METHODS.workspaceGetState, {
+  payload: Schema.Struct({}),
+  success: WorkspaceStateSnapshot,
+  error: WorkspaceStateError,
+});
+
+export const WsWorkspaceUpdatePreferencesRpc = Rpc.make(WS_METHODS.workspaceUpdatePreferences, {
+  payload: WorkspaceUpdatePreferencesInput,
+  success: WorkspaceStateSnapshot,
+  error: WorkspaceStateError,
+});
+
+export const WsWorkspaceSetProjectOrderRpc = Rpc.make(WS_METHODS.workspaceSetProjectOrder, {
+  payload: WorkspaceSetProjectOrderInput,
+  success: WorkspaceStateSnapshot,
+  error: WorkspaceStateError,
+});
+
+export const WsWorkspaceSetProjectHiddenRpc = Rpc.make(WS_METHODS.workspaceSetProjectHidden, {
+  payload: WorkspaceSetProjectHiddenInput,
+  success: WorkspaceStateSnapshot,
+  error: WorkspaceStateError,
+});
+
+export const WsWorkspaceSetProjectGroupingOverrideRpc = Rpc.make(
+  WS_METHODS.workspaceSetProjectGroupingOverride,
+  {
+    payload: WorkspaceSetProjectGroupingOverrideInput,
+    success: WorkspaceStateSnapshot,
+    error: WorkspaceStateError,
+  },
+);
+
+export const WsWorkspaceToggleModelFavoriteRpc = Rpc.make(WS_METHODS.workspaceToggleModelFavorite, {
+  payload: WorkspaceToggleModelFavoriteInput,
+  success: WorkspaceStateSnapshot,
+  error: WorkspaceStateError,
+});
+
+export const WsWorkspaceSetProviderModelPreferencesRpc = Rpc.make(
+  WS_METHODS.workspaceSetProviderModelPreferences,
+  {
+    payload: WorkspaceSetProviderModelPreferencesInput,
+    success: WorkspaceStateSnapshot,
+    error: WorkspaceStateError,
+  },
+);
+
+export const WsWorkspaceSetModelPricingOverrideRpc = Rpc.make(
+  WS_METHODS.workspaceSetModelPricingOverride,
+  {
+    payload: WorkspaceSetModelPricingOverrideInput,
+    success: WorkspaceStateSnapshot,
+    error: WorkspaceStateError,
+  },
+);
+
+export const WsWorkspaceDismissErrorsRpc = Rpc.make(WS_METHODS.workspaceDismissErrors, {
+  payload: WorkspaceDismissErrorsInput,
+  success: WorkspaceStateSnapshot,
+  error: WorkspaceStateError,
+});
+
+export const WsWorkspaceDismissProviderUpdateRpc = Rpc.make(
+  WS_METHODS.workspaceDismissProviderUpdate,
+  {
+    payload: WorkspaceDismissProviderUpdateInput,
+    success: WorkspaceStateSnapshot,
+    error: WorkspaceStateError,
+  },
+);
+
+export const WsWorkspaceUpdateDeskRpc = Rpc.make(WS_METHODS.workspaceUpdateDesk, {
+  payload: WorkspaceUpdateDeskInput,
+  success: WorkspaceStateSnapshot,
+  error: WorkspaceStateError,
 });
 
 export const WsServerGetSettingsRpc = Rpc.make(WS_METHODS.serverGetSettings, {
@@ -802,6 +930,25 @@ export const WsSubscribeUsageStatsRpc = Rpc.make(WS_METHODS.subscribeUsageStats,
   stream: true,
 });
 
+export const WsClientReportPresenceRpc = Rpc.make(WS_METHODS.clientReportPresence, {
+  payload: ClientReportPresenceInput,
+  success: Schema.Void,
+  error: NotificationError,
+});
+
+export const WsSubscribeNotificationsRpc = Rpc.make(WS_METHODS.subscribeNotifications, {
+  payload: Schema.Struct({}),
+  success: ServerNotificationStreamEvent,
+  error: NotificationError,
+  stream: true,
+});
+
+export const WsOrchestrationMarkThreadReadRpc = Rpc.make(ORCHESTRATION_WS_METHODS.markThreadRead, {
+  payload: OrchestrationMarkThreadReadInput,
+  success: OrchestrationMarkThreadReadResult,
+  error: NotificationError,
+});
+
 export const WsRpcGroup = RpcGroup.make(
   Rpc.make(WS_METHODS.threadSecretsCapabilities, {
     payload: ThreadSecretsCapabilitiesInput,
@@ -947,6 +1094,19 @@ export const WsRpcGroup = RpcGroup.make(
   WsProviderRespondToInteractionRpc,
   WsProviderResolveInteractionUrlRpc,
   WsServerOpenSystemPromptFileRpc,
+  WsServerGetSystemPromptRpc,
+  WsServerSetSystemPromptRpc,
+  WsWorkspaceGetStateRpc,
+  WsWorkspaceUpdatePreferencesRpc,
+  WsWorkspaceSetProjectOrderRpc,
+  WsWorkspaceSetProjectHiddenRpc,
+  WsWorkspaceSetProjectGroupingOverrideRpc,
+  WsWorkspaceToggleModelFavoriteRpc,
+  WsWorkspaceSetProviderModelPreferencesRpc,
+  WsWorkspaceSetModelPricingOverrideRpc,
+  WsWorkspaceDismissErrorsRpc,
+  WsWorkspaceDismissProviderUpdateRpc,
+  WsWorkspaceUpdateDeskRpc,
   WsServerUpsertKeybindingRpc,
   WsServerRemoveKeybindingRpc,
   WsServerGetSettingsRpc,
@@ -987,12 +1147,15 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeAuthAccessRpc,
   WsUsageStatsGetRpc,
   WsSubscribeUsageStatsRpc,
+  WsClientReportPresenceRpc,
+  WsSubscribeNotificationsRpc,
   WsOrchestrationDispatchCommandRpc,
   WsOrchestrationReplayEventsRpc,
   WsOrchestrationGetArchivedShellSnapshotRpc,
   WsOrchestrationGetDeletedShellSnapshotRpc,
   WsOrchestrationHardDeleteThreadRpc,
   WsOrchestrationSetFollowUpEditHoldRpc,
+  WsOrchestrationMarkThreadReadRpc,
   WsOrchestrationRepairAssistantMessageFromProviderJournalRpc,
   WsOrchestrationRepairThreadAssistantMessagesRpc,
   WsOrchestrationGetThreadTurnActivityPageRpc,

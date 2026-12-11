@@ -2016,11 +2016,16 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           );
         }
         const persistedBinding = Option.getOrUndefined(yield* directory.getBinding(threadId));
-        const effectiveResumeCursor =
-          input.resumeCursor ??
-          (persistedBinding?.providerInstanceId === resolvedInstanceId
-            ? persistedBinding.resumeCursor
-            : undefined);
+        // Explicit null requests a fresh native session for this instance (e.g.
+        // after moving a workspace-bound chat). Only omission may recover the
+        // same instance's persisted resume cursor.
+        const explicitFreshSession = input.resumeCursor === null;
+        const effectiveResumeCursor = explicitFreshSession
+          ? undefined
+          : (input.resumeCursor ??
+            (persistedBinding?.providerInstanceId === resolvedInstanceId
+              ? (persistedBinding.resumeCursor ?? undefined)
+              : undefined));
         const effectiveCwd =
           input.cwd ??
           (persistedBinding?.providerInstanceId === resolvedInstanceId
@@ -2054,8 +2059,9 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
             : undefined;
         yield* Effect.annotateCurrentSpan({
           "provider.kind": resolvedProvider,
-          "provider.resume_cursor.source":
-            input.resumeCursor !== undefined
+          "provider.resume_cursor.source": explicitFreshSession
+            ? "cleared"
+            : input.resumeCursor !== undefined
               ? "request"
               : effectiveResumeCursor !== undefined &&
                   persistedBinding?.providerInstanceId === resolvedInstanceId
@@ -2073,8 +2079,9 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           "provider.additional_directories.count": effectiveAdditionalDirectories?.length ?? 0,
         });
         const adapter = yield* registry.getByInstance(resolvedInstanceId);
+        const { resumeCursor: _requestedResumeCursor, ...inputWithoutResumeCursor } = input;
         const startInput = {
-          ...input,
+          ...inputWithoutResumeCursor,
           providerInstanceId: resolvedInstanceId,
           ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
           ...(effectiveAdditionalDirectories !== undefined
@@ -2148,7 +2155,8 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         const usedRejectedResumeCursorRecovery = yield* Ref.get(recoveredFromRejectedResumeCursor);
         yield* upsertSessionBinding(sessionWithInstance, threadId, {
           modelSelection: input.modelSelection,
-          ...(usedRejectedResumeCursorRecovery && sessionWithInstance.resumeCursor === undefined
+          ...((usedRejectedResumeCursorRecovery || explicitFreshSession) &&
+          sessionWithInstance.resumeCursor === undefined
             ? { resumeCursor: null }
             : {}),
         });
@@ -2517,9 +2525,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     const input = {
       ...parsed,
       attachments: parsed.attachments ?? [],
-      ...(parsed.codexReview !== undefined || parsed.expectedFailedRoot !== undefined
-        ? { allowActiveTurnSteerFallback: false }
-        : {}),
+      ...(parsed.expectedFailedRoot !== undefined ? { allowActiveTurnSteerFallback: false } : {}),
     };
     if (input.deliveryPriority !== undefined && input.inputOrigin === "scheduled") {
       return yield* toValidationError(
@@ -2578,18 +2584,6 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           "The explicit-priority Claude account changed. The message was not delivered.",
         );
       }
-      if (
-        input.codexReview !== undefined &&
-        (routed.adapter.provider !== "codex" ||
-          input.attachments.length > 0 ||
-          (input.modelSelection !== undefined &&
-            input.modelSelection.instanceId !== routed.instanceId))
-      ) {
-        return yield* toValidationError(
-          "ProviderService.sendTurn",
-          "Native review requires the exact Codex account and no attachments.",
-        );
-      }
       metricModel = input.modelSelection?.model;
       yield* Effect.annotateCurrentSpan({
         "provider.kind": routed.adapter.provider,
@@ -2632,9 +2626,8 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         );
       if (input.expectedSubagentPolicySession !== undefined) {
         if (
-          input.codexReview !== undefined ||
-          (input.modelSelection !== undefined &&
-            input.modelSelection.instanceId !== routed.instanceId)
+          input.modelSelection !== undefined &&
+          input.modelSelection.instanceId !== routed.instanceId
         )
           return yield* toValidationError(
             "ProviderService.sendTurn",
@@ -2687,7 +2680,6 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
               expected.providerInstanceId !== routed.instanceId ||
               expected.observedAt === undefined ||
               failure.observedAt !== expected.observedAt)) ||
-          input.codexReview !== undefined ||
           input.expectedCompletedRootTurnId !== undefined ||
           input.attachments.length !== 0 ||
           (input.modelSelection !== undefined &&

@@ -4156,7 +4156,7 @@ routing.layer("ProviderServiceLive routing", (it) => {
     );
   }
 
-  it.effect("never downgrades a native review into an active steer", () =>
+  it.effect("refuses a retired native review before reaching the live adapter", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;
       const threadId = asThreadId("native-review-no-steer");
@@ -4174,20 +4174,17 @@ routing.layer("ProviderServiceLive routing", (it) => {
       }));
       routing.codex.sendTurn.mockClear();
       routing.codex.steerTurn.mockClear();
-      yield* provider.sendTurn({
+      const legacyRequest: unknown = {
         threadId,
         input: "Native review",
         codexReview: { type: "baseBranch", branch: "main" },
-      });
+      };
+      const error = yield* provider
+        .sendTurn(legacyRequest as Parameters<typeof provider.sendTurn>[0])
+        .pipe(Effect.flip);
+      assert.equal(error._tag, "ProviderValidationError");
+      assert.equal(routing.codex.sendTurn.mock.calls.length, 0);
       assert.equal(routing.codex.steerTurn.mock.calls.length, 0);
-      // The fake accepts; the runtime performs final atomic idle admission.
-      assert.deepEqual(routing.codex.sendTurn.mock.calls[0]?.[0], {
-        threadId,
-        input: "Native review",
-        codexReview: { type: "baseBranch", branch: "main" },
-        attachments: [],
-        allowActiveTurnSteerFallback: false,
-      });
     }),
   );
 
@@ -6499,6 +6496,126 @@ routing.layer("ProviderServiceLive routing", (it) => {
           assert.equal(startPayload.cwd, "/tmp/project-claude-cwd");
           assert.deepEqual(startPayload.resumeCursor, initial.resumeCursor);
           assert.equal(startPayload.threadId, initial.threadId);
+        }
+
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "treats explicit null resumeCursor as a fresh session without reusing or retaining stale persisted cursor",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = fs.mkdtempSync(
+          path.join(os.tmpdir(), "t3-provider-service-explicit-fresh-"),
+        );
+        const dbPath = path.join(tempDir, "orchestration.sqlite");
+        const persistenceLayer = makeSqlitePersistenceLive(dbPath);
+        const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+          Layer.provide(persistenceLayer),
+        );
+        const geminiDriver = ProviderDriverKind.make("gemini");
+        const geminiInstanceId = ProviderInstanceId.make("gemini");
+        const threadId = asThreadId("thread-gemini-explicit-fresh");
+
+        const firstGemini = makeFakeCodexAdapter(geminiDriver);
+        firstGemini.startSession.mockImplementation((input: ProviderSessionStartInput) =>
+          Effect.succeed({
+            provider: geminiDriver,
+            providerInstanceId: geminiInstanceId,
+            status: "ready" as const,
+            runtimeMode: input.runtimeMode,
+            ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
+            threadId: input.threadId,
+            cwd: input.cwd,
+            resumeCursor: {
+              version: 1,
+              instanceId: geminiInstanceId,
+              threadId: input.threadId,
+              cwd: input.cwd,
+              sessionId: "gemini-old-session",
+            },
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          }),
+        );
+        const firstRegistry = makeAdapterRegistryMock({
+          [geminiDriver]: firstGemini.adapter,
+        });
+        const firstDirectoryLayer = ProviderSessionDirectoryLive.pipe(
+          Layer.provide(runtimeRepositoryLayer),
+        );
+        const firstProviderLayer = makeProviderServiceLive().pipe(
+          Layer.provide(Layer.succeed(ProviderAdapterRegistry, firstRegistry)),
+          Layer.provide(firstDirectoryLayer),
+          Layer.provide(defaultServerSettingsLayer),
+          Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+        );
+
+        yield* Effect.gen(function* () {
+          const provider = yield* ProviderService;
+          yield* provider.startSession(threadId, {
+            provider: geminiDriver,
+            providerInstanceId: geminiInstanceId,
+            threadId,
+            cwd: "/tmp/project-gemini-old",
+            interactionMode: "gemini-bypass",
+            runtimeMode: "full-access",
+          });
+        }).pipe(Effect.provide(firstProviderLayer));
+
+        const secondGemini = makeFakeCodexAdapter(geminiDriver);
+        secondGemini.startSession.mockImplementation((input: ProviderSessionStartInput) =>
+          Effect.succeed({
+            provider: geminiDriver,
+            providerInstanceId: geminiInstanceId,
+            status: "ready" as const,
+            runtimeMode: input.runtimeMode,
+            ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
+            threadId: input.threadId,
+            cwd: input.cwd,
+            createdAt: "2026-01-01T00:00:05.000Z",
+            updatedAt: "2026-01-01T00:00:05.000Z",
+          }),
+        );
+        const secondRegistry = makeAdapterRegistryMock({
+          [geminiDriver]: secondGemini.adapter,
+        });
+        const secondDirectoryLayer = ProviderSessionDirectoryLive.pipe(
+          Layer.provide(runtimeRepositoryLayer),
+        );
+        const secondProviderLayer = makeProviderServiceLive().pipe(
+          Layer.provide(Layer.succeed(ProviderAdapterRegistry, secondRegistry)),
+          Layer.provide(secondDirectoryLayer),
+          Layer.provide(defaultServerSettingsLayer),
+          Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+        );
+
+        const bindingAfterFresh = yield* Effect.gen(function* () {
+          const provider = yield* ProviderService;
+          const directory = yield* ProviderSessionDirectory;
+          yield* provider.startSession(threadId, {
+            provider: geminiDriver,
+            providerInstanceId: geminiInstanceId,
+            threadId,
+            cwd: "/tmp/project-gemini-moved",
+            resumeCursor: null,
+            interactionMode: "gemini-bypass",
+            runtimeMode: "full-access",
+          });
+          return yield* directory.getBinding(threadId);
+        }).pipe(Effect.provide(secondProviderLayer.pipe(Layer.provideMerge(secondDirectoryLayer))));
+
+        assert.equal(secondGemini.startSession.mock.calls.length, 1);
+        const freshStartInput = secondGemini.startSession.mock.calls[0]?.[0];
+        assert.equal(freshStartInput?.cwd, "/tmp/project-gemini-moved");
+        assert.equal("resumeCursor" in (freshStartInput ?? {}), false);
+        assert.equal(Option.isSome(bindingAfterFresh), true);
+        if (Option.isSome(bindingAfterFresh)) {
+          assert.equal(bindingAfterFresh.value.resumeCursor, null);
+          assert.deepInclude(bindingAfterFresh.value.runtimePayload as Record<string, unknown>, {
+            cwd: "/tmp/project-gemini-moved",
+          });
         }
 
         fs.rmSync(tempDir, { recursive: true, force: true });

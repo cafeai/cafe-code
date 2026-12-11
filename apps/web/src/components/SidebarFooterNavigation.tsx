@@ -17,9 +17,10 @@ interface SidebarFooterNavigationProps {
 }
 
 /**
- * Keeps the two app-level destinations together at the bottom of the sidebar.
+ * Keeps the app-level destinations together at the bottom of the sidebar.
  * Atrium deliberately precedes Settings so the work overview is available
- * without consuming the already crowded per-thread header.
+ * without consuming the already crowded per-thread header. Archive and Trash
+ * live in Settings → Chat history.
  */
 export const SidebarFooterNavigation = memo(function SidebarFooterNavigation({
   atriumEnabled,

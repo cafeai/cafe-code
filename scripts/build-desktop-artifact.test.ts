@@ -403,6 +403,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           to: "mac-dictation-target",
         },
         { from: "apps/desktop/resources/mac-keep-awake", to: "mac-keep-awake" },
+        { from: "apps/desktop/resources/mac-notifications.node", to: "mac-notifications.node" },
         {
           from: "apps/desktop/resources/mac-provider-daemon-control",
           to: "mac-provider-daemon-control",

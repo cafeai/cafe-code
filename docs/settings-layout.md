@@ -1,23 +1,62 @@
 # Settings layout
 
-Preferences are grouped by the behavior they control:
+The Settings sidebar groups pages by what they control. Route paths are
+unchanged from earlier releases; only titles and grouping moved.
 
-| Page        | Controls                                                                                                                         |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| General     | Language, time format, default project folder, new-chat workspace, file editor, desktop keep-awake, macOS closed-lid work, About |
-| Appearance  | Theme/size/accent, sidebar branding and image, animations, weather effects, Atrium color                                         |
-| Chats       | Navigation and Task Atrium availability, Assistant output, plan panel, selection copy, custom instructions, confirmations        |
-| Providers   | Automatic naming model plus existing account/runtime management                                                                  |
-| Cafe tools  | Owner-authorized management MCP access for Cafe-launched agents                                                                  |
-| Connections | Saved environments, listener/TLS, pairing and devices                                                                            |
-| History     | Archive and Recently deleted, retaining their existing scoped actions                                                            |
+| Group  | Page (route)                            | Controls                                                                                                |
+| ------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| App    | General (`/settings/general`)           | Language & region, new-chat defaults (start in, project folder, file links), This computer, About       |
+| App    | Appearance (`/settings/appearance`)     | Theme, accent, interface size, sidebar (image, name, search, app icon), effects and sidebar stars       |
+| App    | Chats & tabs (`/settings/chat-threads`) | Desk, tab bar, clicking a chat, Atrium button, reply streaming, plan panel, selection copy              |
+| App    | Chat history (`/settings/archived`)     | Archive and Trash tabs; Trash keeps its own `/settings/recently-deleted` route                          |
+| App    | Notifications, Keyboard                 | Unchanged pages; Keyboard is the former Keybindings page                                                |
+| Agents | Agents (`/settings/providers`)          | Defaults (custom instructions, chat & branch names), accounts, Agent access (Let agents manage Cafe)    |
+| Agents | Voice (`/settings/dictation`)           | Former Dictation page                                                                                   |
+| Agents | Git (`/settings/source-control`)        | Former Source control page                                                                              |
+| Access | Remote access (`/settings/connections`) | Servers you connect to (first), This computer (network, relay, HTTPS), sign-in security, paired devices |
 
-Notifications, Keybindings, Dictation, Source control, Usage and Diagnostics retain their dedicated pages. Legacy Ambiance, Files and System URLs redirect to the current owning page. Archive and Recently deleted retain their URLs and share History navigation.
+Usage (`/settings/stats`) sits below the groups and keeps its own page,
+including the Activity heatmap. About & diagnostics is in the Settings sidebar
+footer. Archive and Trash are two tabs of the Chat history page; their routes
+(`/settings/archived`, `/settings/recently-deleted`) are unchanged.
+`/settings/mcp`, `/settings/ambiance`, `/settings/files` and `/settings/system`
+redirect to their current owning page.
 
-`Reset this page` enumerates only changed, defaultable controls on the current page. It does not reset provider accounts, credentials, connection configuration, instructions or history. Language stays a local client preference even when a remote workspace is selected. Keep-awake controls and reset entries require the native desktop capability.
+Archiving a chat or moving it to Trash acts immediately on desktop and mobile.
+The toast offers Undo for the affected chats. Permanent deletion still asks first.
 
-On macOS, General → Desktop includes **Work with the lid closed**, off by default. It follows work on this Mac's primary backend, including current background agents after a root turn completes, independently of the selected workspace or visible window. Its native request lets the display sleep, releases when work ends or Cafe exits, and pauses on low battery or serious thermal pressure. The setting and page reset always target the primary machine, including while viewing a remote environment. Linux, Windows and browser clients do not expose this toggle. See [macOS closed-lid work](decisions/macos-closed-lid-work.md) for recovery ownership and native qualification limits.
+Select an account under Agents to open its Defaults, Models and Advanced tabs.
+Add account opens an inline form with an optional name and an automatically
+generated account ID. Advanced contains the provider home and runtime options.
 
-The sidebar image is off for a missing/new preference, including setup. An explicit saved value survives. Its picker sits directly below Enable sidebar image; disabled controls stay visible and dimmed, without discarding the saved image. Setup uses the same preference and opt-in switch.
+`Reset this page` enumerates only changed, defaultable controls on the current
+page. It does not reset provider accounts, credentials, connection
+configuration, instructions or history. Language stays a local client
+preference even when a remote workspace is selected. Keep-awake controls and
+reset entries require the native desktop capability.
 
-Source-owned labels remain translated in English, Japanese and Korean. The existing Settings browser suite covers the shared layout and capability gates on macOS/Windows and Linux; synthetic browser/platform evidence does not qualify native OS behavior or live provider capacity.
+On macOS, General → This computer includes **Keep awake** with a closed-lid
+option, off by default. It follows work on this Mac's primary backend,
+including current background agents after a root turn completes, independently
+of the selected workspace or visible window. Its native request lets the
+display sleep, releases when work ends or Cafe exits, and pauses on low battery
+or serious thermal pressure. The setting and page reset always target the
+primary machine, including while viewing a remote environment. Linux, Windows
+and browser clients do not offer the closed-lid option. See
+[macOS closed-lid work](decisions/macos-closed-lid-work.md) for recovery
+ownership and native qualification limits.
+
+The sidebar image is off for a missing/new preference, including setup. An
+explicit saved value survives. Off, Match color and Custom are one segmented
+choice; the picker and credit switch appear nested under it.
+
+Effects: one Strength slider sets both effect intensity and opacity (below the
+default strength the layer also fades). Effect colors follow the accent color;
+the separate weather and Atrium color pickers and the star speed control were
+removed. Saved legacy values still decode, and an older saved star speed still
+applies until Sidebar stars is reset.
+
+Source-owned labels remain translated in English, Japanese and Korean. The
+existing Settings browser suite covers the shared layout and capability gates on
+macOS/Windows and Linux; synthetic browser/platform evidence does not qualify
+native OS behavior or live provider capacity.

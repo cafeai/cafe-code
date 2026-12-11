@@ -1,15 +1,19 @@
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-// Git references stay structured provider input. Reject control characters and
-// option-shaped values before they reach any provider Git implementation; this
-// is not shell escaping and never establishes filesystem or account authority.
+// Retired request fields must fail decoding. Silently dropping them would turn
+// an older client's review description into an ordinary prompt.
+export const RemovedCodexReviewField = Schema.optionalKey(
+  Schema.Never.annotate({ message: "Native Codex review has been removed." }),
+);
+
+// Keep the original validation for targets already in the orchestration journal.
 const ReviewGitReference = TrimmedNonEmptyString.check(
   Schema.isMaxLength(512),
   Schema.isPattern(/^[^\s\p{Cc}-][^\s\p{Cc}]*$/u),
 );
 
-export const CodexReviewTarget = Schema.Union([
+export const LegacyCodexReviewTarget = Schema.Union([
   Schema.Struct({ type: Schema.Literal("uncommittedChanges") }),
   Schema.Struct({ type: Schema.Literal("baseBranch"), branch: ReviewGitReference }),
   Schema.Struct({
@@ -21,4 +25,3 @@ export const CodexReviewTarget = Schema.Union([
     instructions: TrimmedNonEmptyString.check(Schema.isMaxLength(16_000)),
   }),
 ]);
-export type CodexReviewTarget = typeof CodexReviewTarget.Type;

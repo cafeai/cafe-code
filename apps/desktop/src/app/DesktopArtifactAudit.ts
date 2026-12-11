@@ -170,7 +170,7 @@ export async function auditPackagedDesktopArtifact(
   const resourceEntries = await readdir(resourcesPath, { withFileTypes: true });
   if (
     platform === "darwin" &&
-    !["mac-keep-awake", "mac-provider-daemon-control"].every((helper) =>
+    !["mac-keep-awake", "mac-notifications.node", "mac-provider-daemon-control"].every((helper) =>
       resourceEntries.some(
         (entry) => entry.name === helper && entry.isFile() && !entry.isSymbolicLink(),
       ),
@@ -186,6 +186,7 @@ export async function auditPackagedDesktopArtifact(
           "icon.icns",
           "mac-dictation-target",
           "mac-keep-awake",
+          "mac-notifications.node",
           "mac-provider-daemon-control",
           "en.lproj",
           "ja.lproj",

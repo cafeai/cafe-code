@@ -89,7 +89,7 @@ if (recordingOverlay) {
       .then(({ getRouter }) => {
         // Hash history avoids path resolution issues in the Electron shell.
         const history = isElectron ? createHashHistory() : createBrowserHistory();
-        const router = getRouter(history);
+        const router = getRouter(history, { persistSettingsReturnHistory: true });
 
         if (readAndroidBridge()) {
           installAndroidBackHandler(router);

@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   summaryUnavailable: false,
   summaryOverrides: {} as Record<string, unknown>,
   toast: vi.fn(),
+  toastClose: vi.fn(),
   clear: vi.fn(),
   refreshArchived: vi.fn(),
   refreshDeleted: vi.fn(),
@@ -156,7 +157,7 @@ vi.mock("../lib/deletedThreadsState", () => ({
   refreshDeletedThreadsForEnvironment: mocks.refreshDeleted,
 }));
 vi.mock("./ui/toast", () => ({
-  toastManager: { add: mocks.toast },
+  toastManager: { add: mocks.toast, close: mocks.toastClose },
   stackedThreadToast: (value: unknown) => value,
 }));
 
@@ -316,7 +317,8 @@ beforeEach(async () => {
   mocks.desk = { revision: 0 };
   mocks.summaryUnavailable = false;
   mocks.summaryOverrides = {};
-  mocks.toast.mockClear();
+  mocks.toast.mockReset().mockReturnValue("toast-id");
+  mocks.toastClose.mockClear();
   mocks.clear.mockClear();
   mocks.refreshArchived.mockClear();
   mocks.refreshDeleted.mockClear();
@@ -508,7 +510,7 @@ describe("delete action acknowledgement boundaries", () => {
     },
   );
 
-  it.for(["archive", "recycle", "confirmed recycle", "permanent"] as const)(
+  it.for(["archive", "recycle", "trash", "trash batch", "permanent"] as const)(
     "refuses a missing target environment before %s can report completion",
     async (action, context) => {
       const fixture = createDeleteActionFixture(context);
@@ -534,9 +536,14 @@ describe("delete action acknowledgement boundaries", () => {
               ? actions.archiveThread(target)
               : action === "recycle"
                 ? actions.deleteThread(target)
-                : action === "confirmed recycle"
-                  ? actions.confirmAndDeleteThread(target)
-                  : actions.hardDeleteThread(target, { confirm: false }),
+                : action === "trash"
+                  ? actions.moveThreadToTrash(target)
+                  : action === "trash batch"
+                    ? actions.moveThreadsToTrash([
+                        { environmentId: EnvironmentId.make("other"), threadId: target.threadId },
+                        target,
+                      ])
+                    : actions.hardDeleteThread(target, { confirm: false }),
           ),
         ).rejects.toThrow();
         expect(mocks.dispatch).not.toHaveBeenCalled();
@@ -547,11 +554,169 @@ describe("delete action acknowledgement boundaries", () => {
         expect(mocks.clear).not.toHaveBeenCalled();
         expect(mocks.refreshArchived).not.toHaveBeenCalled();
         expect(mocks.refreshDeleted).not.toHaveBeenCalled();
-        expect(
-          mocks.readApi.mock.calls.every(
-            ([environmentId]) => environmentId === target.environmentId,
-          ),
-        ).toBe(true);
+        // A refused gesture never offers Undo for work that did not happen.
+        expect(mocks.toast).not.toHaveBeenCalled();
+        // The batch deliberately names the available peer too: the whole
+        // gesture is refused before either chat is touched.
+        if (action !== "trash batch")
+          expect(
+            mocks.readApi.mock.calls.every(
+              ([environmentId]) => environmentId === target.environmentId,
+            ),
+          ).toBe(true);
+      } finally {
+        await fixture.cleanup();
+      }
+    },
+  );
+});
+
+type UndoToastOptions = {
+  readonly title: string;
+  readonly timeout?: number;
+  readonly actionProps?: { readonly children?: unknown; readonly onClick?: () => void };
+};
+function undoToast(index = 0): UndoToastOptions {
+  const options = mocks.toast.mock.calls[index]?.[0] as UndoToastOptions | undefined;
+  if (!options?.actionProps?.onClick) throw new Error("No Undo toast was offered.");
+  return options;
+}
+
+describe("archive and Trash Undo", () => {
+  it("archives at once and Undo unarchives exactly the captured chat once", async (context) => {
+    const fixture = createDeleteActionFixture(context);
+    const { actions } = await fixture.mount();
+    try {
+      await fixture.run(() => actions.archiveThreadWithUndo(target));
+      expect(mocks.confirm).not.toHaveBeenCalled();
+      expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: "thread.archive", threadId: target.threadId }),
+      );
+      const toast = undoToast();
+      expect(toast.title).toBe("Chat archived");
+      expect(toast.actionProps?.children).toBe("Undo");
+      mocks.dispatch.mockClear();
+      mocks.readApi.mockClear();
+      mocks.refreshArchived.mockClear();
+
+      // A second activation (double click, replayed event) does nothing.
+      toast.actionProps!.onClick!();
+      toast.actionProps!.onClick!();
+      await vi.waitFor(() => expect(mocks.refreshArchived).toHaveBeenCalledOnce());
+      expect(mocks.toastClose).toHaveBeenCalledExactlyOnceWith("toast-id");
+      expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: "thread.unarchive", threadId: target.threadId }),
+      );
+      expect(mocks.readApi.mock.calls).toEqual([[target.environmentId]]);
+      expect(mocks.refreshArchived).toHaveBeenCalledWith(target.environmentId);
+      // Success needs no second toast.
+      expect(mocks.toast).toHaveBeenCalledOnce();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("moves a selection to Trash with one toast whose Undo restores every moved chat", async (context) => {
+    const fixture = createDeleteActionFixture(context);
+    const { actions } = await fixture.mount();
+    try {
+      const second = { environmentId: target.environmentId, threadId: ThreadId.make("b") };
+      await fixture.run(() => actions.moveThreadsToTrash([target, second]));
+      // Moving to Trash asks nothing when there is no orphaned worktree.
+      expect(mocks.confirm).not.toHaveBeenCalled();
+      expect(
+        mocks.dispatch.mock.calls.map(([command]) => [command.type, command.threadId]),
+      ).toEqual([
+        ["thread.delete", "a"],
+        ["thread.delete", "b"],
+      ]);
+      expect(mocks.toast).toHaveBeenCalledOnce();
+      expect(undoToast().title).toBe("2 chats moved to Trash");
+      mocks.dispatch.mockClear();
+      mocks.refreshDeleted.mockClear();
+
+      undoToast().actionProps!.onClick!();
+      await vi.waitFor(() => expect(mocks.refreshDeleted).toHaveBeenCalled());
+      expect(
+        mocks.dispatch.mock.calls.map(([command]) => [command.type, command.threadId]),
+      ).toEqual([
+        ["thread.restore", "a"],
+        ["thread.restore", "b"],
+      ]);
+      expect(mocks.toast).toHaveBeenCalledOnce();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("still asks about an orphaned worktree, then offers Undo for the chat", async (context) => {
+    const fixture = createDeleteActionFixture(context);
+    const { actions } = await fixture.mount();
+    try {
+      mocks.threads[0]!.projectId = "project-a";
+      mocks.threads[0]!.worktreePath = "/synthetic/trash-worktree";
+      mocks.project = { id: "project-a", environmentId: "fixture", cwd: "/synthetic/project" };
+      mocks.orphanedWorktreePath = "/synthetic/trash-worktree";
+      mocks.confirm.mockResolvedValueOnce(false);
+      await fixture.run(() => actions.moveThreadToTrash(target));
+      expect(mocks.confirm).toHaveBeenCalledOnce();
+      expect(mocks.confirm.mock.calls[0]?.[0]).toContain("/synthetic/trash-worktree");
+      expect(mocks.removeWorktree).not.toHaveBeenCalled();
+      expect(undoToast().title).toBe("Chat moved to Trash");
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("offers Undo only for chats already moved when a later chat fails", async (context) => {
+    const fixture = createDeleteActionFixture(context);
+    const { actions } = await fixture.mount();
+    try {
+      const second = { environmentId: target.environmentId, threadId: ThreadId.make("b") };
+      mocks.dispatch
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("Synthetic refusal"));
+      await expect(
+        fixture.run(() => actions.moveThreadsToTrash([target, second])),
+      ).rejects.toThrow();
+      expect(undoToast().title).toBe("Chat moved to Trash");
+      mocks.dispatch.mockClear();
+      undoToast().actionProps!.onClick!();
+      await vi.waitFor(() => expect(mocks.dispatch).toHaveBeenCalledOnce());
+      expect(mocks.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "thread.restore", threadId: "a" }),
+      );
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it.for(["refused", "unavailable"] as const)(
+    "reports an Undo that is %s with fixed copy and never retries",
+    async (failure, context) => {
+      const fixture = createDeleteActionFixture(context);
+      const { actions } = await fixture.mount();
+      try {
+        await fixture.run(() => actions.moveThreadToTrash(target));
+        mocks.dispatch.mockClear();
+        if (failure === "refused")
+          mocks.dispatch.mockRejectedValueOnce(new Error("Synthetic server detail /private/x"));
+        else mocks.readApi.mockReturnValue(undefined);
+
+        undoToast().actionProps!.onClick!();
+        await vi.waitFor(() => expect(mocks.toast).toHaveBeenCalledTimes(2));
+        const error = mocks.toast.mock.calls[1]?.[0] as {
+          type: string;
+          title: string;
+          description: string;
+        };
+        expect(error).toMatchObject({
+          type: "error",
+          title: "Could not undo",
+          description: "Restore the chat from Trash instead.",
+        });
+        expect(JSON.stringify(error)).not.toContain("Synthetic");
+        expect(mocks.dispatch).toHaveBeenCalledTimes(failure === "refused" ? 1 : 0);
       } finally {
         await fixture.cleanup();
       }

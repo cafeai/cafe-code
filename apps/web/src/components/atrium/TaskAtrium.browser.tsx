@@ -344,6 +344,8 @@ vi.mock("../../localApi", () => ({
 // fixture above, preserving the owner/history assertions in these tests.
 vi.mock("../../environments/workspace", () => ({
   useWorkspaceEnvironmentId: () => atriumHarness.useStore.getState().activeEnvironmentId,
+  useWorkspaceContextEnvironmentId: () => atriumHarness.useStore.getState().activeEnvironmentId,
+  readWorkspaceEnvironmentId: () => atriumHarness.useStore.getState().activeEnvironmentId,
 }));
 
 vi.mock("../../environments/runtime/service", () => ({

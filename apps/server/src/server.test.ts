@@ -19,6 +19,15 @@ import { Lifetime as RelayLifetime, epochNow as relayEpochNow } from "@cafecode/
 import { connectNative as connectRelayNative } from "@cafecode/relay/nativeWire";
 import { connectViewer as connectRelayViewer } from "@cafecode/relay/client";
 import { parseInvitationUrl as parseRelayInvitation } from "@cafecode/relay/invitation";
+import { DirectCircuit, type DirectDataChannel } from "@cafecode/relay/directCircuit";
+import {
+  P2pAcceptMetadata,
+  RELAY_P2P_SIGNAL_PATH,
+  readP2pSignals,
+  writeP2pSignal,
+} from "@cafecode/relay/p2p";
+import { RelaySession } from "@cafecode/relay/session";
+import { relayResources } from "@cafecode/relay/wire";
 import { fetchRelayed as fetchRelayHttp } from "@cafecode/relay/http";
 import { relayRpcHeaders, relayRpcProtocol, readRelayRpcProtocol } from "@cafecode/relay/rpc";
 import { deferred as relayDeferred } from "@cafecode/relay/deferred";
@@ -1684,6 +1693,7 @@ const qualifyRelayRouter = (
   compiled = false,
   publicNetwork = false,
   selfService = false,
+  p2p = false,
 ) => {
   let phase = "setup",
     failurePhase: string | undefined,
@@ -1702,6 +1712,7 @@ const qualifyRelayRouter = (
   const lifetime = new RelayLifetime();
   let relay: Awaited<ReturnType<typeof startRelayServer>> | undefined;
   let connection: Awaited<ReturnType<typeof connectRelayViewer>> | undefined;
+  const extraOwners = new Set<NativeOwner>();
   type NativeOwner = { readonly close: () => Promise<void> };
   const acquisitions = new Set<Promise<unknown>>(),
     nativeCloses = new Map<NativeOwner, Promise<void>>();
@@ -1754,6 +1765,7 @@ const qualifyRelayRouter = (
     retired = true;
     lifetime.retire();
     if (connection) void closeNative(connection);
+    for (const extra of extraOwners) void closeNative(extra);
     if (relay) void closeNative(relay);
   };
   const abort = () => {
@@ -1956,6 +1968,145 @@ const qualifyRelayRouter = (
             },
           ],
         });
+    let p2pMockState:
+      | {
+          readonly viewerChannel: DirectDataChannel;
+          readonly remoteCandidates: Array<{
+            candidate: string;
+            sdpMid: string | null;
+            sdpMLineIndex: number | null;
+          }>;
+          readonly remoteCandidateDone: ReturnType<typeof relayDeferred<void>>;
+          readonly resolveOpened: () => void;
+        }
+      | undefined;
+    const createMockDirectPair = (): readonly [DirectDataChannel, DirectDataChannel] => {
+      interface MockDirectHalf {
+        readonly ch: DirectDataChannel;
+        readonly deliver: (bytes: Uint8Array) => void;
+        readonly closeRemote: () => void;
+        readonly bind: (other: MockDirectHalf) => void;
+        readonly drain: () => void;
+      }
+      const makeHalf = (): MockDirectHalf => {
+        let onMsg: ((bytes: Uint8Array) => void) | undefined;
+        let onDrn: (() => void) | undefined;
+        let onCls: (() => void) | undefined;
+        const early: Uint8Array[] = [];
+        let closed = false;
+        let peer!: MockDirectHalf;
+        const ch: DirectDataChannel = {
+          bufferedAmount: 0,
+          send: (bytes) => {
+            if (closed) return false;
+            const copy = bytes.slice();
+            queueMicrotask(() => peer.deliver(copy));
+            return true;
+          },
+          onMessage: (listener) => {
+            onMsg = listener;
+            while (early.length > 0 && !closed) listener(early.shift()!);
+          },
+          onDrain: (listener) => {
+            onDrn = listener;
+          },
+          onClose: (listener) => {
+            onCls = listener;
+            if (closed) queueMicrotask(() => listener());
+          },
+          close: () => {
+            if (closed) return;
+            closed = true;
+            onCls?.();
+            peer.closeRemote();
+          },
+        };
+        const api: MockDirectHalf = {
+          ch,
+          deliver: (bytes: Uint8Array) => {
+            if (closed) return;
+            if (onMsg) onMsg(bytes);
+            else early.push(bytes);
+          },
+          closeRemote: () => {
+            if (closed) return;
+            closed = true;
+            onCls?.();
+          },
+          bind: (other: MockDirectHalf) => {
+            peer = other;
+          },
+          drain: () => onDrn?.(),
+        };
+        return api;
+      };
+      const a = makeHalf();
+      const b = makeHalf();
+      a.bind(b);
+      b.bind(a);
+      return [a.ch, b.ch];
+    };
+    const p2pIO: Partial<RelayRuntimeIOShape> = p2p
+      ? {
+          stunUrls: ["stun:127.0.0.1:3478"],
+          createWebRtcPeer: (request) => {
+            assert.include(request.offerSdp, "m=application");
+            const [viewerChannel, hostChannel] = createMockDirectPair();
+            let candidateListener:
+              | ((c: {
+                  candidate: string;
+                  sdpMid: string | null;
+                  sdpMLineIndex: number | null;
+                }) => void)
+              | undefined;
+            let gatheringListener: (() => void) | undefined;
+            const opened = relayDeferred<void>();
+            const remoteCandidateDone = relayDeferred<void>();
+            const remoteCandidates: Array<{
+              candidate: string;
+              sdpMid: string | null;
+              sdpMLineIndex: number | null;
+            }> = [];
+            p2pMockState = {
+              viewerChannel,
+              remoteCandidates,
+              remoteCandidateDone,
+              resolveOpened: () => opened.resolve(),
+            };
+            queueMicrotask(() => {
+              candidateListener?.({
+                candidate: "candidate:1 1 udp 2130706431 127.0.0.1 50000 typ host",
+                sdpMid: "0",
+                sdpMLineIndex: 0,
+              });
+              gatheringListener?.();
+            });
+            return {
+              peerId: 1,
+              answerSdp: Promise.resolve(
+                "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\n",
+              ),
+              channel: hostChannel,
+              opened: opened.promise,
+              onLocalCandidate: (listener) => {
+                candidateListener = listener;
+              },
+              onLocalGatheringComplete: (listener) => {
+                gatheringListener = listener;
+              },
+              addRemoteCandidate: (candidate) => {
+                remoteCandidates.push(candidate);
+                remoteCandidateDone.resolve();
+                opened.resolve();
+              },
+              close: () => {
+                viewerChannel.close();
+                hostChannel.close();
+              },
+            };
+          },
+        }
+      : {};
     phase = "app-build";
     yield* buildAppUnderTest({
       layers: {
@@ -1998,6 +2149,7 @@ const qualifyRelayRouter = (
       ...(relayConfig === undefined ? {} : { relayConfig }),
       relayIO: {
         dial,
+        ...p2pIO,
         ...(selfService && !publicNetwork
           ? {
               defaultNetwork: {
@@ -2221,6 +2373,251 @@ const qualifyRelayRouter = (
       assert.isDefined(result);
       assert.isTrue(session.active);
     }
+    if (p2p) {
+      assertActive();
+      phase = "p2p-status";
+      const statusBefore = yield* HttpClient.get("/api/relay", {
+        headers: { authorization: "Bearer " + owner },
+      });
+      const statusBeforeBody = (yield* statusBefore.json) as {
+        enabled: boolean;
+        p2pEnabled?: boolean;
+        p2pAvailable?: boolean;
+      };
+      assert.equal(statusBeforeBody.enabled, true);
+      assert.equal(statusBeforeBody.p2pEnabled, true);
+      assert.equal(statusBeforeBody.p2pAvailable, true);
+
+      phase = "p2p-upgrade";
+      const signalStream = yield* Effect.promise(() =>
+        session.open("rpc", { method: "GET", path: RELAY_P2P_SIGNAL_PATH, headers: [] }),
+      );
+      const acceptMeta = readRelayCanonical(
+        P2pAcceptMetadata,
+        relayCanonicalBytes(yield* Effect.promise(() => signalStream.metadata)),
+      );
+      assert.equal(acceptMeta.protocol, "p2p-v1");
+      assert.deepEqual(acceptMeta.stunUrls, ["stun:127.0.0.1:3478"]);
+
+      const viewerNonce = relayOpaque(NodeCrypto.randomBytes(16));
+      let answerReceived = false;
+      const hostIceCandidates: string[] = [];
+      let hostGatherDone = false;
+      const answerDone = relayDeferred<void>();
+      void readP2pSignals(signalStream, (msg) => {
+        if (msg.type === "answer") {
+          assert.include(msg.sdp, "a=mid:0");
+          answerReceived = true;
+          answerDone.resolve();
+        } else if (msg.type === "candidate") {
+          hostIceCandidates.push(msg.candidate);
+        } else if (msg.type === "end") {
+          hostGatherDone = true;
+        }
+      }).catch(() => {});
+
+      yield* Effect.promise(() =>
+        writeP2pSignal(signalStream, {
+          type: "offer",
+          sdp: "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\n",
+          viewerNonce,
+          admissionPublicKey: deviceAdmission!.publicKey,
+        }),
+      );
+      yield* Effect.promise(() => answerDone.promise);
+      assert.isTrue(answerReceived);
+
+      yield* Effect.promise(() =>
+        writeP2pSignal(signalStream, {
+          type: "candidate",
+          candidate: "candidate:2 1 udp 2130706431 127.0.0.1 50001 typ host",
+          sdpMid: "0",
+          sdpMLineIndex: 0,
+        }),
+      );
+      yield* Effect.promise(() => writeP2pSignal(signalStream, { type: "end" }, true));
+      yield* Effect.promise(() => p2pMockState!.remoteCandidateDone.promise);
+      assert.isAbove(hostIceCandidates.length, 0);
+      assert.isTrue(hostGatherDone);
+      assert.lengthOf(p2pMockState!.remoteCandidates, 1);
+
+      const directCircuit = new DirectCircuit({
+        channel: p2pMockState!.viewerChannel,
+        resources: relayResources(),
+        networkId: network.networkId,
+        offer: {
+          locator: invitation.locator,
+          registrationId: acceptMeta.directNonce,
+          viewerCircuitNonce: viewerNonce,
+          admissionPublicKey: deviceAdmission!.publicKey,
+          recovery: false,
+        },
+        direction: "viewer",
+      });
+      const directSession = yield* Effect.promise(() =>
+        ownNative(
+          () =>
+            RelaySession.open({
+              circuit: directCircuit,
+              direction: "viewer",
+              identity: device!,
+              expectedHostKey: invitation.hostPublicKey,
+            }),
+          (opened) => {
+            extraOwners.add(opened);
+          },
+        ),
+      );
+      const ticketsReady = relayDeferred<void>();
+      directSession.onTickets((tickets) => {
+        if (tickets.length > 0) ticketsReady.resolve();
+      });
+      const directAuth = yield* Effect.promise(() =>
+        directSession.authenticate({
+          environmentId: invitation.environmentId,
+          operation: "resume",
+          credential: auth.bearerToken,
+        }),
+      );
+      assert.equal(directAuth.environmentId, invitation.environmentId);
+      yield* Effect.promise(() => ticketsReady.promise);
+      assert.isAbove(directSession.latestTickets.length, 0);
+
+      // Verify HTTP & RPC traffic works over the upgraded DirectCircuit session.
+      const directDescriptor = yield* Effect.promise(() =>
+        fetchRelayHttp(directSession, "/.well-known/cafe-code/environment", {
+          headers: { authorization: "Bearer " + directAuth.bearerToken },
+        }),
+      );
+      assert.equal(directDescriptor.status, 200);
+
+      const directRpc = yield* Effect.promise(() =>
+        directSession.open("rpc", { method: "GET", path: "/ws", headers: [] }),
+      );
+      const directMode = readRelayRpcProtocol(yield* Effect.promise(() => directRpc.metadata), []);
+      const directProtocol = RpcClient.layerProtocolSocket({ retryTransientErrors: false }).pipe(
+        Layer.provide(RpcSerialization.layerNdjson),
+        Layer.provide(Layer.effect(Socket.Socket, relayEffectSocket(directRpc, directMode))),
+      );
+      const directConfig = yield* makeWsRpcClient.pipe(
+        Effect.flatMap((client) => client[WS_METHODS.serverGetConfig]({})),
+        Effect.provide(directProtocol),
+      );
+      assert.isDefined(directConfig);
+
+      // Verify non-owner client cannot toggle relayP2pEnabled over HTTP or WS.
+      phase = "p2p-non-owner-denied";
+      const clientIssued = yield* HttpClient.post("/api/relay/invitations", {
+        headers: { authorization: "Bearer " + owner },
+        body: HttpBody.jsonUnsafe({ networkId: network.networkId, role: "client" }),
+      });
+      assert.equal(clientIssued.status, 200);
+      const clientInviteUrl = (yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ url: Schema.String }),
+      )(yield* clientIssued.json)).url;
+      const clientInvite = parseRelayInvitation(
+        clientInviteUrl,
+        new Set([viewerOrigin]),
+        relayEpochNow(),
+      );
+      const [clientDevice, clientAdmission] = yield* Effect.promise(() =>
+        Promise.all([createRelayIdentity(), createRelayIdentity()]),
+      );
+      const clientConn = yield* Effect.promise(() =>
+        ownNative(
+          () =>
+            connectRelayViewer({
+              lifetime,
+              target: {
+                network,
+                hostPublicKey: clientInvite.hostPublicKey,
+                environmentId: clientInvite.environmentId,
+                locator: clientInvite.locator,
+                preferredNodeId: clientInvite.nodeId,
+                deviceIdentity: clientDevice!,
+                tickets: [
+                  {
+                    nodeId: clientInvite.nodeId,
+                    registrationId: clientInvite.registrationId,
+                    token: clientInvite.inviteTicket,
+                    expiresAt: clientInvite.expiresAt,
+                    admissionIdentity: clientAdmission!,
+                  },
+                ],
+                paired: false,
+              },
+              dial,
+              fetcher: async () =>
+                new Response(
+                  relayCanonicalBytes(
+                    relay!.broker.directory.lookup(clientInvite.locator, relayEpochNow()),
+                  ).slice(),
+                ),
+            }),
+          (ownerObj) => {
+            extraOwners.add(ownerObj);
+          },
+        ),
+      );
+      const clientAuth = yield* Effect.promise(() =>
+        clientConn.session.authenticate({
+          environmentId: clientInvite.environmentId,
+          operation: "pair",
+          credential: clientInvite.pairingSecret,
+        }),
+      );
+      assert.equal(clientAuth.role, "client");
+
+      const deniedHttp = yield* HttpClient.post("/api/relay", {
+        headers: { authorization: "Bearer " + clientAuth.bearerToken },
+        body: HttpBody.jsonUnsafe({ p2pEnabled: false }),
+      });
+      assert.equal(deniedHttp.status, 403);
+
+      const clientWs = yield* Effect.promise(() =>
+        clientConn.session.open("rpc", { method: "GET", path: "/ws", headers: [] }),
+      );
+      const clientWsMode = readRelayRpcProtocol(yield* Effect.promise(() => clientWs.metadata), []);
+      const clientWsProto = RpcClient.layerProtocolSocket({ retryTransientErrors: false }).pipe(
+        Layer.provide(RpcSerialization.layerNdjson),
+        Layer.provide(Layer.effect(Socket.Socket, relayEffectSocket(clientWs, clientWsMode))),
+      );
+      const wsExit = yield* makeWsRpcClient.pipe(
+        Effect.flatMap((c) =>
+          c[WS_METHODS.serverUpdateSettings]({ patch: { relayP2pEnabled: false } }),
+        ),
+        Effect.provide(clientWsProto),
+        Effect.exit,
+      );
+      assert.isTrue(wsExit._tag === "Failure");
+      assert.equal(relaySettings.relayP2pEnabled, true);
+      assert.isTrue(directSession.active);
+
+      // Owner toggles P2P off -> direct session retires while relayed session keeps working.
+      phase = "p2p-toggle-off";
+      const p2pOffRes = yield* HttpClient.post("/api/relay", {
+        headers: { authorization: "Bearer " + owner },
+        body: HttpBody.jsonUnsafe({ p2pEnabled: false }),
+      });
+      assert.equal(p2pOffRes.status, 200);
+      assert.equal(relaySettings.relayP2pEnabled, false);
+      yield* Effect.promise(() => directSession.closed);
+      assert.isFalse(directSession.active);
+      assert.isTrue(session.active);
+
+      const relayedAfterP2pOff = yield* Effect.promise(() =>
+        fetchRelayHttp(session, "/.well-known/cafe-code/environment", {
+          headers: { authorization: "Bearer " + auth.bearerToken },
+        }),
+      );
+      assert.equal(relayedAfterP2pOff.status, 200);
+
+      const rejectedSignal = yield* Effect.promise(() =>
+        session.open("rpc", { method: "GET", path: RELAY_P2P_SIGNAL_PATH, headers: [] }),
+      );
+      const rejectedExit = yield* Effect.exit(Effect.promise(() => rejectedSignal.metadata));
+      assert.isTrue(rejectedExit._tag === "Failure");
+    }
     if (browser) {
       assertActive();
       phase = "compiled-application";
@@ -2275,6 +2672,10 @@ it.live(
 it.live(
   "enables a fresh default host with paid self-service admission and stops it through the owner toggle",
   (test) => qualifyRelayRouter(test, false, false, true),
+);
+it.live(
+  "upgrades a relayed viewer session over WebRTC P2P signaling and enforces relayP2pEnabled",
+  (test) => qualifyRelayRouter(test, false, false, true, true),
 );
 it.live.runIf(process.env.CAFE_RELAY_APP_E2E === "1")(
   "opens the compiled Cafe application through real pairing and encrypted HTTP/RPC",
@@ -9973,6 +10374,177 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             Effect.provide(proxiedWsLayer),
           ),
         );
+      }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
+  );
+
+  it.effect(
+    "enforces owner RBAC, same-machine host actions, remote system prompt editing, and native push status",
+    () =>
+      Effect.gen(function* () {
+        yield* buildAppUnderTest({
+          config: { mode: "desktop", httpsEnabled: true, httpsPort: 8443 },
+        });
+        const ownerCookie = yield* getAuthenticatedSessionCookieHeader();
+        const pairing = yield* HttpClient.post("/api/auth/pairing-token", {
+          headers: { cookie: ownerCookie },
+        });
+        assert.equal(pairing.status, 200);
+        const { credential } = (yield* pairing.json) as { readonly credential: string };
+        const clientCookie = yield* getAuthenticatedSessionCookieHeader(credential);
+
+        // 1. Non-owner client cannot upload sidebar branding images.
+        const clientUpload = yield* HttpClient.post("/api/branding/sidebar-image", {
+          headers: {
+            cookie: clientCookie,
+            "content-type": "image/png",
+          },
+          body: HttpBody.uint8Array(tinyPngBytes, "image/png"),
+        });
+        assert.equal(clientUpload.status, 403);
+
+        // 2. Non-owner client is blocked on owner/host WS RPCs.
+        const clientWsUrl = appendSessionCookieToWsUrl(
+          yield* getWsServerUrl("/ws", { authenticated: false }),
+          clientCookie,
+        );
+        yield* Effect.scoped(
+          withWsRpcClient(clientWsUrl, (client) =>
+            Effect.gen(function* () {
+              const brandingErr = yield* client[WS_METHODS.serverUpdateClientSettings]({
+                patch: { brandWordmarkPrefix: "Hijacked" },
+              }).pipe(Effect.flip);
+              assert.include(brandingErr.message.toLowerCase(), "owner");
+
+              const editorErr = yield* client[WS_METHODS.shellOpenInEditor]({
+                cwd: "/tmp",
+                editor: "cursor",
+              }).pipe(Effect.flip);
+              assert.include(editorErr.message.toLowerCase(), "owner");
+
+              const terminalErr = yield* client[WS_METHODS.shellOpenTerminal]({
+                cwd: "/tmp",
+              }).pipe(Effect.flip);
+              assert.include(terminalErr.message.toLowerCase(), "owner");
+
+              const promptGetErr = yield* client[WS_METHODS.serverGetSystemPrompt]({}).pipe(
+                Effect.flip,
+              );
+              assert.include(promptGetErr.message.toLowerCase(), "owner");
+
+              const promptSetErr = yield* client[WS_METHODS.serverSetSystemPrompt]({
+                content: "hacked",
+              }).pipe(Effect.flip);
+              assert.include(promptSetErr.message.toLowerCase(), "owner");
+            }),
+          ),
+        );
+
+        // 3. Remote owner over HTTPS proxy can read/write system prompt remotely,
+        //    has host editors redacted, and cannot invoke host-only launchers or host machine settings.
+        const password = "synthetic-remote-owner-rbac-password";
+        const configuredPassword = yield* HttpClient.post("/api/auth/admin-password", {
+          headers: { cookie: ownerCookie },
+          body: HttpBody.jsonUnsafe({ password }),
+        });
+        assert.equal(configuredPassword.status, 200);
+        const rawProxyHeaders = httpsProxyAuthority.headers(
+          { host: "cafe.example:8443" },
+          "198.51.100.43",
+        );
+        const proxyHeaders: Record<string, string> = {
+          "x-forwarded-proto": String(rawProxyHeaders["x-forwarded-proto"]),
+          "x-cafe-code-https-proxy": String(rawProxyHeaders["x-cafe-code-https-proxy"]),
+          "x-cafe-code-proxy-authorization": String(
+            rawProxyHeaders["x-cafe-code-proxy-authorization"],
+          ),
+          "x-cafe-code-proxy-client": String(rawProxyHeaders["x-cafe-code-proxy-client"]),
+          "x-cafe-code-proxy-host": String(rawProxyHeaders["x-cafe-code-proxy-host"]),
+        };
+        const httpsBootstrapUrl = yield* getHttpServerUrl("/api/auth/bootstrap/password");
+        const httpsBootstrapRes = yield* Effect.promise(() =>
+          fetch(httpsBootstrapUrl, {
+            method: "POST",
+            headers: {
+              ...proxyHeaders,
+              "content-type": "application/json",
+            },
+            body: encodeJsonText({ password }),
+          }),
+        );
+        assert.equal(httpsBootstrapRes.status, 200);
+        const httpsCookie = (httpsBootstrapRes.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+        const proxiedWsUrl = yield* getWsServerUrl("/ws", { authenticated: false });
+        const proxiedWsLayer = RpcClient.layerProtocolSocket().pipe(
+          Layer.provide(
+            Socket.layerWebSocket(proxiedWsUrl).pipe(
+              Layer.provide(
+                Layer.succeed(
+                  Socket.WebSocketConstructor,
+                  (socketUrl, protocols) =>
+                    new NodeSocket.NodeWS.WebSocket(socketUrl, protocols, {
+                      headers: {
+                        ...proxyHeaders,
+                        cookie: httpsCookie,
+                        origin: "https://cafe.example:8443",
+                      },
+                    }) as unknown as globalThis.WebSocket,
+                ),
+              ),
+            ),
+          ),
+          Layer.provide(RpcSerialization.layerJson),
+        );
+
+        yield* Effect.scoped(
+          makeWsRpcClient.pipe(
+            Effect.flatMap((client) =>
+              Effect.gen(function* () {
+                const cfg = yield* client[WS_METHODS.serverGetConfig]({});
+                assert.deepEqual(cfg.availableEditors, []);
+
+                // Remote owner CAN edit system prompt over RPC!
+                const initialPrompt = yield* client[WS_METHODS.serverGetSystemPrompt]({});
+                assert.equal(initialPrompt.content, "");
+                const saved = yield* client[WS_METHODS.serverSetSystemPrompt]({
+                  content: "Always respond tersely.",
+                });
+                assert.equal(saved.exists, true);
+                assert.equal(saved.content, "Always respond tersely.");
+
+                // Remote owner CANNOT launch host GUI apps or mutate host-only power/editor keys!
+                const openEditorErr = yield* client[WS_METHODS.shellOpenInEditor]({
+                  cwd: "/tmp",
+                  editor: "cursor",
+                }).pipe(Effect.flip);
+                assert.include(openEditorErr.message.toLowerCase(), "same machine");
+
+                const openPromptErr = yield* client[WS_METHODS.serverOpenSystemPromptFile]({}).pipe(
+                  Effect.flip,
+                );
+                assert.include(openPromptErr.message.toLowerCase(), "same machine");
+
+                const machineKeyErr = yield* client[WS_METHODS.serverUpdateClientSettings]({
+                  patch: { powerSaveBlockerMode: "always" },
+                }).pipe(Effect.flip);
+                assert.include(machineKeyErr.message.toLowerCase(), "same machine");
+              }),
+            ),
+            Effect.provide(proxiedWsLayer),
+          ),
+        );
+
+        // 4. Native mobile push status endpoint returns unconfigured cleanly without Firebase.
+        const nativePushStatus = yield* HttpClient.get("/api/notifications/native-push/status", {
+          headers: { cookie: ownerCookie },
+        });
+        assert.equal(nativePushStatus.status, 200);
+        const statusBody = (yield* nativePushStatus.json) as {
+          readonly fcmConfigured: boolean;
+          readonly registeredDeviceCount: number;
+        };
+        assert.equal(statusBody.fcmConfigured, false);
+        assert.equal(statusBody.registeredDeviceCount, 0);
       }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
   );
 

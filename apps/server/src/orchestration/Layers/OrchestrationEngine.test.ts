@@ -2198,6 +2198,31 @@ describe("OrchestrationEngine rewind completion transaction", () => {
 });
 
 describe("OrchestrationEngine runtime recovery barriers", () => {
+  it("does not reuse a recorded native review as consent for automatic continuation", async () => {
+    const system = await createRuntimeRecoveryFixture();
+    try {
+      const input = { ...system.runtimeRecovery, threadId: system.threadId };
+      expect(await system.run(system.readRuntimeRecoveryBarrier(input))).toBe(true);
+      await system.run(system.sql`
+        UPDATE orchestration_events
+        SET payload_json = json_set(payload_json, '$.codexReview', json_object('type', 'uncommittedChanges'))
+        WHERE command_id = 'original-user-start' AND event_type = 'thread.turn-start-requested'
+      `);
+      const priorIntent = await system.run(
+        system.engine.readEvents(0).pipe(
+          Stream.filter((event) => event.type === "thread.turn-start-requested"),
+          Stream.runHead,
+        ),
+      );
+      expect(Option.getOrUndefined(priorIntent)).toMatchObject({
+        payload: { codexReview: { type: "uncommittedChanges" } },
+      });
+      expect(await system.run(system.readRuntimeRecoveryBarrier(input))).toBe(false);
+    } finally {
+      await system.dispose();
+    }
+  });
+
   it("does not treat a scheduled start as fresh human recovery consent", async () => {
     const system = await createRuntimeRecoveryFixture();
     try {

@@ -5,6 +5,15 @@ import { useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { type ContextWindowSnapshot, formatContextWindowTokens } from "~/lib/contextWindow";
+import { useHasOnScreenKeyboard, useIsMobile } from "../../hooks/useMediaQuery";
+import {
+  Drawer,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerPopup,
+  DrawerTitle,
+  DrawerTrigger,
+} from "../ui/drawer";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ContextWindowDetails } from "./ContextWindowDetails";
 import { SessionPlacementButton } from "./SessionRail";
@@ -37,6 +46,9 @@ export function ContextWindowMeter(props: {
 
   const { usage } = props;
   const [open, setOpen] = useState(false);
+  const isMobile = useIsMobile();
+  const isTouchDevice = useHasOnScreenKeyboard();
+  const useBottomSheet = isMobile || isTouchDevice;
   const sessionQuota = useProviderQuota(props.quotaContext, open);
   const usedPercentage = formatPercentage(usage?.usedPercentage ?? null);
   const normalizedPercentage = Math.max(0, Math.min(100, usage?.usedPercentage ?? 0));
@@ -44,101 +56,130 @@ export function ContextWindowMeter(props: {
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference - (normalizedPercentage / 100) * circumference;
 
+  const triggerButton = (
+    <button
+      type="button"
+      className="focus-ring group inline-flex items-center justify-center rounded-full transition-opacity duration-(--duration-fast) hover:opacity-85"
+      aria-label={
+        !usage
+          ? uiText("Usage", undefined, undefined, uiLocale)
+          : usage.maxTokens !== null && usedPercentage
+            ? uiText(
+                "Context window {value0} used",
+                { value0: usedPercentage },
+                undefined,
+                uiLocale,
+              )
+            : uiText(
+                "Context window {value0} tokens used",
+                {
+                  value0: formatContextWindowTokens(usage.usedTokens),
+                },
+                undefined,
+                uiLocale,
+              )
+      }
+    >
+      <span className="relative flex h-6 w-6 items-center justify-center">
+        <svg
+          viewBox="0 0 24 24"
+          className="-rotate-90 absolute inset-0 h-full w-full transform-gpu"
+          aria-hidden="true"
+        >
+          <circle
+            cx="12"
+            cy="12"
+            r={radius}
+            fill="none"
+            stroke="color-mix(in oklab, var(--color-muted) 70%, transparent)"
+            strokeWidth="3"
+          />
+          <circle
+            cx="12"
+            cy="12"
+            r={radius}
+            fill="none"
+            stroke="var(--color-muted-foreground)"
+            strokeWidth="3"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            className="transition-[stroke-dashoffset] duration-500 ease-out motion-reduce:transition-none"
+          />
+        </svg>
+        <span
+          className={cn(
+            // The gauge numeral is a glyph inside a 24px ring, a deliberate
+            // exception to the 11px text floor. Rem units keep it scaling
+            // with the ring at every interface size.
+            "relative flex size-[0.9375rem] items-center justify-center rounded-full bg-background text-[0.5rem] font-medium tabular-nums",
+            "text-muted-foreground",
+          )}
+        >
+          {!usage
+            ? "—"
+            : usage.usedPercentage !== null
+              ? Math.round(usage.usedPercentage)
+              : formatContextWindowTokens(usage.usedTokens)}
+        </span>
+      </span>
+    </button>
+  );
+
+  const details = (
+    <ContextWindowDetails
+      usage={usage}
+      rateLimits={props.accountRateLimits}
+      showAntigravityQuotaStatus={props.showAntigravityQuotaStatus}
+      sessionQuota={sessionQuota}
+      geminiQuotaTarget={open ? props.geminiQuotaTarget : undefined}
+      selectedModel={props.quotaContext?.selectedModel}
+      layout={useBottomSheet ? "panel" : "popover"}
+      subagentConcurrency={props.subagentConcurrency}
+      codexContextWindow={props.codexContextWindow}
+      {...(!useBottomSheet && props.onShowOnSide
+        ? {
+            headerAction: <SessionPlacementButton placement="side" onClick={props.onShowOnSide} />,
+          }
+        : {})}
+    />
+  );
+
+  if (useBottomSheet) {
+    return (
+      <Drawer side="bottom" open={open} onOpenChange={setOpen}>
+        <DrawerTrigger render={triggerButton} />
+        <DrawerPopup
+          side="bottom"
+          showCloseButton={false}
+          className="max-h-[75dvh] pb-5"
+          data-context-window-sheet="true"
+        >
+          <DrawerHeader className="sr-only">
+            <DrawerTitle>{uiText("Usage", undefined, undefined, uiLocale)}</DrawerTitle>
+            <DrawerDescription>
+              {uiText("Context window and provider quota details.", undefined, undefined, uiLocale)}
+            </DrawerDescription>
+          </DrawerHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-1">
+            {details}
+          </div>
+        </DrawerPopup>
+      </Drawer>
+    );
+  }
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        openOnHover
-        delay={150}
-        closeDelay={0}
-        render={
-          <button
-            type="button"
-            className="focus-ring group inline-flex items-center justify-center rounded-full transition-opacity duration-(--duration-fast) hover:opacity-85"
-            aria-label={
-              !usage
-                ? uiText("Usage", undefined, undefined, uiLocale)
-                : usage.maxTokens !== null && usedPercentage
-                  ? uiText(
-                      "Context window {value0} used",
-                      { value0: usedPercentage },
-                      undefined,
-                      uiLocale,
-                    )
-                  : uiText(
-                      "Context window {value0} tokens used",
-                      {
-                        value0: formatContextWindowTokens(usage.usedTokens),
-                      },
-                      undefined,
-                      uiLocale,
-                    )
-            }
-          >
-            <span className="relative flex h-6 w-6 items-center justify-center">
-              <svg
-                viewBox="0 0 24 24"
-                className="-rotate-90 absolute inset-0 h-full w-full transform-gpu"
-                aria-hidden="true"
-              >
-                <circle
-                  cx="12"
-                  cy="12"
-                  r={radius}
-                  fill="none"
-                  stroke="color-mix(in oklab, var(--color-muted) 70%, transparent)"
-                  strokeWidth="3"
-                />
-                <circle
-                  cx="12"
-                  cy="12"
-                  r={radius}
-                  fill="none"
-                  stroke="var(--color-muted-foreground)"
-                  strokeWidth="3"
-                  strokeLinecap="round"
-                  strokeDasharray={circumference}
-                  strokeDashoffset={dashOffset}
-                  className="transition-[stroke-dashoffset] duration-500 ease-out motion-reduce:transition-none"
-                />
-              </svg>
-              <span
-                className={cn(
-                  // The gauge numeral is a glyph inside a 24px ring, a deliberate
-                  // exception to the 11px text floor. Rem units keep it scaling
-                  // with the ring at every interface size.
-                  "relative flex size-[0.9375rem] items-center justify-center rounded-full bg-background text-[0.5rem] font-medium tabular-nums",
-                  "text-muted-foreground",
-                )}
-              >
-                {!usage
-                  ? "—"
-                  : usage.usedPercentage !== null
-                    ? Math.round(usage.usedPercentage)
-                    : formatContextWindowTokens(usage.usedTokens)}
-              </span>
-            </span>
-          </button>
-        }
-      />
-      <PopoverPopup tooltipStyle side="top" align="end" className="w-max max-w-none px-3 py-2">
-        <ContextWindowDetails
-          usage={usage}
-          rateLimits={props.accountRateLimits}
-          showAntigravityQuotaStatus={props.showAntigravityQuotaStatus}
-          sessionQuota={sessionQuota}
-          geminiQuotaTarget={open ? props.geminiQuotaTarget : undefined}
-          selectedModel={props.quotaContext?.selectedModel}
-          layout="popover"
-          subagentConcurrency={props.subagentConcurrency}
-          codexContextWindow={props.codexContextWindow}
-          {...(props.onShowOnSide
-            ? {
-                headerAction: (
-                  <SessionPlacementButton placement="side" onClick={props.onShowOnSide} />
-                ),
-              }
-            : {})}
-        />
+      <PopoverTrigger openOnHover delay={150} closeDelay={0} render={triggerButton} />
+      <PopoverPopup
+        tooltipStyle
+        side="top"
+        align="end"
+        sideOffset={8}
+        className="w-max max-w-[calc(100vw-1.5rem)] px-3 py-2.5"
+      >
+        {details}
       </PopoverPopup>
     </Popover>
   );

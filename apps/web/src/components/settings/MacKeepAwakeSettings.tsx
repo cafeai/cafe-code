@@ -3,6 +3,7 @@ import { uiText, type UiLocale } from "@cafecode/shared/i18n";
 import { useEffect, useRef, useState } from "react";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { useUiLocale } from "../../i18n";
+import { InfoTip } from "../ui/info-tip";
 import { Switch } from "../ui/switch";
 import { SettingResetButton, SettingsRow } from "./settingsLayout";
 
@@ -92,20 +93,24 @@ export function MacKeepAwakeSettings() {
       setChanging(false);
     }
   };
-  const description = uiText(
-    "Keep this Mac awake while local chats or background agents work, including with the lid closed. The screen can sleep. Pauses at 20% battery or below.",
-    undefined,
-    undefined,
-    locale,
-  );
   return (
     <SettingsRow
       searchId="general.closedLid"
-      title={uiText("Work with the lid closed", undefined, undefined, locale)}
+      title={
+        <>
+          {uiText("Work with the lid closed", undefined, undefined, locale)}
+          <InfoTip>
+            {uiText(
+              "Keeps this Mac awake while local chats or background agents work, including with the lid closed. The screen can still sleep. Pauses at 20% battery or below.",
+              undefined,
+              undefined,
+              locale,
+            )}
+          </InfoTip>
+        </>
+      }
       description={
-        enabled || native?.reason === "cleanup-failed"
-          ? `${description} ${statusText(native, locale)}`
-          : description
+        enabled || native?.reason === "cleanup-failed" ? statusText(native, locale) : undefined
       }
       resetAction={
         enabled ? (

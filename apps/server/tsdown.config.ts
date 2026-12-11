@@ -23,6 +23,10 @@ import {
   ensureNativeProcessMonitor,
   nativeProcessMonitorBinaryName,
 } from "./scripts/build-native-process-monitor.mjs";
+import {
+  ensureNativeWebRtcHelper,
+  nativeWebRtcHelperBinaryName,
+} from "./scripts/build-native-webrtc-helper.mjs";
 import { prepareRuntimeDependencies } from "../../scripts/lib/prepare-runtime-dependencies.ts";
 
 const internalPackagePrefixes = ["@cafecode/", "effect-acp", "effect-codex-app-server"];
@@ -92,6 +96,12 @@ export default defineConfig([
         const processMonitorBytes = processMonitorPath
           ? readFileSync(processMonitorPath)
           : undefined;
+        const webRtcHelperName = nativeWebRtcHelperBinaryName();
+        const webRtcHelperPath = ensureNativeWebRtcHelper({
+          outputPath: resolve(root, webRtcHelperName),
+          optional: true,
+        });
+        const webRtcHelperBytes = webRtcHelperPath ? readFileSync(webRtcHelperPath) : undefined;
         publishSourceDebugBuildManifest(
           resolve(root, "bin.mjs"),
           "server",
@@ -100,6 +110,7 @@ export default defineConfig([
             dependencies.file,
             ...(nativeBridgePath ? [nativeBridgePath] : []),
             ...(processMonitorPath ? [processMonitorPath] : []),
+            ...(webRtcHelperPath ? [webRtcHelperPath] : []),
           ],
           {
             ...Object.fromEntries(
@@ -115,6 +126,9 @@ export default defineConfig([
             ...(processMonitorPath && processMonitorBytes
               ? { [processMonitorPath]: processMonitorBytes }
               : {}),
+            ...(webRtcHelperPath && webRtcHelperBytes
+              ? { [webRtcHelperPath]: webRtcHelperBytes }
+              : {}),
           },
         );
         publishApplicationBuildVersionManifest(root, "server", applicationVersion, {
@@ -128,6 +142,7 @@ export default defineConfig([
           ),
           ...(nativeBridgeBytes ? { "cafe-mcp-bridge": nativeBridgeBytes } : {}),
           ...(processMonitorBytes ? { [processMonitorName]: processMonitorBytes } : {}),
+          ...(webRtcHelperBytes ? { [webRtcHelperName]: webRtcHelperBytes } : {}),
         });
       },
     },

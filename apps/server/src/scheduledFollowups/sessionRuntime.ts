@@ -17,7 +17,9 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerConfig } from "../config.ts";
 import { prepareNativeMcpBridgeLaunch, resolveNativeMcpBridgeBinary } from "../mcp/nativeBridge.ts";
 import {
+  isSessionMcpTempStorageFullError,
   makeSessionMcpFiles,
+  SessionMcpFilesError,
   type SessionMcpConnectionFile,
   type SessionMcpFiles,
 } from "../mcp/sessionFiles.ts";
@@ -31,6 +33,10 @@ const denied = () =>
   new ScheduledFollowupError({
     message: "This scheduling session expired. Resume the Cafe chat to reconnect.",
   });
+const mapSchedulingFileError = (cause: unknown): SessionMcpFilesError | ScheduledFollowupError =>
+  isSessionMcpTempStorageFullError(cause)
+    ? new SessionMcpFilesError("temp-storage-full")
+    : denied();
 const digest = (token: string) =>
   createHash("sha256").update("cafe-scheduling-v1\0").update(token).digest("hex");
 
@@ -263,7 +269,7 @@ export const makeSchedulingSessionRuntime = (options: {
                 port: options.mcpPort,
                 token,
               }),
-            catch: () => denied(),
+            catch: mapSchedulingFileError,
           });
           if (nativePrepared) {
             files = nativePrepared.files;
@@ -276,7 +282,7 @@ export const makeSchedulingSessionRuntime = (options: {
                   port: options.mcpPort,
                   token,
                 }),
-              catch: () => denied(),
+              catch: mapSchedulingFileError,
             });
             files = jsFiles;
             launch = {

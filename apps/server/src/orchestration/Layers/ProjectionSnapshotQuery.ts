@@ -70,6 +70,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
+import type * as SqlError from "effect/unstable/sql/SqlError";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 import { readThreadForkSourceVersion } from "../threadForkSourceVersion.ts";
@@ -714,6 +715,30 @@ function toPersistenceSqlOrDecodeError(sqlOperation: string, decodeOperation: st
       ? toPersistenceDecodeError(decodeOperation)(cause)
       : toPersistenceSqlError(sqlOperation)(cause);
 }
+
+const readThreadLastReadAt = (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId | null,
+): Effect.Effect<ReadonlyMap<ThreadId, IsoDateTime>, SqlError.SqlError> =>
+  (threadId === null
+    ? sql<{ readonly threadId: string; readonly lastReadAt: string }>`
+        SELECT thread_id AS "threadId", last_read_at AS "lastReadAt"
+        FROM projection_thread_read_state
+      `
+    : sql<{ readonly threadId: string; readonly lastReadAt: string }>`
+        SELECT thread_id AS "threadId", last_read_at AS "lastReadAt"
+        FROM projection_thread_read_state
+        WHERE thread_id = ${threadId}
+      `
+  ).pipe(
+    Effect.map((rows) => {
+      const map = new Map<ThreadId, IsoDateTime>();
+      for (const row of rows) {
+        map.set(ThreadId.make(row.threadId), IsoDateTime.make(row.lastReadAt));
+      }
+      return map;
+    }),
+  );
 
 const makeProjectionSnapshotQuery = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -3841,6 +3866,11 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                   toPersistenceSqlError("ProjectionSnapshotQuery.organization:query"),
                 ),
               );
+              const lastReadByThread = yield* readThreadLastReadAt(sql, null).pipe(
+                Effect.mapError(
+                  toPersistenceSqlError("ProjectionSnapshotQuery.getSnapshot:lastReadAt:query"),
+                ),
+              );
               const followUpStatesByThread = yield* readThreadFollowUpStates(sql, null);
               const messagesByThread = new Map<string, Array<OrchestrationMessage>>();
               const proposedPlansByThread = new Map<string, Array<OrchestrationProposedPlan>>();
@@ -4010,6 +4040,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 latestTurn: latestTurnByThread.get(row.threadId) ?? null,
                 createdAt: row.createdAt,
                 updatedAt: row.updatedAt,
+                lastReadAt: lastReadByThread.get(row.threadId) ?? null,
                 archivedAt: row.archivedAt,
                 deletedAt: row.deletedAt,
                 messages: messagesByThread.get(row.threadId) ?? [],
@@ -4120,6 +4151,11 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             ),
           ),
           readThreadFollowUpStates(sql, null),
+          readThreadLastReadAt(sql, null).pipe(
+            Effect.mapError(
+              toPersistenceSqlError("ProjectionSnapshotQuery.getCommandReadModel:lastReadAt:query"),
+            ),
+          ),
         ]),
       )
       .pipe(
@@ -4135,6 +4171,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             organizationByThread,
             threadGroupRecords,
             followUpStatesByThread,
+            lastReadByThread,
           ]) =>
             Effect.sync(() => {
               let updatedAt: string | null = null;
@@ -4265,6 +4302,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                   latestTurn: latestTurnByThread.get(row.threadId) ?? null,
                   createdAt: row.createdAt,
                   updatedAt: row.updatedAt,
+                  lastReadAt: lastReadByThread.get(row.threadId) ?? null,
                   archivedAt: row.archivedAt,
                   deletedAt: row.deletedAt,
                   messages: [],
@@ -4351,6 +4389,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             const ownedGroupsByThread = yield* readLiveGroupSummaries(sql, null).pipe(
               Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.ownedGroups:query")),
             );
+            const lastReadByThread = yield* readThreadLastReadAt(sql, null).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.lastReadAt:query")),
+            );
             let updatedAt: string | null = null;
             for (const row of projectRows) {
               updatedAt = maxIso(updatedAt, row.updatedAt);
@@ -4415,6 +4456,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                   latestTurn: latestTurnByThread.get(row.threadId) ?? null,
                   createdAt: row.createdAt,
                   updatedAt: row.updatedAt,
+                  lastReadAt: lastReadByThread.get(row.threadId) ?? null,
                   archivedAt: row.archivedAt,
                   deletedAt: row.deletedAt,
                   session: sessionByThread.get(row.threadId) ?? null,
@@ -4506,6 +4548,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             const ownedGroupsByThread = yield* readLiveGroupSummaries(sql, null).pipe(
               Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.ownedGroups:query")),
             );
+            const lastReadByThread = yield* readThreadLastReadAt(sql, null).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.lastReadAt:query")),
+            );
             let updatedAt: string | null = null;
             for (const row of projectRows) {
               updatedAt = maxIso(updatedAt, row.updatedAt);
@@ -4569,6 +4614,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 latestTurn: latestTurnByThread.get(row.threadId) ?? null,
                 createdAt: row.createdAt,
                 updatedAt: row.updatedAt,
+                lastReadAt: lastReadByThread.get(row.threadId) ?? null,
                 archivedAt: row.archivedAt,
                 deletedAt: row.deletedAt,
                 session: sessionByThread.get(row.threadId) ?? null,
@@ -4662,6 +4708,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             const ownedGroupsByThread = yield* readLiveGroupSummaries(sql, null).pipe(
               Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.ownedGroups:query")),
             );
+            const lastReadByThread = yield* readThreadLastReadAt(sql, null).pipe(
+              Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.lastReadAt:query")),
+            );
             // Restore/cleanup entries for the Recycle Bin view.
             const deletedThreadGroups = (yield* readAllThreadGroups(sql).pipe(
               Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.deletedGroups:query")),
@@ -4733,6 +4782,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 latestTurn: latestTurnByThread.get(row.threadId) ?? null,
                 createdAt: row.createdAt,
                 updatedAt: row.updatedAt,
+                lastReadAt: lastReadByThread.get(row.threadId) ?? null,
                 archivedAt: row.archivedAt,
                 deletedAt: row.deletedAt,
                 session: sessionByThread.get(row.threadId) ?? null,
@@ -5136,6 +5186,10 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       const ownedGroups = (yield* readLiveGroupSummaries(sql, threadId).pipe(
         Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.ownedGroups:query")),
       )).get(threadId);
+      const lastReadAt =
+        (yield* readThreadLastReadAt(sql, threadId).pipe(
+          Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.lastReadAt:query")),
+        )).get(threadId) ?? null;
 
       return Option.some({
         id: threadRow.value.threadId,
@@ -5155,6 +5209,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         latestTurn: Option.isSome(latestTurnRow) ? mapLatestTurn(latestTurnRow.value) : null,
         createdAt: threadRow.value.createdAt,
         updatedAt: threadRow.value.updatedAt,
+        lastReadAt,
         archivedAt: threadRow.value.archivedAt,
         deletedAt: threadRow.value.deletedAt,
         session: Option.isSome(sessionRow)
@@ -5752,6 +5807,10 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       const organization = (yield* readThreadOrganization(sql, threadRow.value.threadId).pipe(
         Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.organization:query")),
       )).get(threadRow.value.threadId);
+      const lastReadAt =
+        (yield* readThreadLastReadAt(sql, threadRow.value.threadId).pipe(
+          Effect.mapError(toPersistenceSqlError("ProjectionSnapshotQuery.lastReadAt:query")),
+        )).get(threadRow.value.threadId) ?? null;
       const followUpState = yield* readThreadFollowUpState(sql, threadRow.value.threadId);
       const thread = {
         id: threadRow.value.threadId,
@@ -5771,6 +5830,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         latestTurn: Option.isSome(latestTurnRow) ? mapLatestTurn(latestTurnRow.value) : null,
         createdAt: threadRow.value.createdAt,
         updatedAt: threadRow.value.updatedAt,
+        lastReadAt,
         archivedAt: threadRow.value.archivedAt,
         deletedAt: null,
         messages: dedupeCodexSnapshotAssistantMessages(messageRows).map((row) => {

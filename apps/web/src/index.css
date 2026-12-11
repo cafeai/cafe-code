@@ -1015,6 +1015,16 @@ html[data-cafe-background-animations="paused"]:is(
   will-change: auto;
 }
 
+/* Sidebar stars "off" removes the star field (and its animation) entirely. */
+html[data-cafe-sidebar-stars="off"]
+  :is(
+    .cafe-thread-sidebar [data-slot="sidebar-inner"],
+    .cafe-followup-queue,
+    .cafe-sidebar-surface
+  )::before {
+  display: none;
+}
+
 /* Visible, unfocused status indicators retain their capped motion. Once the
    document is hidden, even those updates have no visible benefit. Do not pause
    finite enter/exit animations: their completion can drive popup cleanup.
@@ -1858,6 +1868,18 @@ code {
 }
 
 @media (pointer: coarse) {
+  html,
+  body,
+  button,
+  a,
+  [role="button"] {
+    -webkit-tap-highlight-color: transparent;
+  }
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+  }
   .cafe-composer-tab {
     --composer-tab-height: 2.75rem;
   }
@@ -2445,6 +2467,49 @@ html[data-cafe-background-animations="paused"][data-cafe-window-focus="blurred"]
   .animate-enter-from-bottom {
     animation-name: cafe-enter-fade !important;
   }
+}
+
+/* The entrance also covers initial loads and browsers without typed view transitions. */
+@keyframes cafe-settings-page-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+.cafe-settings-page {
+  animation: cafe-settings-page-in var(--duration-slow) var(--ease-out) 40ms both;
+}
+@supports selector(:active-view-transition-type(settings)) {
+  @media (width >= 48rem) {
+    /* The native transition owns the entrance on desktop. Starting a second
+       entrance when its snapshot disappears would briefly hide the live page. */
+    .cafe-settings-page {
+      animation: none;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cafe-settings-page {
+    animation: none;
+  }
+}
+:root:active-view-transition-type(settings) .cafe-settings-outlet {
+  view-transition-name: cafe-settings-content;
+}
+:root:active-view-transition-type(settings) .cafe-settings-page {
+  animation: none;
+}
+:root:active-view-transition-type(settings)::view-transition-old(root) {
+  display: none;
+}
+:root:active-view-transition-type(settings)::view-transition-new(root) {
+  animation: none;
+}
+::view-transition-group(cafe-settings-content) {
+  animation-duration: var(--duration-slow);
+}
+::view-transition-new(cafe-settings-content) {
+  animation: cafe-settings-page-in var(--duration-slow) var(--ease-out) both;
 }
 
 /* Settings search landing (settingsSearchLanding.ts): the found row or provider

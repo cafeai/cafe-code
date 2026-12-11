@@ -48,6 +48,11 @@ class AndroidBridgeProtocolTest {
         pendingInvite: String? = null,
         qrResult: String? = null,
         clipboardText: String? = null,
+        barUpdates: MutableList<Pair<String, Boolean>> = mutableListOf(),
+        haptics: MutableList<String> = mutableListOf(),
+        cancelledTags: MutableList<String> = mutableListOf(),
+        reconciledTagSets: MutableList<Set<String>> = mutableListOf(),
+        nativePushToken: String? = null,
     ): Triple<AndroidBridgeProtocol, FakeRelaySecretStore, MutableList<String>> {
         val store = FakeRelaySecretStore()
         val openedUrls = mutableListOf<String>()
@@ -80,7 +85,27 @@ class AndroidBridgeProtocolTest {
                     callback("sent")
                 }
 
+                override fun cancelNotification(tag: String) {
+                    cancelledTags.add(tag)
+                }
+
+                override fun reconcileActiveNotifications(activeTags: Set<String>) {
+                    reconciledTagSets.add(activeTags)
+                }
+
                 override fun consumePendingNotificationTag(): String? = null
+
+                override fun getNativePushToken(callback: (String?) -> Unit) {
+                    callback(nativePushToken)
+                }
+
+                override fun setSystemBarAppearance(backgroundColor: String, isDark: Boolean) {
+                    barUpdates.add(backgroundColor to isDark)
+                }
+
+                override fun performHaptic(kind: String) {
+                    haptics.add(kind)
+                }
             },
         )
         return Triple(protocol, store, openedUrls)
@@ -273,6 +298,138 @@ class AndroidBridgeProtocolTest {
         )
         assertEquals("notification-click", notifClick.getJSONObject("event").getString("type"))
         assertEquals("thread-tag", notifClick.getJSONObject("event").getString("tag"))
+
+        val pushTokenEvent = JSONObject(
+            AndroidBridgeProtocol.encodeNativeEvent("push-token", token = "fcm-token-123"),
+        )
+        assertEquals("push-token", pushTokenEvent.getJSONObject("event").getString("type"))
+        assertEquals("fcm-token-123", pushTokenEvent.getJSONObject("event").getString("token"))
         assertNull(AndroidBridgeProtocol.APP_ENTRY_URL.takeIf { !it.startsWith("https://") })
+    }
+
+    @Test
+    fun validatesAndForwardsSystemBarAppearance() {
+        val updates = mutableListOf<Pair<String, Boolean>>()
+        val (protocol, _, _) = createHarness(barUpdates = updates)
+
+        fun call(id: String, params: JSONObject): JSONObject {
+            var response: JSONObject? = null
+            protocol.onPostMessage(
+                messageText = JSONObject().put("id", id).put("method", "setSystemBarAppearance").put("params", params).toString(),
+                sourceOrigin = AndroidBridgeProtocol.APP_ORIGIN,
+                isMainFrame = true,
+                reply = { response = JSONObject(it) },
+                registerReplyChannel = {},
+            )
+            return requireNotNull(response)
+        }
+
+        val ok = call("1", JSONObject().put("backgroundColor", "#101613").put("isDark", true))
+        assertTrue(ok.getBoolean("ok"))
+        assertEquals(listOf("#101613" to true), updates)
+
+        for (badColor in listOf("red", "#123", "", "rgb(1, 2, 3)", "#101613ff")) {
+            val bad = call("bad-$badColor", JSONObject().put("backgroundColor", badColor).put("isDark", false))
+            assertFalse(bad.getBoolean("ok"))
+            assertEquals("INVALID_COLOR", bad.getString("error"))
+        }
+        assertEquals(1, updates.size)
+    }
+
+    @Test
+    fun validatesAndForwardsHapticFeedback() {
+        val haptics = mutableListOf<String>()
+        val (protocol, _, _) = createHarness(haptics = haptics)
+
+        fun call(id: String, kind: String, sourceOrigin: String = AndroidBridgeProtocol.APP_ORIGIN, isMainFrame: Boolean = true): JSONObject? {
+            var response: JSONObject? = null
+            protocol.onPostMessage(
+                messageText = JSONObject().put("id", id).put("method", "haptic").put("params", JSONObject().put("kind", kind)).toString(),
+                sourceOrigin = sourceOrigin,
+                isMainFrame = isMainFrame,
+                reply = { response = JSONObject(it) },
+                registerReplyChannel = {},
+            )
+            return response
+        }
+
+        val allowed = listOf("tick", "confirm", "reject", "longPress", "gestureThreshold")
+        for ((index, kind) in allowed.withIndex()) {
+            val res = requireNotNull(call("ok-$index", kind))
+            assertTrue(res.getBoolean("ok"))
+        }
+        assertEquals(allowed, haptics)
+
+        for (badKind in listOf("", "unknown", "vibrate", "TICK")) {
+            val res = requireNotNull(call("bad-$badKind", badKind))
+            assertFalse(res.getBoolean("ok"))
+            assertEquals("INVALID_HAPTIC", res.getString("error"))
+        }
+        assertEquals(allowed.size, haptics.size)
+
+        assertNull(call("subframe", "tick", isMainFrame = false))
+        assertNull(call("untrusted", "tick", sourceOrigin = "https://evil.example"))
+        assertEquals(allowed.size, haptics.size)
+    }
+
+    @Test
+    fun forwardsNotificationCancelAndReconcile() {
+        val cancelled = mutableListOf<String>()
+        val reconciled = mutableListOf<Set<String>>()
+        val (protocol, _, _) = createHarness(
+            cancelledTags = cancelled,
+            reconciledTagSets = reconciled,
+        )
+
+        fun call(id: String, method: String, params: JSONObject): JSONObject {
+            var response: JSONObject? = null
+            protocol.onPostMessage(
+                messageText = JSONObject().put("id", id).put("method", method).put("params", params).toString(),
+                sourceOrigin = AndroidBridgeProtocol.APP_ORIGIN,
+                isMainFrame = true,
+                reply = { response = JSONObject(it) },
+                registerReplyChannel = {},
+            )
+            return requireNotNull(response)
+        }
+
+        val cancelRes = call("1", "cancelNotification", JSONObject().put("tag", "cafe-code-thread:3:env:t1"))
+        assertTrue(cancelRes.getBoolean("ok"))
+        assertEquals(listOf("cafe-code-thread:3:env:t1"), cancelled)
+
+        val reconcileRes = call(
+            "2",
+            "reconcileActiveNotifications",
+            JSONObject().put("activeTags", org.json.JSONArray(listOf("tag-a", "tag-b", ""))),
+        )
+        assertTrue(reconcileRes.getBoolean("ok"))
+        assertEquals(listOf(setOf("tag-a", "tag-b")), reconciled)
+    }
+
+    @Test
+    fun returnsNormalizedNativePushTokenOrNull() {
+        val (protocolWithToken, _, _) = createHarness(nativePushToken = "  fcm-token-abc  ")
+        var withTokenResponse: JSONObject? = null
+        protocolWithToken.onPostMessage(
+            messageText = """{"id":"1","method":"getNativePushToken","params":{}}""",
+            sourceOrigin = AndroidBridgeProtocol.APP_ORIGIN,
+            isMainFrame = true,
+            reply = { withTokenResponse = JSONObject(it) },
+            registerReplyChannel = {},
+        )
+        assertTrue(requireNotNull(withTokenResponse).getBoolean("ok"))
+        assertEquals("fcm-token-abc", withTokenResponse!!.getString("result"))
+
+        val (protocolBlank, _, _) = createHarness(nativePushToken = "   ")
+        var blankResponse: JSONObject? = null
+        protocolBlank.onPostMessage(
+            messageText = """{"id":"2","method":"getNativePushToken","params":{}}""",
+            sourceOrigin = AndroidBridgeProtocol.APP_ORIGIN,
+            isMainFrame = true,
+            reply = { blankResponse = JSONObject(it) },
+            registerReplyChannel = {},
+        )
+        assertTrue(requireNotNull(blankResponse).getBoolean("ok"))
+        assertTrue(blankResponse!!.isNull("result"))
     }
 }

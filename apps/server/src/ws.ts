@@ -33,6 +33,7 @@ import {
   DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL,
   CommandId,
   ClaudeSettings,
+  ClientSettingsError,
   type ClientOrchestrationCommand,
   EventId,
   ExternalLauncherError,
@@ -46,9 +47,14 @@ import {
   ProjectWriteFileError,
   OrchestrationReplayEventsError,
   FilesystemBrowseError,
+  KeybindingsConfigError,
+  NotificationError,
   ThreadId,
   ServerProviderRuntimeRestartError,
   ServerProviderLoginError,
+  ServerProviderUpdateError,
+  ServerSystemPromptFileError,
+  WorkspaceStateError,
   DictationError,
   ProviderInteractionError,
   ProviderDriverKind,
@@ -123,6 +129,19 @@ import { ProviderUsageResetError } from "@cafecode/contracts";
 import { ServerRuntimeStartup } from "./serverRuntimeStartup.ts";
 import { redactServerSettingsForClient, ServerSettingsService } from "./serverSettings.ts";
 import { ServerClientSettingsService } from "./serverClientSettings.ts";
+import { WorkspaceStateService } from "./workspaceState.ts";
+import {
+  ClientPresenceRegistry,
+  type ClientPresenceRegistryShape,
+} from "./notifications/ClientPresenceRegistry.ts";
+import {
+  NotificationCoordinator,
+  type NotificationCoordinatorShape,
+} from "./notifications/NotificationCoordinator.ts";
+import {
+  ThreadReadStateService,
+  type ThreadReadStateShape,
+} from "./notifications/ThreadReadState.ts";
 import { WorkspaceEntries } from "./workspace/Services/WorkspaceEntries.ts";
 import { WorkspaceFileSystem } from "./workspace/Services/WorkspaceFileSystem.ts";
 import { WorkspacePathOutsideRootError } from "./workspace/Services/WorkspacePaths.ts";
@@ -172,7 +191,11 @@ import { respondToAuthError } from "./auth/http.ts";
 import { validateRelayNetworkSettings } from "./relay/networks.ts";
 import { describeProviderDataProfiles } from "./provider/debugProviderProfile.ts";
 import { deriveProviderInstanceConfigMap } from "./provider/Layers/ProviderInstanceRegistryHydration.ts";
-import { ensureSystemPromptFile } from "./systemPromptFile.ts";
+import {
+  ensureSystemPromptFile,
+  readSystemPromptFile,
+  writeSystemPromptFile,
+} from "./systemPromptFile.ts";
 import { makeWebSocketConnectionFlowControl } from "./websocket/ConnectionFlowControl.ts";
 import { encodeThreadDetailSnapshotStreamItems } from "./websocket/ThreadDetailSnapshotStream.ts";
 import { addProviderWebSocketDiagnostics } from "@cafecode/shared/providerPipelineDiagnostics";
@@ -422,12 +445,32 @@ const makeWsRpcLayer = (
   sameMachineVisualizationTransport = false,
   connectionId: string = crypto.randomUUID(),
   followUpQueueReactor?: FollowUpQueueReactorShape,
+  notificationServices?: {
+    readonly threadReadState?: ThreadReadStateShape;
+    readonly presenceRegistry?: ClientPresenceRegistryShape;
+    readonly notificationCoordinator?: NotificationCoordinatorShape;
+  },
 ) =>
   WsRpcGroup.toLayer(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
+      const sameMachineTransport = sameMachineVisualizationTransport;
       const requireActiveSession = <E>(onInvalid: () => E): Effect.Effect<void, E> =>
         sessions.validateActiveSession(currentSession).pipe(Effect.mapError(onInvalid));
+      const requireActiveOwnerSession = <E>(
+        onForbidden: () => E,
+        onInvalid: () => E = onForbidden,
+      ): Effect.Effect<void, E> =>
+        currentSession.role !== "owner"
+          ? Effect.fail(onForbidden())
+          : requireActiveSession(onInvalid);
+      const requireSameMachineOwnerSession = <E>(
+        onForbidden: () => E,
+        onInvalid: () => E = onForbidden,
+      ): Effect.Effect<void, E> =>
+        currentSession.role !== "owner" || !sameMachineTransport
+          ? Effect.fail(onForbidden())
+          : requireActiveSession(onInvalid);
       const ownedProviderLoginIds = new Set<string>();
       const projectionSnapshotQuery = yield* ProjectionSnapshotQuery;
       const orchestrationEngine = yield* OrchestrationEngineService;
@@ -546,6 +589,15 @@ const makeWsRpcLayer = (
       const lifecycleEvents = yield* ServerLifecycleEvents;
       const serverSettings = yield* ServerSettingsService;
       const clientSettings = yield* ServerClientSettingsService;
+      const workspaceState = yield* Effect.serviceOption(WorkspaceStateService);
+      const withWorkspaceState = <A, E>(
+        operation: (service: WorkspaceStateService["Service"]) => Effect.Effect<A, E>,
+      ) =>
+        Option.isSome(workspaceState)
+          ? operation(workspaceState.value)
+          : Effect.fail(
+              new WorkspaceStateError({ message: "Workspace state service is unavailable." }),
+            );
       const usageStats = yield* UsageStatsService;
       const scheduledFollowups = yield* ScheduledFollowups;
       const ownerScheduleMutation = <A>(operation: Effect.Effect<A, ScheduledFollowupError>) =>
@@ -1077,6 +1129,9 @@ const makeWsRpcLayer = (
           deriveProviderInstanceConfigMap(privateSettings),
         );
         const syncedClientSettings = yield* clientSettings.getSettings;
+        const workspaceStateSnapshot = Option.isSome(workspaceState)
+          ? yield* workspaceState.value.getState.pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
         const environment = yield* serverEnvironment.getDescriptor;
         const auth = yield* serverAuth.getDescriptor();
 
@@ -1093,8 +1148,12 @@ const makeWsRpcLayer = (
           keybindings: keybindingsConfig.keybindings,
           issues: keybindingsConfig.issues,
           providers,
-          availableEditors: ExternalLauncher.resolveAvailableEditors(),
-          terminal: ExternalLauncher.resolveTerminalAvailability(),
+          // Host editor and terminal detection applies only to same-machine
+          // connections; remote clients never need host-local launch metadata.
+          availableEditors: sameMachineTransport ? ExternalLauncher.resolveAvailableEditors() : [],
+          ...(sameMachineTransport
+            ? { terminal: ExternalLauncher.resolveTerminalAvailability() }
+            : {}),
           observability: {
             logsDirectoryPath: config.logsDir,
             localTracingEnabled: true,
@@ -1107,6 +1166,7 @@ const makeWsRpcLayer = (
           },
           settings,
           clientSettings: syncedClientSettings,
+          ...(workspaceStateSnapshot ? { workspaceState: workspaceStateSnapshot } : {}),
           visualizationsReadable:
             Option.isSome(visualizations) &&
             currentSession.role === "owner" &&
@@ -1219,6 +1279,22 @@ const makeWsRpcLayer = (
                   }),
               );
               let command = receivedCommand;
+              if (
+                (receivedCommand.type === "thread.follow-up.update" ||
+                  receivedCommand.type === "thread.follow-up.remove") &&
+                followUpQueueReactor?.hasForeignEditHold
+              ) {
+                const foreignHeld = yield* followUpQueueReactor.hasForeignEditHold(
+                  connectionId,
+                  receivedCommand.threadId,
+                  receivedCommand.itemId,
+                );
+                if (foreignHeld) {
+                  return yield* new OrchestrationDispatchCommandError({
+                    message: "Another device is currently editing this queued follow-up.",
+                  });
+                }
+              }
               const touchesSecrets = isSecretBearingClientCommand(receivedCommand);
               if (touchesSecrets) {
                 const allowDraft =
@@ -1421,6 +1497,19 @@ const makeWsRpcLayer = (
                   ),
                 );
 
+              const readStream: Stream.Stream<OrchestrationShellStreamEvent> =
+                notificationServices?.threadReadState
+                  ? notificationServices.threadReadState.streamChanges.pipe(
+                      Stream.map((change) => ({
+                        kind: "thread-read-updated" as const,
+                        threadId: change.threadId,
+                        lastReadAt: change.lastReadAt,
+                      })),
+                    )
+                  : Stream.empty;
+
+              const mergedLiveStream = Stream.merge(liveStream, readStream);
+
               return connectionFlowControl.wrapBulkStream(
                 Stream.concat(
                   Stream.make({
@@ -1430,7 +1519,7 @@ const makeWsRpcLayer = (
                       input.includeStandaloneChats,
                     ),
                   }),
-                  liveStream,
+                  mergedLiveStream,
                 ),
               );
             }),
@@ -1681,6 +1770,64 @@ const makeWsRpcLayer = (
               }
             }),
             { "rpc.aggregate": "orchestration" },
+          ),
+        [ORCHESTRATION_WS_METHODS.markThreadRead]: (input) =>
+          observeRpcEffect(
+            ORCHESTRATION_WS_METHODS.markThreadRead,
+            Effect.gen(function* () {
+              yield* requireActiveSession(
+                () =>
+                  new NotificationError({
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              if (!notificationServices?.threadReadState) {
+                return yield* new NotificationError({
+                  message: "Thread read state service is unavailable.",
+                });
+              }
+              return yield* notificationServices.threadReadState.markThreadRead(input);
+            }),
+            { "rpc.aggregate": "orchestration" },
+          ),
+        [WS_METHODS.clientReportPresence]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.clientReportPresence,
+            Effect.gen(function* () {
+              yield* requireActiveSession(
+                () =>
+                  new NotificationError({
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              if (notificationServices?.presenceRegistry) {
+                yield* notificationServices.presenceRegistry.reportPresence({
+                  connectionId,
+                  sessionId: currentSessionId,
+                  presence: input,
+                });
+              }
+            }),
+            { "rpc.aggregate": "notifications" },
+          ),
+        [WS_METHODS.subscribeNotifications]: () =>
+          observeRpcStreamEffect(
+            WS_METHODS.subscribeNotifications,
+            Effect.gen(function* () {
+              yield* requireActiveSession(
+                () =>
+                  new NotificationError({
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              if (!notificationServices?.notificationCoordinator) {
+                return Stream.empty;
+              }
+              return notificationServices.notificationCoordinator.subscribeClient({
+                connectionId,
+              });
+            }),
+            { "rpc.aggregate": "notifications" },
           ),
         [ORCHESTRATION_WS_METHODS.controlTask]: (input) =>
           Effect.gen(function* () {
@@ -2258,7 +2405,18 @@ const makeWsRpcLayer = (
         [WS_METHODS.serverUpdateProvider]: (input) =>
           observeRpcEffect(
             WS_METHODS.serverUpdateProvider,
-            providerMaintenanceRunner.updateProvider(input),
+            requireActiveOwnerSession(
+              () =>
+                new ServerProviderUpdateError({
+                  provider: input.provider,
+                  reason: "Only an owner connection can update providers.",
+                }),
+              () =>
+                new ServerProviderUpdateError({
+                  provider: input.provider,
+                  reason: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(providerMaintenanceRunner.updateProvider(input))),
             {
               "rpc.aggregate": "server",
             },
@@ -2361,23 +2519,40 @@ const makeWsRpcLayer = (
         [WS_METHODS.serverRestartProviderRuntime]: (input) =>
           observeRpcEffect(
             WS_METHODS.serverRestartProviderRuntime,
-            providerService.restartProviderRuntime(input).pipe(
-              Effect.flatMap((result) =>
-                providerRegistry.refreshInstance(input.instanceId).pipe(
-                  Effect.map((providers) => ({
-                    ...result,
-                    providers,
-                  })),
+            requireActiveOwnerSession(
+              () =>
+                new ServerProviderRuntimeRestartError({
+                  instanceId: input.instanceId,
+                  reason: "Only an owner connection can restart provider runtimes.",
+                }),
+              () =>
+                new ServerProviderRuntimeRestartError({
+                  instanceId: input.instanceId,
+                  reason: "The authenticated session is no longer active.",
+                }),
+            ).pipe(
+              Effect.andThen(
+                providerService.restartProviderRuntime(input).pipe(
+                  Effect.flatMap((result) =>
+                    providerRegistry.refreshInstance(input.instanceId).pipe(
+                      Effect.map((providers) => ({
+                        ...result,
+                        providers,
+                      })),
+                    ),
+                  ),
+                  Effect.mapError(
+                    (error) =>
+                      new ServerProviderRuntimeRestartError({
+                        instanceId: input.instanceId,
+                        reason:
+                          error instanceof Error
+                            ? error.message
+                            : "Provider runtime restart failed.",
+                        cause: error,
+                      }),
+                  ),
                 ),
-              ),
-              Effect.mapError(
-                (error) =>
-                  new ServerProviderRuntimeRestartError({
-                    instanceId: input.instanceId,
-                    reason:
-                      error instanceof Error ? error.message : "Provider runtime restart failed.",
-                    cause: error,
-                  }),
               ),
             ),
             {
@@ -2444,17 +2619,219 @@ const makeWsRpcLayer = (
         [WS_METHODS.serverOpenSystemPromptFile]: (_input) =>
           observeRpcEffect(
             WS_METHODS.serverOpenSystemPromptFile,
-            ensureSystemPromptFile(config.systemPromptPath).pipe(
-              Effect.as({ path: config.systemPromptPath }),
+            requireSameMachineOwnerSession(
+              () =>
+                new ServerSystemPromptFileError({
+                  message:
+                    "Opening the host system prompt file requires an owner connection on the same machine.",
+                }),
+              () =>
+                new ServerSystemPromptFileError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(
+              Effect.andThen(
+                ensureSystemPromptFile(config.systemPromptPath).pipe(
+                  Effect.as({ path: config.systemPromptPath }),
+                ),
+              ),
             ),
             {
               "rpc.aggregate": "server",
             },
           ),
+        [WS_METHODS.serverGetSystemPrompt]: (_input) =>
+          observeRpcEffect(
+            WS_METHODS.serverGetSystemPrompt,
+            requireActiveOwnerSession(
+              () =>
+                new ServerSystemPromptFileError({
+                  message: "Only an owner connection can read the server system prompt.",
+                }),
+              () =>
+                new ServerSystemPromptFileError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(readSystemPromptFile(config.systemPromptPath))),
+            {
+              "rpc.aggregate": "server",
+            },
+          ),
+        [WS_METHODS.serverSetSystemPrompt]: ({ content }) =>
+          observeRpcEffect(
+            WS_METHODS.serverSetSystemPrompt,
+            requireActiveOwnerSession(
+              () =>
+                new ServerSystemPromptFileError({
+                  message: "Only an owner connection can edit the server system prompt.",
+                }),
+              () =>
+                new ServerSystemPromptFileError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(writeSystemPromptFile(config.systemPromptPath, content))),
+            {
+              "rpc.aggregate": "server",
+            },
+          ),
+        [WS_METHODS.workspaceGetState]: (_input) =>
+          observeRpcEffect(
+            WS_METHODS.workspaceGetState,
+            requireActiveSession(
+              () =>
+                new WorkspaceStateError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(withWorkspaceState((service) => service.getState))),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.workspaceUpdatePreferences]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workspaceUpdatePreferences,
+            requireActiveSession(
+              () =>
+                new WorkspaceStateError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(
+              Effect.andThen(withWorkspaceState((service) => service.updatePreferences(input))),
+            ),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.workspaceSetProjectOrder]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workspaceSetProjectOrder,
+            requireActiveSession(
+              () =>
+                new WorkspaceStateError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(withWorkspaceState((service) => service.setProjectOrder(input)))),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.workspaceSetProjectHidden]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workspaceSetProjectHidden,
+            requireActiveSession(
+              () =>
+                new WorkspaceStateError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(
+              Effect.andThen(withWorkspaceState((service) => service.setProjectHidden(input))),
+            ),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.workspaceSetProjectGroupingOverride]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workspaceSetProjectGroupingOverride,
+            requireActiveSession(
+              () =>
+                new WorkspaceStateError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(
+              Effect.andThen(
+                withWorkspaceState((service) => service.setProjectGroupingOverride(input)),
+              ),
+            ),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.workspaceToggleModelFavorite]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workspaceToggleModelFavorite,
+            requireActiveSession(
+              () =>
+                new WorkspaceStateError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(
+              Effect.andThen(withWorkspaceState((service) => service.toggleModelFavorite(input))),
+            ),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.workspaceSetProviderModelPreferences]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workspaceSetProviderModelPreferences,
+            requireActiveSession(
+              () =>
+                new WorkspaceStateError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(
+              Effect.andThen(
+                withWorkspaceState((service) => service.setProviderModelPreferences(input)),
+              ),
+            ),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.workspaceSetModelPricingOverride]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workspaceSetModelPricingOverride,
+            requireActiveSession(
+              () =>
+                new WorkspaceStateError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(
+              Effect.andThen(
+                withWorkspaceState((service) => service.setModelPricingOverride(input)),
+              ),
+            ),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.workspaceDismissErrors]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workspaceDismissErrors,
+            requireActiveSession(
+              () =>
+                new WorkspaceStateError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(withWorkspaceState((service) => service.dismissErrors(input)))),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.workspaceDismissProviderUpdate]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workspaceDismissProviderUpdate,
+            requireActiveSession(
+              () =>
+                new WorkspaceStateError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(
+              Effect.andThen(withWorkspaceState((service) => service.dismissProviderUpdate(input))),
+            ),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.workspaceUpdateDesk]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.workspaceUpdateDesk,
+            requireActiveSession(
+              () =>
+                new WorkspaceStateError({
+                  message: "The authenticated session is no longer active.",
+                }),
+            ).pipe(Effect.andThen(withWorkspaceState((service) => service.updateDesk(input)))),
+            { "rpc.aggregate": "workspace" },
+          ),
         [WS_METHODS.serverUpsertKeybinding]: (rule) =>
           observeRpcEffect(
             WS_METHODS.serverUpsertKeybinding,
             Effect.gen(function* () {
+              yield* requireSameMachineOwnerSession(
+                () =>
+                  new KeybindingsConfigError({
+                    configPath: config.keybindingsConfigPath,
+                    detail:
+                      "Host keybinding changes require an owner connection on the same machine.",
+                  }),
+                () =>
+                  new KeybindingsConfigError({
+                    configPath: config.keybindingsConfigPath,
+                    detail: "The authenticated session is no longer active.",
+                  }),
+              );
               const keybindingsConfig = yield* keybindings.upsertKeybindingRule(rule);
               return { keybindings: keybindingsConfig, issues: [] };
             }),
@@ -2464,6 +2841,19 @@ const makeWsRpcLayer = (
           observeRpcEffect(
             WS_METHODS.serverRemoveKeybinding,
             Effect.gen(function* () {
+              yield* requireSameMachineOwnerSession(
+                () =>
+                  new KeybindingsConfigError({
+                    configPath: config.keybindingsConfigPath,
+                    detail:
+                      "Host keybinding changes require an owner connection on the same machine.",
+                  }),
+                () =>
+                  new KeybindingsConfigError({
+                    configPath: config.keybindingsConfigPath,
+                    detail: "The authenticated session is no longer active.",
+                  }),
+              );
               const keybindingsConfig = yield* keybindings.removeKeybindingRule(rule);
               return { keybindings: keybindingsConfig, issues: [] };
             }),
@@ -2482,7 +2872,12 @@ const makeWsRpcLayer = (
           observeRpcEffect(
             WS_METHODS.serverUpdateSettings,
             Effect.gen(function* () {
-              yield* requireActiveSession(
+              yield* requireActiveOwnerSession(
+                () =>
+                  new ServerSettingsError({
+                    settingsPath: "settings.json",
+                    detail: "Only an owner connection can change server settings.",
+                  }),
                 () =>
                   new ServerSettingsError({
                     settingsPath: "settings.json",
@@ -2493,21 +2888,6 @@ const makeWsRpcLayer = (
                 return yield* new ServerSettingsError({
                   settingsPath: "settings.json",
                   detail: "Only an owner connection can change Cafe MCP access.",
-                });
-              }
-              if (patch.httpsCertificateNames !== undefined && currentSession.role !== "owner") {
-                return yield* new ServerSettingsError({
-                  settingsPath: "settings.json",
-                  detail: "Only an owner connection can change HTTPS certificate addresses.",
-                });
-              }
-              if (
-                (patch.relayEnabled !== undefined || patch.relayNetworks !== undefined) &&
-                currentSession.role !== "owner"
-              ) {
-                return yield* new ServerSettingsError({
-                  settingsPath: "settings.json",
-                  detail: "Only an owner connection can change Cafe Relay settings.",
                 });
               }
               if (patch.relayNetworks !== undefined) {
@@ -2533,7 +2913,47 @@ const makeWsRpcLayer = (
         [WS_METHODS.serverUpdateClientSettings]: ({ patch }) =>
           observeRpcEffect(
             WS_METHODS.serverUpdateClientSettings,
-            clientSettings.updateSettings(patch),
+            Effect.gen(function* () {
+              yield* requireActiveSession(
+                () =>
+                  new ClientSettingsError({
+                    settingsPath: "client-settings.json",
+                    detail: "The authenticated session is no longer active.",
+                  }),
+              );
+              if (
+                (patch.keepAwakeWithLidClosed !== undefined ||
+                  patch.powerSaveBlockerMode !== undefined ||
+                  patch.defaultEditor !== undefined) &&
+                (currentSession.role !== "owner" || !sameMachineTransport)
+              ) {
+                return yield* new ClientSettingsError({
+                  settingsPath: "client-settings.json",
+                  detail:
+                    "Host machine power and editor settings require an owner connection on the same machine.",
+                });
+              }
+              if (
+                (patch.brandWordmarkPrefix !== undefined ||
+                  patch.sidebarBrandImage !== undefined ||
+                  patch.sidebarImageSource !== undefined ||
+                  patch.showSidebarMascot !== undefined ||
+                  patch.showSidebarAttribution !== undefined ||
+                  patch.appAccentColor !== undefined ||
+                  patch.onboardingCompleted !== undefined) &&
+                currentSession.role !== "owner"
+              ) {
+                return yield* new ClientSettingsError({
+                  settingsPath: "client-settings.json",
+                  detail: "Only an owner connection can change server branding or onboarding.",
+                });
+              }
+              const updated = yield* clientSettings.updateSettings(patch);
+              if (Option.isSome(workspaceState)) {
+                yield* workspaceState.value.syncFromLegacyClientSettingsPatch(patch);
+              }
+              return updated;
+            }),
             {
               "rpc.aggregate": "server",
             },
@@ -2720,7 +3140,12 @@ const makeWsRpcLayer = (
         [WS_METHODS.serverSignalProcess]: (input) =>
           observeRpcEffect(
             WS_METHODS.serverSignalProcess,
-            requireActiveSession(
+            requireActiveOwnerSession(
+              () =>
+                new AuthError({
+                  message: "Only an owner connection can signal host processes.",
+                  status: 403,
+                }),
               () =>
                 new AuthError({
                   message: "The authenticated session is no longer active.",
@@ -2789,7 +3214,11 @@ const makeWsRpcLayer = (
         [WS_METHODS.shellOpenInEditor]: (input) =>
           observeRpcEffect(
             WS_METHODS.shellOpenInEditor,
-            requireActiveSession(
+            requireSameMachineOwnerSession(
+              () =>
+                new ExternalLauncherError({
+                  message: "Opening host editors requires an owner connection on the same machine.",
+                }),
               () =>
                 new ExternalLauncherError({
                   message: "The authenticated session is no longer active.",
@@ -2802,7 +3231,12 @@ const makeWsRpcLayer = (
         [WS_METHODS.shellOpenTerminal]: (input) =>
           observeRpcEffect(
             WS_METHODS.shellOpenTerminal,
-            requireActiveSession(
+            requireSameMachineOwnerSession(
+              () =>
+                new ExternalLauncherError({
+                  message:
+                    "Opening host terminals requires an owner connection on the same machine.",
+                }),
               () =>
                 new ExternalLauncherError({
                   message: "The authenticated session is no longer active.",
@@ -2953,6 +3387,15 @@ const makeWsRpcLayer = (
                   payload: { clientSettings: settings },
                 })),
               );
+              const workspaceStateUpdates = Option.isSome(workspaceState)
+                ? workspaceState.value.streamChanges.pipe(
+                    Stream.map((snapshot) => ({
+                      version: 1 as const,
+                      type: "workspaceStateUpdated" as const,
+                      payload: { workspaceState: snapshot },
+                    })),
+                  )
+                : Stream.empty;
 
               // A renderer subscription is a read boundary, not a provider
               // maintenance command. Managed snapshots already perform an
@@ -2964,7 +3407,10 @@ const makeWsRpcLayer = (
                 keybindingsUpdates,
                 Stream.merge(
                   providerStatuses,
-                  Stream.merge(settingsUpdates, clientSettingsUpdates),
+                  Stream.merge(
+                    settingsUpdates,
+                    Stream.merge(clientSettingsUpdates, workspaceStateUpdates),
+                  ),
                 ),
               );
 
@@ -3113,6 +3559,15 @@ export const websocketRpcRouteLayer = Layer.unwrap(
     const followUpQueueReactor = Option.getOrUndefined(
       yield* Effect.serviceOption(FollowUpQueueReactor),
     );
+    const threadReadState = Option.getOrUndefined(
+      yield* Effect.serviceOption(ThreadReadStateService),
+    );
+    const presenceRegistry = Option.getOrUndefined(
+      yield* Effect.serviceOption(ClientPresenceRegistry),
+    );
+    const notificationCoordinator = Option.getOrUndefined(
+      yield* Effect.serviceOption(NotificationCoordinator),
+    );
     return HttpRouter.add(
       "GET",
       "/ws",
@@ -3147,6 +3602,11 @@ export const websocketRpcRouteLayer = Layer.unwrap(
           !isRelay && !viaHttpsProxy && secureSecretTransport,
           connectionId,
           followUpQueueReactor,
+          {
+            ...(threadReadState ? { threadReadState } : {}),
+            ...(presenceRegistry ? { presenceRegistry } : {}),
+            ...(notificationCoordinator ? { notificationCoordinator } : {}),
+          },
         ).pipe(
           Layer.provideMerge(isRelay ? RpcSerialization.layerNdjson : RpcSerialization.layerJson),
           Layer.provide(ProviderJournalMessageRepairLive),
@@ -3201,6 +3661,9 @@ export const websocketRpcRouteLayer = Layer.unwrap(
                   followUpQueueReactor
                     ? followUpQueueReactor.releaseConnectionEditHolds(connectionId)
                     : Effect.void,
+                ),
+                Effect.ensuring(
+                  presenceRegistry ? presenceRegistry.disconnect(connectionId) : Effect.void,
                 ),
               ),
         );

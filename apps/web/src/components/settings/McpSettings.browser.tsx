@@ -32,7 +32,7 @@ import {
   type DesktopBridge,
   type ServerSettings,
 } from "@cafecode/contracts";
-import { McpSettings } from "./McpSettings";
+import { AgentAccessSettingsSection } from "./McpSettings";
 import { getUiLocale, setUiLocale } from "@cafecode/shared/i18n";
 
 const harness = vi.hoisted(() => ({
@@ -75,7 +75,7 @@ function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <McpSettings />
+      <AgentAccessSettingsSection />
     </QueryClientProvider>,
   );
 }
@@ -111,7 +111,7 @@ describe("MCP settings", () => {
   it("retranslates retained access failure without repeating the security toggle", async () => {
     harness.updateSettings.mockRejectedValueOnce(new Error("private fixture details"));
     mounted = await mount();
-    const toggle = page.getByRole("switch", { name: "Enable Cafe management tools" });
+    const toggle = page.getByRole("switch", { name: "Let agents manage Cafe" });
     await expect.element(toggle).toBeEnabled();
     await toggle.click();
     await expect
@@ -135,15 +135,18 @@ describe("MCP settings", () => {
       delete window.desktopBridge;
       mounted = await mount();
       await expect
-        .element(page.getByRole("switch", { name: "Enable Cafe management tools" }))
+        .element(page.getByRole("switch", { name: "Let agents manage Cafe" }))
         .toBeEnabled();
-      await expect.element(page.getByText(/Cafe connects these tools automatically/)).toBeVisible();
       await expect
         .element(page.getByRole("button", { name: /Install|Remove|Reinstall/ }))
         .not.toBeInTheDocument();
-      await page.getByRole("button", { name: "About Cafe management tools" }).hover();
+      await page.getByRole("button", { name: "About letting agents manage Cafe" }).hover();
       await expect
         .element(page.getByText(/Chat scheduling stays available separately/))
+        .toBeVisible();
+      // The launch details live in the same tooltip, not on the page.
+      await expect
+        .element(page.getByText(/Cafe connects them automatically when it starts Codex/))
         .toBeVisible();
       expect(harness.updateSettings).not.toHaveBeenCalled();
     },
@@ -152,16 +155,16 @@ describe("MCP settings", () => {
     harness.getStatus.mockResolvedValue({ ...status, canManage: false });
     mounted = await mount();
     await expect
-      .element(page.getByRole("switch", { name: "Enable Cafe management tools" }))
+      .element(page.getByRole("switch", { name: "Let agents manage Cafe" }))
       .toBeDisabled();
     await mounted.unmount();
     harness.getStatus.mockRejectedValue(new Error("private-management-diagnostic"));
     mounted = await mount();
     await expect
       .element(page.getByRole("alert"))
-      .toHaveTextContent("Could not load Cafe tools status. Refresh to try again.");
+      .toHaveTextContent("Could not load agent access status. Refresh to try again.");
     await expect
-      .element(page.getByRole("switch", { name: "Enable Cafe management tools" }))
+      .element(page.getByRole("switch", { name: "Let agents manage Cafe" }))
       .toBeDisabled();
     expect(document.body.textContent).not.toContain("private-management-diagnostic");
     expect(harness.updateSettings).not.toHaveBeenCalled();
@@ -172,9 +175,9 @@ describe("MCP settings", () => {
       harness.remote = remote;
       mounted = await mount();
       await expect
-        .element(page.getByRole("switch", { name: "Enable Cafe management tools" }))
+        .element(page.getByRole("switch", { name: "Let agents manage Cafe" }))
         .toBeEnabled();
-      await page.getByRole("switch", { name: "Enable Cafe management tools" }).click();
+      await page.getByRole("switch", { name: "Let agents manage Cafe" }).click();
       await vi.waitFor(() =>
         expect(harness.updateSettings).toHaveBeenCalledWith({ mcpEnabled: false }),
       );

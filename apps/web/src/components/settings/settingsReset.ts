@@ -10,11 +10,13 @@ export function getSettingsPageReset(
   capabilities: { desktop: boolean; macKeepAwake?: boolean },
   locale?: UiLocale,
 ) {
+  // Labels are the visible row titles, so the confirmation names what the
+  // user can see on the page.
   const general = {
     timestampFormat: uiText("Time format", undefined, undefined, locale),
-    defaultThreadEnvMode: uiText("New chat workspace", undefined, undefined, locale),
-    addProjectBaseDirectory: uiText("Default project folder", undefined, undefined, locale),
-    defaultEditor: uiText("Default editor", undefined, undefined, locale),
+    defaultThreadEnvMode: uiText("Start in", undefined, "new chat workspace", locale),
+    addProjectBaseDirectory: uiText("Project folder", undefined, undefined, locale),
+    defaultEditor: uiText("Open file links in", undefined, undefined, locale),
     ...(capabilities.desktop
       ? { powerSaveBlockerMode: uiText("Keep awake", undefined, undefined, locale) }
       : {}),
@@ -24,38 +26,46 @@ export function getSettingsPageReset(
   };
   const appearance = {
     interfaceScalePercent: uiText("Interface size", undefined, undefined, locale),
-    appAccentColor: uiText("Accent color", undefined, undefined, locale),
+    appAccentColor: uiText("Accent", undefined, "accent color", locale),
     continueBackgroundAnimations: uiText("Animate while unfocused", undefined, undefined, locale),
-    showSidebarMascot: uiText("Sidebar image", undefined, undefined, locale),
-    sidebarImageSource: uiText("Sidebar image", undefined, undefined, locale),
-    deskEnabled: uiText("Desk", undefined, undefined, locale),
-    showSidebarSearch: uiText("Sidebar search", undefined, undefined, locale),
-    showSidebarAttribution: uiText("Sidebar attribution", undefined, undefined, locale),
-    brandWordmarkPrefix: uiText("Branding prefix", undefined, undefined, locale),
-    sidebarBrandImage: uiText("Sidebar image", undefined, undefined, locale),
-    sidebarBrandImageDataUrl: uiText("Sidebar image", undefined, undefined, locale),
+    showSidebarMascot: uiText("Image", undefined, "sidebar image", locale),
+    sidebarImageSource: uiText("Image", undefined, "sidebar image", locale),
+    sidebarBrandImage: uiText("Image", undefined, "sidebar image", locale),
+    sidebarBrandImageDataUrl: uiText("Image", undefined, "sidebar image", locale),
+    showSidebarAttribution: uiText("Show image credit", undefined, undefined, locale),
+    brandWordmarkPrefix: uiText("Name", undefined, "sidebar wordmark", locale),
+    showSidebarSearch: uiText("Search button", undefined, undefined, locale),
     sidebarStarMotion: uiText("Sidebar stars", undefined, undefined, locale),
-    sidebarStarSpeed: uiText("Sidebar star speed", undefined, undefined, locale),
-    ambianceEnabled: uiText("Weather layer", undefined, undefined, locale),
-    ambianceEffect: uiText("Effect", undefined, undefined, locale),
-    ambianceIntensity: uiText("Intensity", undefined, undefined, locale),
-    ambianceOpacity: uiText("Opacity", undefined, undefined, locale),
-    ambianceReactMode: uiText("React to chat", undefined, undefined, locale),
-    ambianceSurfaceSidebar: uiText("Surfaces", undefined, undefined, locale),
-    ambianceSurfaceThread: uiText("Surfaces", undefined, undefined, locale),
-    ambianceSurfaceComposer: uiText("Surfaces", undefined, undefined, locale),
-    ambianceColor: uiText("Weather color", undefined, undefined, locale),
-    ambianceAtriumColor: uiText("Atrium color", undefined, undefined, locale),
+    // The star speed control was removed; resetting the stars also restores
+    // any speed saved by an older version.
+    sidebarStarSpeed: uiText("Sidebar stars", undefined, undefined, locale),
+    ambianceEnabled: uiText("Background effects", undefined, undefined, locale),
+    ambianceEffect: uiText("Style", undefined, "background effect", locale),
+    ambianceIntensity: uiText("Strength", undefined, "background effect", locale),
+    ambianceOpacity: uiText("Strength", undefined, "background effect", locale),
+    ambianceReactMode: uiText("React to chat activity", undefined, undefined, locale),
+    ambianceSurfaceSidebar: uiText("Show on", undefined, "effect surfaces", locale),
+    ambianceSurfaceThread: uiText("Show on", undefined, "effect surfaces", locale),
+    ambianceSurfaceComposer: uiText("Show on", undefined, "effect surfaces", locale),
   };
   const chats = {
-    ambianceAtriumEnabled: uiText("Task Atrium", undefined, undefined, locale),
+    deskEnabled: uiText("Desk", undefined, undefined, locale),
+    showDeskTabs: uiText("Tab bar", undefined, undefined, locale),
     chatClickBehavior: uiText("Clicking a chat", undefined, undefined, locale),
-    showDeskTabs: uiText("Chat tabs", undefined, undefined, locale),
-    autoOpenPlanSidebar: uiText("Auto-open plan panel", undefined, undefined, locale),
-    enableAssistantStreaming: uiText("Assistant output", undefined, undefined, locale),
-    chatCopyFormat: uiText("Chat selection copy", undefined, undefined, locale),
-    confirmThreadArchive: uiText("Archive confirmation", undefined, undefined, locale),
-    confirmThreadDelete: uiText("Delete confirmation", undefined, undefined, locale),
+    ambianceAtriumEnabled: uiText("Atrium button", undefined, undefined, locale),
+    enableAssistantStreaming: uiText(
+      "Show replies as they're written",
+      undefined,
+      undefined,
+      locale,
+    ),
+    autoOpenPlanSidebar: uiText(
+      "Open finished plans in the side panel",
+      undefined,
+      undefined,
+      locale,
+    ),
+    chatCopyFormat: uiText("Copy selected text as", undefined, undefined, locale),
   };
   const entries: Partial<Record<keyof UnifiedSettings, string>> =
     pathname === "/settings/general"
@@ -67,7 +77,7 @@ export function getSettingsPageReset(
           : pathname === "/settings/providers"
             ? {
                 textGenerationModelSelection: uiText(
-                  "Automatic naming model",
+                  "Chat & branch names",
                   undefined,
                   undefined,
                   locale,

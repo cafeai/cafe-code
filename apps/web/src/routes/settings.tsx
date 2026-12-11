@@ -23,16 +23,19 @@ function RestoreDefaultsButton({ onRestored }: { onRestored: () => void }) {
 
   const pathname = useLocation({ select: (location) => location.pathname });
   const { changedSettingLabels, restoreDefaults } = useSettingsRestore(onRestored, pathname);
+  const label = uiText("Reset this page", undefined, undefined, uiLocale);
 
   return (
     <Button
       size="xs"
       variant="outline"
+      aria-label={label}
+      title={label}
       disabled={changedSettingLabels.length === 0}
       onClick={() => void restoreDefaults()}
     >
       <RotateCcwIcon className="size-3.5" />
-      {uiText("Reset this page", undefined, undefined, uiLocale)}
+      <span className="hidden sm:inline">{label}</span>
     </Button>
   );
 }
@@ -46,7 +49,9 @@ function SettingsContentLayout() {
   const navigateBackWithinApp = useSettingsBackNavigation();
   const { isMobile, open: sidebarOpen, setOpen: setSidebarOpen, setOpenMobile } = useSidebar();
   const [restoreSignal, setRestoreSignal] = useState(0);
-  const showRestoreDefaults = SETTINGS_RESTORE_DEFAULTS_PATHS.has(location.pathname);
+  const showRestoreDefaults =
+    SETTINGS_RESTORE_DEFAULTS_PATHS.has(location.pathname) &&
+    !(location.pathname === "/settings/providers" && typeof location.search.account === "string");
   const handleRestored = () => setRestoreSignal((value) => value + 1);
 
   useEffect(() => {
@@ -94,8 +99,8 @@ function SettingsContentLayout() {
     <SidebarInset className="h-[var(--app-dvh,100dvh)] min-h-0 overflow-hidden overscroll-y-none bg-background text-foreground isolate">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground">
         {!isElectron && (
-          <header className="border-b border-border px-3 py-2 sm:px-5">
-            <div className="flex min-h-7 items-center gap-2 sm:min-h-6">
+          <header className="border-b border-border px-3 py-1 md:py-2 sm:px-5">
+            <div className="flex min-h-8 items-center gap-2 md:min-h-6">
               <ContentSidebarTriggerWithUnreadDot />
               <span className="text-sm font-medium text-foreground">
                 {uiText("Settings", undefined, undefined, uiLocale)}
@@ -126,7 +131,10 @@ function SettingsContentLayout() {
           </div>
         )}
 
-        <div key={`${environmentId}:${restoreSignal}`} className="min-h-0 flex flex-1 flex-col">
+        <div
+          key={`${environmentId}:${restoreSignal}`}
+          className="cafe-settings-outlet min-h-0 flex flex-1 flex-col"
+        >
           <Outlet />
         </div>
       </div>
@@ -145,7 +153,7 @@ export const Route = createFileRoute("/settings")({
     }
 
     if (location.pathname === "/settings") {
-      throw redirect({ to: "/settings/appearance", replace: true });
+      throw redirect({ to: "/settings/general", replace: true });
     }
   },
   component: SettingsRouteLayout,

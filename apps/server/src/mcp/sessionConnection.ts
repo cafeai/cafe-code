@@ -2,20 +2,63 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { ProviderInstanceId, ThreadId } from "@cafecode/contracts";
+import type { ProviderStartupFailureCategory } from "@cafecode/shared/providerStartupFailure";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import { ServerConfig } from "../config.ts";
+import { ProviderAdapterProcessError } from "../provider/Errors.ts";
 import { prepareNativeMcpBridgeLaunch, resolveNativeMcpBridgeBinary } from "./nativeBridge.ts";
-import { makeSessionMcpFiles } from "./sessionFiles.ts";
+import { isSessionMcpTempStorageFullError, makeSessionMcpFiles } from "./sessionFiles.ts";
 import { readManagementSessionBroker, type ManagementSessionBroker } from "./sessionRuntime.ts";
 
 export class McpSessionError extends Data.TaggedError("McpSessionError")<{
   readonly message: string;
+  readonly startupFailureCategory?: ProviderStartupFailureCategory;
 }> {}
-const unavailable = () =>
-  new McpSessionError({ message: "Cafe management tools are unavailable." });
+const unavailable = (cause?: unknown) =>
+  isSessionMcpTempStorageFullError(cause)
+    ? new McpSessionError({
+        message: "The server temporary directory is full or over its disk quota.",
+        startupFailureCategory: "temp-storage-full",
+      })
+    : new McpSessionError({
+        message: "Cafe management tools are unavailable.",
+        startupFailureCategory: "management-tools-attach",
+      });
+
+const preserveMcpSessionError = (error: unknown): McpSessionError =>
+  error instanceof McpSessionError ? error : unavailable(error);
+
+export function toMcpAttachmentProcessError(input: {
+  readonly provider: string;
+  readonly threadId: ThreadId;
+  readonly cause: unknown;
+  readonly fallbackDetail: string;
+  readonly fallbackCategory?: ProviderStartupFailureCategory;
+}): ProviderAdapterProcessError {
+  const category =
+    input.cause instanceof McpSessionError && input.cause.startupFailureCategory !== undefined
+      ? input.cause.startupFailureCategory
+      : isSessionMcpTempStorageFullError(input.cause)
+        ? ("temp-storage-full" as const)
+        : input.fallbackCategory;
+  if (category === "temp-storage-full") {
+    return new ProviderAdapterProcessError({
+      provider: input.provider,
+      threadId: input.threadId,
+      detail: "The server temporary directory is full or over its disk quota.",
+      startupFailureCategory: "temp-storage-full",
+    });
+  }
+  return new ProviderAdapterProcessError({
+    provider: input.provider,
+    threadId: input.threadId,
+    detail: input.fallbackDetail,
+    ...(category !== undefined ? { startupFailureCategory: category } : {}),
+  });
+}
 
 export interface ManagementMcpBinding {
   readonly name: string;
@@ -84,7 +127,7 @@ export const makeManagementMcpSession = (
             port,
             token: grant.token,
           }),
-        catch: unavailable,
+        catch: (cause) => unavailable(cause),
       });
       if (nativePrepared) {
         yield* Scope.addFinalizer(
@@ -118,7 +161,7 @@ export const makeManagementMcpSession = (
             token: grant.token,
             audience: "cafe-code",
           }),
-        catch: unavailable,
+        catch: (cause) => unavailable(cause),
       });
       yield* Scope.addFinalizer(
         scope,
@@ -143,6 +186,6 @@ export const makeManagementMcpSession = (
       } satisfies ManagementMcpBinding;
     }).pipe(
       Effect.onError(() => dispose),
-      Effect.mapError(unavailable),
+      Effect.mapError(preserveMcpSessionError),
     );
   }).pipe(Effect.uninterruptible);

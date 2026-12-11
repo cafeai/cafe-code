@@ -43,9 +43,22 @@ export const relayRoutesLayer = Layer.mergeAll(
     "/api/relay",
     Effect.gen(function* () {
       yield* owner;
-      const input = yield* readControlJson(Schema.Struct({ enabled: Schema.Boolean }));
+      const input = yield* readControlJson(
+        Schema.Struct({
+          enabled: Schema.optionalKey(Schema.Boolean),
+          p2pEnabled: Schema.optionalKey(Schema.Boolean),
+        }),
+      );
+      if (input.enabled === undefined && input.p2pEnabled === undefined) {
+        return yield* new RelayError("PROTOCOL_ERROR");
+      }
       const relay = yield* RelayRuntime;
-      yield* relay.setEnabled(input.enabled);
+      if (input.enabled !== undefined) {
+        yield* relay.setEnabled(input.enabled);
+      }
+      if (input.p2pEnabled !== undefined) {
+        yield* relay.setP2pEnabled(input.p2pEnabled);
+      }
       return HttpServerResponse.jsonUnsafe(yield* relay.status, {
         headers: { "cache-control": "no-store" },
       });
@@ -75,7 +88,9 @@ export const relayRoutesLayer = Layer.mergeAll(
       yield* owner;
       const relay = yield* Effect.serviceOption(RelayRuntime);
       return HttpServerResponse.jsonUnsafe(
-        Option.isSome(relay) ? yield* relay.value.status : { enabled: false, networks: [] },
+        Option.isSome(relay)
+          ? yield* relay.value.status
+          : { enabled: false, p2pEnabled: false, p2pAvailable: false, networks: [] },
         { headers: { "cache-control": "no-store" } },
       );
     }).pipe(Effect.catch((error) => Effect.succeed(failure(error)))),

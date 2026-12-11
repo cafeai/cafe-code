@@ -536,7 +536,7 @@ export function SourceControlSettingsPanel() {
   );
 
   return (
-    <SettingsPageContainer title={uiText("Source control", undefined, undefined, uiLocale)}>
+    <SettingsPageContainer title={uiText("Git", undefined, undefined, uiLocale)}>
       {isInitialScanPending || showInitialScanSkeleton ? (
         showInitialScanSkeleton ? (
           <>

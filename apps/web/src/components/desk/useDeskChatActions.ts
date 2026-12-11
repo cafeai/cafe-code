@@ -2,7 +2,6 @@ import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import type { ContextMenuItem } from "@cafecode/contracts";
 import { useThreadActions } from "../../hooks/useThreadActions";
-import { useSettings } from "../../hooks/useSettings";
 import { readLocalApi } from "../../localApi";
 import type { ThreadRouteTarget } from "../../threadRoutes";
 import { deskTabKey } from "../../deskModel";
@@ -35,7 +34,7 @@ function items(target: ThreadRouteTarget): ContextMenuItem[] {
     { id: "copy-thread-id", label: uiText("Copy chat ID") },
     { id: "secrets", label: uiText("Secrets…") },
     { id: "archive", label: uiText("Archive chat"), disabled: pending || metadata.working },
-    { id: "delete", label: uiText("Move to Recycle Bin"), destructive: true, disabled: pending },
+    { id: "delete", label: uiText("Move to Trash"), destructive: true, disabled: pending },
     {
       id: "delete-forever",
       label: uiText("Delete permanently…"),
@@ -48,9 +47,13 @@ function items(target: ThreadRouteTarget): ContextMenuItem[] {
 export function useDeskChatActions() {
   const uiLocale = useUiLocale();
 
-  const { archiveThread, confirmAndDeleteThread, deleteThread, hardDeleteThread, duplicateThread } =
-    useThreadActions();
-  const confirmArchive = useSettings((settings) => settings.confirmThreadArchive);
+  const {
+    archiveThreadWithUndo,
+    moveThreadToTrash,
+    deleteThread,
+    hardDeleteThread,
+    duplicateThread,
+  } = useThreadActions();
 
   const run = async (action: string, target: ThreadRouteTarget): Promise<boolean> => {
     if (action === "move") {
@@ -96,40 +99,18 @@ export function useDeskChatActions() {
         // remain owned by their existing view and lifecycle controllers.
         return true;
       } else if (action === "archive") {
+        // Archive acts at once and offers Undo in a toast. Never archive a
+        // busy chat; the menu item is disabled while it works.
         if (metadata.working) return true;
-        if (
-          confirmArchive &&
-          !(await api.dialogs.confirm(
-            uiText(
-              'Archive chat "{title}"?\nYou can restore it from Settings > Archived.',
-              {
-                title: metadata.title,
-              },
-              undefined,
-              uiLocale,
-            ),
-          ))
-        )
-          return true;
-        // Confirmation can outlive a new turn or draft promotion. Never
-        // archive a newly busy or differently scoped chat on stale consent.
-        const current = readDeskTabMetadata(target);
-        if (
-          !current.exists ||
-          current.working ||
-          current.threadRef?.environmentId !== ref.environmentId ||
-          current.threadRef.threadId !== ref.threadId
-        )
-          return true;
-        await archiveThread(ref);
+        await archiveThreadWithUndo(ref);
       } else if (action === "delete") {
-        // Existing recycle-bin preferences, worktree consent, exact session
-        // stop and navigation remain owned by the existing chat action.
-        await confirmAndDeleteThread(ref);
+        // Moving to Trash acts at once and offers Undo. Worktree consent, exact
+        // session stop and navigation remain owned by the existing chat action.
+        await moveThreadToTrash(ref);
         return true;
       } else {
-        // Permanent deletion always asks, even if recycle-bin confirmation is
-        // disabled. No stop, soft deletion or filesystem work precedes consent.
+        // Permanent deletion always asks; it is the one chat removal without
+        // Undo. No stop, soft deletion or filesystem work precedes consent.
         if (
           !(await api.dialogs.confirm(
             [
@@ -151,7 +132,7 @@ export function useDeskChatActions() {
         )
           return true;
         // Retain the established soft-delete navigation/stop/worktree boundary.
-        // If final purge fails, recovery evidence remains in Recently Deleted;
+        // If final purge fails, recovery evidence remains in Trash;
         // do not silently retry an indeterminate destructive acknowledgement.
         await deleteThread(ref);
         await hardDeleteThread(ref, { confirm: false });
@@ -168,7 +149,7 @@ export function useDeskChatActions() {
           description:
             action === "delete-forever"
               ? uiText(
-                  "Check the connection and Recently Deleted before trying again. The action was not automatically repeated.",
+                  "Check the connection and Trash before trying again. The action was not automatically repeated.",
                   undefined,
                   undefined,
                   uiLocale,

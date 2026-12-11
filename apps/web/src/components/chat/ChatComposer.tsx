@@ -1,12 +1,11 @@
 import { saveAcknowledgedPolicyOverlay } from "../../lib/acknowledgedPolicyOverlay";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
-import { UiMessage } from "~/i18n";
 import { providerSkillsScopeRevision, useProviderSkills } from "./useProviderSkills";
 import { useProviderCommands } from "./useProviderCommands";
 import type { ProviderQuotaContext } from "./useProviderQuota";
 import { geminiQuotaTarget, type GeminiQuotaTarget } from "./useGeminiQuotaRefresh";
-import { claudeChatQuotaScope } from "../../lib/claudeSessionQuota";
+import { claudeChatQuotaScope, selectedQuotaDriver } from "../../lib/claudeSessionQuota";
 import { useWsConnectionStatus } from "../../rpc/wsConnectionState";
 import { usePrimaryEnvironmentId } from "../../environments/primary";
 import { useSavedEnvironmentRuntimeStore } from "../../environments/runtime";
@@ -16,7 +15,6 @@ import type {
   AxiomCommand,
   ApprovalRequestId,
   ChatFileAttachment,
-  CodexReviewTarget,
   DictationTranscriptionModel,
   EnvironmentId,
   ModelSelection,
@@ -27,7 +25,6 @@ import type {
   ProviderApprovalDecision,
   ProviderDeliveryPriority,
   ResolvedKeybindingsConfig,
-  RuntimeMode,
   ScopedThreadRef,
   ServerProvider,
   SubagentLimits,
@@ -53,6 +50,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type TouchEvent as ReactTouchEvent,
 } from "react";
 import { flushSync } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -95,7 +93,6 @@ import { ProviderModelPicker } from "./ProviderModelPicker";
 import { type ComposerCommandItem, ComposerCommandMenu } from "./ComposerCommandMenu";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
-import { NativeCodexReview } from "./NativeCodexReview";
 import { ClaudeDeliveryPriorityPicker } from "./ClaudeDeliveryPriorityPicker";
 import { AxiomSecurityControl } from "./AxiomSecurityControl";
 import { AxiomMcpControl } from "./AxiomMcpControl";
@@ -147,15 +144,17 @@ import { cn, newCommandId, randomUUID } from "~/lib/utils";
 import { MenuItem } from "../ui/menu";
 import { resolveShortcutCommand } from "../../keybindings";
 import { Button } from "../ui/button";
+import { SwipeableRow, type SwipeRowActionConfig } from "../ui/SwipeableRow";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
 import { Spinner } from "../ui/spinner";
 import {
   ChevronRightIcon,
   CircleAlertIcon,
+  CornerDownLeftIcon,
   ImageIcon,
-  FileSearchIcon,
   PencilIcon,
+  RotateCcwIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
@@ -186,6 +185,7 @@ import {
 import { formatProviderSkillDisplayName } from "../../providerSkillPresentation";
 import { searchProviderSkills } from "../../providerSkillSearch";
 import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
+import { triggerHaptic } from "../../lib/haptics";
 import { useSettings } from "../../hooks/useSettings";
 import { useComposerDictation } from "../../hooks/useComposerDictation";
 import { readDictationBrowserCapability } from "../../dictation/realtimeTranscription";
@@ -247,6 +247,8 @@ const COMPOSER_FLOATING_LAYER_SELECTOR = [
   '[data-slot="select-popup"]',
   '[data-slot="combobox-popup"]',
   '[data-slot="autocomplete-popup"]',
+  '[data-slot="drawer-popup"]',
+  '[data-slot="sheet-popup"]',
 ].join(",");
 
 const extendReplacementRangeForTrailingSpace = (
@@ -714,179 +716,215 @@ export function FollowUpQueueShelf(props: {
         })}
         {props.items.map((item) => {
           const retryStatus = uiPresentation.automaticSteerRetryStatus(item);
+          const editSecondaryAction =
+            !retryStatus && item.canEdit !== false && props.onEdit
+              ? {
+                  label: uiText("Edit", undefined, undefined, uiLocale),
+                  icon: PencilIcon,
+                  tone: "neutral" as const,
+                  onTrigger: () => props.onEdit?.(item.id),
+                }
+              : undefined;
+          const swipeLeftAction: SwipeRowActionConfig | undefined = item.automaticSteerRetry
+            ?.dispatchFailed
+            ? {
+                label: uiText("Retry", undefined, undefined, uiLocale),
+                icon: RotateCcwIcon,
+                tone: "primary",
+                disabled: item.canRetryDelivery !== true,
+                onTrigger: () => props.onAction(item.id),
+              }
+            : retryStatus
+              ? undefined
+              : {
+                  label: props.actionLabel,
+                  icon: CornerDownLeftIcon,
+                  tone: "primary",
+                  disabled: item.canDispatch === false,
+                  onTrigger: () => props.onAction(item.id),
+                  ...(editSecondaryAction ? { secondaryAction: editSecondaryAction } : {}),
+                };
           return (
-            <div
+            <SwipeableRow
               key={item.id}
-              className="rounded-xl border border-border-subtle bg-background/40 p-2"
+              {...(swipeLeftAction ? { leftAction: swipeLeftAction } : {})}
+              rightAction={{
+                label: uiText("Remove", undefined, undefined, uiLocale),
+                icon: Trash2Icon,
+                tone: "destructive",
+                onTrigger: () => props.onRemove(item.id),
+              }}
             >
-              <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] items-center gap-2">
-                {item.canExpand ? (
+              <div className="rounded-xl border border-border-subtle bg-background/40 p-2">
+                <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] items-center gap-2 [@media(hover:none)_and_(pointer:coarse)]:grid-cols-[auto_minmax(0,1fr)_auto]">
+                  {item.canExpand ? (
+                    <button
+                      type="button"
+                      className="focus-ring inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-(--duration-fast) hover:bg-accent hover:text-foreground"
+                      aria-label={
+                        item.expanded
+                          ? uiText("Collapse queued message", undefined, undefined, uiLocale)
+                          : uiText("Expand queued message", undefined, undefined, uiLocale)
+                      }
+                      aria-expanded={item.expanded}
+                      onClick={() => props.onToggleExpanded(item.id)}
+                    >
+                      <ChevronRightIcon
+                        aria-hidden="true"
+                        className={cn(
+                          "size-4 transition-transform duration-(--duration-fast) ease-out",
+                          item.expanded && "rotate-90",
+                        )}
+                      />
+                    </button>
+                  ) : (
+                    <span className="size-6 shrink-0" aria-hidden="true" />
+                  )}
                   <button
                     type="button"
-                    className="focus-ring inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-(--duration-fast) hover:bg-accent hover:text-foreground"
-                    aria-label={
-                      item.expanded
-                        ? uiText("Collapse queued message", undefined, undefined, uiLocale)
-                        : uiText("Expand queued message", undefined, undefined, uiLocale)
-                    }
-                    aria-expanded={item.expanded}
-                    onClick={() => props.onToggleExpanded(item.id)}
+                    className="min-w-0 truncate text-left text-muted-foreground transition-colors data-[expandable=false]:cursor-default data-[expandable=true]:hover:text-foreground"
+                    data-expandable={item.canExpand ? "true" : "false"}
+                    onClick={() => {
+                      if (item.canExpand) {
+                        props.onToggleExpanded(item.id);
+                      }
+                    }}
+                    title={item.canExpand ? item.preview : undefined}
                   >
-                    <ChevronRightIcon
-                      aria-hidden="true"
-                      className={cn(
-                        "size-4 transition-transform duration-(--duration-fast) ease-out",
-                        item.expanded && "rotate-90",
-                      )}
-                    />
+                    {item.preview}
                   </button>
-                ) : (
-                  <span className="size-6 shrink-0" aria-hidden="true" />
-                )}
-                <button
-                  type="button"
-                  className="min-w-0 truncate text-left text-muted-foreground transition-colors data-[expandable=false]:cursor-default data-[expandable=true]:hover:text-foreground"
-                  data-expandable={item.canExpand ? "true" : "false"}
-                  onClick={() => {
-                    if (item.canExpand) {
-                      props.onToggleExpanded(item.id);
-                    }
-                  }}
-                  title={item.canExpand ? item.preview : undefined}
-                >
-                  {item.preview}
-                </button>
-                {item.automaticSteerRetry?.dispatchFailed ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 shrink-0 px-2"
-                    title={uiText(
-                      "Retry delivery of this exact message and its attachments.",
-                      undefined,
-                      undefined,
-                      uiLocale,
-                    )}
-                    disabled={item.canRetryDelivery !== true}
-                    onClick={() => props.onAction(item.id)}
-                  >
-                    {uiText("Retry delivery", undefined, undefined, uiLocale)}
-                  </Button>
-                ) : retryStatus ? (
-                  <span
-                    className="h-7 shrink-0 whitespace-nowrap rounded-md border border-border px-2 py-1 text-muted-foreground text-xs"
-                    aria-label={retryStatus.ariaLabel}
-                    title={retryStatus.title}
-                  >
-                    {retryStatus.label}
-                  </span>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="cafe-followup-steer-button h-7 shrink-0 px-2 transition-colors"
-                    title={props.actionTitle}
-                    disabled={item.canDispatch === false}
-                    onClick={() => props.onAction(item.id)}
-                  >
-                    {props.actionLabel}
-                  </Button>
-                )}
-                {!retryStatus && item.canEdit !== false && props.onEdit ? (
+                  {item.automaticSteerRetry?.dispatchFailed ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 shrink-0 px-2"
+                      title={uiText(
+                        "Retry delivery of this exact message and its attachments.",
+                        undefined,
+                        undefined,
+                        uiLocale,
+                      )}
+                      disabled={item.canRetryDelivery !== true}
+                      onClick={() => props.onAction(item.id)}
+                    >
+                      {uiText("Retry delivery", undefined, undefined, uiLocale)}
+                    </Button>
+                  ) : retryStatus ? (
+                    <span
+                      className="h-7 shrink-0 whitespace-nowrap rounded-md border border-border px-2 py-1 text-muted-foreground text-xs"
+                      aria-label={retryStatus.ariaLabel}
+                      title={retryStatus.title}
+                    >
+                      {retryStatus.label}
+                    </span>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="cafe-followup-steer-button h-7 shrink-0 px-2 transition-colors"
+                      title={props.actionTitle}
+                      disabled={item.canDispatch === false}
+                      onClick={() => props.onAction(item.id)}
+                    >
+                      {props.actionLabel}
+                    </Button>
+                  )}
+                  {!retryStatus && item.canEdit !== false && props.onEdit ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-7 shrink-0 [@media(hover:none)_and_(pointer:coarse)]:hidden"
+                      aria-label={uiText("Edit queued message", undefined, undefined, uiLocale)}
+                      onClick={() => props.onEdit?.(item.id)}
+                    >
+                      <PencilIcon className="size-3.5" />
+                    </Button>
+                  ) : (
+                    <span className="[@media(hover:none)_and_(pointer:coarse)]:hidden" />
+                  )}
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon-sm"
-                    className="size-7 shrink-0"
-                    aria-label={uiText("Edit queued message", undefined, undefined, uiLocale)}
-                    onClick={() => props.onEdit?.(item.id)}
+                    className="size-7 shrink-0 text-muted-foreground hover:text-destructive-foreground [@media(hover:none)_and_(pointer:coarse)]:hidden"
+                    aria-label={uiText("Remove queued message", undefined, undefined, uiLocale)}
+                    onClick={() => props.onRemove(item.id)}
                   >
-                    <PencilIcon className="size-3.5" />
+                    <Trash2Icon className="size-4" />
                   </Button>
-                ) : (
-                  <span />
-                )}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  className="size-7 shrink-0 text-muted-foreground hover:text-destructive-foreground"
-                  aria-label={uiText("Remove queued message", undefined, undefined, uiLocale)}
-                  onClick={() => props.onRemove(item.id)}
-                >
-                  <Trash2Icon className="size-4" />
-                </Button>
-              </div>
-              {item.files && item.environmentId && item.files.length > 0 ? (
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {item.files.map((attachment) => (
-                    <FileAttachmentPill
-                      key={attachment.id}
-                      attachment={attachment}
-                      environmentId={item.environmentId!}
+                </div>
+                {item.files && item.environmentId && item.files.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {item.files.map((attachment) => (
+                      <FileAttachmentPill
+                        key={attachment.id}
+                        attachment={attachment}
+                        environmentId={item.environmentId!}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+                {item.canExpand && item.expanded ? (
+                  <div className="mt-2 grid animate-enter-rise gap-2 rounded-lg border border-border-subtle bg-background/60 p-2">
+                    {item.images.length > 0 ? (
+                      <div className="grid max-h-40 grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
+                        {item.images.map((image) => (
+                          <div
+                            key={image.id}
+                            className="overflow-hidden rounded-lg border border-border bg-background"
+                          >
+                            {image.previewUrl ? (
+                              <button
+                                type="button"
+                                className="block h-full w-full cursor-zoom-in"
+                                aria-label={uiText(
+                                  "Preview queued image {value0}",
+                                  {
+                                    value0: image.name,
+                                  },
+                                  undefined,
+                                  uiLocale,
+                                )}
+                                onClick={() => {
+                                  const preview = buildExpandedImagePreview(item.images, image.id);
+                                  if (!preview) return;
+                                  props.onExpandImage(preview);
+                                }}
+                              >
+                                <RelayAwarePreviewImage
+                                  src={image.previewUrl}
+                                  alt={image.name}
+                                  className="block h-24 w-full object-cover"
+                                />
+                              </button>
+                            ) : (
+                              <div className="flex min-h-20 items-center justify-center px-2 py-3 text-center text-2xs text-muted-foreground">
+                                {image.name}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                    <textarea
+                      readOnly
+                      aria-label={uiText("Queued message prompt", undefined, undefined, uiLocale)}
+                      value={item.promptText.trim().length > 0 ? item.promptText : item.preview}
+                      className="max-h-36 min-h-20 w-full resize-none overflow-y-auto rounded-md border border-border-subtle bg-background/40 p-2 text-muted-foreground text-xs leading-5 outline-none [overflow-wrap:anywhere]"
+                      onChange={() => undefined}
                     />
-                  ))}
-                </div>
-              ) : null}
-              {item.canExpand && item.expanded ? (
-                <div className="mt-2 grid animate-enter-rise gap-2 rounded-lg border border-border-subtle bg-background/60 p-2">
-                  {item.images.length > 0 ? (
-                    <div className="grid max-h-40 grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
-                      {item.images.map((image) => (
-                        <div
-                          key={image.id}
-                          className="overflow-hidden rounded-lg border border-border bg-background"
-                        >
-                          {image.previewUrl ? (
-                            <button
-                              type="button"
-                              className="block h-full w-full cursor-zoom-in"
-                              aria-label={uiText(
-                                "Preview queued image {value0}",
-                                {
-                                  value0: image.name,
-                                },
-                                undefined,
-                                uiLocale,
-                              )}
-                              onClick={() => {
-                                const preview = buildExpandedImagePreview(item.images, image.id);
-                                if (!preview) return;
-                                props.onExpandImage(preview);
-                              }}
-                            >
-                              <RelayAwarePreviewImage
-                                src={image.previewUrl}
-                                alt={image.name}
-                                className="block h-24 w-full object-cover"
-                              />
-                            </button>
-                          ) : (
-                            <div className="flex min-h-20 items-center justify-center px-2 py-3 text-center text-2xs text-muted-foreground">
-                              {image.name}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                  <textarea
-                    readOnly
-                    aria-label={uiText("Queued message prompt", undefined, undefined, uiLocale)}
-                    value={item.promptText.trim().length > 0 ? item.promptText : item.preview}
-                    className="max-h-36 min-h-20 w-full resize-none overflow-y-auto rounded-md border border-border-subtle bg-background/40 p-2 text-muted-foreground text-xs leading-5 outline-none [overflow-wrap:anywhere]"
-                    onChange={() => undefined}
-                  />
-                </div>
-              ) : null}
-              {item.blockedReason ? (
-                <div className="mt-2 text-2xs text-destructive-foreground">
-                  {item.blockedReason}
-                </div>
-              ) : null}
-            </div>
+                  </div>
+                ) : null}
+                {item.blockedReason ? (
+                  <div className="mt-2 text-2xs text-destructive-foreground">
+                    {item.blockedReason}
+                  </div>
+                ) : null}
+              </div>
+            </SwipeableRow>
           );
         })}
       </div>
@@ -901,9 +939,6 @@ export function FollowUpQueueShelf(props: {
 export interface ChatComposerProps extends ComposerInteractionCallbacks {
   /** Anchored to the input frame rather than the message viewport above it. */
   scrollToBottomControl?: ReactNode;
-  /** The native review dispatch remains owned by the active chat. */
-  onStartCodeReview?: (target: CodexReviewTarget) => Promise<void>;
-  codeReviewDisabled?: boolean;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   routeKind: "server" | "draft";
@@ -965,7 +1000,6 @@ export interface ChatComposerProps extends ComposerInteractionCallbacks {
   onFocusSessionRail?: (() => void) | undefined;
 
   // Mode
-  runtimeMode: RuntimeMode;
 
   // Provider / model
   lockedProvider: ProviderDriverKind | null;
@@ -1052,8 +1086,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
   const {
-    onStartCodeReview,
-    codeReviewDisabled,
     composerDraftTarget,
     environmentId,
     routeKind,
@@ -1095,7 +1127,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activityStartedAt,
     onFocusSessionRail,
     goalControlsSupported,
-    runtimeMode,
     lockedProvider,
     providerStatuses,
     activeProjectDefaultModelSelection,
@@ -1331,49 +1362,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? deliveryChoice.priority
       : undefined;
 
-  const nativeReviewAvailable =
-    onStartCodeReview !== undefined &&
-    isServerThread &&
-    selectedProvider === "codex" &&
-    selectedProviderStatus?.driver === "codex" &&
-    activeThread?.session?.provider === "codex" &&
-    activeThread.session.providerInstanceId === selectedInstanceId &&
-    activeThread.modelSelection.instanceId === selectedInstanceId;
-  const nativeReviewDisabled =
-    codeReviewDisabled === true ||
-    activeThread?.session?.status !== "ready" ||
-    phase === "running" ||
-    isSendBusy ||
-    isConnecting ||
-    environmentUnavailable !== null;
-  // The dialog must survive an ACK that makes the session busy.
-  // Identity/mode changes invalidate it instead;
-  // do not use updatedAt, which advances during ordinary review submission.
-  const nativeReviewKey = JSON.stringify([
-    environmentId,
-    activeThreadId,
-    selectedProvider,
-    selectedInstanceId,
-    runtimeMode,
-    activeThread?.runtimeMode,
-    activeThread?.interactionMode,
-    activeThread?.session?.createdAt,
-    activeThread?.session?.subagentRuntimeId,
-    nativeReviewAvailable,
-  ]);
-  const [nativeReviewState, setNativeReviewState] = useState({
-    key: nativeReviewKey,
-    open: false,
-  });
-  if (nativeReviewState.key !== nativeReviewKey) {
-    setNativeReviewState({ key: nativeReviewKey, open: false });
-  }
-  const nativeReviewOpen = nativeReviewState.key === nativeReviewKey && nativeReviewState.open;
   const composerTabCollapsed = useUiStateStore((state) => state.composerTabCollapsed);
   // Provider-owned controls stay discoverable while their actions are blocked.
   // Eligibility still binds dispatch to the exact account and session above.
-  const showNativeReviewControl = selectedProvider === "codex";
-  const showAxiomSecurityControl = selectedProvider === "axiom";
+  const showAxiomComposerTools = selectedProvider === "axiom";
   const axiomInspectorKey = JSON.stringify([
     environmentId,
     activeThreadId,
@@ -1389,42 +1381,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     axiomInspectorState.key === axiomInspectorKey && axiomInspectorState.open;
   const [axiomMcpState, setAxiomMcpState] = useState({ key: axiomInspectorKey, open: false });
   const axiomMcpOpen = axiomMcpState.key === axiomInspectorKey && axiomMcpState.open;
-  const hasComposerTab = showNativeReviewControl || showAxiomSecurityControl;
-  const nativeReviewControlDisabled = !nativeReviewAvailable || nativeReviewDisabled;
-  const nativeReviewDisabledReason =
-    environmentUnavailable !== null || isConnecting
-      ? uiText("Reconnect to this server before starting a review.", undefined, undefined, uiLocale)
-      : !isServerThread
-        ? uiText(
-            "Send a message to start a Codex session before reviewing code.",
-            undefined,
-            undefined,
-            uiLocale,
-          )
-        : onStartCodeReview === undefined
-          ? uiText("Code review is unavailable in this view.", undefined, undefined, uiLocale)
-          : !selectedProviderStatus
-            ? uiText(
-                "Waiting for the selected Codex account’s provider information.",
-                undefined,
-                undefined,
-                uiLocale,
-              )
-            : !nativeReviewAvailable
-              ? uiText(
-                  "Start a Codex session with the selected account before reviewing code.",
-                  undefined,
-                  undefined,
-                  uiLocale,
-                )
-              : nativeReviewDisabled
-                ? uiText(
-                    "Wait for the current work to finish and the Codex session to be ready.",
-                    undefined,
-                    undefined,
-                    uiLocale,
-                  )
-                : undefined;
   const providerActions = deliveryPriorityAvailable ? (
     <ClaudeDeliveryPriorityPicker
       value={deliveryPriority}
@@ -2003,8 +1959,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     commandsScopeRevision,
     commandsConnected,
   );
+  const quotaDriver = selectedQuotaDriver({
+    instanceId: selectedInstanceId,
+    configuredDriver: settings.providerInstances?.[selectedInstanceId]?.driver,
+    snapshot: selectedProviderStatus,
+    session: activeThread?.session ?? null,
+  });
   const quotaContext: ProviderQuotaContext | undefined =
-    selectedProvider === "claudeAgent"
+    quotaDriver === "claudeAgent"
       ? {
           environmentId,
           selectedModel,
@@ -2013,7 +1975,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             threadId: isServerThread ? activeThreadId : null,
             session: activeThread?.session,
           }),
-          scopeRevision: commandsScopeRevision,
+          scopeRevision: providerSkillsScopeRevision({
+            cwd: gitCwd,
+            instanceId: selectedInstanceId,
+            settings,
+            snapshot: selectedProviderStatus,
+          }),
           connected: commandsConnected,
         }
       : undefined;
@@ -2324,11 +2291,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         : null,
     [activePendingIsResponding, activePendingProgress, activePendingResolvedAnswers],
   );
-  // While the composer is expanded on mobile (on-screen keyboard likely open),
-  // the footer toolbar is hidden to free vertical space and the primary action
-  // is overlaid on the editor instead. Approval state keeps its own footer.
-  const showMobileComposerActionsOverlay =
-    isOnScreenKeyboardDevice && !isComposerCollapsedMobile && !isComposerApprovalState;
+  // On touch devices keep the footer toolbar visible even when focused so the
+  // model, thinking level, attach button, and primary action stay in stable
+  // positions and never overlay the editor text or scrollbar.
   // ------------------------------------------------------------------
   // Prompt helpers
   // ------------------------------------------------------------------
@@ -3142,6 +3107,149 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
   }, []);
 
+  const collapseMobileComposer = useCallback(() => {
+    if (!isOnScreenKeyboardDevice) return;
+    if (composerBlurFrameRef.current !== null) {
+      window.cancelAnimationFrame(composerBlurFrameRef.current);
+      composerBlurFrameRef.current = null;
+    }
+    mobileComposerExpandInFlightRef.current = false;
+    const activeElement = document.activeElement;
+    if (
+      activeElement instanceof HTMLElement &&
+      composerSurfaceRef.current?.contains(activeElement)
+    ) {
+      activeElement.blur();
+    }
+    setIsComposerFocused(false);
+  }, [isOnScreenKeyboardDevice]);
+
+  const composerSurfaceSwipeRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    target: EventTarget | null;
+    mode: "pending" | "vertical" | "rejected";
+  } | null>(null);
+  const suppressNextSurfaceSwipeClickRef = useRef(false);
+
+  const hasScrolledDescendantInSurface = (
+    target: EventTarget | null,
+    surface: HTMLElement | null,
+  ): boolean => {
+    const editor = surface?.querySelector<HTMLElement>('[data-testid="composer-editor"]');
+    if (editor && editor.scrollTop > 0) {
+      return true;
+    }
+    let current = target instanceof Element ? target : null;
+    while (current && current !== surface) {
+      if (current.scrollHeight > current.clientHeight + 1 && current.scrollTop > 0) {
+        return true;
+      }
+      current = current.parentElement;
+    }
+    return false;
+  };
+
+  const handleComposerSurfaceTouchStart = useCallback(
+    (event: ReactTouchEvent<HTMLDivElement>) => {
+      suppressNextSurfaceSwipeClickRef.current = false;
+      if (!isOnScreenKeyboardDevice || event.touches.length !== 1) {
+        composerSurfaceSwipeRef.current = null;
+        return;
+      }
+      const target = event.target instanceof Element ? event.target : null;
+      if (
+        target?.closest(
+          `${COMPOSER_FLOATING_LAYER_SELECTOR}, [data-cafe-swipe-ignore="true"], [role="slider"], input[type="range"]`,
+        )
+      ) {
+        composerSurfaceSwipeRef.current = null;
+        return;
+      }
+      const touch = event.touches.item(0);
+      if (!touch) return;
+      composerSurfaceSwipeRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startTime: Date.now(),
+        target: event.target,
+        mode: "pending",
+      };
+    },
+    [isOnScreenKeyboardDevice],
+  );
+
+  const handleComposerSurfaceTouchMove = useCallback(
+    (event: ReactTouchEvent<HTMLDivElement>) => {
+      const swipe = composerSurfaceSwipeRef.current;
+      if (!swipe || !isOnScreenKeyboardDevice || event.touches.length !== 1) {
+        composerSurfaceSwipeRef.current = null;
+        return;
+      }
+      const touch = event.touches.item(0);
+      if (!touch) return;
+      const dx = touch.clientX - swipe.startX;
+      const dy = touch.clientY - swipe.startY;
+      if (swipe.mode === "rejected") return;
+      if (swipe.mode === "pending") {
+        if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+        const canVerticalGesture =
+          (isComposerCollapsedMobile && dy < 0) ||
+          (!isComposerCollapsedMobile &&
+            isComposerFocused &&
+            dy > 0 &&
+            !hasScrolledDescendantInSurface(swipe.target, event.currentTarget));
+        if (Math.abs(dy) > Math.abs(dx) * 1.3 && canVerticalGesture) {
+          swipe.mode = "vertical";
+        } else {
+          swipe.mode = "rejected";
+        }
+      }
+    },
+    [isComposerCollapsedMobile, isComposerFocused, isOnScreenKeyboardDevice],
+  );
+
+  const handleComposerSurfaceTouchEnd = useCallback(
+    (event: ReactTouchEvent<HTMLDivElement>) => {
+      const swipe = composerSurfaceSwipeRef.current;
+      composerSurfaceSwipeRef.current = null;
+      if (!swipe || swipe.mode !== "vertical" || !isOnScreenKeyboardDevice) return;
+      const touch = event.changedTouches.item(0);
+      if (!touch) return;
+      const dx = touch.clientX - swipe.startX;
+      const dy = touch.clientY - swipe.startY;
+      if (Math.abs(dy) <= Math.abs(dx) * 1.3) return;
+      if (isComposerCollapsedMobile && dy <= -28) {
+        suppressNextSurfaceSwipeClickRef.current = true;
+        triggerHaptic("tick");
+        expandMobileComposer();
+        return;
+      }
+      if (
+        !isComposerCollapsedMobile &&
+        isComposerFocused &&
+        dy >= 32 &&
+        !hasScrolledDescendantInSurface(swipe.target, event.currentTarget)
+      ) {
+        suppressNextSurfaceSwipeClickRef.current = true;
+        triggerHaptic("tick");
+        collapseMobileComposer();
+      }
+    },
+    [
+      collapseMobileComposer,
+      expandMobileComposer,
+      isComposerCollapsedMobile,
+      isComposerFocused,
+      isOnScreenKeyboardDevice,
+    ],
+  );
+
+  const handleComposerSurfaceTouchCancel = useCallback(() => {
+    composerSurfaceSwipeRef.current = null;
+  }, []);
+
   // ------------------------------------------------------------------
   // Callbacks: command key
   // ------------------------------------------------------------------
@@ -3646,6 +3754,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         preserveComposerFocusOnPointerDown
         {...(className ? { className } : {})}
         onToggle={composerDictation.toggle}
+        onStart={composerDictation.startRecording}
+        onStop={composerDictation.finish}
+        onCancel={composerDictation.cancel}
       />
     ) : null;
 
@@ -3671,7 +3782,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <div
         className={cn(
           "group relative isolate rounded-2xl p-px transition-[color,background-color,border-color] duration-(--duration-slow) motion-reduce:transition-none",
-          hasComposerTab ? "mt-9 pointer-coarse:mt-12" : activity ? "mt-6" : undefined,
+          showAxiomComposerTools ? "mt-9 pointer-coarse:mt-12" : activity ? "mt-6" : undefined,
           composerProviderState.composerFrameClassName ??
             (ambianceComposerRing ? "cafe-ambiance-composer-frame" : undefined),
         )}
@@ -3685,9 +3796,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             {props.scrollToBottomControl}
           </div>
         ) : null}
-        {activity || hasComposerTab ? (
+        {activity || showAxiomComposerTools ? (
           <div
-            data-chat-composer-tab={hasComposerTab ? "true" : undefined}
+            data-chat-composer-tab={showAxiomComposerTools ? "true" : undefined}
             className="absolute left-0 right-6 bottom-full -z-10 -mb-1 flex items-end justify-end gap-2"
           >
             {activity ? (
@@ -3703,117 +3814,69 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 />
               </div>
             ) : null}
-            {hasComposerTab ? (
+            {showAxiomComposerTools ? (
               <ComposerTab
                 label={uiText("Composer tools", undefined, undefined, uiLocale)}
                 expandLabel={uiText("Expand composer tools", undefined, undefined, uiLocale)}
                 minimizeLabel={uiText("Minimize composer tools", undefined, undefined, uiLocale)}
                 collapsed={composerTabCollapsed}
-                active={nativeReviewOpen || axiomInspectorOpen || axiomMcpOpen}
+                active={axiomInspectorOpen || axiomMcpOpen}
                 onCollapsedChange={useUiStateStore.getState().setComposerTabCollapsed}
               >
-                {showAxiomSecurityControl ? (
-                  <AxiomSecurityControl
-                    key={axiomInspectorKey}
-                    environmentId={environmentId}
-                    onOpenChange={(open) =>
-                      setAxiomInspectorState({ key: axiomInspectorKey, open })
-                    }
-                    connected={environmentUnavailable === null && !isConnecting}
-                    idle={phase !== "running" && !isSendBusy}
-                    input={
-                      isServerThread &&
-                      activeThreadId &&
-                      activeThread?.session?.provider === "axiom" &&
-                      activeThread.session.providerInstanceId === selectedInstanceId &&
-                      activeThread.session.subagentRuntimeId &&
-                      activeThread.modelSelection.model === selectedModel
-                        ? {
-                            instanceId: selectedInstanceId,
-                            threadId: activeThreadId,
-                            runtimeId: activeThread.session.subagentRuntimeId,
-                            modelId: selectedModel,
-                          }
-                        : null
-                    }
-                  />
-                ) : null}
-                {showAxiomSecurityControl ? (
-                  <AxiomMcpControl
-                    key={`${axiomInspectorKey}:mcp`}
-                    environmentId={environmentId}
-                    connected={environmentUnavailable === null && !isConnecting}
-                    idle={phase !== "running" && !isSendBusy}
-                    onOpenChange={(open) => setAxiomMcpState({ key: axiomInspectorKey, open })}
-                    onRevision={(revision) =>
-                      useComposerDraftStore
-                        .getState()
-                        .setAxiomMcpRevision(
-                          composerDraftTarget,
-                          revision,
-                          selectedInstanceId,
-                          axiomInspectorKey,
-                        )
-                    }
-                    input={
-                      isServerThread &&
-                      activeThreadId &&
-                      activeThread?.session?.provider === "axiom" &&
-                      activeThread.session.providerInstanceId === selectedInstanceId &&
-                      activeThread.session.subagentRuntimeId &&
-                      activeThread.modelSelection.model === selectedModel
-                        ? {
-                            instanceId: selectedInstanceId,
-                            threadId: activeThreadId,
-                            runtimeId: activeThread.session.subagentRuntimeId,
-                            modelId: selectedModel,
-                          }
-                        : null
-                    }
-                  />
-                ) : null}
-                {showNativeReviewControl ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      delay={250}
-                      render={
-                        <button
-                          type="button"
-                          className="cafe-composer-tab-action"
-                          aria-haspopup="dialog"
-                          aria-expanded={nativeReviewOpen}
-                          aria-disabled={nativeReviewControlDisabled}
-                          onClick={() => {
-                            if (nativeReviewControlDisabled) return;
-                            setNativeReviewState({ key: nativeReviewKey, open: true });
-                          }}
-                        />
-                      }
-                    >
-                      <FileSearchIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                      <span className="truncate">
-                        {uiText("Code review", undefined, undefined, uiLocale)}
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipPopup
-                      role="tooltip"
-                      side="top"
-                      className="no-drag pointer-events-none max-w-64 leading-relaxed"
-                    >
-                      <UiMessage
-                        message={"Review code with Codex<slot1></slot1>"}
-                        slots={{
-                          slot1:
-                            nativeReviewControlDisabled && nativeReviewDisabledReason ? (
-                              <span className="block text-muted-foreground">
-                                {nativeReviewDisabledReason}
-                              </span>
-                            ) : null,
-                        }}
-                      />
-                    </TooltipPopup>
-                  </Tooltip>
-                ) : null}
+                <AxiomSecurityControl
+                  key={axiomInspectorKey}
+                  environmentId={environmentId}
+                  onOpenChange={(open) => setAxiomInspectorState({ key: axiomInspectorKey, open })}
+                  connected={environmentUnavailable === null && !isConnecting}
+                  idle={phase !== "running" && !isSendBusy}
+                  input={
+                    isServerThread &&
+                    activeThreadId &&
+                    activeThread?.session?.provider === "axiom" &&
+                    activeThread.session.providerInstanceId === selectedInstanceId &&
+                    activeThread.session.subagentRuntimeId &&
+                    activeThread.modelSelection.model === selectedModel
+                      ? {
+                          instanceId: selectedInstanceId,
+                          threadId: activeThreadId,
+                          runtimeId: activeThread.session.subagentRuntimeId,
+                          modelId: selectedModel,
+                        }
+                      : null
+                  }
+                />
+                <AxiomMcpControl
+                  key={`${axiomInspectorKey}:mcp`}
+                  environmentId={environmentId}
+                  connected={environmentUnavailable === null && !isConnecting}
+                  idle={phase !== "running" && !isSendBusy}
+                  onOpenChange={(open) => setAxiomMcpState({ key: axiomInspectorKey, open })}
+                  onRevision={(revision) =>
+                    useComposerDraftStore
+                      .getState()
+                      .setAxiomMcpRevision(
+                        composerDraftTarget,
+                        revision,
+                        selectedInstanceId,
+                        axiomInspectorKey,
+                      )
+                  }
+                  input={
+                    isServerThread &&
+                    activeThreadId &&
+                    activeThread?.session?.provider === "axiom" &&
+                    activeThread.session.providerInstanceId === selectedInstanceId &&
+                    activeThread.session.subagentRuntimeId &&
+                    activeThread.modelSelection.model === selectedModel
+                      ? {
+                          instanceId: selectedInstanceId,
+                          threadId: activeThreadId,
+                          runtimeId: activeThread.session.subagentRuntimeId,
+                          modelId: selectedModel,
+                        }
+                      : null
+                  }
+                />
               </ComposerTab>
             ) : null}
           </div>
@@ -3895,6 +3958,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onBlurCapture={() => {
             scheduleComposerCollapseCheck();
           }}
+          onTouchStart={handleComposerSurfaceTouchStart}
+          onTouchMove={handleComposerSurfaceTouchMove}
+          onTouchEnd={handleComposerSurfaceTouchEnd}
+          onTouchCancel={handleComposerSurfaceTouchCancel}
+          onClickCapture={(event) => {
+            if (suppressNextSurfaceSwipeClickRef.current) {
+              suppressNextSurfaceSwipeClickRef.current = false;
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
         >
           {!isComposerCollapsedMobile &&
             (activePendingApproval ? (
@@ -3919,6 +3993,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   questionIndex={activePendingQuestionIndex}
                   onToggleOption={onSelectActivePendingUserInputOption}
                   onAdvance={onAdvanceActivePendingUserInput}
+                  onPrevious={onPreviousActivePendingUserInputQuestion}
                   onSkipQuestion={onSkipActivePendingUserInputQuestion}
                   onDismiss={onDismissActivePendingUserInput}
                   autoResolutionSnoozed={activePendingAutoResolutionSnoozed}
@@ -3963,6 +4038,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 questionIndex={activePendingQuestionIndex}
                 onToggleOption={onSelectActivePendingUserInputOption}
                 onAdvance={onAdvanceActivePendingUserInput}
+                onPrevious={onPreviousActivePendingUserInputQuestion}
                 onSkipQuestion={onSkipActivePendingUserInputQuestion}
                 onDismiss={onDismissActivePendingUserInput}
                 autoResolutionSnoozed={activePendingAutoResolutionSnoozed}
@@ -4024,17 +4100,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           ) : null}
 
           {showCollapsedMobilePromptRow ? (
-            // Collapsed (keyboard down) the composer shows a one-line prompt
-            // preview; the full bottom toolbar below keeps every control (model,
-            // modes, traits, send) available, matching the desktop layout.
-            // Horizontal padding mirrors the bottom toolbar (px-2.5 sm:px-3) plus
-            // the model picker trigger's internal px-2, so the preview text lines
-            // up with the picker's icon below it.
-            <div className="flex items-center gap-2 px-2.5 pb-1 pt-3 sm:px-3">
+            // Collapsed (keyboard down) on touch devices shows only a single
+            // compact prompt row (+ optional attachment count pill, and an inline
+            // Stop control while a turn is running) so the timeline gets max
+            // vertical space. Tapping expands the composer with its full toolbar.
+            <div className="flex items-center gap-2 px-3 py-2">
               <button
                 type="button"
                 className={cn(
-                  "min-w-0 flex-1 truncate bg-transparent py-0 pl-2 pr-0 text-left text-[16px] leading-relaxed focus:outline-none",
+                  "min-w-0 flex-1 truncate bg-transparent py-0 text-left text-[16px] leading-relaxed focus:outline-none",
                   (activePendingProgress ? activePendingProgress.customAnswer : prompt.trim())
                     ? "text-foreground"
                     : "text-subtle-foreground",
@@ -4075,6 +4149,42 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     undefined,
                     uiLocale,
                   )}
+                </button>
+              ) : null}
+              {(phase === "running" ||
+                recoveryStopAvailable ||
+                connectingStopAvailable ||
+                backgroundStopAvailable) &&
+              !postSubmitInterruptGuardActive ? (
+                <button
+                  type="button"
+                  className="focus-ring flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white transition-[background-color,opacity,scale] duration-(--duration-fast) ease-out hover:bg-destructive active:scale-98 disabled:pointer-events-none disabled:opacity-50"
+                  onPointerDown={(event) => event.preventDefault()}
+                  onClick={handleInterruptPrimaryAction}
+                  disabled={
+                    stopInFlight ||
+                    ((recoveryStopAvailable ||
+                      connectingStopAvailable ||
+                      backgroundStopAvailable) &&
+                      environmentUnavailable !== null)
+                  }
+                  aria-label={
+                    recoveryStopAvailable
+                      ? uiText("Stop recovery", undefined, undefined, uiLocale)
+                      : connectingStopAvailable || backgroundStopAvailable
+                        ? uiText("Stop", undefined, undefined, uiLocale)
+                        : uiText("Stop generation", undefined, undefined, uiLocale)
+                  }
+                >
+                  <svg
+                    width="10"
+                    height="10"
+                    viewBox="0 0 12 12"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <rect x="2" y="2" width="8" height="8" rx="1.5" />
+                  </svg>
                 </button>
               ) : null}
             </div>
@@ -4311,7 +4421,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 cursor={composerCursor}
                 skills={selectedProviderSkills}
                 focusRequestRevision={composerFocusRequestRevision}
-                {...(showMobileComposerActionsOverlay ? { className: "max-h-40 pb-11" } : {})}
+                {...(isOnScreenKeyboardDevice ? { className: "max-h-36" } : {})}
                 onChange={onPromptChange}
                 onCommandKeyDown={onComposerCommandKey}
                 onPaste={onComposerPaste}
@@ -4352,55 +4462,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 disabled={composerEditorDisabled}
                 cafeSecretTone={cafeSecrets.issue ? "error" : "secret"}
               />
-              {showMobileComposerActionsOverlay ? (
-                <div
-                  data-chat-composer-mobile-pending-actions="true"
-                  className="absolute bottom-0 right-0 flex items-center justify-end gap-1.5"
-                >
-                  <ComposerTaskProgress
-                    open={taskPopoverOpen}
-                    onOpenChange={setTaskPopoverOpen}
-                    activeTaskCount={activity?.taskCount}
-                    activeAgentCount={activity?.agentCount}
-                    providerTasks={providerTasks}
-                    scheduledFollowups={scheduledFollowups}
-                    plan={activePlan}
-                    subagents={activeSubagents}
-                    onOpenSubagentDetail={onOpenSubagentDetail}
-                    sessionRailVisible={sessionRailVisible}
-                    {...(onShowSessionRail ? { onShowOnSide: onShowSessionRail } : {})}
-                  />
-                  {pendingUserInputs.length === 0 ? (
-                    <ComposerAttachImageButton
-                      preserveComposerFocusOnPointerDown
-                      disabled={activeThreadId === null}
-                      className="bg-background/80 hover:bg-background/90"
-                      onClick={openComposerImagePicker}
-                    />
-                  ) : null}
-                  {renderComposerDictationButton("bg-background/80 hover:bg-background/90")}
-                  <ComposerPrimaryActions
-                    compact
-                    pendingAction={pendingPrimaryAction}
-                    isRunning={phase === "running"}
-                    recoveryStopAvailable={recoveryStopAvailable}
-                    connectingStopAvailable={connectingStopAvailable}
-                    backgroundStopAvailable={backgroundStopAvailable}
-                    stopInFlight={stopInFlight}
-                    isSendBusy={isComposerPrimaryActionBusy}
-                    isQueueEditing={props.queueEditing ?? false}
-                    isConnecting={isConnecting}
-                    isEnvironmentUnavailable={environmentUnavailable !== null}
-                    isPreparingWorktree={isPreparingWorktree}
-                    hasSendableContent={composerSendState.hasSendableContent}
-                    postSubmitInterruptGuardActive={postSubmitInterruptGuardActive}
-                    preserveComposerFocusOnPointerDown
-                    onArmPostSubmitInterruptGuard={armPostSubmitInterruptGuard}
-                    onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
-                    onInterrupt={handleInterruptPrimaryAction}
-                  />
-                </div>
-              ) : null}
             </div>
             {cafeSecrets.issue && !isComposerApprovalState ? (
               <p
@@ -4413,28 +4474,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             ) : null}
           </div>
 
-          {/* Bottom toolbar. On touch devices the full toolbar stays available
-              while the composer is collapsed (keyboard down) for parity with
-              desktop; it is hidden only while the on-screen keyboard is open
-              (the editor overlay provides the primary action then). */}
+          {/* Bottom toolbar. Hidden while collapsed on mobile so vertical reading
+              space stays clear; visible whenever expanded on mobile or on desktop. */}
           {activePendingUserInput?.interaction ||
-          showMobileComposerActionsOverlay ||
-          (isComposerCollapsedMobile &&
-            !showCollapsedMobilePromptRow) ? null : activePendingApproval ? (
+          isComposerCollapsedMobile ? null : activePendingApproval ? (
             <div className="flex min-w-0 items-center justify-end gap-2 px-2.5 pb-2.5 sm:px-3 sm:pb-3">
-              <ComposerTaskProgress
-                open={taskPopoverOpen}
-                onOpenChange={setTaskPopoverOpen}
-                activeTaskCount={activity?.taskCount}
-                activeAgentCount={activity?.agentCount}
-                providerTasks={providerTasks}
-                scheduledFollowups={scheduledFollowups}
-                plan={activePlan}
-                subagents={activeSubagents}
-                onOpenSubagentDetail={onOpenSubagentDetail}
-                sessionRailVisible={sessionRailVisible}
-                {...(onShowSessionRail ? { onShowOnSide: onShowSessionRail } : {})}
-              />
+              {!isOnScreenKeyboardDevice ? (
+                <ComposerTaskProgress
+                  open={taskPopoverOpen}
+                  onOpenChange={setTaskPopoverOpen}
+                  activeTaskCount={activity?.taskCount}
+                  activeAgentCount={activity?.agentCount}
+                  providerTasks={providerTasks}
+                  scheduledFollowups={scheduledFollowups}
+                  plan={activePlan}
+                  subagents={activeSubagents}
+                  onOpenSubagentDetail={onOpenSubagentDetail}
+                  sessionRailVisible={sessionRailVisible}
+                  {...(onShowSessionRail ? { onShowOnSide: onShowSessionRail } : {})}
+                />
+              ) : null}
               <ComposerPendingApprovalActions
                 requestId={activePendingApproval.requestId}
                 defaultToNo={activePendingApproval.defaultToNo === true}
@@ -4459,6 +4518,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             >
               <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 <ComposerAttachImageButton
+                  preserveComposerFocusOnPointerDown
                   disabled={pendingUserInputs.length > 0 || activeThreadId === null}
                   onClick={openComposerImagePicker}
                 />
@@ -4524,21 +4584,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </div>
 
               {/* Keep task progress outside the horizontally scrolling provider
-                  controls so the status remains legible on narrow screens. The
-                  popover itself is portaled and cannot be clipped by the footer. */}
-              <ComposerTaskProgress
-                open={taskPopoverOpen}
-                onOpenChange={setTaskPopoverOpen}
-                activeTaskCount={activity?.taskCount}
-                activeAgentCount={activity?.agentCount}
-                providerTasks={providerTasks}
-                scheduledFollowups={scheduledFollowups}
-                plan={activePlan}
-                subagents={activeSubagents}
-                onOpenSubagentDetail={onOpenSubagentDetail}
-                sessionRailVisible={sessionRailVisible}
-                {...(onShowSessionRail ? { onShowOnSide: onShowSessionRail } : {})}
-              />
+                  controls so the status remains legible on narrow desktop screens.
+                  Omitted on mobile to keep the model & thinking level roomy. */}
+              {!isOnScreenKeyboardDevice ? (
+                <ComposerTaskProgress
+                  open={taskPopoverOpen}
+                  onOpenChange={setTaskPopoverOpen}
+                  activeTaskCount={activity?.taskCount}
+                  activeAgentCount={activity?.agentCount}
+                  providerTasks={providerTasks}
+                  scheduledFollowups={scheduledFollowups}
+                  plan={activePlan}
+                  subagents={activeSubagents}
+                  onOpenSubagentDetail={onOpenSubagentDetail}
+                  sessionRailVisible={sessionRailVisible}
+                  {...(onShowSessionRail ? { onShowOnSide: onShowSessionRail } : {})}
+                />
+              ) : null}
 
               {/* Right side: dictation plus send / stop button */}
               <div
@@ -4546,7 +4608,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 data-chat-composer-primary-actions-compact={
                   isComposerPrimaryActionsCompact ? "true" : "false"
                 }
-                className="ml-2 flex shrink-0 flex-nowrap items-center justify-end gap-2 @max-[20rem]/composer:ml-auto"
+                className="ml-2 flex shrink-0 flex-nowrap items-center justify-end gap-1.5 sm:gap-2 @max-[20rem]/composer:ml-auto"
               >
                 <ComposerFooterPrimaryActions
                   compact={isComposerPrimaryActionsCompact}
@@ -4599,24 +4661,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           )}
         </div>
       </div>
-      {nativeReviewAvailable && onStartCodeReview ? (
-        <NativeCodexReview
-          key={nativeReviewKey}
-          open={nativeReviewOpen}
-          onOpenChange={(open) =>
-            setNativeReviewState((current) =>
-              current.key === nativeReviewKey ? { key: nativeReviewKey, open } : current,
-            )
-          }
-          accountLabel={
-            selectedProviderStatus?.displayName ??
-            uiText("this Codex account", undefined, undefined, uiLocale)
-          }
-          runtimeMode={activeThread.runtimeMode}
-          disabled={nativeReviewDisabled}
-          onStart={onStartCodeReview}
-        />
-      ) : null}
       {concurrencyKey ? (
         <SubagentConcurrencyControl
           key={concurrencyEditorKey}

@@ -4,6 +4,7 @@ export * from "./auth.ts";
 export * from "./environment.ts";
 export * from "./desktopBootstrap.ts";
 export * from "./desktopNotifications.ts";
+export * from "./notifications.ts";
 export * from "./dictation.ts";
 export * from "./remoteAccess.ts";
 export * from "./ipc.ts";
@@ -37,6 +38,8 @@ export * from "./model.ts";
 export * from "./keybindings.ts";
 export * from "./server.ts";
 export * from "./settings.ts";
+export * from "./devicePreferences.ts";
+export * from "./workspaceState.ts";
 export * from "./git.ts";
 export * from "./vcs.ts";
 export * from "./sourceControl.ts";
@@ -50,7 +53,6 @@ export * from "./rpc.ts";
 export * from "./mcp.ts";
 
 export * from "./providerCompaction.ts";
-export * from "./codexReview.ts";
 export * from "./scheduledFollowups.ts";
 
 export * from "./providerSecurity.ts";

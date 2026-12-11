@@ -13,6 +13,7 @@ import {
   type ServerProviderUpdatedPayload,
   type ServerSettings,
   type TerminalAvailability,
+  type WorkspaceStateSnapshot,
 } from "@cafecode/contracts";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@cafecode/shared/keybindings";
 import { uiText } from "@cafecode/shared/i18n";
@@ -146,6 +147,10 @@ export function applyServerConfigEvent(event: ServerConfigStreamEvent): void {
       applyClientSettingsUpdated(event.payload.clientSettings);
       return;
     }
+    case "workspaceStateUpdated": {
+      applyWorkspaceStateUpdated(event.payload.workspaceState);
+      return;
+    }
   }
 }
 
@@ -194,6 +199,20 @@ export function applyClientSettingsUpdated(clientSettings: ClientSettings): void
   } satisfies ServerConfig;
   resolveServerConfig(nextConfig);
   emitServerConfigUpdated(toServerConfigUpdatedPayload(nextConfig), "clientSettingsUpdated");
+}
+
+export function applyWorkspaceStateUpdated(workspaceState: WorkspaceStateSnapshot): void {
+  const latestServerConfig = getServerConfig();
+  if (!latestServerConfig) {
+    return;
+  }
+
+  const nextConfig = {
+    ...latestServerConfig,
+    workspaceState,
+  } satisfies ServerConfig;
+  resolveServerConfig(nextConfig);
+  emitServerConfigUpdated(toServerConfigUpdatedPayload(nextConfig), "workspaceStateUpdated");
 }
 
 export function emitWelcome(payload: ServerLifecycleWelcomePayload): void {
@@ -344,6 +363,12 @@ export function useServerSettings(environmentId?: EnvironmentId | null): ServerS
 
 export function useServerClientSettings(): ClientSettings {
   return selectClientSettings(useServerConfig());
+}
+
+export function useWorkspaceStateSnapshot(
+  environmentId?: EnvironmentId | null,
+): WorkspaceStateSnapshot | null {
+  return useServerConfig(environmentId)?.workspaceState ?? null;
 }
 
 export function useServerProviders(): ReadonlyArray<ServerProvider> {

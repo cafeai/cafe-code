@@ -42,6 +42,8 @@ import * as DesktopPowerSaveBlocker from "./app/DesktopPowerSaveBlocker.ts";
 import * as DesktopMacKeepAwake from "./app/DesktopMacKeepAwake.ts";
 import * as DesktopServerExposure from "./backend/DesktopServerExposure.ts";
 import * as DesktopClientSettings from "./settings/DesktopClientSettings.ts";
+import * as DesktopDevicePreferences from "./settings/DesktopDevicePreferences.ts";
+import * as DesktopKeybindings from "./settings/DesktopKeybindings.ts";
 import * as DesktopUiLocale from "./settings/DesktopUiLocale.ts";
 import * as DesktopSavedEnvironments from "./settings/DesktopSavedEnvironments.ts";
 import * as DesktopRemoteCertificates from "./settings/DesktopRemoteCertificates.ts";
@@ -188,6 +190,8 @@ const desktopFoundationLayer = Layer.mergeAll(
   DesktopLifecycle.layerShutdown,
   DesktopAppSettings.layer,
   DesktopClientSettings.layer,
+  DesktopDevicePreferences.layer,
+  DesktopKeybindings.layer,
   DesktopSavedEnvironments.layer,
   DesktopRemoteCertificates.layer,
   DesktopAssets.layer,

@@ -140,9 +140,7 @@ describe("DictationSettings", () => {
   it("explains the opt-in behavior and renders only an empty new-key password field", async () => {
     await renderSettings();
 
-    await expect
-      .element(page.getByRole("heading", { name: "Dictation", exact: true }))
-      .toBeVisible();
+    await expect.element(page.getByRole("heading", { name: "Voice", exact: true })).toBeVisible();
     await expect.element(page.getByText("Not configured", { exact: true })).toBeVisible();
     await expect
       .element(page.getByText("Stored only on the server; never shown again.", { exact: true }))
@@ -154,6 +152,9 @@ describe("DictationSettings", () => {
       .toBeVisible();
     await expect
       .element(page.getByText(/Audio is sent to OpenAI only while you dictate/))
+      .toBeVisible();
+    await expect
+      .element(page.getByText(/Needs a paid API project with Realtime access/))
       .toBeVisible();
 
     const inputLocator = page.getByLabelText("New OpenAI API key");
@@ -205,11 +206,63 @@ describe("DictationSettings", () => {
     await expect
       .element(page.getByText("Only an owner can add, replace or remove this key."))
       .toBeVisible();
-    await expect.element(page.getByLabelText("New OpenAI API key")).toBeDisabled();
+    // The entry form cannot be opened, and its field stays disabled even in
+    // the closed (inert) reveal.
     await expect.element(page.getByRole("button", { name: "Replace key" })).toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Remove key" })).toBeDisabled();
+    expect(
+      document.querySelector<HTMLInputElement>('input[aria-describedby="dictation-api-key-help"]')
+        ?.disabled,
+    ).toBe(true);
+    expect(
+      document.querySelector('[data-slot="settings-reveal"]')?.getAttribute("aria-hidden"),
+    ).toBe("true");
     expect(dictationHarness.setApiKey).not.toHaveBeenCalled();
     expect(dictationHarness.clearApiKey).not.toHaveBeenCalled();
+  });
+
+  it("keeps a non-owner's missing-key form visible but disabled", async () => {
+    dictationHarness.reset({ configured: false, canManage: false });
+    await renderSettings();
+
+    await expect.element(page.getByText("Not configured", { exact: true })).toBeVisible();
+    await expect.element(page.getByLabelText("New OpenAI API key")).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Save key" })).toBeDisabled();
+    expect(dictationHarness.setApiKey).not.toHaveBeenCalled();
+  });
+
+  it("replaces a stored key in place and clears an abandoned entry on cancel", async () => {
+    dictationHarness.reset({ configured: true, canManage: true });
+    const abandoned = "sk-abandoned-replacement";
+    const replacement = "sk-replacement-value";
+    await renderSettings();
+    await expect.element(page.getByText("Configured", { exact: true })).toBeVisible();
+
+    const replace = page.getByRole("button", { name: "Replace key" });
+    await expect.element(replace).toHaveAttribute("aria-expanded", "false");
+    await replace.click();
+    await expect.element(replace).toHaveAttribute("aria-expanded", "true");
+    await page.getByLabelText("New OpenAI API key").fill(abandoned);
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+
+    // Closing the form never keeps the typed key, even in the hidden field.
+    await expect.element(replace).toHaveAttribute("aria-expanded", "false");
+    expect(document.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+    expect(document.body.innerHTML).not.toContain(abandoned);
+
+    await replace.click();
+    await page.getByLabelText("New OpenAI API key").fill(replacement);
+    await page.getByRole("button", { name: "Save key" }).click();
+    await vi.waitFor(() => {
+      expect(dictationHarness.setApiKey).toHaveBeenCalledWith({ apiKey: replacement });
+      expect(document.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+    });
+    expect(dictationHarness.setApiKey).toHaveBeenCalledTimes(1);
+    await expect
+      .element(page.getByText("Key replaced. Access is checked when dictation starts."))
+      .toBeVisible();
+    await expect.element(replace).toHaveAttribute("aria-expanded", "false");
+    expect(document.body.innerHTML).not.toContain(replacement);
   });
 
   it("requires confirmation before removing the server-side key", async () => {
@@ -318,9 +371,9 @@ describe("DictationSettings", () => {
     dictationHarness.reset({ configured: true, canManage: true });
     Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
     const settings: GlobalDictationSettingsState = {
-      enabled: false,
+      enabled: true,
       shortcut: "CommandOrControl+Shift+,",
-      registered: false,
+      registered: true,
       error: null,
     };
     const getSettings = vi.fn(async () => settings);
@@ -422,20 +475,21 @@ describe("DictationSettings", () => {
       .element(page.getByRole("heading", { name: "Global dictation", exact: true }))
       .toBeVisible();
     await expect
-      .element(
-        page.getByText("Dictate into any Mac app. Insert needs Accessibility permission.", {
-          exact: true,
-        }),
-      )
+      .element(page.getByText("Insert needs Accessibility permission.", { exact: true }))
       .toBeVisible();
     await expect
       .element(page.getByRole("switch", { name: "Enable Mac global dictation" }))
       .not.toBeChecked();
+    // The shortcut is a dependent setting: folded away (and inert) while off.
+    expect(document.querySelector('[data-slot="settings-nested"]')?.closest("[inert]")).not.toBe(
+      null,
+    );
     await page.getByRole("switch", { name: "Enable Mac global dictation" }).click();
     await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(true));
     await expect
       .element(page.getByText("Press the shortcut to start, and again to stop."))
       .toBeVisible();
+    expect(document.querySelector('[data-slot="settings-nested"]')?.closest("[inert]")).toBe(null);
 
     await expect.element(page.getByText("⌘⇧ + one key", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Change", exact: true }).click();

@@ -1,5 +1,5 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
-import { uiText } from "@cafecode/shared/i18n";
+import { uiText, type UiLocale } from "@cafecode/shared/i18n";
 import { UiMessage } from "~/i18n";
 import { useMemo, useState, type ReactNode } from "react";
 import type { ProviderDriverKind, UsageStatsGetResult } from "@cafecode/contracts";
@@ -18,7 +18,7 @@ import { Button } from "../ui/button";
 import { InfoTip } from "../ui/info-tip";
 import { SegmentedControl } from "../ui/segmented-control";
 import { Skeleton } from "../ui/skeleton";
-import { SettingsSection } from "./settingsLayout";
+import { SettingsSection, settingsSearchAnchorProps } from "./settingsLayout";
 import {
   formatCompactTokenCount,
   formatFullTokenCount,
@@ -44,9 +44,9 @@ import {
  * carry output only, so their input reads as zero rather than as free.
  *
  * Currency is named once per surface (AGENTS.md usage-cost presentation): the
- * Settings section heading reads "Cost (USD)", while standalone content such as
- * Atrium labels its headline estimate instead. Individual values keep the
- * familiar dollar sign without repeating the currency code.
+ * headline estimate reads "Estimated cost (USD)" (the Settings cost card or
+ * Atrium's hero). Individual values keep the familiar dollar sign without
+ * repeating the currency code.
  */
 
 const currency = new Intl.NumberFormat("en-US", {
@@ -93,6 +93,19 @@ const OVERVIEW_GRID_CLASS =
   "grid gap-5 px-4 py-4 sm:px-5 @min-[52rem]/usage-cost:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]";
 const CHART_DISPLAY_HEIGHT = "clamp(12rem, 24cqw, 20rem)";
 const TOOLBAR_CLASS = "flex flex-wrap items-center justify-end gap-3 px-4 pt-3 sm:px-5";
+/** Four headline cards on a wide page, two on a medium one, one when narrow. */
+const KPI_GRID_CLASS =
+  "grid grid-cols-1 gap-3 @min-[30rem]/usage-cost:grid-cols-2 @min-[52rem]/usage-cost:grid-cols-4";
+const KPI_CARD_CLASS =
+  "flex min-w-0 flex-col rounded-2xl border bg-card p-4 text-card-foreground shadow-sm/4";
+const KPI_VALUE_CLASS =
+  "max-w-full break-words text-xl font-semibold leading-tight tracking-tight tabular-nums text-foreground [overflow-wrap:anywhere] @min-[40rem]/usage-cost:text-2xl";
+
+/**
+ * `standalone` is the compact panel Atrium draws over its scene; `settings` is
+ * the Settings → Usage dashboard built from the same figures.
+ */
+type UsageCostLayout = "standalone" | "settings";
 
 interface ModelCostRow {
   readonly provider: ProviderDriverKind;
@@ -232,8 +245,22 @@ function UsageProviderSummary({
  * A model row owns independent targets but uses the page-wide count-up frame
  * source. Keeping these hooks in a keyed component preserves each model's
  * displayed value across resorting without creating per-row RAF timers.
+ *
+ * `standalone` is the compact four-column table Atrium renders over its scene.
+ * `settings` is the Settings → Usage list: model name over its provider, a
+ * cost-share bar, tokens, recorded time and cost (the cost column last, as in
+ * a ledger). Both share the same values, tickers and honesty rules.
  */
-function UsageModelRow({ entry }: { entry: ModelCostRow }) {
+function UsageModelRow({
+  entry,
+  layout = "standalone",
+  maxCost = 0,
+}: {
+  entry: ModelCostRow;
+  layout?: UsageCostLayout;
+  /** Largest priced model cost in the period; scales the settings bar. */
+  maxCost?: number;
+}) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
@@ -244,6 +271,90 @@ function UsageModelRow({ entry }: { entry: ModelCostRow }) {
   const label = uiPresentation.formatUsageModelLabel(entry.model);
   const explanation = uiPresentation.getUsageModelExplanation(entry.model);
 
+  const nameCell = (
+    <span className="flex min-w-0 items-center gap-1.5">
+      {Icon ? <Icon className="size-3.5 shrink-0 opacity-70" /> : null}
+      <span className="truncate" data-usage-model-label>
+        {label}
+      </span>
+      {explanation ? (
+        <InfoTip label={uiText("About {value0}", { value0: label }, undefined, uiLocale)}>
+          {explanation}
+        </InfoTip>
+      ) : null}
+    </span>
+  );
+  const costValue = !entry.hasTokenUsage ? (
+    <span className="text-muted-foreground">{uiText("—", undefined, undefined, uiLocale)}</span>
+  ) : entry.priced ? (
+    <>
+      {formatUsd(displayedCost)}
+      {entry.reported ? (
+        <span className="block text-2xs font-normal text-muted-foreground">
+          {uiText("Reported", undefined, undefined, uiLocale)}
+        </span>
+      ) : null}
+    </>
+  ) : (
+    <span className="font-normal text-muted-foreground">
+      {uiText("Unpriced", undefined, undefined, uiLocale)}
+    </span>
+  );
+  const timeValue =
+    entry.generatingMs === undefined
+      ? uiText("Not recorded", undefined, undefined, uiLocale)
+      : uiPresentation.formatGeneratingTime(displayedGeneratingMs);
+
+  if (layout === "settings") {
+    // Unpriced and time-only rows keep an empty track rather than a bar sized
+    // from tokens, so the bar never suggests a cost the row does not have.
+    const share =
+      entry.priced && entry.hasTokenUsage && maxCost > 0
+        ? Math.max(2, (entry.cost / maxCost) * 100)
+        : 0;
+    return (
+      <tr
+        className="border-t border-border-subtle"
+        data-usage-model={entry.model}
+        data-usage-provider={entry.provider}
+        data-usage-cost-source={entry.reported ? "reported" : "estimated"}
+      >
+        <td className="max-w-[18rem] py-2.5 pr-4 pl-4 sm:pl-5">
+          <span className="block font-medium text-foreground">{nameCell}</span>
+          <span className="mt-0.5 block truncate text-2xs text-muted-foreground">
+            {formatUsageProviderLabel(entry.provider)}
+          </span>
+        </td>
+        <td className="w-full min-w-20 py-2.5 pr-4" aria-hidden="true">
+          <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+            <div className="h-full rounded-full bg-primary/80" style={{ width: `${share}%` }} />
+          </div>
+        </td>
+        <td className="py-2.5 pr-4 text-right">
+          <TokenCountFigure
+            value={displayedTokens}
+            context="model"
+            suffix=""
+            align="right"
+            valueClassName="text-xs font-normal text-muted-foreground"
+          />
+        </td>
+        <td
+          className="whitespace-nowrap py-2.5 pr-4 text-right text-2xs tabular-nums text-muted-foreground"
+          data-usage-model-generating-time
+        >
+          {timeValue}
+        </td>
+        <td
+          className="whitespace-nowrap py-2.5 pr-4 text-right text-sm font-medium tabular-nums sm:pr-5"
+          data-usage-model-cost-value="true"
+        >
+          {costValue}
+        </td>
+      </tr>
+    );
+  }
+
   return (
     <tr
       className="border-t border-border-subtle"
@@ -251,36 +362,9 @@ function UsageModelRow({ entry }: { entry: ModelCostRow }) {
       data-usage-provider={entry.provider}
       data-usage-cost-source={entry.reported ? "reported" : "estimated"}
     >
-      <td className="max-w-[20rem] py-1.5 pr-3">
-        <span className="flex min-w-0 items-center gap-1.5">
-          {Icon ? <Icon className="size-3.5 shrink-0 opacity-70" /> : null}
-          <span className="truncate">{label}</span>
-          {explanation ? (
-            <InfoTip label={uiText("About {value0}", { value0: label }, undefined, uiLocale)}>
-              {explanation}
-            </InfoTip>
-          ) : null}
-        </span>
-      </td>
+      <td className="max-w-[20rem] py-1.5 pr-3">{nameCell}</td>
       <td className="py-1.5 pl-3 text-right tabular-nums" data-usage-model-cost-value="true">
-        {!entry.hasTokenUsage ? (
-          <span className="text-muted-foreground">
-            {uiText("—", undefined, undefined, uiLocale)}
-          </span>
-        ) : entry.priced ? (
-          <>
-            {formatUsd(displayedCost)}
-            {entry.reported ? (
-              <span className="block text-2xs text-muted-foreground">
-                {uiText("Reported", undefined, undefined, uiLocale)}
-              </span>
-            ) : null}
-          </>
-        ) : (
-          <span className="text-muted-foreground">
-            {uiText("Unpriced", undefined, undefined, uiLocale)}
-          </span>
-        )}
+        {costValue}
       </td>
       <td className="py-1.5 pl-3 text-right">
         <TokenCountFigure
@@ -295,9 +379,7 @@ function UsageModelRow({ entry }: { entry: ModelCostRow }) {
         className="whitespace-nowrap py-1.5 pl-4 text-right text-2xs tabular-nums text-muted-foreground"
         data-usage-model-generating-time
       >
-        {entry.generatingMs === undefined
-          ? uiText("Not recorded", undefined, undefined, uiLocale)
-          : uiPresentation.formatGeneratingTime(displayedGeneratingMs)}
+        {timeValue}
       </td>
     </tr>
   );
@@ -417,26 +499,76 @@ function UsageCostSkeleton({
 }
 
 /**
- * The cost panels, without surrounding chrome.
+ * Settings → Usage first-load placeholder. Same blocks as the loaded
+ * dashboard (KPI cards, chart card, model list) so data arriving does not move
+ * the page; invisible until the wait is noticeable (docs/style-guide.md §9).
+ */
+function UsageDashboardSkeleton({ visible }: { visible: boolean }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={cn("@container/usage-cost flex min-w-0 flex-col gap-7", !visible && "invisible")}
+      data-usage-cost-skeleton
+    >
+      <div className={KPI_GRID_CLASS}>
+        {[0, 1, 2, 3].map((card) => (
+          <div key={card} className={cn(KPI_CARD_CLASS, "gap-2")}>
+            <Skeleton className="h-3.5 w-20" />
+            <Skeleton className="h-7 w-28" />
+            <Skeleton className="h-3 w-16" />
+          </div>
+        ))}
+      </div>
+      <div className="flex flex-col gap-2.5">
+        <Skeleton className="mx-1 h-3.5 w-24" />
+        <Skeleton className="w-full rounded-2xl" style={{ height: CHART_DISPLAY_HEIGHT }} />
+      </div>
+      <div className="flex flex-col gap-2.5">
+        <Skeleton className="mx-1 h-3.5 w-20" />
+        <div className="flex flex-col gap-3 rounded-2xl border px-4 py-4 sm:px-5">
+          {[0, 1, 2].map((row) => (
+            <Skeleton key={row} className="h-8 w-full" />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The cost panels.
  *
- * Rendered both inside Settings and over the Task Atrium's scene, so it stays
- * surface-agnostic: colours come from theme tokens and the caller owns the
- * background, padding and heading.
+ * `standalone` (the default) renders without surrounding chrome over the Task
+ * Atrium's scene, so it stays surface-agnostic: colours come from theme tokens
+ * and the caller owns the background, padding and heading.
+ *
+ * `settings` renders the Settings → Usage dashboard: KPI cards, a daily chart
+ * card and a by-model list, each in the shared settings card grammar. The page
+ * owns the range selector (in its header), the Activity calendar and the
+ * collection switch around it.
  */
 export function UsageCostContent({
   usage,
   range: controlledRange,
   showRangeSelector = true,
   labelCurrency = true,
+  layout = "standalone",
+  timeCard,
 }: {
   usage: UsageStatsGetResult | null;
   range?: UsageRangeKey;
   showRangeSelector?: boolean;
   /**
-   * Name the USD currency on the headline estimate. Settings turns this off
-   * because its section heading already reads "Cost (USD)".
+   * Name the USD currency on the headline estimate. The settings layout
+   * always names it on its cost card, which is the only place on that page.
    */
   labelCurrency?: boolean;
+  layout?: UsageCostLayout;
+  /**
+   * Settings only: the "Time generating" KPI card, owned by the page because
+   * it combines the detailed response with the live usage stream.
+   */
+  timeCard?: ReactNode;
 }) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
@@ -454,7 +586,38 @@ export function UsageCostContent({
   // zero figures or "nothing recorded" copy that the data may contradict.
   const showSkeleton = useDelayedFlag(selected === null);
   if (selected === null || showSkeleton) {
-    return <UsageCostSkeleton visible={showSkeleton} showRangeSelector={rangeSelectorVisible} />;
+    return layout === "settings" ? (
+      <UsageDashboardSkeleton visible={showSkeleton} />
+    ) : (
+      <UsageCostSkeleton visible={showSkeleton} showRangeSelector={rangeSelectorVisible} />
+    );
+  }
+
+  const measureControl = (
+    <SegmentedControl
+      aria-label={uiText("Chart measure", undefined, undefined, uiLocale)}
+      value={mode}
+      onValueChange={setMode}
+      options={uiPresentation.MODE_OPTIONS}
+    />
+  );
+
+  if (layout === "settings") {
+    return (
+      <div className="@container/usage-cost flex min-w-0 flex-col gap-7" data-usage-cost-layout>
+        {/* The chart measure survives period changes, but the numeric
+            odometers must not: tweening lifetime counters into a seven-day
+            figure briefly labels values from another period as if they
+            belonged to the new one. */}
+        <UsageDashboardMetrics
+          key={`${range}:${selected.today.day}`}
+          usage={selected}
+          mode={mode}
+          measureControl={measureControl}
+          timeCard={timeCard}
+        />
+      </div>
+    );
   }
 
   return (
@@ -467,12 +630,7 @@ export function UsageCostContent({
         {rangeSelectorVisible ? (
           <UsageRangeSelector value={range} onChange={setLocalRange} />
         ) : null}
-        <SegmentedControl
-          aria-label={uiText("Chart measure", undefined, undefined, uiLocale)}
-          value={mode}
-          onValueChange={setMode}
-          options={uiPresentation.MODE_OPTIONS}
-        />
+        {measureControl}
       </div>
       {/* The mode survives period changes, but the numeric odometers must not:
           tweening lifetime counters into a seven-day figure briefly labels
@@ -487,15 +645,12 @@ export function UsageCostContent({
   );
 }
 
-function UsageCostMetrics({
-  usage,
-  mode,
-  labelCurrency,
-}: {
-  usage: UsageStatsGetResult;
-  mode: Mode;
-  labelCurrency: boolean;
-}) {
+/**
+ * Every figure both layouts show, computed once per detailed response. All
+ * counters subscribe to the shared count-up frame source, so adding the full
+ * model table does not create a RAF loop per row.
+ */
+function useUsageCostFigures(usage: UsageStatsGetResult, mode: Mode) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
@@ -641,8 +796,6 @@ function UsageCostMetrics({
 
   // Same shared counter as the token odometer; currency just settles on cents.
   const costDisplay = useCountUp(view.rollup.cost, { decimals: 2 });
-  // Aggregate figures and keyed model rows all subscribe to the same shared
-  // frame source, so adding the full table does not create a RAF loop per row.
   const processedDisplay = useCountUp(view.processed);
   const cachedDisplay = useCountUp(view.cached);
   const freshDisplay = useCountUp(view.fresh);
@@ -725,7 +878,6 @@ function UsageCostMetrics({
   const pricedPercentDisplay = useCountUp(pricedPercent ?? 0, { decimals: 3 });
   const displayedPricedPercent = Math.max(0, Math.min(100, pricedPercentDisplay));
   const displayedUnpricedPercent = 100 - displayedPricedPercent;
-  const maxProviderCost = Math.max(0, ...view.providers.map((entry) => entry.cost));
   const recordingStartedAt = view.modelTimeAvailable
     ? usage.modelGeneratingTime?.startedAt
     : undefined;
@@ -733,21 +885,253 @@ function UsageCostMetrics({
     recordingStartedAt === undefined ? undefined : formatUsageRecordingDate(recordingStartedAt);
   const recordingUtc =
     recordedSince && recordingStartedAt ? new Date(recordingStartedAt).toISOString() : undefined;
-  const modelTimeExplanation = recordingUtc
+
+  return {
+    view,
+    chart,
+    showAllModels,
+    setShowAllModels,
+    costDisplay,
+    processedDisplay,
+    cachedDisplay,
+    freshDisplay,
+    outputDisplay,
+    reasoningDisplay,
+    cacheSavingsDisplay,
+    cachedInputPercentDisplay,
+    unattributedDisplay,
+    pricedPercent,
+    unpricedTokens,
+    displayedPricedPercent,
+    displayedUnpricedPercent,
+    recordedSince,
+    recordingUtc,
+    /** Axiom and OpenCode report costs without a cache-savings breakdown. */
+    cacheSavingsNotRecorded:
+      view.rollup.reportedCost !== undefined &&
+      usage.tokenBreakdown.every((row) => row.provider === "axiom" || row.provider === "opencode"),
+    reported: view.rollup.reportedCost !== undefined,
+  };
+}
+
+type UsageCostFigures = ReturnType<typeof useUsageCostFigures>;
+
+/** The heading for the headline figure; `withCurrency` names USD once. */
+function costHeading(reported: boolean, withCurrency: boolean, locale: UiLocale): string {
+  if (reported) {
+    return withCurrency
+      ? uiText("Cost (USD)", undefined, undefined, locale)
+      : uiText("Cost", undefined, undefined, locale);
+  }
+  return withCurrency
+    ? uiText("Estimated cost (USD)", undefined, undefined, locale)
+    : uiText("Estimated cost", undefined, undefined, locale);
+}
+
+/** What the estimate includes and excludes, shared by both layouts. */
+function CostEstimateExplanation({ reported }: { reported: boolean }) {
+  const uiLocale = useUiLocale();
+  return (
+    <>
+      {reported
+        ? uiText(
+            "Includes costs reported by Axiom and OpenCode, with standard API-rate estimates for other usage. OpenCode may report zero when pricing is unavailable. Only recorded requests are included; this is not the account-wide bill.",
+            undefined,
+            undefined,
+            uiLocale,
+          )
+        : uiText(
+            "Published standard API rates, or your custom rates if set. Excludes long-context and speed-tier adjustments; not your subscription bill.",
+            undefined,
+            undefined,
+            uiLocale,
+          )}{" "}
+      {uiText(
+        "Claude estimates cannot account for provider-side custom pricing or fallback after a refusal.",
+        undefined,
+        undefined,
+        uiLocale,
+      )}
+    </>
+  );
+}
+
+function cacheSavingsExplanation(reported: boolean, locale: UiLocale): string {
+  return reported
+    ? uiText(
+        "Axiom and OpenCode report costs without a cache savings breakdown. Cache savings for other providers use their estimated rates.",
+        undefined,
+        undefined,
+        locale,
+      )
+    : uiText("Cache-read discounts minus cache-write premiums.", undefined, undefined, locale);
+}
+
+function modelTimeExplanation(recordingUtc: string | undefined, locale: UiLocale): string {
+  return recordingUtc
     ? uiText(
         "Counts full active-turn time, including tools and waits. Concurrent chats count separately. Recorded since {recordedSince} (UTC); earlier history is not included. Not recorded means no time was measured for that model.",
         { recordedSince: recordingUtc },
         undefined,
-        uiLocale,
+        locale,
       )
     : uiText(
         "Counts full active-turn time, including tools and waits. Concurrent chats count separately. Earlier history is not included. Not recorded means no time was measured for that model.",
         undefined,
         undefined,
-        uiLocale,
+        locale,
       );
+}
 
-  const costRecordingDetails = (
+function UnknownCacheTtlNote({ tokens }: { tokens: number | undefined }) {
+  const uiLocale = useUiLocale();
+  if (tokens === undefined) return null;
+  return (
+    <p className="mt-1 text-xs text-muted-foreground" data-usage-unknown-cache-ttl>
+      {uiText(
+        "Cache-write duration is unknown for {tokens} tokens; the estimate uses the regular cache-write rate for those tokens.",
+        { tokens: formatFullTokenCount(tokens) },
+        undefined,
+        uiLocale,
+      )}
+    </p>
+  );
+}
+
+/** The time-column heading, with how the time is measured one hover away. */
+function ModelTimeHeading({ recordingUtc }: { recordingUtc: string | undefined }) {
+  const uiLocale = useUiLocale();
+  return (
+    <span className="inline-flex items-center justify-end gap-1">
+      <UiMessage
+        message={"Time spent generating<slot1></slot1>"}
+        slots={{
+          slot1: (
+            <InfoTip label={uiText("About time spent generating", undefined, undefined, uiLocale)}>
+              {modelTimeExplanation(recordingUtc, uiLocale)}
+            </InfoTip>
+          ),
+        }}
+      />
+    </span>
+  );
+}
+
+function UnattributedLabel() {
+  const uiLocale = useUiLocale();
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <span className="truncate" data-usage-model-label>
+        {uiText("Unattributed usage", undefined, undefined, uiLocale)}
+      </span>
+      <InfoTip label={uiText("About unattributed usage", undefined, undefined, uiLocale)}>
+        {uiText(
+          "Usage recorded without a provider or model, such as older history. It''s counted but not priced.",
+          undefined,
+          undefined,
+          uiLocale,
+        )}
+      </InfoTip>
+    </span>
+  );
+}
+
+/** "Time recorded since …" (or why it is missing) under the model table. */
+function ModelTimeCoverage({ figures }: { figures: UsageCostFigures }) {
+  const uiLocale = useUiLocale();
+  return (
+    <p data-usage-model-time-coverage>
+      {figures.recordedSince && figures.recordingUtc ? (
+        <>
+          {uiText("Time recorded since ", undefined, undefined, uiLocale)}
+          <time dateTime={figures.recordingUtc}>{figures.recordedSince}</time>
+        </>
+      ) : (
+        uiText("Per-model time is unavailable on this server.", undefined, undefined, uiLocale)
+      )}
+    </p>
+  );
+}
+
+function ShowAllModelsButton({ figures }: { figures: UsageCostFigures }) {
+  const uiLocale = useUiLocale();
+  if (figures.view.models.length <= INITIAL_VISIBLE_MODEL_ROWS) return null;
+  return (
+    <Button
+      variant="link"
+      size="xs"
+      className="px-0 text-foreground"
+      aria-expanded={figures.showAllModels}
+      onClick={() => figures.setShowAllModels((value) => !value)}
+    >
+      {figures.showAllModels
+        ? uiText("Show fewer models", undefined, undefined, uiLocale)
+        : uiText(
+            "Show all {value0} models",
+            { value0: figures.view.models.length },
+            undefined,
+            uiLocale,
+          )}
+    </Button>
+  );
+}
+
+function visibleModelRows(figures: UsageCostFigures): ModelCostRow[] {
+  return figures.showAllModels
+    ? figures.view.models
+    : figures.view.models.slice(0, INITIAL_VISIBLE_MODEL_ROWS);
+}
+
+/** Priced/unpriced shares as definition terms, so each figure keeps its label. */
+function CostQualityTerms({
+  figures,
+  className,
+}: {
+  figures: UsageCostFigures;
+  className?: string;
+}) {
+  const uiLocale = useUiLocale();
+  const { pricedPercent, displayedPricedPercent, displayedUnpricedPercent, unpricedTokens, view } =
+    figures;
+  return (
+    <dl className={className}>
+      <div className="flex items-baseline gap-2">
+        <dt className="text-muted-foreground">
+          {uiText("Priced", undefined, undefined, uiLocale)}
+        </dt>
+        <dd className="ml-auto tabular-nums">
+          {pricedPercent === null
+            ? uiText("—", undefined, undefined, uiLocale)
+            : formatShare(
+                displayedPricedPercent,
+                Math.max(view.rollup.pricedTokens, displayedPricedPercent > 0 ? 1 : 0),
+              )}
+        </dd>
+      </div>
+      <div className="flex items-baseline gap-2">
+        <dt className="text-muted-foreground">
+          {uiText("Unpriced", undefined, undefined, uiLocale)}
+        </dt>
+        <dd className="ml-auto tabular-nums">
+          {pricedPercent === null
+            ? uiText("—", undefined, undefined, uiLocale)
+            : formatShare(
+                displayedUnpricedPercent,
+                Math.max(unpricedTokens, displayedUnpricedPercent > 0 ? 1 : 0),
+              )}
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
+/**
+ * Priced share describes recorded volume only (AGENTS.md); the visible line
+ * keeps that caveat at the figures, details on demand.
+ */
+function CostCoverageLine({ reported, className }: { reported: boolean; className?: string }) {
+  const uiLocale = useUiLocale();
+  const details = (
     <InfoTip label={uiText("About cost estimates", undefined, undefined, uiLocale)}>
       {uiText(
         "Priced share covers recorded tokens only; interrupted requests may not report all usage, so this is not a complete billing record. Codex subagent usage includes only observed increments after a baseline; earlier child usage is not backfilled, and child tokens do not increase the main chat’s context-window meter.",
@@ -757,6 +1141,73 @@ function UsageCostMetrics({
       )}
     </InfoTip>
   );
+  return (
+    <p className={cn("flex items-center gap-1.5", className)} data-usage-cost-coverage>
+      {reported ? (
+        <UiMessage
+          message="Recorded costs and estimates may be incomplete.<slot1></slot1>"
+          slots={{ slot1: details }}
+        />
+      ) : (
+        <UiMessage
+          message="Estimates from recorded usage; may be incomplete.<slot1></slot1>"
+          slots={{ slot1: details }}
+        />
+      )}
+    </p>
+  );
+}
+
+function TokenBandLegend() {
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
+      {(
+        [
+          ["Cached input", TOKEN_BAND_COLORS.cached],
+          ["Uncached input", TOKEN_BAND_COLORS.fresh],
+          ["Cache writes", TOKEN_BAND_COLORS.written],
+          ["Output", TOKEN_BAND_COLORS.output],
+        ] as const
+      ).map(([label, color]) => (
+        <span key={label} className="flex items-center gap-1.5">
+          <span
+            aria-hidden="true"
+            className="size-1.5 rounded-full"
+            style={{ background: color }}
+          />
+          {label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** Reasoning is a subset of output; it is shown beside it, never added again. */
+function reasoningDetail(figures: UsageCostFigures): ReactNode {
+  return figures.view.reasoning > 0 ? (
+    <TokenCountFigure
+      value={figures.reasoningDisplay}
+      context="reasoning"
+      suffix=" reasoning tokens"
+      valueClassName="text-xs font-normal text-subtle-foreground"
+    />
+  ) : undefined;
+}
+
+/** Atrium's compact layout: hero + chart, composition tiles, table + quality. */
+function UsageCostMetrics({
+  usage,
+  mode,
+  labelCurrency,
+}: {
+  usage: UsageStatsGetResult;
+  mode: Mode;
+  labelCurrency: boolean;
+}) {
+  const uiLocale = useUiLocale();
+  const figures = useUsageCostFigures(usage, mode);
+  const { view, chart } = figures;
+  const maxProviderCost = Math.max(0, ...view.providers.map((entry) => entry.cost));
 
   return (
     <>
@@ -764,53 +1215,18 @@ function UsageCostMetrics({
         {/* Hero + provider split */}
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <span>
-              {view.rollup.reportedCost !== undefined
-                ? labelCurrency
-                  ? uiText("Cost (USD)", undefined, undefined, uiLocale)
-                  : uiText("Cost", undefined, undefined, uiLocale)
-                : labelCurrency
-                  ? uiText("Estimated cost (USD)", undefined, undefined, uiLocale)
-                  : uiText("Estimated cost", undefined, undefined, uiLocale)}
-            </span>
+            <span>{costHeading(figures.reported, labelCurrency, uiLocale)}</span>
             <InfoTip label={uiText("About estimated cost", undefined, undefined, uiLocale)}>
-              {view.rollup.reportedCost !== undefined
-                ? uiText(
-                    "Includes costs reported by Axiom and OpenCode, with standard API-rate estimates for other usage. OpenCode may report zero when pricing is unavailable. Only recorded requests are included; this is not the account-wide bill.",
-                    undefined,
-                    undefined,
-                    uiLocale,
-                  )
-                : uiText(
-                    "Published standard API rates, or your custom rates if set. Excludes long-context and speed-tier adjustments; not your subscription bill.",
-                    undefined,
-                    undefined,
-                    uiLocale,
-                  )}{" "}
-              {uiText(
-                "Claude estimates cannot account for provider-side custom pricing or fallback after a refusal.",
-                undefined,
-                undefined,
-                uiLocale,
-              )}
+              <CostEstimateExplanation reported={figures.reported} />
             </InfoTip>
           </div>
           <div
             className="mt-1 max-w-full break-words text-3xl font-light tracking-tight tabular-nums text-foreground [overflow-wrap:anywhere] sm:text-4xl"
             data-usage-cost-hero-value="true"
           >
-            {formatUsd(costDisplay)}
+            {formatUsd(figures.costDisplay)}
           </div>
-          {view.rollup.unknownCacheWriteTokens !== undefined && (
-            <p className="mt-1 text-xs text-muted-foreground" data-usage-unknown-cache-ttl>
-              {uiText(
-                "Cache-write duration is unknown for {tokens} tokens; the estimate uses the regular cache-write rate for those tokens.",
-                { tokens: formatFullTokenCount(view.rollup.unknownCacheWriteTokens) },
-                undefined,
-                uiLocale,
-              )}
-            </p>
-          )}
+          <UnknownCacheTtlNote tokens={view.rollup.unknownCacheWriteTokens} />
 
           <div className="mt-5 flex flex-col gap-3">
             {view.providers.length === 0 ? (
@@ -844,7 +1260,7 @@ function UsageCostMetrics({
               // All can include lifetime volume predating the daily ledger.
               // Reuse the aggregate ticker instead of dropping that history or
               // allowing two displays of the same total to animate differently.
-              value={processedDisplay}
+              value={figures.processedDisplay}
               context="range"
               suffix=" tokens in range"
               valueClassName="text-xs font-normal text-muted-foreground"
@@ -856,27 +1272,7 @@ function UsageCostMetrics({
             format={chart.format}
             displayHeight={CHART_DISPLAY_HEIGHT}
           />
-          {mode === "tokens" ? (
-            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
-              {(
-                [
-                  ["Cached input", TOKEN_BAND_COLORS.cached],
-                  ["Uncached input", TOKEN_BAND_COLORS.fresh],
-                  ["Cache writes", TOKEN_BAND_COLORS.written],
-                  ["Output", TOKEN_BAND_COLORS.output],
-                ] as const
-              ).map(([label, color]) => (
-                <span key={label} className="flex items-center gap-1.5">
-                  <span
-                    aria-hidden="true"
-                    className="size-1.5 rounded-full"
-                    style={{ background: color }}
-                  />
-                  {label}
-                </span>
-              ))}
-            </div>
-          ) : null}
+          {mode === "tokens" ? <TokenBandLegend /> : null}
         </div>
       </div>
 
@@ -886,57 +1282,47 @@ function UsageCostMetrics({
         <StatTile
           id="processed"
           label={uiText("Processed tokens", undefined, undefined, uiLocale)}
-          rawTokens={processedDisplay}
+          rawTokens={figures.processedDisplay}
           info="Input plus output. Cached input counts again each time a request reads it."
           detail={view.hasInputDetail ? undefined : "Older history recorded output only"}
         />
         <StatTile
           id="cached"
           label={uiText("Cached input", undefined, undefined, uiLocale)}
-          rawTokens={cachedDisplay}
-          detail={view.input > 0 ? `${cachedInputPercentDisplay.toFixed(1)}% of input` : undefined}
+          rawTokens={figures.cachedDisplay}
+          detail={
+            view.input > 0 ? (
+              <span data-usage-cached-share>
+                {uiText(
+                  "{percent}% of input",
+                  { percent: figures.cachedInputPercentDisplay.toFixed(1) },
+                  undefined,
+                  uiLocale,
+                )}
+              </span>
+            ) : undefined
+          }
         />
         <StatTile
           id="uncached"
           label={uiText("Uncached input", undefined, undefined, uiLocale)}
-          rawTokens={freshDisplay}
+          rawTokens={figures.freshDisplay}
         />
         <StatTile
           id="output"
           label={uiText("Output", undefined, undefined, uiLocale)}
-          rawTokens={outputDisplay}
-          detail={
-            view.reasoning > 0 ? (
-              <TokenCountFigure
-                value={reasoningDisplay}
-                context="reasoning"
-                suffix=" reasoning tokens"
-                valueClassName="text-xs font-normal text-subtle-foreground"
-              />
-            ) : undefined
-          }
+          rawTokens={figures.outputDisplay}
+          detail={reasoningDetail(figures)}
         />
         <StatTile
           id="cache-savings"
           label={uiText("Net cache savings", undefined, undefined, uiLocale)}
           value={
-            view.rollup.reportedCost !== undefined &&
-            usage.tokenBreakdown.every(
-              (row) => row.provider === "axiom" || row.provider === "opencode",
-            )
+            figures.cacheSavingsNotRecorded
               ? uiText("Not recorded", undefined, undefined, uiLocale)
-              : formatUsd(cacheSavingsDisplay)
+              : formatUsd(figures.cacheSavingsDisplay)
           }
-          info={
-            view.rollup.reportedCost !== undefined
-              ? uiText(
-                  "Axiom and OpenCode report costs without a cache savings breakdown. Cache savings for other providers use their estimated rates.",
-                  undefined,
-                  undefined,
-                  uiLocale,
-                )
-              : "Cache-read discounts minus cache-write premiums."
-          }
+          info={cacheSavingsExplanation(figures.reported, uiLocale)}
           detail={
             view.rollup.cacheSavings < 0
               ? "Cache writes cost more than reads have saved"
@@ -965,25 +1351,7 @@ function UsageCostMetrics({
                     {uiText("Tokens", undefined, undefined, uiLocale)}
                   </th>
                   <th scope="col" className="min-w-[8rem] py-1.5 pl-4 text-right font-medium">
-                    <span className="inline-flex items-center justify-end gap-1">
-                      <UiMessage
-                        message={"Time spent generating<slot1></slot1>"}
-                        slots={{
-                          slot1: (
-                            <InfoTip
-                              label={uiText(
-                                "About time spent generating",
-                                undefined,
-                                undefined,
-                                uiLocale,
-                              )}
-                            >
-                              {modelTimeExplanation}
-                            </InfoTip>
-                          ),
-                        }}
-                      />
-                    </span>
+                    <ModelTimeHeading recordingUtc={figures.recordingUtc} />
                   </th>
                 </tr>
               </thead>
@@ -995,10 +1363,7 @@ function UsageCostMetrics({
                     </td>
                   </tr>
                 ) : (
-                  (showAllModels
-                    ? view.models
-                    : view.models.slice(0, INITIAL_VISIBLE_MODEL_ROWS)
-                  ).map((entry) => (
+                  visibleModelRows(figures).map((entry) => (
                     <UsageModelRow
                       key={JSON.stringify([entry.provider, entry.model])}
                       entry={entry}
@@ -1008,28 +1373,14 @@ function UsageCostMetrics({
                 {view.unattributed > 0 ? (
                   <tr className="border-t border-border-subtle" data-usage-unattributed-row>
                     <td className="py-1.5 pr-3">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate">
-                          {uiText("Unattributed usage", undefined, undefined, uiLocale)}
-                        </span>
-                        <InfoTip
-                          label={uiText("About unattributed usage", undefined, undefined, uiLocale)}
-                        >
-                          {uiText(
-                            "Usage recorded without a provider or model, such as older history. It''s counted but not priced.",
-                            undefined,
-                            undefined,
-                            uiLocale,
-                          )}
-                        </InfoTip>
-                      </span>
+                      <UnattributedLabel />
                     </td>
                     <td className="py-1.5 pl-3 text-right text-muted-foreground">
                       {uiText("Unpriced", undefined, undefined, uiLocale)}
                     </td>
                     <td className="py-1.5 pl-3 text-right">
                       <TokenCountFigure
-                        value={unattributedDisplay}
+                        value={figures.unattributedDisplay}
                         context="unattributed"
                         suffix=""
                         align="right"
@@ -1045,39 +1396,8 @@ function UsageCostMetrics({
             </table>
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-2xs text-subtle-foreground">
-            <p data-usage-model-time-coverage>
-              {recordedSince && recordingUtc ? (
-                <>
-                  {uiText("Time recorded since ", undefined, undefined, uiLocale)}
-                  <time dateTime={recordingUtc}>{recordedSince}</time>
-                </>
-              ) : (
-                uiText(
-                  "Per-model time is unavailable on this server.",
-                  undefined,
-                  undefined,
-                  uiLocale,
-                )
-              )}
-            </p>
-            {view.models.length > INITIAL_VISIBLE_MODEL_ROWS ? (
-              <Button
-                variant="link"
-                size="xs"
-                className="px-0 text-foreground"
-                aria-expanded={showAllModels}
-                onClick={() => setShowAllModels((value) => !value)}
-              >
-                {showAllModels
-                  ? uiText("Show fewer models", undefined, undefined, uiLocale)
-                  : uiText(
-                      "Show all {value0} models",
-                      { value0: view.models.length },
-                      undefined,
-                      uiLocale,
-                    )}
-              </Button>
-            ) : null}
+            <ModelTimeCoverage figures={figures} />
+            <ShowAllModelsButton figures={figures} />
           </div>
         </div>
 
@@ -1085,80 +1405,311 @@ function UsageCostMetrics({
           <div className="text-xs font-medium text-muted-foreground">
             {uiText("Cost quality", undefined, undefined, uiLocale)}
           </div>
-          <dl className="mt-2 flex flex-col gap-1.5 text-sm">
-            <div className="flex items-baseline gap-2">
-              <dt className="text-muted-foreground">
-                {uiText("Priced", undefined, undefined, uiLocale)}
-              </dt>
-              <dd className="ml-auto tabular-nums">
-                {pricedPercent === null
-                  ? uiText("—", undefined, undefined, uiLocale)
-                  : formatShare(
-                      displayedPricedPercent,
-                      Math.max(view.rollup.pricedTokens, displayedPricedPercent > 0 ? 1 : 0),
-                    )}
-              </dd>
-            </div>
-            <div className="flex items-baseline gap-2">
-              <dt className="text-muted-foreground">
-                {uiText("Unpriced", undefined, undefined, uiLocale)}
-              </dt>
-              <dd className="ml-auto tabular-nums">
-                {pricedPercent === null
-                  ? uiText("—", undefined, undefined, uiLocale)
-                  : formatShare(
-                      displayedUnpricedPercent,
-                      Math.max(unpricedTokens, displayedUnpricedPercent > 0 ? 1 : 0),
-                    )}
-              </dd>
-            </div>
-          </dl>
-          {/* Priced share describes recorded volume only (AGENTS.md); the
-              visible line keeps that caveat at the figures, details on demand. */}
-          <p
-            className="mt-3 flex items-center gap-1.5 text-2xs text-subtle-foreground"
-            data-usage-cost-coverage
-          >
-            {view.rollup.reportedCost !== undefined ? (
-              <UiMessage
-                message="Recorded costs and estimates may be incomplete.<slot1></slot1>"
-                slots={{ slot1: costRecordingDetails }}
-              />
-            ) : (
-              <UiMessage
-                message="Estimates from recorded usage; may be incomplete.<slot1></slot1>"
-                slots={{ slot1: costRecordingDetails }}
-              />
-            )}
-          </p>
+          <CostQualityTerms figures={figures} className="mt-2 flex flex-col gap-1.5 text-sm" />
+          <CostCoverageLine
+            reported={figures.reported}
+            className="mt-3 text-2xs text-subtle-foreground"
+          />
         </div>
       </div>
     </>
   );
 }
 
-/** Settings → Usage placement. */
-export function UsageCostSection({
-  usage,
-  range,
+/**
+ * One headline figure on the Settings → Usage page: a label (with optional
+ * info tip), the value and one short supporting line. The cards share the
+ * dashboard's container query, so four sit in a row on a wide page, two on a
+ * medium one and one in a narrow panel.
+ */
+export function UsageKpiCard({
+  label,
+  info,
+  infoLabel,
+  value,
+  sub,
+  tileId,
 }: {
-  usage: UsageStatsGetResult | null;
-  range: UsageRangeKey;
+  label: string;
+  info?: ReactNode;
+  /** Accessible name for the info tip; defaults to "About {label}". */
+  infoLabel?: string;
+  value: ReactNode;
+  sub?: ReactNode;
+  /** Composition tile identity when this card shows a composition figure. */
+  tileId?: string;
 }) {
   const uiLocale = useUiLocale();
+  return (
+    <div className={KPI_CARD_CLASS} data-usage-kpi="" data-usage-composition-tile={tileId}>
+      <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+        <span className="truncate">{label}</span>
+        {info ? (
+          <InfoTip
+            label={infoLabel ?? uiText("About {value0}", { value0: label }, undefined, uiLocale)}
+          >
+            {info}
+          </InfoTip>
+        ) : null}
+      </div>
+      <div className="mt-1 min-w-0">{value}</div>
+      {sub ? (
+        <div className="mt-1 break-words text-2xs text-muted-foreground [overflow-wrap:anywhere]">
+          {sub}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Settings → Usage: KPI cards, the daily chart card and the by-model list. */
+function UsageDashboardMetrics({
+  usage,
+  mode,
+  measureControl,
+  timeCard,
+}: {
+  usage: UsageStatsGetResult;
+  mode: Mode;
+  measureControl: ReactNode;
+  timeCard: ReactNode;
+}) {
+  const uiLocale = useUiLocale();
+  const figures = useUsageCostFigures(usage, mode);
+  const { view, chart } = figures;
+  const maxProviderCost = Math.max(0, ...view.providers.map((entry) => entry.cost));
+  const maxModelCost = Math.max(
+    0,
+    ...view.models.filter((entry) => entry.priced).map((entry) => entry.cost),
+  );
 
   return (
-    <SettingsSection
-      searchId="usage.cost"
-      title={uiText("Cost (USD)", undefined, undefined, uiLocale)}
-    >
-      <UsageCostContent
-        usage={usage}
-        range={range}
-        showRangeSelector={false}
-        labelCurrency={false}
-      />
-    </SettingsSection>
+    <>
+      {/* Headline figures. The cost card is the one place on this page that
+          names the currency; every other value keeps only the dollar sign. */}
+      <div className={KPI_GRID_CLASS} {...settingsSearchAnchorProps("usage.cost", "section")}>
+        <UsageKpiCard
+          label={costHeading(figures.reported, true, uiLocale)}
+          infoLabel={uiText("About estimated cost", undefined, undefined, uiLocale)}
+          info={<CostEstimateExplanation reported={figures.reported} />}
+          value={
+            <div className={KPI_VALUE_CLASS} data-usage-cost-hero-value="true">
+              {formatUsd(figures.costDisplay)}
+            </div>
+          }
+          sub={
+            figures.reported
+              ? uiText("Reported and API rates", undefined, undefined, uiLocale)
+              : uiText("At API rates", undefined, undefined, uiLocale)
+          }
+        />
+        <UsageKpiCard
+          tileId="processed"
+          label={uiText("Tokens", undefined, undefined, uiLocale)}
+          info={uiText(
+            "Input plus output. Cached input counts again each time a request reads it.",
+            undefined,
+            undefined,
+            uiLocale,
+          )}
+          value={
+            <TokenCountFigure
+              value={figures.processedDisplay}
+              context="composition-processed"
+              suffix=""
+              valueClassName={KPI_VALUE_CLASS}
+            />
+          }
+          sub={
+            view.input > 0 ? (
+              <span data-usage-cached-share>
+                {uiText(
+                  "{percent}% of input cached",
+                  { percent: figures.cachedInputPercentDisplay.toFixed(1) },
+                  undefined,
+                  uiLocale,
+                )}
+              </span>
+            ) : view.hasInputDetail ? undefined : (
+              uiText("Older history recorded output only", undefined, undefined, uiLocale)
+            )
+          }
+        />
+        {timeCard}
+        <UsageKpiCard
+          tileId="cache-savings"
+          label={uiText("Net cache savings", undefined, undefined, uiLocale)}
+          info={cacheSavingsExplanation(figures.reported, uiLocale)}
+          value={
+            <div className={KPI_VALUE_CLASS} data-usage-composition-value="cache-savings">
+              {figures.cacheSavingsNotRecorded
+                ? uiText("Not recorded", undefined, undefined, uiLocale)
+                : formatUsd(figures.cacheSavingsDisplay)}
+            </div>
+          }
+          sub={
+            view.rollup.cacheSavings < 0
+              ? uiText(
+                  "Cache writes cost more than reads have saved",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )
+              : uiText("vs. no caching", undefined, undefined, uiLocale)
+          }
+        />
+      </div>
+
+      <SettingsSection
+        searchId="usage.chart"
+        title={
+          mode === "cost"
+            ? uiText("Daily cost", undefined, undefined, uiLocale)
+            : uiText("Daily tokens", undefined, undefined, uiLocale)
+        }
+        headerAction={measureControl}
+        // The measure control is taller than the overline row's default.
+        className="[&>div:first-child>div]:h-auto"
+      >
+        <div className="px-4 pt-4 pb-3 sm:px-5" data-usage-cost-chart>
+          <TokenCountFigure
+            // All can include lifetime volume predating the daily ledger.
+            // Reuse the aggregate ticker instead of dropping that history or
+            // allowing two displays of the same total to animate differently.
+            value={figures.processedDisplay}
+            context="range"
+            suffix=" tokens in range"
+            className="mb-2"
+            valueClassName="text-xs font-normal text-muted-foreground"
+          />
+          <UsageAreaChart
+            labels={chart.labels}
+            series={chart.series}
+            format={chart.format}
+            displayHeight={CHART_DISPLAY_HEIGHT}
+          />
+          {mode === "tokens" ? <TokenBandLegend /> : null}
+        </div>
+        {/* What the processed total is made of. Spacing, not dividers,
+            separates the figures so wrapping rows never leave stray borders. */}
+        <div className={COMPOSITION_GRID_CLASS}>
+          <StatTile
+            id="cached"
+            label={uiText("Cached input", undefined, undefined, uiLocale)}
+            rawTokens={figures.cachedDisplay}
+          />
+          <StatTile
+            id="uncached"
+            label={uiText("Uncached input", undefined, undefined, uiLocale)}
+            rawTokens={figures.freshDisplay}
+          />
+          <StatTile
+            id="output"
+            label={uiText("Output", undefined, undefined, uiLocale)}
+            rawTokens={figures.outputDisplay}
+            detail={reasoningDetail(figures)}
+          />
+        </div>
+      </SettingsSection>
+
+      <SettingsSection
+        searchId="usage.models"
+        title={uiText("By model", undefined, undefined, uiLocale)}
+      >
+        {view.providers.length > 0 ? (
+          <div
+            className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-6 gap-y-4 border-b border-border-subtle px-4 py-4 sm:px-5"
+            data-usage-provider-strip
+          >
+            {view.providers.map((entry) => (
+              <UsageProviderSummary key={entry.provider} entry={entry} maxCost={maxProviderCost} />
+            ))}
+          </div>
+        ) : null}
+        <div className="min-w-0 max-w-full overflow-x-auto" data-usage-model-table-scroll>
+          <table className="w-full min-w-[38rem] border-collapse text-ui" data-usage-model-table>
+            <thead>
+              <tr className="text-2xs text-muted-foreground">
+                <th scope="col" className="py-2 pr-4 pl-4 text-left font-medium sm:pl-5">
+                  {uiText("Model", undefined, undefined, uiLocale)}
+                </th>
+                <th scope="col" className="py-2 pr-4">
+                  <span className="sr-only">
+                    {uiText("Share of cost", undefined, undefined, uiLocale)}
+                  </span>
+                </th>
+                <th scope="col" className="py-2 pr-4 text-right font-medium">
+                  {uiText("Tokens", undefined, undefined, uiLocale)}
+                </th>
+                <th scope="col" className="whitespace-nowrap py-2 pr-4 text-right font-medium">
+                  <ModelTimeHeading recordingUtc={figures.recordingUtc} />
+                </th>
+                <th scope="col" className="py-2 pr-4 text-right font-medium sm:pr-5">
+                  {uiText("Cost", undefined, undefined, uiLocale)}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {view.models.length === 0 ? (
+                <tr className="border-t border-border-subtle">
+                  <td colSpan={5} className="px-4 py-3 text-xs text-muted-foreground sm:px-5">
+                    {uiText("Nothing recorded in this period.", undefined, undefined, uiLocale)}
+                  </td>
+                </tr>
+              ) : (
+                visibleModelRows(figures).map((entry) => (
+                  <UsageModelRow
+                    key={JSON.stringify([entry.provider, entry.model])}
+                    entry={entry}
+                    layout="settings"
+                    maxCost={maxModelCost}
+                  />
+                ))
+              )}
+              {view.unattributed > 0 ? (
+                <tr className="border-t border-border-subtle" data-usage-unattributed-row>
+                  <td className="py-2.5 pr-4 pl-4 font-medium text-foreground sm:pl-5">
+                    <UnattributedLabel />
+                  </td>
+                  <td className="py-2.5 pr-4" aria-hidden="true">
+                    <div className="h-1.5 rounded-full bg-muted" />
+                  </td>
+                  <td className="py-2.5 pr-4 text-right">
+                    <TokenCountFigure
+                      value={figures.unattributedDisplay}
+                      context="unattributed"
+                      suffix=""
+                      align="right"
+                      valueClassName="text-xs font-normal text-muted-foreground"
+                    />
+                  </td>
+                  <td className="py-2.5 pr-4 text-right text-2xs text-muted-foreground">
+                    {uiText("—", undefined, undefined, uiLocale)}
+                  </td>
+                  <td className="py-2.5 pr-4 text-right text-sm text-muted-foreground sm:pr-5">
+                    {uiText("Unpriced", undefined, undefined, uiLocale)}
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+        <div className="flex flex-col gap-2 border-t border-border-subtle px-4 py-3 text-2xs text-subtle-foreground sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <CostCoverageLine reported={figures.reported} />
+            <CostQualityTerms
+              figures={figures}
+              className="flex flex-wrap items-baseline gap-x-4 gap-y-1"
+            />
+          </div>
+          <UnknownCacheTtlNote tokens={view.rollup.unknownCacheWriteTokens} />
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <ModelTimeCoverage figures={figures} />
+            <ShowAllModelsButton figures={figures} />
+          </div>
+        </div>
+      </SettingsSection>
+    </>
   );
 }
 

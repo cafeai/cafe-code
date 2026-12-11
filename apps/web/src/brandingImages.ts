@@ -199,10 +199,8 @@ export async function uploadSidebarBrandImage(
     : await fetchAppResource(resolvePrimaryEnvironmentHttpUrl("/api/branding/sidebar-image"), init);
 
   if (!response.ok) {
-    const message = (await response.text()).trim();
-    throw new Error(
-      message || uiText("Sidebar image upload failed ({status}).", { status: response.status }),
-    );
+    // The response body is server-received text; never surface it.
+    throw new Error(uiText("Sidebar image upload failed ({status}).", { status: response.status }));
   }
 
   let payload: { readonly sidebarBrandImage?: unknown };

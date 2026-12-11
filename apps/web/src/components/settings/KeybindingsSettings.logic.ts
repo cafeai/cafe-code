@@ -154,16 +154,59 @@ function conflictsWithWhen(leftWhen: string, rightWhen: string): boolean {
   return leftWhen.length === 0 || rightWhen.length === 0 || leftWhen === rightWhen;
 }
 
+export function shortcutConflictKey(
+  input: string,
+  platform: string = typeof navigator !== "undefined" ? navigator.platform : "",
+): string {
+  const mac = isMacPlatform(platform);
+  const tokens = input
+    .trim()
+    .toLowerCase()
+    .split("+")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (tokens.length === 0) return "";
+  const key = tokens[tokens.length - 1]!;
+  let meta = false;
+  let ctrl = false;
+  let alt = false;
+  let shift = false;
+  for (let index = 0; index < tokens.length - 1; index += 1) {
+    const mod = tokens[index]!;
+    if (mod === "mod" || mod === "cmdorctrl" || mod === "commandorcontrol") {
+      if (mac) meta = true;
+      else ctrl = true;
+    } else if (mod === "meta" || mod === "cmd" || mod === "command" || mod === "super") {
+      meta = true;
+    } else if (mod === "ctrl" || mod === "control") {
+      ctrl = true;
+    } else if (mod === "alt" || mod === "option" || mod === "opt") {
+      alt = true;
+    } else if (mod === "shift") {
+      shift = true;
+    }
+  }
+  const parts: string[] = [];
+  if (meta) parts.push("meta");
+  if (ctrl) parts.push("ctrl");
+  if (alt) parts.push("alt");
+  if (shift) parts.push("shift");
+  parts.push(key === " " ? "space" : key === "escape" ? "esc" : key);
+  return parts.join("+");
+}
+
 export function keybindingConflictLabels(
   rows: ReadonlyArray<KeybindingRow>,
   input: { readonly rowId: string; readonly key: string; readonly when: string },
+  platform?: string,
 ): ReadonlyArray<string> {
   if (input.key.trim().length === 0) return [];
+  const normalizedTarget = shortcutConflictKey(input.key, platform);
   const conflicts = rows
     .filter(
       (candidate) =>
         candidate.id !== input.rowId &&
-        candidate.key === input.key &&
+        shortcutConflictKey(candidate.key, platform) === normalizedTarget &&
         conflictsWithWhen(candidate.when, input.when),
     )
     .map((candidate) => commandLabel(candidate.command));

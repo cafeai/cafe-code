@@ -32,27 +32,21 @@ interface IndexedEntry extends SettingsSearchEntry {
 }
 
 const section = {
-  languageTime: (locale: UiLocale) => uiText("Language & time", undefined, undefined, locale),
-  projects: (locale: UiLocale) => uiText("Projects & workspaces", undefined, undefined, locale),
-  dataProfile: (locale: UiLocale) => uiText("Data profile", undefined, undefined, locale),
-  files: (locale: UiLocale) => uiText("Files", undefined, undefined, locale),
-  desktop: (locale: UiLocale) => uiText("Desktop", undefined, undefined, locale),
+  languageRegion: (locale: UiLocale) => uiText("Language & region", undefined, undefined, locale),
+  newChats: (locale: UiLocale) => uiText("New chats", undefined, undefined, locale),
+  thisComputer: (locale: UiLocale) => uiText("This computer", undefined, undefined, locale),
   about: (locale: UiLocale) => uiText("About", undefined, undefined, locale),
-  interface: (locale: UiLocale) => uiText("Interface", undefined, undefined, locale),
+  theme: (locale: UiLocale) => uiText("Theme", undefined, undefined, locale),
   sidebar: (locale: UiLocale) => uiText("Sidebar", undefined, undefined, locale),
-  appIcon: (locale: UiLocale) => uiText("App icon", undefined, undefined, locale),
-  motion: (locale: UiLocale) => uiText("Motion", undefined, undefined, locale),
-  weather: (locale: UiLocale) => uiText("Weather effects", undefined, undefined, locale),
-  atrium: (locale: UiLocale) => uiText("Task Atrium", undefined, undefined, locale),
-  navigation: (locale: UiLocale) => uiText("Navigation", undefined, undefined, locale),
+  effects: (locale: UiLocale) => uiText("Effects", undefined, undefined, locale),
+  layout: (locale: UiLocale) => uiText("Layout", undefined, undefined, locale),
   replies: (locale: UiLocale) => uiText("Replies", undefined, undefined, locale),
-  confirmations: (locale: UiLocale) => uiText("Confirmations", undefined, undefined, locale),
-  aiDefaults: (locale: UiLocale) => uiText("AI defaults", undefined, undefined, locale),
-  cafeManagement: (locale: UiLocale) => uiText("Cafe management", undefined, undefined, locale),
+  defaults: (locale: UiLocale) => uiText("Defaults", undefined, undefined, locale),
+  agentAccess: (locale: UiLocale) => uiText("Agent access", undefined, undefined, locale),
   globalDictation: (locale: UiLocale) => uiText("Global dictation", undefined, undefined, locale),
-  localServer: (locale: UiLocale) => uiText("Local server", undefined, undefined, locale),
+  signInSecurity: (locale: UiLocale) => uiText("Sign-in security", undefined, undefined, locale),
   dataCollection: (locale: UiLocale) => uiText("Data collection", undefined, undefined, locale),
-  history: (locale: UiLocale) => uiText("History", undefined, undefined, locale),
+  history: (locale: UiLocale) => uiText("Chat history", undefined, undefined, locale),
 } as const;
 
 const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
@@ -68,7 +62,7 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     path: "/settings/general",
     kind: "setting",
     title: (locale) => uiText("Language", undefined, undefined, locale),
-    section: section.languageTime,
+    section: section.languageRegion,
     keywords: (locale) =>
       uiText(
         "interface language, translation, Japanese, Korean, English",
@@ -82,61 +76,58 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     path: "/settings/general",
     kind: "setting",
     title: (locale) => uiText("Time format", undefined, undefined, locale),
-    section: section.languageTime,
+    section: section.languageRegion,
     keywords: (locale) =>
       uiText("clock, timestamp, 12-hour, 24-hour", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "general.defaultProjectFolder",
-    path: "/settings/general",
-    kind: "setting",
-    title: (locale) => uiText("Default project folder", undefined, undefined, locale),
-    section: section.projects,
-    keywords: (locale) =>
-      uiText("directory, path, workspace", undefined, "settings search keywords", locale),
   },
   {
     id: "general.newChats",
     path: "/settings/general",
     kind: "setting",
-    title: (locale) => uiText("New chats", undefined, undefined, locale),
-    section: section.projects,
+    title: (locale) => uiText("Start in", undefined, "new chat workspace", locale),
+    section: section.newChats,
     keywords: (locale) =>
-      uiText("worktree, local, default workspace", undefined, "settings search keywords", locale),
+      uiText(
+        "worktree, local, default workspace, new chats",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
   {
-    id: "general.activeEnvironment",
+    id: "general.defaultProjectFolder",
     path: "/settings/general",
     kind: "setting",
-    title: (locale) => uiText("Active environment", undefined, undefined, locale),
-    section: section.dataProfile,
+    title: (locale) => uiText("Project folder", undefined, undefined, locale),
+    section: section.newChats,
     keywords: (locale) =>
-      uiText("debug, production, profile", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "general.dataDirectory",
-    path: "/settings/general",
-    kind: "setting",
-    title: (locale) => uiText("Data directory", undefined, undefined, locale),
-    section: section.dataProfile,
-    keywords: (locale) =>
-      uiText("database, storage, folder, path", undefined, "settings search keywords", locale),
+      uiText(
+        "directory, path, workspace, default project folder",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
   {
     id: "general.defaultEditor",
     path: "/settings/general",
     kind: "setting",
-    title: (locale) => uiText("Default editor", undefined, undefined, locale),
-    section: section.files,
+    title: (locale) => uiText("Open file links in", undefined, undefined, locale),
+    section: section.newChats,
     keywords: (locale) =>
-      uiText("VS Code, IDE, open files, file links", undefined, "settings search keywords", locale),
+      uiText(
+        "default editor, VS Code, IDE, open files",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
   {
     id: "general.keepAwake",
     path: "/settings/general",
     kind: "setting",
     title: (locale) => uiText("Keep awake", undefined, undefined, locale),
-    section: section.desktop,
+    section: section.thisComputer,
     keywords: (locale) =>
       uiText("sleep, power, screen, caffeinate", undefined, "settings search keywords", locale),
     available: (availability) => availability.keepAwake,
@@ -146,7 +137,7 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     path: "/settings/general",
     kind: "setting",
     title: (locale) => uiText("Work with the lid closed", undefined, undefined, locale),
-    section: section.desktop,
+    section: section.thisComputer,
     keywords: (locale) =>
       uiText("lid, sleep, Mac, background, awake", undefined, "settings search keywords", locale),
     available: (availability) => availability.macKeepAwake === true,
@@ -159,6 +150,34 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     section: section.about,
     keywords: (locale) =>
       uiText("update, about, release, build", undefined, "settings search keywords", locale),
+  },
+  {
+    id: "general.diagnostics",
+    path: "/settings/general",
+    kind: "setting",
+    title: (locale) => uiText("Diagnostics", undefined, undefined, locale),
+    section: section.about,
+    keywords: (locale) =>
+      uiText(
+        "logs, traces, processes, health, debug",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+  {
+    id: "general.dataDirectory",
+    path: "/settings/general",
+    kind: "setting",
+    title: (locale) => uiText("Data folder", undefined, undefined, locale),
+    section: section.about,
+    keywords: (locale) =>
+      uiText(
+        "data directory, database, storage, path, debug, production, profile",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
 
   // Appearance (including the former Ambiance page)
@@ -173,10 +192,24 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     path: "/settings/appearance",
     kind: "setting",
     title: (locale) => uiText("Theme", undefined, undefined, locale),
-    section: section.interface,
+    section: section.theme,
     keywords: (locale) =>
       uiText(
         "dark mode, light mode, color scheme, night",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+  {
+    id: "appearance.accentColor",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("Accent", undefined, "accent color", locale),
+    section: section.theme,
+    keywords: (locale) =>
+      uiText(
+        "accent color, colour, highlight, tint, sidebar, stars, glow",
         undefined,
         "settings search keywords",
         locale,
@@ -187,202 +220,176 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     path: "/settings/appearance",
     kind: "setting",
     title: (locale) => uiText("Interface size", undefined, undefined, locale),
-    section: section.interface,
+    section: section.theme,
     keywords: (locale) =>
       uiText("zoom, font size, text size, scale", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "appearance.accentColor",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("Accent color", undefined, undefined, locale),
-    section: section.interface,
-    keywords: (locale) =>
-      uiText(
-        "colour, highlight, tint, sidebar, stars, glow, mascot",
-        undefined,
-        "settings search keywords",
-        locale,
-      ),
-  },
-  {
-    id: "appearance.brandingPrefix",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("Branding prefix", undefined, undefined, locale),
-    section: section.sidebar,
-    keywords: (locale) =>
-      uiText("name, wordmark, logo", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "appearance.desk",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("Desk", undefined, undefined, locale),
-    section: section.sidebar,
-    keywords: (locale) =>
-      uiText(
-        "open chats, tabs, sidebar view, projects",
-        undefined,
-        "settings search keywords",
-        locale,
-      ),
-  },
-  {
-    id: "appearance.sidebarSearch",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("Sidebar search", undefined, undefined, locale),
-    section: section.sidebar,
-    keywords: (locale) =>
-      uiText("command palette, search button", undefined, "settings search keywords", locale),
   },
   {
     id: "appearance.sidebarImage",
     path: "/settings/appearance",
     kind: "setting",
-    title: (locale) => uiText("Sidebar image", undefined, undefined, locale),
+    title: (locale) => uiText("Image", undefined, "sidebar image", locale),
     section: section.sidebar,
     keywords: (locale) =>
-      uiText("background, wallpaper, picture", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "appearance.appIcon",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("Icon", undefined, "app icon setting", locale),
-    section: section.appIcon,
-    keywords: (locale) =>
-      uiText("app icon, dock, taskbar, logo", undefined, "settings search keywords", locale),
-    available: (availability) => availability.appIcon === true,
+      uiText(
+        "sidebar image, background, wallpaper, picture",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
   {
     id: "appearance.sidebarAttribution",
     path: "/settings/appearance",
     kind: "setting",
-    title: (locale) => uiText("Sidebar attribution", undefined, undefined, locale),
+    title: (locale) => uiText("Show image credit", undefined, undefined, locale),
     section: section.sidebar,
-    keywords: (locale) => uiText("credit, artist", undefined, "settings search keywords", locale),
+    keywords: (locale) =>
+      uiText("attribution, credit, artist", undefined, "settings search keywords", locale),
   },
   {
-    id: "appearance.animateWhileUnfocused",
+    id: "appearance.brandingPrefix",
     path: "/settings/appearance",
     kind: "setting",
-    title: (locale) => uiText("Animate while unfocused", undefined, undefined, locale),
-    section: section.motion,
+    title: (locale) => uiText("Name", undefined, "sidebar wordmark", locale),
+    section: section.sidebar,
     keywords: (locale) =>
-      uiText("background animation, pause, battery", undefined, "settings search keywords", locale),
+      uiText("branding prefix, wordmark, logo", undefined, "settings search keywords", locale),
+  },
+  {
+    id: "appearance.sidebarSearch",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("Search button", undefined, undefined, locale),
+    section: section.sidebar,
+    keywords: (locale) =>
+      uiText("sidebar search, command palette", undefined, "settings search keywords", locale),
+  },
+  {
+    id: "appearance.appIcon",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("App icon", undefined, undefined, locale),
+    section: section.sidebar,
+    keywords: (locale) =>
+      uiText("dock, taskbar, logo, icon", undefined, "settings search keywords", locale),
+    available: (availability) => availability.appIcon === true,
+  },
+  {
+    id: "appearance.weatherLayer",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("Background effects", undefined, undefined, locale),
+    section: section.effects,
+    keywords: (locale) =>
+      uiText(
+        "ambiance, weather, rain, snow, animation",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+  {
+    id: "appearance.weatherEffect",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("Style", undefined, "background effect", locale),
+    section: section.effects,
+    keywords: (locale) =>
+      uiText(
+        "ambiance, weather, rain, snow, aurora, effect",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+  {
+    id: "appearance.weatherIntensity",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("Strength", undefined, "background effect", locale),
+    section: section.effects,
+    keywords: (locale) =>
+      uiText("ambiance, intensity, opacity, amount", undefined, "settings search keywords", locale),
+  },
+  {
+    id: "appearance.weatherReact",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("React to chat activity", undefined, undefined, locale),
+    section: section.effects,
+    keywords: (locale) =>
+      uiText("ambiance, activity, weather", undefined, "settings search keywords", locale),
+  },
+  {
+    id: "appearance.weatherSurfaces",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("Show on", undefined, "effect surfaces", locale),
+    section: section.effects,
+    keywords: (locale) =>
+      uiText(
+        "ambiance, surfaces, sidebar, chat, composer",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
   {
     id: "appearance.sidebarStarMotion",
     path: "/settings/appearance",
     kind: "setting",
     title: (locale) => uiText("Sidebar stars", undefined, undefined, locale),
-    section: section.motion,
+    section: section.effects,
     keywords: (locale) =>
-      uiText("stars, drift, still, battery, power", undefined, "settings search keywords", locale),
+      uiText(
+        "stars, drift, still, off, battery, power",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
   {
-    id: "appearance.sidebarStarSpeed",
+    id: "appearance.animateWhileUnfocused",
     path: "/settings/appearance",
     kind: "setting",
-    title: (locale) => uiText("Sidebar star speed", undefined, undefined, locale),
-    section: section.motion,
+    title: (locale) => uiText("Animate while unfocused", undefined, undefined, locale),
+    section: section.effects,
     keywords: (locale) =>
-      uiText("stars, animation speed", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "appearance.weatherLayer",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("Weather layer", undefined, undefined, locale),
-    section: section.weather,
-    keywords: (locale) =>
-      uiText("ambiance, rain, snow, effects", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "appearance.weatherEffect",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("Effect", undefined, undefined, locale),
-    section: section.weather,
-    keywords: (locale) =>
-      uiText("ambiance, rain, snow, aurora", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "appearance.weatherIntensity",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("Intensity", undefined, undefined, locale),
-    section: section.weather,
-    keywords: (locale) => uiText("ambiance, amount", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "appearance.weatherOpacity",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("Opacity", undefined, undefined, locale),
-    section: section.weather,
-    keywords: (locale) =>
-      uiText("ambiance, transparency", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "appearance.weatherReact",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("React to chat", undefined, undefined, locale),
-    section: section.weather,
-    keywords: (locale) =>
-      uiText("ambiance, activity", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "appearance.weatherSurfaces",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("Surfaces", undefined, undefined, locale),
-    section: section.weather,
-    keywords: (locale) =>
-      uiText("ambiance, sidebar, composer", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "appearance.weatherColor",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("Weather color", undefined, undefined, locale),
-    section: section.weather,
-    keywords: (locale) => uiText("ambiance, colour", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "appearance.atriumColor",
-    path: "/settings/appearance",
-    kind: "setting",
-    title: (locale) => uiText("Atrium color", undefined, undefined, locale),
-    section: section.atrium,
-    keywords: (locale) => uiText("colour, tasks", undefined, "settings search keywords", locale),
+      uiText("background animation, pause, battery", undefined, "settings search keywords", locale),
   },
 
-  // Chats
+  // Chats & tabs
   {
     id: "page:chats",
     path: "/settings/chat-threads",
     kind: "page",
-    title: (locale) => uiText("Chats", undefined, undefined, locale),
+    title: (locale) => uiText("Chats & tabs", undefined, undefined, locale),
   },
   {
-    id: "chats.taskAtrium",
+    id: "appearance.desk",
     path: "/settings/chat-threads",
     kind: "setting",
-    title: (locale) => uiText("Task Atrium", undefined, undefined, locale),
-    section: section.navigation,
+    title: (locale) => uiText("Desk", undefined, undefined, locale),
+    section: section.layout,
     keywords: (locale) =>
-      uiText("tasks, agents, overview", undefined, "settings search keywords", locale),
+      uiText("open chats, sidebar view, projects", undefined, "settings search keywords", locale),
+  },
+  {
+    id: "chats.tabs",
+    path: "/settings/chat-threads",
+    kind: "setting",
+    title: (locale) => uiText("Tab bar", undefined, undefined, locale),
+    section: section.layout,
+    keywords: (locale) =>
+      uiText("chat tabs, tabs, desk", undefined, "settings search keywords", locale),
   },
   {
     id: "chats.clickBehavior",
     path: "/settings/chat-threads",
     kind: "setting",
     title: (locale) => uiText("Clicking a chat", undefined, undefined, locale),
-    section: section.navigation,
+    section: section.layout,
     keywords: (locale) =>
       uiText(
         "preview, open, single click, double click",
@@ -392,36 +399,43 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       ),
   },
   {
-    id: "chats.tabs",
+    id: "chats.taskAtrium",
     path: "/settings/chat-threads",
     kind: "setting",
-    title: (locale) => uiText("Chat tabs", undefined, undefined, locale),
-    section: section.navigation,
+    title: (locale) => uiText("Atrium button", undefined, undefined, locale),
+    section: section.layout,
     keywords: (locale) =>
-      uiText("tabs, tab bar, desk", undefined, "settings search keywords", locale),
+      uiText("task atrium, tasks, agents, overview", undefined, "settings search keywords", locale),
   },
   {
     id: "chats.assistantOutput",
     path: "/settings/chat-threads",
     kind: "setting",
-    title: (locale) => uiText("Assistant output", undefined, undefined, locale),
+    title: (locale) => uiText("Show replies as they're written", undefined, undefined, locale),
     section: section.replies,
     keywords: (locale) =>
-      uiText("streaming, live replies", undefined, "settings search keywords", locale),
+      uiText(
+        "streaming, live replies, assistant output",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
   {
     id: "chats.autoOpenPlan",
     path: "/settings/chat-threads",
     kind: "setting",
-    title: (locale) => uiText("Auto-open plan panel", undefined, undefined, locale),
+    title: (locale) =>
+      uiText("Open finished plans in the side panel", undefined, undefined, locale),
     section: section.replies,
-    keywords: (locale) => uiText("plan, side panel", undefined, "settings search keywords", locale),
+    keywords: (locale) =>
+      uiText("plan, side panel, auto-open", undefined, "settings search keywords", locale),
   },
   {
     id: "chats.selectionCopy",
     path: "/settings/chat-threads",
     kind: "setting",
-    title: (locale) => uiText("Chat selection copy", undefined, undefined, locale),
+    title: (locale) => uiText("Copy selected text as", undefined, undefined, locale),
     section: section.replies,
     keywords: (locale) =>
       uiText(
@@ -432,29 +446,13 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       ),
   },
   {
-    id: "chats.customInstructions",
-    path: "/settings/chat-threads",
+    id: "providers.customInstructions",
+    path: "/settings/providers",
     kind: "setting",
     title: (locale) => uiText("Custom instructions", undefined, undefined, locale),
-    section: section.replies,
+    section: section.defaults,
     keywords: (locale) =>
       uiText("system prompt, instructions, prompt", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "chats.archiveConfirmation",
-    path: "/settings/chat-threads",
-    kind: "setting",
-    title: (locale) => uiText("Archive confirmation", undefined, undefined, locale),
-    section: section.confirmations,
-    keywords: (locale) => uiText("confirm, dialog", undefined, "settings search keywords", locale),
-  },
-  {
-    id: "chats.deleteConfirmation",
-    path: "/settings/chat-threads",
-    kind: "setting",
-    title: (locale) => uiText("Delete confirmation", undefined, undefined, locale),
-    section: section.confirmations,
-    keywords: (locale) => uiText("confirm, dialog", undefined, "settings search keywords", locale),
   },
 
   // Notifications and keybindings
@@ -494,9 +492,9 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     id: "page:keybindings",
     path: "/settings/keybindings",
     kind: "page",
-    title: (locale) => uiText("Keybindings", undefined, undefined, locale),
+    title: (locale) => uiText("Keyboard", undefined, undefined, locale),
     keywords: (locale) =>
-      uiText("shortcuts, hotkeys, keyboard", undefined, "settings search keywords", locale),
+      uiText("keybindings, shortcuts, hotkeys", undefined, "settings search keywords", locale),
   },
 
   // Providers (accounts are added from the live provider list)
@@ -504,16 +502,21 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     id: "page:providers",
     path: "/settings/providers",
     kind: "page",
-    title: (locale) => uiText("Providers", undefined, undefined, locale),
+    title: (locale) => uiText("Agents", undefined, undefined, locale),
     keywords: (locale) =>
-      uiText("accounts, models, AI", undefined, "settings search keywords", locale),
+      uiText(
+        "providers, accounts, Codex, Claude, models",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
   {
     id: "providers.namingModel",
     path: "/settings/providers",
     kind: "setting",
     title: (locale) => uiText("Automatic naming model", undefined, undefined, locale),
-    section: section.aiDefaults,
+    section: section.defaults,
     keywords: (locale) =>
       uiText(
         "chat title, branch name, text generation",
@@ -538,20 +541,18 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
 
   // Cafe tools
   {
-    id: "page:mcp",
-    path: "/settings/mcp",
-    kind: "page",
-    title: (locale) => uiText("Cafe tools", undefined, undefined, locale),
-    keywords: (locale) =>
-      uiText("MCP, management tools", undefined, "settings search keywords", locale),
-  },
-  {
     id: "mcp.managementTools",
-    path: "/settings/mcp",
+    path: "/settings/providers",
     kind: "setting",
-    title: (locale) => uiText("Enable Cafe management tools", undefined, undefined, locale),
-    section: section.cafeManagement,
-    keywords: (locale) => uiText("MCP, automation", undefined, "settings search keywords", locale),
+    title: (locale) => uiText("Let agents manage Cafe", undefined, undefined, locale),
+    section: section.agentAccess,
+    keywords: (locale) =>
+      uiText(
+        "MCP, Cafe tools, management tools, agent access",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
 
   // Dictation
@@ -559,10 +560,10 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     id: "page:dictation",
     path: "/settings/dictation",
     kind: "page",
-    title: (locale) => uiText("Dictation", undefined, undefined, locale),
+    title: (locale) => uiText("Voice", undefined, undefined, locale),
     keywords: (locale) =>
       uiText(
-        "voice, speech, transcription, microphone",
+        "dictation, speech, microphone, transcription",
         undefined,
         "settings search keywords",
         locale,
@@ -580,7 +581,7 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     id: "dictation.global",
     path: "/settings/dictation",
     kind: "setting",
-    title: (locale) => uiText("Global dictation", undefined, undefined, locale),
+    title: (locale) => uiText("Dictate in any app", undefined, undefined, locale),
     keywords: (locale) =>
       uiText("any app, system-wide, voice", undefined, "settings search keywords", locale),
     available: (availability) => availability.macDesktop,
@@ -600,9 +601,14 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     id: "page:sourceControl",
     path: "/settings/source-control",
     kind: "page",
-    title: (locale) => uiText("Source control", undefined, undefined, locale),
+    title: (locale) => uiText("Git", undefined, undefined, locale),
     keywords: (locale) =>
-      uiText("git, GitHub, GitLab", undefined, "settings search keywords", locale),
+      uiText(
+        "source control, GitHub, version control",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
   {
     id: "sourceControl.versionControl",
@@ -626,24 +632,34 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     id: "page:connections",
     path: "/settings/connections",
     kind: "page",
-    title: (locale) => uiText("Connections", undefined, undefined, locale),
+    title: (locale) => uiText("Remote access", undefined, undefined, locale),
     keywords: (locale) =>
-      uiText("remote, server, pairing", undefined, "settings search keywords", locale),
+      uiText(
+        "connections, remote, pairing, network",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
   {
     id: "connections.savedEnvironments",
     path: "/settings/connections",
     kind: "setting",
-    title: (locale) => uiText("Saved environments", undefined, undefined, locale),
+    title: (locale) => uiText("Servers you connect to", undefined, undefined, locale),
     keywords: (locale) =>
-      uiText("remote server, connect, pairing code", undefined, "settings search keywords", locale),
+      uiText(
+        "saved environments, remote servers, add server",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
   {
     id: "connections.relay",
     path: "/settings/connections",
     kind: "setting",
-    title: (locale) => uiText("Relay access", undefined, undefined, locale),
-    section: section.localServer,
+    title: (locale) => uiText("Relay", undefined, undefined, locale),
+    section: section.thisComputer,
     keywords: (locale) =>
       uiText(
         "relay, mesh, tunnel, remote invitation",
@@ -656,17 +672,22 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     id: "connections.networkAccess",
     path: "/settings/connections",
     kind: "setting",
-    title: (locale) => uiText("Network access", undefined, undefined, locale),
-    section: section.localServer,
+    title: (locale) => uiText("Allow other devices to connect", undefined, undefined, locale),
+    section: section.thisComputer,
     keywords: (locale) =>
-      uiText("LAN, remote access, port", undefined, "settings search keywords", locale),
+      uiText(
+        "network access, LAN, remote access, port",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
   {
     id: "connections.https",
     path: "/settings/connections",
     kind: "setting",
     title: (locale) => uiText("HTTPS", undefined, undefined, locale),
-    section: section.localServer,
+    section: section.thisComputer,
     keywords: (locale) =>
       uiText("TLS, SSL, certificate", undefined, "settings search keywords", locale),
     available: (availability) => availability.desktop,
@@ -676,7 +697,7 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     path: "/settings/connections",
     kind: "setting",
     title: (locale) => uiText("HTTPS certificate addresses", undefined, undefined, locale),
-    section: section.localServer,
+    section: section.signInSecurity,
     keywords: (locale) =>
       uiText(
         "TLS, SSL, IP, hostname, DNS, wildcard, SAN",
@@ -690,7 +711,7 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     path: "/settings/connections",
     kind: "setting",
     title: (locale) => uiText("Admin password", undefined, undefined, locale),
-    section: section.localServer,
+    section: section.signInSecurity,
     keywords: (locale) =>
       uiText("password, sign in", undefined, "settings search keywords", locale),
   },
@@ -699,7 +720,7 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     path: "/settings/connections",
     kind: "setting",
     title: (locale) => uiText("Two-factor authentication", undefined, undefined, locale),
-    section: section.localServer,
+    section: section.signInSecurity,
     keywords: (locale) =>
       uiText("2FA, TOTP, authenticator, MFA", undefined, "settings search keywords", locale),
   },
@@ -761,10 +782,15 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     id: "page:recentlyDeleted",
     path: "/settings/recently-deleted",
     kind: "page",
-    title: (locale) => uiText("Recently deleted", undefined, undefined, locale),
+    title: (locale) => uiText("Trash", undefined, undefined, locale),
     section: section.history,
     keywords: (locale) =>
-      uiText("trash, recycle bin, restore", undefined, "settings search keywords", locale),
+      uiText(
+        "recently deleted, recycle bin, deleted chats",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
   },
 
   // Diagnostics

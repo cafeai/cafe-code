@@ -3,7 +3,7 @@
 The field at the top of the Settings sidebar finds settings by name, section,
 synonym or provider account name. ⌘F (Ctrl+F on Windows/Linux) focuses it while
 Settings is open; pressing it again in the field, or inside a dialog, falls
-through to the browser's own find. The Keybindings page keeps ⌘F for its own
+through to the browser's own find. The Keyboard page keeps ⌘F for its own
 keybinding filter. The query persists while moving between Settings pages and
 resets when you leave Settings.
 
@@ -38,7 +38,7 @@ its top. Platform-only rows (Keep awake, HTTPS, global dictation) declare
 ## Limits
 
 - Values inside settings (for example a provider's models or a specific
-  keybinding) are not searched; the Keybindings page keeps its own filter.
+  keybinding) are not searched; the Keyboard page keeps its own filter.
 - Settings that live inside dialogs or collapsed rows are found through their
   section or page.
 - At most 40 results are shown for a query.

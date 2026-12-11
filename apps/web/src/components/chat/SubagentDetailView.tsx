@@ -34,7 +34,11 @@ import { SubagentAvatar } from "../subagents/SubagentAvatar";
 import { getSUBAGENT_STATUS_UNAVAILABLE_DETAIL } from "../subagents/SubagentRosterRow";
 import { cn } from "~/lib/utils";
 import { useChatPane } from "../../chatPaneContext";
+import { registerAndroidBackHandler } from "../../environments/android/backHandler";
 import { useDelayedFlag } from "../../hooks/useDelayedFlag";
+import { useHasOnScreenKeyboard, useIsMobile } from "../../hooks/useMediaQuery";
+import { shouldYieldHorizontalSwipe, usePullToRefresh } from "../../hooks/useTouchGestures";
+import { triggerHaptic } from "../../lib/haptics";
 import { Button } from "../ui/button";
 import { InfoTip } from "../ui/info-tip";
 import { Skeleton } from "../ui/skeleton";
@@ -245,9 +249,33 @@ function BoundSubagentDetailView({
   );
   const [newUpdateCount, setNewUpdateCount] = useState(0);
   const [retryRevision, setRetryRevision] = useState(0);
+  const isTouchOrMobile = useHasOnScreenKeyboard() || useIsMobile();
+  const [swipeDragX, setSwipeDragX] = useState(0);
+  const [swipeDragging, setSwipeDragging] = useState(false);
+  const swipeStateRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    target: EventTarget | null;
+    status: "pending" | "locked" | "rejected";
+    thresholdHapticFired: boolean;
+  } | null>(null);
+  const pullToRefresh = usePullToRefresh({
+    enabled: isTouchOrMobile,
+    scrollerRef: detailScrollRef,
+    onRefresh: () => refreshDetailRef.current({ immediate: true }),
+  });
   // Fast history reads show nothing; slower ones show message-shaped
   // skeletons (style guide §9) rather than a spinner line.
   const showLoadingSkeleton = useDelayedFlag(loadState.status === "loading");
+
+  useEffect(() => {
+    if (!pane.visible) return;
+    return registerAndroidBackHandler(() => {
+      onBack();
+      return true;
+    });
+  }, [onBack, pane.visible]);
 
   useEffect(() => {
     if (!pane.active || !pane.visible) return;
@@ -494,7 +522,18 @@ function BoundSubagentDetailView({
 
   return (
     <section
-      className="absolute inset-0 z-40 flex min-h-0 min-w-0 flex-col overflow-hidden bg-background animate-enter-from-end"
+      className={cn(
+        "absolute inset-0 z-40 flex min-h-0 min-w-0 flex-col overflow-hidden bg-background animate-enter-from-end",
+        !swipeDragging && "transition-[transform,opacity] duration-200 ease-out",
+      )}
+      style={
+        swipeDragX > 0
+          ? {
+              transform: `translate3d(${swipeDragX}px, 0, 0)`,
+              opacity: Math.max(0.65, 1 - swipeDragX / 420),
+            }
+          : undefined
+      }
       aria-label={uiText(
         "Subagent detail: {value0}",
         { value0: subagent.label },
@@ -502,6 +541,83 @@ function BoundSubagentDetailView({
         uiLocale,
       )}
       data-subagent-detail-view="true"
+      data-cafe-swipe-ignore="true"
+      onTouchStart={(event) => {
+        if (!isTouchOrMobile || event.touches.length !== 1) {
+          swipeStateRef.current = null;
+          return;
+        }
+        const touch = event.touches.item(0);
+        if (!touch) return;
+        swipeStateRef.current = {
+          startX: touch.clientX,
+          startY: touch.clientY,
+          startTime: Date.now(),
+          target: event.target,
+          status: "pending",
+          thresholdHapticFired: false,
+        };
+      }}
+      onTouchMove={(event) => {
+        const swipe = swipeStateRef.current;
+        if (!swipe || !isTouchOrMobile) return;
+        if (event.touches.length !== 1) {
+          swipeStateRef.current = null;
+          setSwipeDragging(false);
+          setSwipeDragX(0);
+          return;
+        }
+        const touch = event.touches.item(0);
+        if (!touch) return;
+        const dx = touch.clientX - swipe.startX;
+        const dy = touch.clientY - swipe.startY;
+        if (swipe.status === "rejected") return;
+        if (swipe.status === "pending") {
+          if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+          if (
+            dx > 12 &&
+            dx > Math.abs(dy) * 1.4 &&
+            !shouldYieldHorizontalSwipe(swipe.target, dx, { allowInsideDialogOrDrawer: true })
+          ) {
+            swipe.status = "locked";
+            setSwipeDragging(true);
+          } else {
+            swipe.status = "rejected";
+            return;
+          }
+        }
+        const nextX = Math.max(0, dx);
+        setSwipeDragX(nextX);
+        if (!swipe.thresholdHapticFired && nextX >= 84) {
+          swipe.thresholdHapticFired = true;
+          triggerHaptic("tick");
+        }
+      }}
+      onTouchEnd={(event) => {
+        const swipe = swipeStateRef.current;
+        swipeStateRef.current = null;
+        if (!swipe || swipe.status !== "locked") {
+          setSwipeDragging(false);
+          setSwipeDragX(0);
+          return;
+        }
+        const touch = event.changedTouches.item(0);
+        const dx = touch ? touch.clientX - swipe.startX : 0;
+        const duration = Math.max(1, Date.now() - swipe.startTime);
+        const velocity = dx / duration;
+        setSwipeDragging(false);
+        if (dx >= 84 || (dx >= 40 && velocity >= 0.45)) {
+          setSwipeDragX(0);
+          onBack();
+          return;
+        }
+        setSwipeDragX(0);
+      }}
+      onTouchCancel={() => {
+        swipeStateRef.current = null;
+        setSwipeDragging(false);
+        setSwipeDragX(0);
+      }}
     >
       <header className="shrink-0 border-b border-border-subtle bg-background/95 px-3 py-2.5 backdrop-blur sm:px-5 sm:py-3">
         <div className="mx-auto flex w-full max-w-3xl min-w-0 items-center gap-2.5">
@@ -567,6 +683,19 @@ function BoundSubagentDetailView({
         }}
       >
         <div className="mx-auto w-full min-w-0 max-w-3xl space-y-5 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
+          {pullToRefresh.pullDistance > 0 || pullToRefresh.refreshing ? (
+            <div
+              className="flex items-center justify-center overflow-hidden text-muted-foreground transition-[height] duration-150"
+              style={{
+                height: pullToRefresh.refreshing
+                  ? 32
+                  : Math.round(pullToRefresh.pullDistance * 0.5),
+              }}
+              aria-hidden="true"
+            >
+              <Spinner className={cn("size-4", pullToRefresh.armed && "text-primary")} />
+            </div>
+          ) : null}
           <section className="min-w-0 rounded-xl border border-border-subtle bg-card p-3 sm:p-4">
             <p className="label-overline">
               {uiText("Current work", undefined, undefined, uiLocale)}

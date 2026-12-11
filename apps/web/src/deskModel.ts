@@ -1,4 +1,11 @@
-import type { EnvironmentId, ScopedThreadRef } from "@cafecode/contracts";
+import type {
+  EnvironmentId,
+  ScopedThreadRef,
+  ThreadId,
+  WorkspaceDeskGroup,
+  WorkspaceDeskLayout,
+  WorkspaceDeskState,
+} from "@cafecode/contracts";
 
 import type { DraftId } from "./composerDraftStore";
 import type { ThreadRouteTarget } from "./threadRoutes";
@@ -963,4 +970,228 @@ export function serializeDesk(desk: DeskState): string {
   // Only persisted navigation collapses that empty pane; editor ownership stays live.
   for (const groupId of deskGroupIds(saved.layout)) saved = collapseEmpty(saved, groupId);
   return JSON.stringify({ version: 1, desk: saved });
+}
+
+function toWorkspaceDeskLayout(layout: DeskLayout): WorkspaceDeskLayout {
+  if (layout.kind === "leaf") {
+    return { kind: "leaf", groupId: layout.groupId };
+  }
+  return {
+    kind: "split",
+    id: layout.id,
+    axis: layout.axis,
+    ratio: layout.ratio,
+    children: [
+      toWorkspaceDeskLayout(layout.children[0]),
+      toWorkspaceDeskLayout(layout.children[1]),
+    ],
+  };
+}
+
+function fromWorkspaceDeskLayout(layout: WorkspaceDeskLayout): DeskLayout {
+  if (layout.kind === "leaf") {
+    return { kind: "leaf", groupId: layout.groupId };
+  }
+  return {
+    kind: "split",
+    id: layout.id,
+    axis: layout.axis,
+    ratio: layout.ratio,
+    children: [
+      fromWorkspaceDeskLayout(layout.children[0]),
+      fromWorkspaceDeskLayout(layout.children[1]),
+    ],
+  };
+}
+
+/**
+ * Extracts the server-synced structural slice of Desk (groups, ordered server
+ * thread tabs, split layout, nextId) while keeping device-local viewport state
+ * (`activeGroupId`, `activeTabKey`, `focusedGroupId`, `previewTabKey`, `draft:`
+ * tabs, `sessionRailDocked`, `sidebarMode`, `closed`) strictly local.
+ */
+export function toWorkspaceDeskState(desk: DeskState, revision: number): WorkspaceDeskState {
+  const previews = Object.values(desk.groups).flatMap((group) =>
+    group.previewTabKey ? [group.previewTabKey] : [],
+  );
+  let normalized = closeTabs(desk, previews, false);
+  for (const groupId of deskGroupIds(normalized.layout)) {
+    normalized = collapseEmpty(normalized, groupId);
+  }
+  const groups: Record<string, WorkspaceDeskGroup> = {};
+  for (const groupId of deskGroupIds(normalized.layout)) {
+    const group = ownGroup(normalized, groupId);
+    if (!group) continue;
+    const threadIds: ThreadId[] = [];
+    for (const tabKey of group.tabs) {
+      const target = ownTarget(normalized, tabKey);
+      if (
+        target?.kind === "server" &&
+        (normalized.environmentId === null ||
+          target.threadRef.environmentId === normalized.environmentId)
+      ) {
+        threadIds.push(target.threadRef.threadId);
+      }
+    }
+    groups[groupId] = {
+      id: group.id,
+      name: group.name,
+      threadIds,
+    };
+  }
+  return {
+    revision,
+    groups,
+    layout: toWorkspaceDeskLayout(normalized.layout),
+    nextId: normalized.nextId,
+  };
+}
+
+function areWorkspaceLayoutsEqual(a: WorkspaceDeskLayout, b: WorkspaceDeskLayout): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "leaf" && b.kind === "leaf") return a.groupId === b.groupId;
+  if (a.kind === "split" && b.kind === "split") {
+    return (
+      a.id === b.id &&
+      a.axis === b.axis &&
+      Math.abs(a.ratio - b.ratio) < 1e-6 &&
+      areWorkspaceLayoutsEqual(a.children[0], b.children[0]) &&
+      areWorkspaceLayoutsEqual(a.children[1], b.children[1])
+    );
+  }
+  return false;
+}
+
+export function areWorkspaceDeskStructuresEqual(
+  left: WorkspaceDeskState,
+  right: WorkspaceDeskState,
+): boolean {
+  if (left.nextId !== right.nextId) return false;
+  if (!areWorkspaceLayoutsEqual(left.layout, right.layout)) return false;
+  const leftIds = Object.keys(left.groups);
+  const rightIds = Object.keys(right.groups);
+  if (leftIds.length !== rightIds.length) return false;
+  for (const id of leftIds) {
+    const lg = left.groups[id];
+    const rg = right.groups[id];
+    if (!lg || !rg) return false;
+    if (lg.name !== rg.name || lg.threadIds.length !== rg.threadIds.length) return false;
+    for (let index = 0; index < lg.threadIds.length; index += 1) {
+      if (lg.threadIds[index] !== rg.threadIds[index]) return false;
+    }
+  }
+  return true;
+}
+
+export function hasNonDefaultWorkspaceDeskStructure(desk: DeskState): boolean {
+  const projected = toWorkspaceDeskState(desk, 0);
+  if (projected.layout.kind !== "leaf") return true;
+  const groupIds = Object.keys(projected.groups);
+  if (groupIds.length !== 1) return true;
+  const only = projected.groups[groupIds[0]!];
+  if (!only) return false;
+  return only.threadIds.length > 0 || only.name !== "Main";
+}
+
+/**
+ * Merges a server-authoritative `WorkspaceDeskState` into the local `DeskState`,
+ * replacing synced groups/tabs/split layout while preserving device-local
+ * viewport selection, focus, sidebar mode, session-rail docking, preview tabs,
+ * draft tabs, and closed-tab undo history.
+ */
+export function mergeWorkspaceDeskState(local: DeskState, remote: WorkspaceDeskState): DeskState {
+  const environmentId = local.environmentId;
+  if (environmentId === null) return local;
+
+  const remoteLayout = fromWorkspaceDeskLayout(remote.layout);
+  const leafIds = deskGroupIds(remoteLayout);
+  if (leafIds.length === 0) return local;
+
+  const targets: Record<string, ThreadRouteTarget> = {};
+  const serverTabKeys = new Set<string>();
+  const groups: Record<string, DeskGroup> = {};
+
+  for (const groupId of leafIds) {
+    const remoteGroup = Object.hasOwn(remote.groups, groupId) ? remote.groups[groupId] : undefined;
+    if (!remoteGroup) return local;
+    const localGroup = ownGroup(local, groupId);
+    const tabs: string[] = [];
+    for (const threadId of remoteGroup.threadIds) {
+      const target: ThreadRouteTarget = {
+        kind: "server",
+        threadRef: { environmentId, threadId },
+      };
+      const key = deskTabKey(target);
+      if (serverTabKeys.has(key)) continue;
+      serverTabKeys.add(key);
+      targets[key] = target;
+      tabs.push(key);
+    }
+    groups[groupId] = {
+      id: remoteGroup.id,
+      name: remoteGroup.name,
+      tabs,
+      activeTabKey:
+        localGroup?.activeTabKey && tabs.includes(localGroup.activeTabKey)
+          ? localGroup.activeTabKey
+          : (tabs[0] ?? null),
+      sessionRailDocked: localGroup?.sessionRailDocked ?? null,
+    };
+  }
+
+  // Re-attach device-local draft tabs and preview tabs onto their surviving
+  // group (or the first remaining leaf if that group was closed remotely).
+  const fallbackGroupId = leafIds[0]!;
+  for (const localGroup of Object.values(local.groups)) {
+    const targetGroupId = Object.hasOwn(groups, localGroup.id) ? localGroup.id : fallbackGroupId;
+    let group = groups[targetGroupId]!;
+    for (const tabKey of localGroup.tabs) {
+      const target = ownTarget(local, tabKey);
+      if (!target) continue;
+      const isDraft = target.kind === "draft";
+      const isLocalPreview = localGroup.previewTabKey === tabKey && !serverTabKeys.has(tabKey);
+      if (!isDraft && !isLocalPreview) continue;
+      if (group.tabs.includes(tabKey)) continue;
+      targets[tabKey] = target;
+      const nextTabs = [...group.tabs, tabKey];
+      group = {
+        ...group,
+        tabs: nextTabs,
+        ...(isLocalPreview && !group.previewTabKey ? { previewTabKey: tabKey } : {}),
+        ...(localGroup.activeTabKey === tabKey ? { activeTabKey: tabKey } : {}),
+      };
+    }
+    groups[targetGroupId] = group;
+  }
+
+  // Retain local closed-tab targets that aren't currently open.
+  const openKeys = new Set(Object.values(groups).flatMap((group) => group.tabs));
+  const closed: ClosedDeskTab[] = [];
+  for (const entry of local.closed) {
+    if (openKeys.has(entry.tabKey)) continue;
+    const target = ownTarget(local, entry.tabKey);
+    if (!target) continue;
+    targets[entry.tabKey] = target;
+    closed.push(entry);
+  }
+
+  const activeGroupId = Object.hasOwn(groups, local.activeGroupId)
+    ? local.activeGroupId
+    : fallbackGroupId;
+  const focusedGroupId =
+    local.focusedGroupId !== null && Object.hasOwn(groups, local.focusedGroupId)
+      ? local.focusedGroupId
+      : null;
+
+  return pruneTargets({
+    environmentId,
+    groups,
+    targets,
+    layout: remoteLayout,
+    activeGroupId,
+    focusedGroupId,
+    sidebarMode: local.sidebarMode,
+    closed,
+    nextId: Math.max(local.nextId, remote.nextId),
+  });
 }

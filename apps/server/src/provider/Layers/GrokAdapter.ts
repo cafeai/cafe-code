@@ -28,6 +28,7 @@ import {
   TurnId,
 } from "@cafecode/contracts";
 import type { AuthSessionId } from "@cafecode/contracts/auth";
+import { toMcpAttachmentProcessError } from "../../mcp/sessionConnection.ts";
 import { getModelSelectionStringOptionValue } from "@cafecode/shared/model";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -1618,11 +1619,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                         providerInstanceId: boundInstanceId,
                         provider: "grok",
                       }),
-                    catch: () =>
-                      new ProviderAdapterProcessError({
+                    catch: (cause) =>
+                      toMcpAttachmentProcessError({
                         provider: PROVIDER,
                         threadId: input.threadId,
-                        detail: "Failed to prepare this session's scheduling tools.",
+                        cause,
+                        fallbackDetail: "Failed to prepare this session's scheduling tools.",
                       }),
                   }),
                   (binding) =>

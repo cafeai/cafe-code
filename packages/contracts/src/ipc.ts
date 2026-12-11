@@ -30,9 +30,17 @@ import type { FilesystemBrowseInput, FilesystemBrowseResult } from "./filesystem
 import type { SavePngInput, SavePngResult } from "./imageExport.ts";
 import type { DesktopAppIconState, SetDesktopAppIconInput } from "./appIcon.ts";
 import type {
+  DesktopNotificationDiagnostics,
   DesktopNotificationInput,
+  DesktopNotificationPermissionResult,
   DesktopNotificationResult,
 } from "./desktopNotifications.ts";
+import type {
+  ClientReportPresenceInput,
+  OrchestrationMarkThreadReadInput,
+  OrchestrationMarkThreadReadResult,
+  ServerNotificationStreamEvent,
+} from "./notifications.ts";
 import type { VisualizationDesktopBridge } from "./visualizationHost.ts";
 import type {
   VisualizationListInput,
@@ -68,6 +76,8 @@ import type { ProviderSkillsInput, ProviderSkillsResult } from "./providerSkills
 import type { ProviderUsageResetInput, ProviderUsageResetResult } from "./providerUsageReset.ts";
 import type {
   ServerConfig,
+  ServerConfigIssue,
+  ServerGetSystemPromptResult,
   ServerOpenSystemPromptFileResult,
   ServerProcessDiagnosticsResult,
   ServerProcessResourceHistoryInput,
@@ -83,12 +93,32 @@ import type {
   ServerRemoveKeybindingResult,
   ServerRuntimeLayerDiagnosticsInput,
   ServerRuntimeLayerDiagnosticsResult,
+  ServerSetSystemPromptInput,
   ServerSignalProcessInput,
   ServerSignalProcessResult,
   ServerTraceDiagnosticsResult,
   ServerUpsertKeybindingResult,
 } from "./server.ts";
 import type { ServerRemoveKeybindingInput, ServerUpsertKeybindingInput } from "./server.ts";
+import type { ResolvedKeybindingsConfig } from "./keybindings.ts";
+import type {
+  DevicePreferences,
+  MachineSettings,
+  MachineSettingsPatch,
+} from "./devicePreferences.ts";
+import type {
+  WorkspaceDismissErrorsInput,
+  WorkspaceDismissProviderUpdateInput,
+  WorkspaceSetModelPricingOverrideInput,
+  WorkspaceSetProjectGroupingOverrideInput,
+  WorkspaceSetProjectHiddenInput,
+  WorkspaceSetProjectOrderInput,
+  WorkspaceSetProviderModelPreferencesInput,
+  WorkspaceStateSnapshot,
+  WorkspaceToggleModelFavoriteInput,
+  WorkspaceUpdateDeskInput,
+  WorkspaceUpdatePreferencesInput,
+} from "./workspaceState.ts";
 import * as Schema from "effect/Schema";
 import type {
   ClientOrchestrationCommand,
@@ -495,6 +525,32 @@ export interface DesktopBridge extends VisualizationDesktopBridge {
   publishDebugSnapshot: (snapshot: DesktopRendererDebugSnapshot) => Promise<void>;
   getClientSettings: () => Promise<ClientSettings | null>;
   setClientSettings: (settings: ClientSettings) => Promise<void>;
+  /** Tier 1 machine-local settings persisted on this computer only. */
+  getMachineSettings?: () => Promise<MachineSettings>;
+  setMachineSettings?: (patch: MachineSettingsPatch) => Promise<MachineSettings>;
+  /** Native OS idle time in seconds (`powerMonitor.getSystemIdleTime()`). */
+  getSystemIdleSeconds?: () => Promise<number>;
+  /** Tier 2 device-local preferences persisted on this device only. */
+  getDevicePreferences?: () => Promise<DevicePreferences | null>;
+  setDevicePreferences?: (preferences: DevicePreferences) => Promise<void>;
+  /** Device-local keybindings file (`device-keybindings.json`). */
+  getDeviceKeybindings?: () => Promise<{
+    readonly keybindings: ResolvedKeybindingsConfig;
+    readonly issues: ReadonlyArray<ServerConfigIssue>;
+    readonly configPath: string;
+  }>;
+  upsertDeviceKeybinding?: (
+    rule: ServerUpsertKeybindingInput,
+  ) => Promise<ServerUpsertKeybindingResult>;
+  removeDeviceKeybinding?: (
+    rule: ServerRemoveKeybindingInput,
+  ) => Promise<ServerRemoveKeybindingResult>;
+  onDeviceKeybindingsChanged?: (
+    listener: (payload: {
+      readonly keybindings: ResolvedKeybindingsConfig;
+      readonly issues: ReadonlyArray<ServerConfigIssue>;
+    }) => void,
+  ) => () => void;
   setPowerSaveBlockerState: (state: DesktopPowerSaveBlockerState) => Promise<void>;
   /** Exposed only by the native macOS preload. Read-only current adoption. */
   getMacKeepAwakeState?: () => Promise<MacKeepAwakeState>;
@@ -550,6 +606,10 @@ export interface DesktopBridge extends VisualizationDesktopBridge {
   setAppIcon?: (input: SetDesktopAppIconInput) => Promise<DesktopAppIconState>;
   /** Optional for older desktop shells; never fall back to browser permission defaults. */
   showNotification?: (input: DesktopNotificationInput) => Promise<DesktopNotificationResult>;
+  dismissNotification?: (tag: string) => Promise<void>;
+  getNotificationDiagnostics?: () => Promise<DesktopNotificationDiagnostics>;
+  requestNotificationPermission?: () => Promise<DesktopNotificationPermissionResult>;
+  openNotificationSettings?: () => Promise<boolean>;
   onNotificationClick?: (listener: (tag: string) => void) => () => void;
   onMenuAction: (listener: (action: string) => void) => () => void;
   getUpdateState: () => Promise<DesktopUpdateState>;
@@ -629,6 +689,8 @@ export interface LocalApi {
       input: ServerProviderRuntimeRestartInput,
     ) => Promise<ServerProviderRuntimeRestartResult>;
     openSystemPromptFile: () => Promise<ServerOpenSystemPromptFileResult>;
+    getSystemPrompt?: () => Promise<ServerGetSystemPromptResult>;
+    setSystemPrompt?: (input: ServerSetSystemPromptInput) => Promise<ServerGetSystemPromptResult>;
     upsertKeybinding: (input: ServerUpsertKeybindingInput) => Promise<ServerUpsertKeybindingResult>;
     removeKeybinding: (input: ServerRemoveKeybindingInput) => Promise<ServerRemoveKeybindingResult>;
     getSettings: () => Promise<ServerSettings>;
@@ -716,6 +778,42 @@ export interface EnvironmentApi {
     respond: (input: ProviderRespondToInteractionInput) => Promise<void>;
     resolveUrl: (input: ProviderResolveInteractionUrlInput) => Promise<string>;
   };
+  /** Normalized server-synced workspace state & Desk (optional for older backends). */
+  workspace?: {
+    getState: () => Promise<WorkspaceStateSnapshot>;
+    updatePreferences: (input: WorkspaceUpdatePreferencesInput) => Promise<WorkspaceStateSnapshot>;
+    setProjectOrder: (input: WorkspaceSetProjectOrderInput) => Promise<WorkspaceStateSnapshot>;
+    setProjectHidden: (input: WorkspaceSetProjectHiddenInput) => Promise<WorkspaceStateSnapshot>;
+    setProjectGroupingOverride: (
+      input: WorkspaceSetProjectGroupingOverrideInput,
+    ) => Promise<WorkspaceStateSnapshot>;
+    toggleModelFavorite: (
+      input: WorkspaceToggleModelFavoriteInput,
+    ) => Promise<WorkspaceStateSnapshot>;
+    setProviderModelPreferences: (
+      input: WorkspaceSetProviderModelPreferencesInput,
+    ) => Promise<WorkspaceStateSnapshot>;
+    setModelPricingOverride: (
+      input: WorkspaceSetModelPricingOverrideInput,
+    ) => Promise<WorkspaceStateSnapshot>;
+    dismissErrors: (input: WorkspaceDismissErrorsInput) => Promise<WorkspaceStateSnapshot>;
+    dismissProviderUpdate: (
+      input: WorkspaceDismissProviderUpdateInput,
+    ) => Promise<WorkspaceStateSnapshot>;
+    updateDesk: (input: WorkspaceUpdateDeskInput) => Promise<WorkspaceStateSnapshot>;
+  };
+  /** Client presence & cross-device notification stream (optional for older backends). */
+  presence?: {
+    report: (input: ClientReportPresenceInput) => Promise<void>;
+  };
+  notifications?: {
+    subscribe: (
+      callback: (event: ServerNotificationStreamEvent) => void,
+      options?: {
+        onResubscribe?: () => void;
+      },
+    ) => () => void;
+  };
   projects: {
     searchEntries: (input: ProjectSearchEntriesInput) => Promise<ProjectSearchEntriesResult>;
     writeFile: (input: ProjectWriteFileInput) => Promise<ProjectWriteFileResult>;
@@ -773,6 +871,9 @@ export interface EnvironmentApi {
     ) => Promise<OrchestrationThreadTurnWorkLogPresenceResult>;
     hardDeleteThread: (input: ThreadHardDeleteInput) => Promise<ThreadHardDeleteResult>;
     setFollowUpEditHold?: (input: FollowUpEditHoldInput) => Promise<void>;
+    markThreadRead?: (
+      input: OrchestrationMarkThreadReadInput,
+    ) => Promise<OrchestrationMarkThreadReadResult>;
     repairAssistantMessageFromProviderJournal: (
       input: ProviderJournalMessageRepairInput,
     ) => Promise<ProviderJournalMessageRepairResult>;

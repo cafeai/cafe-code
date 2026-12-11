@@ -54,8 +54,14 @@ const actions = {
   update: runtimeMocks.updateSavedEnvironment,
 };
 
-function getDialogButton(role: "dialog" | "alertdialog", name: string): HTMLButtonElement {
-  const dialog = document.querySelector<HTMLElement>(`[role="${role}"]`);
+/** The inline Add server form is a named form; confirmations are alert dialogs. */
+const ADD_FORM_SELECTOR = 'form[aria-label="Add server"]';
+const addForm = () => page.getByRole("form", { name: "Add server" });
+
+function getDialogButton(role: "form" | "alertdialog", name: string): HTMLButtonElement {
+  const dialog = document.querySelector<HTMLElement>(
+    role === "form" ? ADD_FORM_SELECTOR : `[role="${role}"]`,
+  );
   const button = Array.from(dialog?.querySelectorAll("button") ?? []).find(
     (candidate) => candidate.textContent?.trim() === name,
   );
@@ -65,7 +71,7 @@ function getDialogButton(role: "dialog" | "alertdialog", name: string): HTMLButt
   return button;
 }
 
-function clickDialogButton(role: "dialog" | "alertdialog", name: string): void {
+function clickDialogButton(role: "form" | "alertdialog", name: string): void {
   getDialogButton(role, name).click();
 }
 
@@ -518,24 +524,24 @@ describe("SavedEnvironmentsSettings", () => {
     fixture.afterUnmount(() => added.resolve(record));
     runtimeMocks.addSavedEnvironment.mockReturnValueOnce(added.promise);
     await fixture.mount();
-    await fixture.native(() => page.getByRole("button", { name: "Add environment" }).click());
-    const dialog = page.getByRole("dialog");
+    await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
+    const dialog = addForm();
     await fixture.native(() =>
       dialog.getByRole("button", { name: "Relay host", exact: true }).click(),
     );
-    await expect.element(dialog.getByLabelText("Relay invitation")).toBeVisible();
-    await fixture.native(() => dialog.getByLabelText("Label (optional)").fill("My Cafe"));
+    await expect.element(dialog.getByLabelText("Relay invitation link")).toBeVisible();
+    await fixture.native(() => dialog.getByLabelText("Name (optional)").fill("My Cafe"));
     await fixture.native(() =>
       dialog
-        .getByLabelText("Relay invitation")
+        .getByLabelText("Relay invitation link")
         .fill("https://relay.cafecode.sh/relay/connect#test-owned-one-use-secret"),
     );
     if (import.meta.env.VITE_RELAY_SCREENSHOTS === "1")
       await fixture.screenshot("../../../../../.explorations/relay/add-relay-environment.png");
     await fixture.native(() =>
-      dialog.getByRole("button", { name: "Add environment", exact: true }).click(),
+      dialog.getByRole("button", { name: "Connect", exact: true }).click(),
     );
-    await expect.element(dialog.getByLabelText("Relay invitation")).toHaveValue("");
+    await expect.element(dialog.getByLabelText("Relay invitation link")).toHaveValue("");
     expect(runtimeMocks.addSavedEnvironment).toHaveBeenCalledExactlyOnceWith({
       label: "My Cafe",
       relayInvitation: "https://relay.cafecode.sh/relay/connect#test-owned-one-use-secret",
@@ -545,13 +551,10 @@ describe("SavedEnvironmentsSettings", () => {
     added.resolve(record);
     useSavedEnvironmentRegistryStore.getState().upsert(record);
     await expect.element(page.getByText("Relay connection", { exact: true })).toBeVisible();
-    await fixture.native(() => page.getByRole("button", { name: "Edit My Cafe" }).click());
-    await expect
-      .element(page.getByRole("dialog").getByLabelText("Name", { exact: true }))
-      .toHaveValue("My Cafe");
-    await expect
-      .element(page.getByRole("dialog").getByLabelText("Host", { exact: true }))
-      .not.toBeInTheDocument();
+    await fixture.native(() => page.getByRole("button", { name: "My Cafe", exact: true }).click());
+    await expect.element(page.getByLabelText("Name", { exact: true })).toHaveValue("My Cafe");
+    // Relay connections have no editable address.
+    await expect.element(page.getByLabelText("IP address or hostname")).not.toBeInTheDocument();
   });
 
   it("wraps saved relay device keys in tab ciphertext and removes the exact capability", async () => {
@@ -682,11 +685,11 @@ describe("SavedEnvironmentsSettings", () => {
   it("opens the add dialog and switches pairing methods", async () => {
     await fixture.mount();
 
-    await fixture.native(() => page.getByRole("button", { name: "Add environment" }).click());
-    await expect.element(page.getByRole("dialog")).toBeVisible();
+    await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
+    await expect.element(addForm()).toBeVisible();
     await expect.element(page.getByLabelText("Pairing URL")).toBeVisible();
 
-    await fixture.native(() => page.getByRole("button", { name: "Host + Code" }).click());
+    await fixture.native(() => page.getByRole("button", { name: "Host + code" }).click());
     await expect.element(page.getByLabelText("Host")).toBeVisible();
     await expect.element(page.getByLabelText("Pairing code")).toBeVisible();
   });
@@ -700,10 +703,10 @@ describe("SavedEnvironmentsSettings", () => {
     );
     await fixture.mount();
 
-    await fixture.native(() => page.getByRole("button", { name: "Add environment" }).click());
-    const dialog = page.getByRole("dialog");
+    await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
+    const dialog = addForm();
     await fixture.native(() =>
-      dialog.getByLabelText("Label (optional)").fill("My test environment"),
+      dialog.getByLabelText("Name (optional)").fill("My test environment"),
     );
     await fixture.native(() =>
       dialog
@@ -713,11 +716,11 @@ describe("SavedEnvironmentsSettings", () => {
     await expect
       .element(dialog.getByLabelText("Authenticator or recovery code"))
       .not.toBeInTheDocument();
-    const nativeDialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    const nativeDialog = document.querySelector<HTMLElement>(ADD_FORM_SELECTOR);
     const nativePairingInput = Array.from(nativeDialog?.querySelectorAll("input") ?? []).find(
       (input) => input.value.includes("secret-pairing-token"),
     );
-    const submitButton = getDialogButton("dialog", "Add environment");
+    const submitButton = getDialogButton("form", "Connect");
     submitButton.click();
 
     await vi.waitFor(() => {
@@ -726,7 +729,6 @@ describe("SavedEnvironmentsSettings", () => {
       // The label keeps its width while pending; the button reports busy instead.
       expect(submitButton.getAttribute("aria-busy")).toBe("true");
       expect(nativeDialog?.isConnected).toBe(true);
-      expect(nativeDialog?.hasAttribute("data-open")).toBe(true);
     });
 
     resolveAdd({
@@ -737,15 +739,8 @@ describe("SavedEnvironmentsSettings", () => {
       createdAt: new Date().toISOString(),
       lastConnectedAt: null,
     });
-    await vi.waitFor(() => {
-      const remainingDialog = document.querySelector('[role="dialog"]');
-      if (remainingDialog === null) return;
-      // Base UI may retain the closed popup for its native exit transition.
-      // Test the successful closure, not compositor-dependent portal removal.
-      expect(remainingDialog).toBe(nativeDialog);
-      expect(remainingDialog.hasAttribute("data-closed")).toBe(true);
-      expect(remainingDialog.hasAttribute("data-open")).toBe(false);
-    });
+    // The inline form unmounts on success; it never lingers for a transition.
+    await vi.waitFor(() => expect(nativeDialog?.isConnected).toBe(false));
     expect(runtimeMocks.addSavedEnvironment).toHaveBeenCalledOnce();
     expect(runtimeMocks.addSavedEnvironment).toHaveBeenCalledWith({
       label: "My test environment",
@@ -777,8 +772,8 @@ describe("SavedEnvironmentsSettings", () => {
       }),
     );
     await fixture.mount();
-    await fixture.native(() => page.getByRole("button", { name: "Add environment" }).click());
-    const dialog = page.getByRole("dialog");
+    await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
+    const dialog = addForm();
     await expect
       .element(dialog.getByLabelText("Authenticator or recovery code"))
       .not.toBeInTheDocument();
@@ -786,7 +781,7 @@ describe("SavedEnvironmentsSettings", () => {
       dialog.getByLabelText("Pairing URL").fill("https://test.local/pair#token=synthetic-token"),
     );
     await fixture.native(() =>
-      dialog.getByRole("button", { name: "Add environment", exact: true }).click(),
+      dialog.getByRole("button", { name: "Connect", exact: true }).click(),
     );
     await expect.element(dialog.getByLabelText("Authenticator or recovery code")).toBeVisible();
     const factorNotice = dialog.getByRole("status");
@@ -803,7 +798,7 @@ describe("SavedEnvironmentsSettings", () => {
     );
     await fixture.native(() => dialog.getByRole("button", { name: "Verify and connect" }).click());
     await vi.waitFor(() => expect(submittedCode).toBe("123456"));
-    await vi.waitFor(() => expect(document.querySelector('[role="dialog"][data-open]')).toBeNull());
+    await vi.waitFor(() => expect(document.querySelector(ADD_FORM_SELECTOR)).toBeNull());
     expect(runtimeMocks.addSavedEnvironment).toHaveBeenCalledOnce();
   });
 
@@ -821,23 +816,21 @@ describe("SavedEnvironmentsSettings", () => {
       }),
     );
     await fixture.mount();
-    await fixture.native(() => page.getByRole("button", { name: "Add environment" }).click());
-    const dialog = page.getByRole("dialog");
+    await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
+    const dialog = addForm();
     await fixture.native(() =>
       dialog.getByLabelText("Pairing URL").fill("https://test.local/pair#token=synthetic-token"),
     );
     await fixture.native(() =>
-      dialog.getByRole("button", { name: "Add environment", exact: true }).click(),
+      dialog.getByRole("button", { name: "Connect", exact: true }).click(),
     );
     await expect.element(dialog.getByLabelText("Authenticator or recovery code")).toBeVisible();
     await fixture.native(() => dialog.getByRole("button", { name: "Cancel", exact: true }).click());
     await vi.waitFor(() => expect(submittedCode).toBeUndefined());
     expect(runtimeMocks.addSavedEnvironment).toHaveBeenCalledOnce();
-    await fixture.native(() =>
-      page.getByRole("button", { name: "Add environment" }).first().click(),
-    );
+    await fixture.native(() => page.getByRole("button", { name: "Add server" }).first().click());
     await expect
-      .element(page.getByRole("dialog").getByLabelText("Authenticator or recovery code"))
+      .element(addForm().getByLabelText("Authenticator or recovery code"))
       .not.toBeInTheDocument();
     expect(document.querySelector<HTMLInputElement>("#env-url")?.value ?? "").toBe("");
   });
@@ -848,14 +841,14 @@ describe("SavedEnvironmentsSettings", () => {
     );
     await fixture.mount();
 
-    await fixture.native(() => page.getByRole("button", { name: "Add environment" }).click());
-    const dialog = page.getByRole("dialog");
+    await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
+    const dialog = addForm();
     await fixture.native(() =>
       dialog
         .getByLabelText("Pairing URL")
         .fill("https://test.local/pair#token=secret-pairing-token"),
     );
-    clickDialogButton("dialog", "Add environment");
+    clickDialogButton("form", "Connect");
 
     await expect
       .element(
@@ -875,15 +868,15 @@ describe("SavedEnvironmentsSettings", () => {
       }),
     );
     await fixture.mount();
-    await fixture.native(() => page.getByRole("button", { name: "Add environment" }).click());
-    await fixture.native(() => page.getByRole("button", { name: "Host + Password" }).click());
-    const dialog = page.getByRole("dialog");
+    await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
+    await fixture.native(() => page.getByRole("button", { name: "Host + password" }).click());
+    const dialog = addForm();
     await fixture.native(() => dialog.getByLabelText("Host").fill("https://pc.example:3775"));
     expect(document.querySelector("#env-username")).toBeNull();
     await fixture.native(() => dialog.getByLabelText("Admin password").fill("admin-secret"));
     const passwordInput = document.querySelector<HTMLInputElement>("#env-password");
     expect(passwordInput?.type).toBe("password");
-    const submitButton = getDialogButton("dialog", "Add environment");
+    const submitButton = getDialogButton("form", "Connect");
     submitButton.click();
     await vi.waitFor(() => {
       expect(passwordInput?.value).toBe("");
@@ -905,7 +898,7 @@ describe("SavedEnvironmentsSettings", () => {
       lastConnectedAt: null,
     });
     await vi.waitFor(() => {
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.querySelector(ADD_FORM_SELECTOR)).toBeNull();
     });
   });
 
@@ -914,12 +907,12 @@ describe("SavedEnvironmentsSettings", () => {
       new Error("Rejected admin-secret for PC user at https://pc.example/private"),
     );
     await fixture.mount();
-    await fixture.native(() => page.getByRole("button", { name: "Add environment" }).click());
-    await fixture.native(() => page.getByRole("button", { name: "Host + Password" }).click());
-    const dialog = page.getByRole("dialog");
+    await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
+    await fixture.native(() => page.getByRole("button", { name: "Host + password" }).click());
+    const dialog = addForm();
     await fixture.native(() => dialog.getByLabelText("Host").fill("https://pc.example"));
     await fixture.native(() => dialog.getByLabelText("Admin password").fill("admin-secret"));
-    clickDialogButton("dialog", "Add environment");
+    clickDialogButton("form", "Connect");
     await expect
       .element(
         page.getByText(
@@ -929,10 +922,10 @@ describe("SavedEnvironmentsSettings", () => {
       .toBeVisible();
     expect(document.querySelector<HTMLInputElement>("#env-password")?.value).toBe("");
     expect(document.body.textContent).not.toMatch(/admin-secret|PC user|\/private/);
-    clickDialogButton("dialog", "Add environment");
+    clickDialogButton("form", "Connect");
     expect(runtimeMocks.addSavedEnvironment).toHaveBeenCalledOnce();
     await fixture.native(() => dialog.getByLabelText("Admin password").fill("fresh-secret"));
-    clickDialogButton("dialog", "Add environment");
+    clickDialogButton("form", "Connect");
     await vi.waitFor(() => {
       expect(runtimeMocks.addSavedEnvironment).toHaveBeenCalledTimes(2);
     });
@@ -947,26 +940,26 @@ describe("SavedEnvironmentsSettings", () => {
 
   it("discards login and pairing secrets when switching methods or closing", async () => {
     await fixture.mount();
-    await fixture.native(() => page.getByRole("button", { name: "Add environment" }).click());
-    const dialog = page.getByRole("dialog");
+    await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
+    const dialog = addForm();
     await fixture.native(() =>
       dialog.getByLabelText("Pairing URL").fill("https://pc.example/pair#token=secret"),
     );
-    await fixture.native(() => page.getByRole("button", { name: "Host + Password" }).click());
+    await fixture.native(() => page.getByRole("button", { name: "Host + password" }).click());
     await fixture.native(() => dialog.getByLabelText("Admin password").fill("admin-secret"));
     await fixture.native(() =>
       page.getByRole("button", { name: "Pairing URL", exact: true }).click(),
     );
     await expect.element(dialog.getByLabelText("Pairing URL")).toHaveValue("");
-    await fixture.native(() => page.getByRole("button", { name: "Host + Password" }).click());
+    await fixture.native(() => page.getByRole("button", { name: "Host + password" }).click());
     await expect.element(dialog.getByLabelText("Admin password")).toHaveValue("");
     await fixture.native(() => dialog.getByLabelText("Admin password").fill("second-secret"));
     await fixture.native(() => dialog.getByRole("button", { name: "Cancel" }).click());
     await vi.waitFor(() => {
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.querySelector(ADD_FORM_SELECTOR)).toBeNull();
     });
-    await fixture.native(() => page.getByRole("button", { name: "Add environment" }).click());
-    await fixture.native(() => page.getByRole("button", { name: "Host + Password" }).click());
+    await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
+    await fixture.native(() => page.getByRole("button", { name: "Host + password" }).click());
     await expect.element(page.getByLabelText("Admin password")).toHaveValue("");
     expect(runtimeMocks.addSavedEnvironment).not.toHaveBeenCalled();
   });
@@ -979,22 +972,20 @@ describe("SavedEnvironmentsSettings", () => {
     await fixture.native(() => page.viewport(width, height));
     try {
       await fixture.mount();
-      await fixture.native(() => page.getByRole("button", { name: "Add environment" }).click());
-      await fixture.native(() => page.getByRole("button", { name: "Host + Password" }).click());
+      await fixture.native(() => page.getByRole("button", { name: "Add server" }).click());
+      await fixture.native(() => page.getByRole("button", { name: "Host + password" }).click());
       await vi.waitFor(() => {
-        for (const name of ["Cancel", "Add environment"]) {
-          const bounds = getDialogButton("dialog", name).getBoundingClientRect();
+        for (const name of ["Cancel", "Connect"]) {
+          const bounds = getDialogButton("form", name).getBoundingClientRect();
           expect(bounds.top).toBeGreaterThanOrEqual(0);
           expect(bounds.bottom).toBeLessThanOrEqual(height);
           expect(bounds.left).toBeGreaterThanOrEqual(0);
           expect(bounds.right).toBeLessThanOrEqual(width);
         }
       });
-      await fixture.native(() =>
-        page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click(),
-      );
+      await fixture.native(() => addForm().getByRole("button", { name: "Cancel" }).click());
       await vi.waitFor(() => {
-        expect(document.querySelector('[role="dialog"]')).toBeNull();
+        expect(document.querySelector(ADD_FORM_SELECTOR)).toBeNull();
       });
     } finally {
       await fixture.native(() => page.viewport(previous.width, previous.height));
@@ -1024,10 +1015,10 @@ describe("SavedEnvironmentsSettings", () => {
     );
     expect(runtimeMocks.reconnectSavedEnvironment).toHaveBeenCalledWith(environmentId);
 
-    await fixture.native(() => page.getByRole("button", { name: "Edit My Remote Box" }).click());
     await fixture.native(() =>
-      page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click(),
+      page.getByRole("button", { name: "My Remote Box", exact: true }).click(),
     );
+    await fixture.native(() => page.getByRole("button", { name: "Remove", exact: true }).click());
     await expect.element(page.getByRole("alertdialog")).toBeVisible();
     clickDialogButton("alertdialog", "Remove");
     expect(runtimeMocks.removeSavedEnvironment).toHaveBeenCalledWith(environmentId);
@@ -1078,25 +1069,21 @@ describe("SavedEnvironmentsSettings", () => {
     });
     await fixture.mount();
 
-    const editButton = page.getByRole("button", { name: "Edit Unreachable server" });
+    const editButton = page.getByRole("button", { name: "Unreachable server", exact: true });
     await expect.element(page.getByText("Reconnecting", { exact: true })).toBeVisible();
     await expect
       .element(page.getByRole("button", { name: "Reconnect Unreachable server" }))
       .toBeDisabled();
     await expect.element(editButton).toBeEnabled();
     await fixture.native(() => editButton.click());
-    await fixture.native(() =>
-      page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click(),
-    );
+    await fixture.native(() => page.getByRole("button", { name: "Remove", exact: true }).click());
     await fixture.native(() =>
       page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click(),
     );
     await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
     expect(runtimeMocks.removeSavedEnvironment).not.toHaveBeenCalled();
 
-    await fixture.native(() =>
-      page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click(),
-    );
+    await fixture.native(() => page.getByRole("button", { name: "Remove", exact: true }).click());
     useSavedEnvironmentRuntimeStore.getState().patch(environmentId, {
       connectionState: "connecting",
       reconnectPhase: "attempting",
@@ -1133,8 +1120,10 @@ describe("SavedEnvironmentsSettings", () => {
     fixture.afterUnmount(() => finish());
     try {
       await fixture.mount();
-      await fixture.native(() => page.getByRole("button", { name: "Edit Offline box" }).click());
-      const dialog = page.getByRole("dialog");
+      await fixture.native(() =>
+        page.getByRole("button", { name: "Offline box", exact: true }).click(),
+      );
+      const dialog = page.getByRole("form", { name: "Edit Offline box" });
       await expect
         .element(dialog.getByLabelText("Name", { exact: true }))
         .toHaveValue("Offline box");
@@ -1157,10 +1146,10 @@ describe("SavedEnvironmentsSettings", () => {
         .element(dialog.getByRole("button", { name: "Save", exact: true }))
         .toBeDisabled();
       await expect
-        .element(dialog.getByRole("button", { name: "Delete", exact: true }))
+        .element(dialog.getByRole("button", { name: "Remove", exact: true }))
         .toBeDisabled();
       finish();
-      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+      await expect.element(page.getByLabelText("Port", { exact: true })).not.toBeInTheDocument();
       expect(runtimeMocks.removeSavedEnvironment).not.toHaveBeenCalled();
       expect(runtimeMocks.reconnectSavedEnvironment).not.toHaveBeenCalled();
     } finally {
@@ -1179,13 +1168,12 @@ describe("SavedEnvironmentsSettings", () => {
       lastConnectedAt: null,
     });
     await fixture.mount();
-    await fixture.native(() => page.getByRole("button", { name: "Edit Box", exact: true }).click());
-    let dialog = page.getByRole("dialog");
+    await fixture.native(() => page.getByRole("button", { name: "Box", exact: true }).click());
+    const dialog = page.getByRole("form", { name: "Edit Box" });
     await fixture.native(() => dialog.getByLabelText("Name", { exact: true }).fill("Discard me"));
     await fixture.native(() => dialog.getByRole("button", { name: "Cancel", exact: true }).click());
     await expect.element(dialog).not.toBeInTheDocument();
-    await fixture.native(() => page.getByRole("button", { name: "Edit Box", exact: true }).click());
-    dialog = page.getByRole("dialog");
+    await fixture.native(() => page.getByRole("button", { name: "Box", exact: true }).click());
     await expect.element(dialog.getByLabelText("Name", { exact: true })).toHaveValue("Box");
     await expect.element(dialog.getByLabelText("Port", { exact: true })).toHaveValue(443);
     runtimeMocks.updateSavedEnvironment.mockRejectedValueOnce(new Error("secret storage payload"));

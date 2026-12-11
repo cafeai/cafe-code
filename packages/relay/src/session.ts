@@ -5,7 +5,7 @@ import { Budget, CreditWindow, TokenBucket } from "./budget.ts";
 import { randomOpaque } from "./bytes.ts";
 import type { RelayIdentity } from "./crypto.ts";
 import { RelayError, requireRelay } from "./errors.ts";
-import type { EndpointCircuit } from "./leg.ts";
+import type { SecureCircuit } from "./circuit.ts";
 import { epochNow, Lifetime } from "./lifetime.ts";
 import { RELAY_LIMITS } from "./limits.ts";
 import {
@@ -114,7 +114,7 @@ export class RelaySession {
     this.jobs.add(settled);
     void settled.then(() => this.jobs.delete(settled));
   }
-  readonly circuit: EndpointCircuit;
+  readonly circuit: SecureCircuit;
   readonly remotePublicKey: string;
   readonly closed: Promise<void>;
   readonly bound: Promise<void>;
@@ -179,7 +179,7 @@ export class RelaySession {
   private awaitingSecondFactor = false;
 
   private constructor(
-    circuit: EndpointCircuit,
+    circuit: SecureCircuit,
     direction: "viewer" | "host",
     secured: { stream: MessageStream; remotePublicKey: string },
     identity: RelayIdentity,
@@ -253,7 +253,7 @@ export class RelaySession {
   }
 
   static async open(input: {
-    readonly circuit: EndpointCircuit;
+    readonly circuit: SecureCircuit;
     readonly direction: "viewer" | "host";
     readonly identity: RelayIdentity;
     readonly expectedHostKey?: string;

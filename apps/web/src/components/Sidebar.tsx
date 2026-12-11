@@ -40,7 +40,8 @@ import {
   DndContext,
   type DragCancelEvent,
   type CollisionDetection,
-  PointerSensor,
+  MouseSensor,
+  TouchSensor,
   type DragStartEvent,
   closestCorners,
   pointerWithin,
@@ -80,6 +81,7 @@ import { useWorkspaceEnvironmentId, useIsSavedRemoteEnvironment } from "../envir
 import { useWorkspaceProjects, useWorkspaceSidebarThreads } from "../environments/workspaceData";
 import { WorkspaceEnvironmentSelector } from "./WorkspaceEnvironmentSelector";
 import { isElectron } from "../env";
+import { getLocalShellCapabilities } from "../localCapabilities";
 import { APP_STAGE_LABEL, APP_VERSION } from "../branding";
 import { CafeCodeWordmark, SIDEBAR_STAGE_BADGE_CLASS_NAME } from "./CafeCodeWordmark";
 import { useSidebarImage } from "../hooks/useSidebarImage";
@@ -206,7 +208,6 @@ import { sortThreads } from "../lib/threadSort";
 import { SidebarUpdatePill } from "./sidebar/SidebarUpdatePill";
 import { SidebarStatusBadge } from "./sidebar/SidebarStatusBadge";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
-import { useIsMobile } from "~/hooks/useMediaQuery";
 import { CommandDialogTrigger } from "./ui/command";
 import { FirstRunHint } from "./FirstRunHint";
 import {
@@ -216,7 +217,7 @@ import {
 } from "../firstRunOnboarding";
 import { readEnvironmentApi } from "../environmentApi";
 import { getClientSettings, useSettings, useUpdateSettings } from "~/hooks/useSettings";
-import { useServerKeybindings } from "../rpc/serverState";
+import { useDeviceKeybindings } from "../hooks/deviceKeybindingsState";
 import {
   derivePhysicalProjectKey,
   deriveProjectGroupingOverrideKey,
@@ -282,6 +283,10 @@ import {
   useScheduledFollowUpAt,
   useScheduledFollowupPresenceByEnvironment,
 } from "./chat/scheduledFollowupPresence";
+import { useHasOnScreenKeyboard } from "../hooks/useMediaQuery";
+import { useLongPress } from "../hooks/useTouchGestures";
+import { triggerHaptic } from "../lib/haptics";
+import { SwipeableRow, type SwipeRowActionConfig } from "./ui/SwipeableRow";
 import {
   buildStandaloneCatalog,
   type StandaloneCatalogEntry,
@@ -417,7 +422,7 @@ function projectGroupingModeDescription(mode: SidebarProjectGroupingMode): strin
 }
 
 function buildThreadJumpLabelMap(input: {
-  keybindings: ReturnType<typeof useServerKeybindings>;
+  keybindings: ReturnType<typeof useDeviceKeybindings>;
   platform: string;
   threadJumpCommandByKey: ReadonlyMap<
     string,
@@ -458,15 +463,11 @@ interface SidebarThreadRowProps {
   orderedProjectThreadKeys: readonly string[];
   isActive: boolean;
   jumpLabel: string | null;
-  appSettingsConfirmThreadArchive: boolean;
   isRenaming: boolean;
   renamingTitle: string;
   setRenamingTitle: (title: string) => void;
   renamingInputRef: React.RefObject<HTMLInputElement | null>;
   renamingCommittedRef: React.RefObject<boolean>;
-  isConfirmingArchive: boolean;
-  setConfirmingArchiveThreadKey: React.Dispatch<React.SetStateAction<string | null>>;
-  confirmArchiveButtonRefs: React.RefObject<Map<string, HTMLButtonElement>>;
   handleThreadClick: (
     event: React.MouseEvent,
     threadRef: ScopedThreadRef,
@@ -806,7 +807,6 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
     orderedProjectThreadKeys,
     isActive,
     jumpLabel,
-    appSettingsConfirmThreadArchive,
     uiLocale,
     uiPresentation,
     lastVisitedAt,
@@ -821,9 +821,6 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
     setRenamingTitle,
     renamingInputRef,
     renamingCommittedRef,
-    isConfirmingArchive,
-    setConfirmingArchiveThreadKey,
-    confirmArchiveButtonRefs,
     handleThreadClick,
     navigateToThread,
     handleMultiSelectContextMenu,
@@ -861,36 +858,16 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
           sharedGitStatusData?.sourceControlProvider,
         )
       : null;
-  const confirmingArchive = isConfirmingArchive && !isThreadRunning;
-  const threadMetaClassName = confirmingArchive
-    ? "pointer-events-none opacity-0"
+  const isTouchDevice = useHasOnScreenKeyboard();
+  const threadMetaClassName = isTouchDevice
+    ? "pointer-events-none transition-opacity duration-150"
     : "pointer-events-none transition-opacity duration-150 max-md:opacity-0 pointer-coarse:opacity-0 group-hover/menu-sub-item:opacity-0 group-focus-within/menu-sub-item:opacity-0";
-  const clearConfirmingArchive = useCallback(() => {
-    setConfirmingArchiveThreadKey((current) => (current === threadKey ? null : current));
-  }, [setConfirmingArchiveThreadKey, threadKey]);
   const handleMouseEnter = useCallback(() => {
     setHoveredThreadGroupOwner(threadKey);
   }, [threadKey]);
   const handleMouseLeave = useCallback(() => {
-    if (confirmingArchive) {
-      clearConfirmingArchive();
-    }
-    if (ownsThreadGroups) {
-      clearHoveredThreadGroupOwner(threadKey);
-    }
-  }, [clearConfirmingArchive, confirmingArchive, ownsThreadGroups, threadKey]);
-  const handleBlurCapture = useCallback(
-    (event: React.FocusEvent<HTMLLIElement>) => {
-      const currentTarget = event.currentTarget;
-      requestAnimationFrame(() => {
-        if (currentTarget.contains(document.activeElement)) {
-          return;
-        }
-        clearConfirmingArchive();
-      });
-    },
-    [clearConfirmingArchive],
-  );
+    clearHoveredThreadGroupOwner(threadKey);
+  }, [threadKey]);
   const handleRowClick = useCallback(
     (event: React.MouseEvent) => {
       handleThreadClick(event, threadRef, orderedProjectThreadKeys);
@@ -943,43 +920,13 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
     },
     [beginRename, thread.title, threadRef],
   );
-  const handleConfirmArchiveRef = useCallback(
-    (element: HTMLButtonElement | null) => {
-      if (element) {
-        confirmArchiveButtonRefs.current.set(threadKey, element);
-      } else {
-        confirmArchiveButtonRefs.current.delete(threadKey);
-      }
-    },
-    [confirmArchiveButtonRefs, threadKey],
-  );
   const stopPropagationOnPointerDown = useCallback(
     (event: React.PointerEvent<HTMLButtonElement>) => {
       event.stopPropagation();
     },
     [],
   );
-  const handleConfirmArchiveClick = useCallback(
-    (event: React.MouseEvent<HTMLButtonElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-      clearConfirmingArchive();
-      void attemptArchiveThread(threadRef);
-    },
-    [attemptArchiveThread, clearConfirmingArchive, threadRef],
-  );
-  const handleStartArchiveConfirmation = useCallback(
-    (event: React.MouseEvent<HTMLButtonElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-      setConfirmingArchiveThreadKey(threadKey);
-      requestAnimationFrame(() => {
-        confirmArchiveButtonRefs.current.get(threadKey)?.focus();
-      });
-    },
-    [confirmArchiveButtonRefs, setConfirmingArchiveThreadKey, threadKey],
-  );
-  const handleArchiveImmediateClick = useCallback(
+  const handleArchiveClick = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>) => {
       event.preventDefault();
       event.stopPropagation();
@@ -988,178 +935,203 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
     [attemptArchiveThread, threadRef],
   );
 
+  const longPressHandlers = useLongPress({
+    enabled: isTouchDevice && !isRenaming,
+    onLongPress: (position) => {
+      const hasSelection = useThreadSelectionStore.getState().hasSelection();
+      if (hasSelection && isSelected) {
+        void handleMultiSelectContextMenu(position);
+        return;
+      }
+      if (hasSelection) {
+        clearSelection();
+      }
+      void handleThreadContextMenu(threadRef, position);
+    },
+  });
+  const swipeLeftAction = useMemo<SwipeRowActionConfig | undefined>(() => {
+    if (!isTouchDevice || isRenaming) return undefined;
+    if (!isThreadRunning) {
+      return {
+        label: uiText("Archive", undefined, undefined, uiLocale),
+        icon: ArchiveIcon,
+        tone: "primary",
+        onTrigger: () => void attemptArchiveThread(threadRef),
+        secondaryAction: {
+          label: uiText("Rename", undefined, undefined, uiLocale),
+          icon: PencilIcon,
+          tone: "neutral",
+          onTrigger: () => beginRename(threadRef, thread.title),
+        },
+      };
+    }
+    return {
+      label: uiText("Rename", undefined, undefined, uiLocale),
+      icon: PencilIcon,
+      tone: "neutral",
+      onTrigger: () => beginRename(threadRef, thread.title),
+    };
+  }, [
+    attemptArchiveThread,
+    beginRename,
+    isRenaming,
+    isThreadRunning,
+    isTouchDevice,
+    thread.title,
+    threadRef,
+    uiLocale,
+  ]);
+
   return (
     <SidebarMenuSubItem
       className="w-full"
       data-thread-item
       style={sidebarNestingIndentStyle(nestingDepth)}
       onMouseEnter={ownsThreadGroups ? handleMouseEnter : undefined}
-      onMouseLeave={ownsThreadGroups || confirmingArchive ? handleMouseLeave : undefined}
-      onBlurCapture={confirmingArchive ? handleBlurCapture : undefined}
+      onMouseLeave={ownsThreadGroups ? handleMouseLeave : undefined}
     >
-      <SidebarMenuSubButton
-        render={ROW_BUTTON_RENDER}
-        size="sm"
-        isActive={isActive}
-        data-thread-selected={isSelected ? "true" : undefined}
-        data-cluster-hover={clusterHovered ? "true" : undefined}
-        data-testid={`thread-row-${thread.id}`}
-        className={`${resolveThreadRowClassName({
-          isActive,
-          isSelected,
-        })} relative isolate`}
-        onClick={handleRowClick}
-        onKeyDown={handleRowKeyDown}
-        onContextMenu={handleRowContextMenu}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
-          {gitPrMode === "shared" ? (
-            <SidebarThreadPrButtonView prStatus={sharedPrStatus} openPrLink={openPrLink} />
-          ) : gitPrMode === "own-cwd" ? (
-            <SidebarThreadOwnGitPrButton
-              thread={thread}
-              ownGitCwd={ownGitCwd}
-              uiPresentation={uiPresentation}
-              openPrLink={openPrLink}
-            />
-          ) : gitPrMode === "lookup" ? (
-            <SidebarThreadLookupGitPrButton
-              thread={thread}
-              projectCwd={projectCwd}
-              uiPresentation={uiPresentation}
-              openPrLink={openPrLink}
-            />
-          ) : null}
-          <ThreadStatusLabelView
-            status={threadStatus}
-            displayLabel={
-              threadStatus ? uiPresentation.threadStatusDisplayLabel(threadStatus.label) : undefined
-            }
-          />
-          {isRenaming ? (
-            <SidebarThreadRenameInput
-              threadRef={threadRef}
-              originalTitle={thread.title}
-              uiLocale={uiLocale}
-              renamingTitle={renamingTitle}
-              setRenamingTitle={setRenamingTitle}
-              renamingInputRef={renamingInputRef}
-              renamingCommittedRef={renamingCommittedRef}
-              commitRename={commitRename}
-              cancelRename={cancelRename}
-            />
-          ) : (
-            <span
-              className="min-w-0 flex-1 truncate text-ui"
-              data-testid={`thread-title-${thread.id}`}
-              data-sidebar-tooltip={thread.title}
-              data-sidebar-tooltip-multiline="true"
-            >
-              {thread.title}
-            </span>
-          )}
-        </div>
-        {/* Keep row actions in one trailing cluster. The metadata reserves
-            its normal width underneath, so revealing actions cannot move the
-            title or leave the rename button stranded before the timestamp. */}
-        <div className="ml-auto flex min-w-12 shrink-0 justify-end max-md:min-w-20 pointer-coarse:min-w-20">
-          <div className="pointer-events-none absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-1 opacity-0 transition-opacity duration-150 max-md:pointer-events-auto max-md:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 group-hover/menu-sub-item:pointer-events-auto group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:pointer-events-auto group-focus-within/menu-sub-item:opacity-100">
-            {!isRenaming && !confirmingArchive ? (
-              // The button stays a direct child of the action cluster;
-              // its own pointerdown guard still keeps row selection out.
-              <button
-                type="button"
-                data-thread-selection-safe
-                data-sidebar-tooltip={uiText("Rename (F2)", undefined, undefined, uiLocale)}
-                aria-label={uiText(
-                  "Rename {value0}",
-                  { value0: thread.title },
-                  undefined,
-                  uiLocale,
-                )}
-                className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-(--duration-fast) hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring max-md:size-8 pointer-coarse:size-8"
-                onPointerDown={stopPropagationOnPointerDown}
-                onClick={handleBeginRenameClick}
-              >
-                <PencilIcon className="size-3" />
-              </button>
+      <SwipeableRow disabled={!isTouchDevice || isRenaming} leftAction={swipeLeftAction}>
+        <SidebarMenuSubButton
+          render={ROW_BUTTON_RENDER}
+          size="sm"
+          isActive={isActive}
+          data-thread-selected={isSelected ? "true" : undefined}
+          data-cluster-hover={clusterHovered ? "true" : undefined}
+          data-testid={`thread-row-${thread.id}`}
+          className={`${resolveThreadRowClassName({
+            isActive,
+            isSelected,
+          })} relative isolate`}
+          onClick={handleRowClick}
+          onKeyDown={handleRowKeyDown}
+          onContextMenu={handleRowContextMenu}
+          onTouchStart={longPressHandlers.onTouchStart}
+          onTouchMove={longPressHandlers.onTouchMove}
+          onTouchEnd={longPressHandlers.onTouchEnd}
+          onTouchCancel={longPressHandlers.onTouchCancel}
+          onClickCapture={longPressHandlers.onClickCapture}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
+            {gitPrMode === "shared" ? (
+              <SidebarThreadPrButtonView prStatus={sharedPrStatus} openPrLink={openPrLink} />
+            ) : gitPrMode === "own-cwd" ? (
+              <SidebarThreadOwnGitPrButton
+                thread={thread}
+                ownGitCwd={ownGitCwd}
+                uiPresentation={uiPresentation}
+                openPrLink={openPrLink}
+              />
+            ) : gitPrMode === "lookup" ? (
+              <SidebarThreadLookupGitPrButton
+                thread={thread}
+                projectCwd={projectCwd}
+                uiPresentation={uiPresentation}
+                openPrLink={openPrLink}
+              />
             ) : null}
-            {confirmingArchive ? (
-              <button
-                ref={handleConfirmArchiveRef}
-                type="button"
-                data-thread-selection-safe
-                data-testid={`thread-archive-confirm-${thread.id}`}
-                aria-label={uiText(
-                  "Confirm archive {value0}",
-                  { value0: thread.title },
-                  undefined,
-                  uiLocale,
-                )}
-                className="inline-flex h-5 cursor-pointer items-center rounded-full bg-destructive/12 px-2 text-2xs font-medium text-destructive-foreground transition-colors duration-(--duration-fast) hover:bg-destructive/18 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-destructive/40"
-                onPointerDown={stopPropagationOnPointerDown}
-                onClick={handleConfirmArchiveClick}
-              >
-                {uiText("Confirm", undefined, undefined, uiLocale)}
-              </button>
-            ) : !isThreadRunning ? (
-              appSettingsConfirmThreadArchive ? (
-                <button
-                  type="button"
-                  data-thread-selection-safe
-                  data-testid={`thread-archive-${thread.id}`}
-                  aria-label={uiText(
-                    "Archive {value0}",
-                    { value0: thread.title },
-                    undefined,
-                    uiLocale,
-                  )}
-                  className="inline-flex size-5 cursor-pointer items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-(--duration-fast) hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring max-md:size-8 pointer-coarse:size-8"
-                  onPointerDown={stopPropagationOnPointerDown}
-                  onClick={handleStartArchiveConfirmation}
-                >
-                  <ArchiveIcon className="size-3.5" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  data-thread-selection-safe
-                  data-testid={`thread-archive-${thread.id}`}
-                  data-sidebar-tooltip={uiText("Archive", undefined, undefined, uiLocale)}
-                  aria-label={uiText(
-                    "Archive {value0}",
-                    { value0: thread.title },
-                    undefined,
-                    uiLocale,
-                  )}
-                  className="inline-flex size-5 cursor-pointer items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-(--duration-fast) hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring max-md:size-8 pointer-coarse:size-8"
-                  onPointerDown={stopPropagationOnPointerDown}
-                  onClick={handleArchiveImmediateClick}
-                >
-                  <ArchiveIcon className="size-3.5" />
-                </button>
-              )
-            ) : null}
-          </div>
-          <span className={threadMetaClassName}>
-            {jumpLabel ? (
-              <span className="inline-flex h-5 items-center rounded-full border border-border bg-background px-1.5 font-mono text-2xs font-medium tracking-tight text-foreground shadow-sm">
-                {jumpLabel}
-              </span>
+            <ThreadStatusLabelView
+              status={threadStatus}
+              displayLabel={
+                threadStatus
+                  ? uiPresentation.threadStatusDisplayLabel(threadStatus.label)
+                  : undefined
+              }
+            />
+            {isRenaming ? (
+              <SidebarThreadRenameInput
+                threadRef={threadRef}
+                originalTitle={thread.title}
+                uiLocale={uiLocale}
+                renamingTitle={renamingTitle}
+                setRenamingTitle={setRenamingTitle}
+                renamingInputRef={renamingInputRef}
+                renamingCommittedRef={renamingCommittedRef}
+                commitRename={commitRename}
+                cancelRename={cancelRename}
+              />
             ) : (
               <span
-                className={`text-2xs tabular-nums ${
-                  isHighlighted ? "text-muted-foreground" : "text-subtle-foreground"
-                }`}
+                className="min-w-0 flex-1 truncate text-ui"
+                data-testid={`thread-title-${thread.id}`}
+                data-sidebar-tooltip={thread.title}
+                data-sidebar-tooltip-multiline="true"
               >
-                {uiPresentation.formatRelativeTimeLabel(
-                  thread.latestUserMessageAt ?? thread.updatedAt ?? thread.createdAt,
-                )}
+                {thread.title}
               </span>
             )}
-          </span>
-        </div>
-      </SidebarMenuSubButton>
+          </div>
+          {/* Keep row actions in one trailing cluster. The metadata reserves
+            its normal width underneath, so revealing actions cannot move the
+            title or leave the rename button stranded before the timestamp. */}
+          <div
+            className={cn(
+              "ml-auto flex min-w-12 shrink-0 justify-end",
+              !isTouchDevice && "max-md:min-w-20 pointer-coarse:min-w-20",
+            )}
+          >
+            {!isTouchDevice ? (
+              <div className="pointer-events-none absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-1 opacity-0 transition-opacity duration-150 max-md:pointer-events-auto max-md:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 group-hover/menu-sub-item:pointer-events-auto group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:pointer-events-auto group-focus-within/menu-sub-item:opacity-100">
+                {!isRenaming ? (
+                  // The button stays a direct child of the action cluster;
+                  // its own pointerdown guard still keeps row selection out.
+                  <button
+                    type="button"
+                    data-thread-selection-safe
+                    data-sidebar-tooltip={uiText("Rename (F2)", undefined, undefined, uiLocale)}
+                    aria-label={uiText(
+                      "Rename {value0}",
+                      { value0: thread.title },
+                      undefined,
+                      uiLocale,
+                    )}
+                    className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-(--duration-fast) hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring max-md:size-8 pointer-coarse:size-8"
+                    onPointerDown={stopPropagationOnPointerDown}
+                    onClick={handleBeginRenameClick}
+                  >
+                    <PencilIcon className="size-3" />
+                  </button>
+                ) : null}
+                {!isThreadRunning ? (
+                  <button
+                    type="button"
+                    data-thread-selection-safe
+                    data-testid={`thread-archive-${thread.id}`}
+                    data-sidebar-tooltip={uiText("Archive", undefined, undefined, uiLocale)}
+                    aria-label={uiText(
+                      "Archive {value0}",
+                      { value0: thread.title },
+                      undefined,
+                      uiLocale,
+                    )}
+                    className="inline-flex size-5 cursor-pointer items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-(--duration-fast) hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring max-md:size-8 pointer-coarse:size-8"
+                    onPointerDown={stopPropagationOnPointerDown}
+                    onClick={handleArchiveClick}
+                  >
+                    <ArchiveIcon className="size-3.5" />
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            <span className={threadMetaClassName}>
+              {jumpLabel ? (
+                <span className="inline-flex h-5 items-center rounded-full border border-border bg-background px-1.5 font-mono text-2xs font-medium tracking-tight text-foreground shadow-sm">
+                  {jumpLabel}
+                </span>
+              ) : (
+                <span
+                  className={`text-2xs tabular-nums ${
+                    isHighlighted ? "text-muted-foreground" : "text-subtle-foreground"
+                  }`}
+                >
+                  {uiPresentation.formatRelativeTimeLabel(
+                    thread.latestUserMessageAt ?? thread.updatedAt ?? thread.createdAt,
+                  )}
+                </span>
+              )}
+            </span>
+          </div>
+        </SidebarMenuSubButton>
+      </SwipeableRow>
     </SidebarMenuSubItem>
   );
 });
@@ -1263,17 +1235,11 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
 
   const [renamingThreadKey, setRenamingThreadKey] = useState<string | null>(null);
   const [renamingTitle, setRenamingTitle] = useState("");
-  const [confirmingArchiveThreadKey, setConfirmingArchiveThreadKey] = useState<string | null>(null);
   const renamingInputRef = useRef<HTMLInputElement | null>(null);
   const renamingCommittedRef = useRef(false);
-  const confirmArchiveButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-  const { archiveThread, deleteThread, confirmAndDeleteThread, duplicateThread } =
+  const { archiveThreadWithUndo, moveThreadToTrash, moveThreadsToTrash, duplicateThread } =
     useThreadActions();
   const deletingThreadKeysRef = useRef(new Set<string>());
-  const isMobile = useIsMobile();
-  const archiveRequiresConfirmation =
-    useSettings((settings) => settings.confirmThreadArchive) || isMobile;
-  const confirmThreadDelete = useSettings((settings) => settings.confirmThreadDelete);
   const selectedThreadKeys = useThreadSelectionStore((state) => state.selectedThreadKeys);
   const clearSelection = useThreadSelectionStore((state) => state.clearSelection);
   const toggleSelection = useThreadSelectionStore((state) => state.toggleThread);
@@ -1376,7 +1342,7 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
   const attemptArchiveThread = useCallback(
     async (threadRef: ScopedThreadRef) => {
       try {
-        await archiveThread(threadRef);
+        await archiveThreadWithUndo(threadRef);
         removeFromSelection([scopedThreadKey(threadRef)]);
       } catch {
         toastManager.add(
@@ -1393,7 +1359,7 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
         );
       }
     },
-    [archiveThread, removeFromSelection, uiLocale],
+    [archiveThreadWithUndo, removeFromSelection, uiLocale],
   );
   const navigateToThread = useCallback(
     (threadRef: ScopedThreadRef) => onOpen({ kind: "server", threadRef }),
@@ -1405,7 +1371,7 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
       if (deletingThreadKeysRef.current.has(key)) return;
       deletingThreadKeysRef.current.add(key);
       try {
-        await confirmAndDeleteThread(threadRef);
+        await moveThreadToTrash(threadRef);
       } catch {
         toastManager.add(
           stackedThreadToast({
@@ -1423,7 +1389,7 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
         deletingThreadKeysRef.current.delete(key);
       }
     },
-    [confirmAndDeleteThread, uiLocale],
+    [moveThreadToTrash, uiLocale],
   );
   const handleThreadClick = useCallback(
     (event: React.MouseEvent, threadRef: ScopedThreadRef, keys: readonly string[]) => {
@@ -1474,7 +1440,7 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
           { id: "secrets", label: uiText("Secrets…", undefined, undefined, uiLocale) },
           {
             id: "delete",
-            label: uiText("Move to Recycle Bin", undefined, undefined, uiLocale),
+            label: uiText("Move to Trash", undefined, undefined, uiLocale),
             destructive: true,
           },
         ],
@@ -1496,25 +1462,12 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
       )
         await duplicateThread(threadRef);
       else if (action === "archive" && !running) {
-        if (archiveRequiresConfirmation) {
-          setConfirmingArchiveThreadKey(scopedThreadKey(threadRef));
-          requestAnimationFrame(() =>
-            confirmArchiveButtonRefs.current.get(scopedThreadKey(threadRef))?.focus(),
-          );
-        } else await attemptArchiveThread(threadRef);
+        await attemptArchiveThread(threadRef);
       } else if (action === "delete") {
         await attemptDeleteThread(threadRef);
       }
     },
-    [
-      archiveRequiresConfirmation,
-      attemptArchiveThread,
-      attemptDeleteThread,
-      beginRename,
-      duplicateThread,
-      rowsByKey,
-      uiLocale,
-    ],
+    [attemptArchiveThread, attemptDeleteThread, beginRename, duplicateThread, rowsByKey, uiLocale],
   );
   const handleMultiSelectContextMenu = useCallback(
     async (position: { x: number; y: number }) => {
@@ -1530,39 +1483,21 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
         [
           {
             id: "delete",
-            label: uiText(
-              "Move to Recycle Bin ({value0})",
-              { value0: keys.length },
-              undefined,
-              uiLocale,
-            ),
+            label: uiText("Move to Trash ({value0})", { value0: keys.length }, undefined, uiLocale),
             destructive: true,
           },
         ],
         position,
       );
       if (action !== "delete") return;
-      if (
-        confirmThreadDelete &&
-        !(await api.dialogs.confirm(
-          uiText(
-            "Move {count} {count, plural, one {chat} other {chats}} to the Recycle Bin?\nYou can review them later in Settings '>' Recently Deleted.",
-            { count: keys.length },
-            undefined,
-            uiLocale,
-          ),
-        ))
-      )
-        return;
       try {
-        const deletedThreadKeys = new Set(keys);
-        for (const key of keys) {
-          const thread = rowsByKey.get(key);
-          if (thread)
-            await deleteThread(scopeThreadRef(thread.environmentId, thread.id), {
-              deletedThreadKeys,
-            });
-        }
+        // One batch, one Undo toast for every chat that was moved.
+        await moveThreadsToTrash(
+          keys.flatMap((key) => {
+            const thread = rowsByKey.get(key);
+            return thread ? [scopeThreadRef(thread.environmentId, thread.id)] : [];
+          }),
+        );
         removeFromSelection(keys);
       } catch {
         toastManager.add(
@@ -1579,7 +1514,7 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
         );
       }
     },
-    [confirmThreadDelete, deleteThread, removeFromSelection, rowsByKey, uiLocale],
+    [moveThreadsToTrash, removeFromSelection, rowsByKey, uiLocale],
   );
   // Standalone chats have no workspace PR action. Supplying this boundary to
   // the shared row keeps accidental imported branch data from launching links.
@@ -1602,15 +1537,11 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
       orderedProjectThreadKeys: orderedKeys,
       isActive: activeTarget?.kind === "server" && scopedThreadKey(activeTarget.threadRef) === key,
       jumpLabel: nestingDepth === 0 ? (jumpLabelByKey.get(key) ?? null) : null,
-      appSettingsConfirmThreadArchive: archiveRequiresConfirmation,
       isRenaming,
       renamingTitle: isRenaming ? renamingTitle : "",
       setRenamingTitle,
       renamingInputRef,
       renamingCommittedRef,
-      isConfirmingArchive: confirmingArchiveThreadKey === key,
-      setConfirmingArchiveThreadKey,
-      confirmArchiveButtonRefs,
       handleThreadClick,
       navigateToThread,
       handleMultiSelectContextMenu,
@@ -1735,15 +1666,11 @@ interface SidebarProjectThreadListProps {
   projectCwd: string;
   activeRouteThreadKey: string | null;
   threadJumpLabelByKey: ReadonlyMap<string, string>;
-  appSettingsConfirmThreadArchive: boolean;
   renamingThreadKey: string | null;
   renamingTitle: string;
   setRenamingTitle: (title: string) => void;
   renamingInputRef: React.RefObject<HTMLInputElement | null>;
   renamingCommittedRef: React.RefObject<boolean>;
-  confirmingArchiveThreadKey: string | null;
-  setConfirmingArchiveThreadKey: React.Dispatch<React.SetStateAction<string | null>>;
-  confirmArchiveButtonRefs: React.RefObject<Map<string, HTMLButtonElement>>;
   handleThreadClick: (
     event: React.MouseEvent,
     threadRef: ScopedThreadRef,
@@ -1790,15 +1717,11 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
     projectCwd,
     activeRouteThreadKey,
     threadJumpLabelByKey,
-    appSettingsConfirmThreadArchive,
     renamingThreadKey,
     renamingTitle,
     setRenamingTitle,
     renamingInputRef,
     renamingCommittedRef,
-    confirmingArchiveThreadKey,
-    setConfirmingArchiveThreadKey,
-    confirmArchiveButtonRefs,
     handleThreadClick,
     navigateToThread,
     handleMultiSelectContextMenu,
@@ -1857,15 +1780,11 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
       orderedProjectThreadKeys,
       isActive: activeRouteThreadKey === threadKey,
       jumpLabel: nestingDepth === 0 ? (threadJumpLabelByKey.get(threadKey) ?? null) : null,
-      appSettingsConfirmThreadArchive,
       isRenaming,
       renamingTitle: isRenaming ? renamingTitle : "",
       setRenamingTitle,
       renamingInputRef,
       renamingCommittedRef,
-      isConfirmingArchive: confirmingArchiveThreadKey === threadKey,
-      setConfirmingArchiveThreadKey,
-      confirmArchiveButtonRefs,
       handleThreadClick,
       navigateToThread,
       handleMultiSelectContextMenu,
@@ -1981,8 +1900,8 @@ interface SidebarProjectItemProps {
   activeRouteThreadKey: string | null;
   newThreadShortcutLabel: string | null;
   handleNewThread: ReturnType<typeof useNewThreadHandler>["handleNewThread"];
-  archiveThread: ReturnType<typeof useThreadActions>["archiveThread"];
-  deleteThread: ReturnType<typeof useThreadActions>["deleteThread"];
+  archiveThreadWithUndo: ReturnType<typeof useThreadActions>["archiveThreadWithUndo"];
+  moveThreadsToTrash: ReturnType<typeof useThreadActions>["moveThreadsToTrash"];
   duplicateThread: ReturnType<typeof useThreadActions>["duplicateThread"];
   threadJumpLabelByKey: ReadonlyMap<string, string>;
   dragInProgressRef: React.RefObject<boolean>;
@@ -2008,8 +1927,8 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     activeRouteThreadKey,
     newThreadShortcutLabel,
     handleNewThread,
-    archiveThread,
-    deleteThread,
+    archiveThreadWithUndo,
+    moveThreadsToTrash,
     duplicateThread,
     threadJumpLabelByKey,
     dragInProgressRef,
@@ -2044,19 +1963,10 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   const threadSortOrder = useSettings<SidebarThreadSortOrder>(
     (settings) => settings.sidebarThreadSortOrder,
   );
-  const appSettingsConfirmThreadDelete = useSettings<boolean>(
-    (settings) => settings.confirmThreadDelete,
-  );
-  const confirmThreadArchiveSetting = useSettings<boolean>(
-    (settings) => settings.confirmThreadArchive,
-  );
-  // On mobile the archive action is always visible (no hover to reveal it) and
-  // sits near the screen edge, so it is easy to mis-tap. Always require the
-  // two-step "tap archive -> tap Confirm" flow on mobile, regardless of the
-  // user's confirm-archive setting. Desktop keeps the setting-driven behavior.
-  const archiveRequiresConfirmation = useIsMobile();
-  const appSettingsConfirmThreadArchive =
-    confirmThreadArchiveSetting || archiveRequiresConfirmation;
+  // Archive and Trash act at once and offer Undo in a toast. On mobile the
+  // archive action is always visible (no hover to reveal it) and sits near the
+  // screen edge, so it is easy to mis-tap: mobile keeps the two-step
+  // "tap archive -> tap Confirm" flow.
   const defaultThreadEnvMode = useSettings<ThreadEnvMode>(
     (settings) => settings.defaultThreadEnvMode,
   );
@@ -2174,7 +2084,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   const lastVisitedAtByThreadKey = useLastVisitedAtByThreadKeys(projectThreadKeys);
   const [renamingThreadKey, setRenamingThreadKey] = useState<string | null>(null);
   const [renamingTitle, setRenamingTitle] = useState("");
-  const [confirmingArchiveThreadKey, setConfirmingArchiveThreadKey] = useState<string | null>(null);
   const [projectRenameTarget, setProjectRenameTarget] = useState<SidebarProjectGroupMember | null>(
     null,
   );
@@ -2195,7 +2104,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   );
   const renamingCommittedRef = useRef(false);
   const renamingInputRef = useRef<HTMLInputElement | null>(null);
-  const confirmArchiveButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const memberProjectByScopedKey = useMemo(
     () =>
       new Map(
@@ -2911,7 +2819,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         [
           {
             id: "delete",
-            label: uiText("Move to Recycle Bin ({value0})", { value0: count }, undefined, uiLocale),
+            label: uiText("Move to Trash ({value0})", { value0: count }, undefined, uiLocale),
             destructive: true,
           },
         ],
@@ -2920,29 +2828,31 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
 
       if (clicked !== "delete") return;
 
-      if (appSettingsConfirmThreadDelete) {
-        const confirmed = await api.dialogs.confirm(
-          uiText(
-            "Move {count} {count, plural, one {chat} other {chats}} to the Recycle Bin?\nYou can review them later in Settings '>' Recently Deleted.",
-            { count },
-            undefined,
-            uiLocale,
-          ),
+      try {
+        // One batch, one Undo toast for every chat that was moved.
+        await moveThreadsToTrash(
+          threadKeys.flatMap((threadKey) => {
+            const thread = sidebarThreadByKeyRef.current.get(threadKey);
+            return thread ? [scopeThreadRef(thread.environmentId, thread.id)] : [];
+          }),
         );
-        if (!confirmed) return;
+        removeFromSelection(threadKeys);
+      } catch {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: uiText("Could not delete selected chats", undefined, undefined, uiLocale),
+            description: uiText(
+              "Some chats may remain. Reconnect before trying again.",
+              undefined,
+              undefined,
+              uiLocale,
+            ),
+          }),
+        );
       }
-
-      const deletedThreadKeys = new Set(threadKeys);
-      for (const threadKey of threadKeys) {
-        const thread = sidebarThreadByKeyRef.current.get(threadKey);
-        if (!thread) continue;
-        await deleteThread(scopeThreadRef(thread.environmentId, thread.id), {
-          deletedThreadKeys,
-        });
-      }
-      removeFromSelection(threadKeys);
     },
-    [appSettingsConfirmThreadDelete, deleteThread, removeFromSelection, uiLocale],
+    [moveThreadsToTrash, removeFromSelection, uiLocale],
   );
 
   const createThreadForProjectMember = useCallback(
@@ -3049,7 +2959,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   const attemptArchiveThread = useCallback(
     async (threadRef: ScopedThreadRef) => {
       try {
-        await archiveThread(threadRef);
+        await archiveThreadWithUndo(threadRef);
       } catch (error) {
         console.warn("Failed to archive chat", { error });
         toastManager.add(
@@ -3060,7 +2970,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         );
       }
     },
-    [archiveThread, uiLocale],
+    [archiveThreadWithUndo, uiLocale],
   );
 
   const cancelRename = useCallback(() => {
@@ -3205,8 +3115,12 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     setAdditionalDirectoriesError(null);
   }, []);
 
+  const canBrowseAdditionalDirectory = getLocalShellCapabilities(
+    additionalDirectoriesTarget?.environmentId,
+  ).canPickLocalFolder;
+
   const browseAdditionalDirectory = useCallback(async () => {
-    if (!additionalDirectoriesTarget) {
+    if (!additionalDirectoriesTarget || !canBrowseAdditionalDirectory) {
       return;
     }
     const api = readLocalApi();
@@ -3219,7 +3133,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     if (selectedPath) {
       addAdditionalDirectoryDraft(selectedPath);
     }
-  }, [addAdditionalDirectoryDraft, additionalDirectoriesTarget]);
+  }, [addAdditionalDirectoryDraft, additionalDirectoriesTarget, canBrowseAdditionalDirectory]);
 
   const removeAdditionalDirectoryDraft = useCallback((indexToRemove: number) => {
     setAdditionalDirectoriesDraft((current) =>
@@ -3416,29 +3330,30 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         return;
       }
       if (clicked !== "delete") return;
-      if (appSettingsConfirmThreadDelete) {
-        const confirmed = await api.dialogs.confirm(
-          uiText(
-            "Move \"{title}\" to the Recycle Bin?\nYou can review it later in Settings '>' Recently Deleted.",
-            { title: thread.title },
-            undefined,
-            uiLocale,
-          ),
+      try {
+        await moveThreadsToTrash([threadRef]);
+      } catch {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: uiText("Could not delete chat", undefined, undefined, uiLocale),
+            description: uiText(
+              "Reconnect to the chat''s environment before trying again.",
+              undefined,
+              undefined,
+              uiLocale,
+            ),
+          }),
         );
-        if (!confirmed) {
-          return;
-        }
       }
-      await deleteThread(threadRef);
     },
     [
-      appSettingsConfirmThreadDelete,
       beginRename,
       copyPathToClipboard,
       desktopDebugEnabled,
-      deleteThread,
       duplicateThread,
       memberProjectByScopedKey,
+      moveThreadsToTrash,
       project.cwd,
       router,
       startThreadRepair,
@@ -3571,15 +3486,11 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         projectCwd={project.cwd}
         activeRouteThreadKey={activeRouteThreadKey}
         threadJumpLabelByKey={threadJumpLabelByKey}
-        appSettingsConfirmThreadArchive={appSettingsConfirmThreadArchive}
         renamingThreadKey={renamingThreadKey}
         renamingTitle={renamingTitle}
         setRenamingTitle={setRenamingTitle}
         renamingInputRef={renamingInputRef}
         renamingCommittedRef={renamingCommittedRef}
-        confirmingArchiveThreadKey={confirmingArchiveThreadKey}
-        setConfirmingArchiveThreadKey={setConfirmingArchiveThreadKey}
-        confirmArchiveButtonRefs={confirmArchiveButtonRefs}
         handleThreadClick={handleThreadClick}
         navigateToThread={navigateToThread}
         handleMultiSelectContextMenu={handleMultiSelectContextMenu}
@@ -3752,14 +3663,16 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
                   <PlusIcon className="size-4" />
                   {uiText("Add", undefined, undefined, uiLocale)}
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void browseAdditionalDirectory()}
-                >
-                  <FolderPlusIcon className="size-4" />
-                  {uiText("Browse", undefined, undefined, uiLocale)}
-                </Button>
+                {canBrowseAdditionalDirectory ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void browseAdditionalDirectory()}
+                  >
+                    <FolderPlusIcon className="size-4" />
+                    {uiText("Browse", undefined, undefined, uiLocale)}
+                  </Button>
+                ) : null}
               </div>
             </div>
 
@@ -4281,8 +4194,8 @@ interface SidebarProjectsContentProps {
   handleProjectDragEnd: (event: DragEndEvent) => void;
   handleProjectDragCancel: (event: DragCancelEvent) => void;
   handleNewThread: ReturnType<typeof useNewThreadHandler>["handleNewThread"];
-  archiveThread: ReturnType<typeof useThreadActions>["archiveThread"];
-  deleteThread: ReturnType<typeof useThreadActions>["deleteThread"];
+  archiveThreadWithUndo: ReturnType<typeof useThreadActions>["archiveThreadWithUndo"];
+  moveThreadsToTrash: ReturnType<typeof useThreadActions>["moveThreadsToTrash"];
   duplicateThread: ReturnType<typeof useThreadActions>["duplicateThread"];
   sortedProjects: readonly SidebarProjectSnapshot[];
   activeRouteProjectKey: string | null;
@@ -4357,8 +4270,8 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
     handleProjectDragEnd,
     handleProjectDragCancel,
     handleNewThread,
-    archiveThread,
-    deleteThread,
+    archiveThreadWithUndo,
+    moveThreadsToTrash,
     duplicateThread,
     sortedProjects,
     activeRouteProjectKey,
@@ -4419,8 +4332,8 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
     activeRouteThreadKey: activeRouteProjectKey === project.projectKey ? routeThreadKey : null,
     newThreadShortcutLabel,
     handleNewThread,
-    archiveThread,
-    deleteThread,
+    archiveThreadWithUndo,
+    moveThreadsToTrash,
     duplicateThread,
     threadJumpLabelByKey,
     dragInProgressRef,
@@ -4849,7 +4762,7 @@ export default function Sidebar() {
   const desktopDebugEnabled = useDesktopDebugEnabled();
   const { updateSettings } = useUpdateSettings();
   const { handleNewThread, handleNewStandaloneChat } = useNewThreadHandler();
-  const { archiveThread, deleteThread, duplicateThread } = useThreadActions();
+  const { archiveThreadWithUndo, moveThreadsToTrash, duplicateThread } = useThreadActions();
   const { isMobile, setOpenMobile } = useSidebar();
   const routeThreadRef = useParams({
     strict: false,
@@ -4870,7 +4783,7 @@ export default function Sidebar() {
     () => ({ index: threadGroupIndex, activeThreadKey: routeThreadKey }),
     [routeThreadKey, threadGroupIndex],
   );
-  const keybindings = useServerKeybindings();
+  const keybindings = useDeviceKeybindings();
   const openAddProjectCommandPalette = useCommandPaletteStore((store) => store.openAddProject);
 
   const onboardingCompleted = useSettings((s) => s.onboardingCompleted);
@@ -5078,8 +4991,11 @@ export default function Sidebar() {
   const openStandaloneTarget = useOpenDeskSidebarChat(navigateToDeskTarget);
 
   const projectDnDSensors = useSensors(
-    useSensor(PointerSensor, {
+    useSensor(MouseSensor, {
       activationConstraint: { distance: 6 },
+    }),
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: 250, tolerance: 8 },
     }),
   );
   const projectCollisionDetection = useCallback<CollisionDetection>((args) => {
@@ -5119,6 +5035,7 @@ export default function Sidebar() {
       }
       dragInProgressRef.current = true;
       suppressProjectClickAfterDragRef.current = true;
+      triggerHaptic("longPress");
     },
     [sidebarProjectSortOrder],
   );
@@ -5738,8 +5655,8 @@ export default function Sidebar() {
                   handleProjectDragEnd={handleProjectDragEnd}
                   handleProjectDragCancel={handleProjectDragCancel}
                   handleNewThread={handleNewThread}
-                  archiveThread={archiveThread}
-                  deleteThread={deleteThread}
+                  archiveThreadWithUndo={archiveThreadWithUndo}
+                  moveThreadsToTrash={moveThreadsToTrash}
                   duplicateThread={duplicateThread}
                   sortedProjects={shownProjects}
                   activeRouteProjectKey={activeRouteProjectKey}

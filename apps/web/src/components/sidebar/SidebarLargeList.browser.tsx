@@ -19,7 +19,7 @@ import { useThreadMoveDialogStore } from "../../threadMoveDialogStore";
 const mocks = vi.hoisted(() => ({
   archive: vi.fn(),
   delete: vi.fn(),
-  confirmDelete: vi.fn(),
+  trash: vi.fn(),
   rename: vi.fn(),
   gitStatus: vi.fn(),
   duplicate: vi.fn(),
@@ -31,9 +31,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../hooks/useThreadActions", () => ({
   useThreadActions: () => ({
-    archiveThread: mocks.archive,
-    deleteThread: mocks.delete,
-    confirmAndDeleteThread: mocks.confirmDelete,
+    archiveThreadWithUndo: mocks.archive,
+    moveThreadsToTrash: mocks.delete,
+    moveThreadToTrash: mocks.trash,
     duplicateThread: mocks.duplicate,
     deleteThreadGroup: mocks.deleteGroup,
   }),
@@ -54,7 +54,7 @@ vi.mock("../../threadRename", () => ({ renameThread: mocks.rename }));
 vi.mock("../../lib/copyToClipboard", () => ({ copyTextToClipboard: mocks.copyText }));
 vi.mock("../../hooks/useSettings", async () => {
   const { DEFAULT_UNIFIED_SETTINGS } = await import("@cafecode/contracts/settings");
-  const settings = { ...DEFAULT_UNIFIED_SETTINGS, confirmThreadArchive: false };
+  const settings = { ...DEFAULT_UNIFIED_SETTINGS };
   return {
     getClientSettings: () => settings,
     useClientSettingsHydrated: () => true,
@@ -174,7 +174,7 @@ beforeEach(async () => {
   await page.viewport(1100, 800);
   mocks.archive.mockReset().mockResolvedValue(undefined);
   mocks.delete.mockReset().mockResolvedValue(undefined);
-  mocks.confirmDelete.mockReset().mockResolvedValue(undefined);
+  mocks.trash.mockReset().mockResolvedValue(undefined);
   mocks.rename.mockReset().mockResolvedValue(undefined);
   mocks.gitStatus.mockReset().mockReturnValue({ data: null });
   mocks.duplicate.mockReset().mockResolvedValue(undefined);

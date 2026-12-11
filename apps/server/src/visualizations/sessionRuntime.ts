@@ -24,7 +24,9 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerConfig } from "../config.ts";
 import { prepareNativeMcpBridgeLaunch, resolveNativeMcpBridgeBinary } from "../mcp/nativeBridge.ts";
 import {
+  isSessionMcpTempStorageFullError,
   makeSessionMcpFiles,
+  SessionMcpFilesError,
   type SessionMcpConnectionFile,
   type SessionMcpFiles,
 } from "../mcp/sessionFiles.ts";
@@ -47,6 +49,10 @@ export const VisualizationSessionAuthority = Schema.Struct({
 export type VisualizationSessionAuthority = typeof VisualizationSessionAuthority.Type;
 export const visualizationDenied = () =>
   new VisualizationApiError({ message: "Visualization is unavailable or this session expired." });
+const mapVisualizationFileError = (cause: unknown): SessionMcpFilesError | VisualizationApiError =>
+  isSessionMcpTempStorageFullError(cause)
+    ? new SessionMcpFilesError("temp-storage-full")
+    : visualizationDenied();
 const digest = (token: string) =>
   createHash("sha256").update("cafe-visual-session-v1\0").update(token).digest("hex");
 const validToken = Schema.is(tokenSchema);
@@ -274,7 +280,7 @@ export const makeVisualizationSessionRuntime = (options: {
                 port: options.mcpPort,
                 token,
               }),
-            catch: () => visualizationDenied(),
+            catch: mapVisualizationFileError,
           });
           if (nativePrepared) {
             files = nativePrepared.files;
@@ -288,7 +294,7 @@ export const makeVisualizationSessionRuntime = (options: {
                   token,
                   audience: "cafe-visualizations",
                 }),
-              catch: () => visualizationDenied(),
+              catch: mapVisualizationFileError,
             });
             files = jsFiles;
             launch = {

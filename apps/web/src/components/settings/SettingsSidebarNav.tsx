@@ -1,20 +1,27 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
-import { useCallback, useId, useMemo, type ComponentType } from "react";
 import {
-  ActivityIcon,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+} from "react";
+import {
   ArchiveIcon,
   ArrowLeftIcon,
   BarChart3Icon,
   BellIcon,
   BotIcon,
   GitBranchIcon,
+  GlobeIcon,
+  InfoIcon,
   KeyboardIcon,
-  MessageSquareIcon,
+  MessagesSquareIcon,
   MicIcon,
-  MonitorSmartphoneIcon,
   PaletteIcon,
-  PlugIcon,
   Settings2Icon,
 } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -29,8 +36,6 @@ import {
 import {
   SidebarContent,
   SidebarFooter,
-  SidebarGroup,
-  SidebarGroupLabel,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -57,11 +62,14 @@ export type SettingsSectionPath =
   | "/settings/system"
   | "/settings/diagnostics";
 
-type SettingsNavItem = {
+export type SettingsNavItem = {
   label: string;
   to: SettingsSectionPath;
   icon: ComponentType<{ className?: string }>;
+  /** Legacy or sub-pages that highlight this item. */
   activePaths?: ReadonlyArray<string>;
+  /** Detail pages beneath this item, such as one agent account. */
+  activePrefixes?: ReadonlyArray<string>;
 };
 
 type SettingsNavGroup = {
@@ -69,10 +77,15 @@ type SettingsNavGroup = {
   items: ReadonlyArray<SettingsNavItem>;
 };
 
+/**
+ * Settings pages, grouped by what they configure (docs/settings-layout.md).
+ * Usage and About & diagnostics are reachable but not listed here: see
+ * `SETTINGS_USAGE_ITEM` and `SETTINGS_FOOTER_ITEMS`.
+ */
 export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   {
     get label() {
-      return uiText("Preferences");
+      return uiText("App");
     },
     items: [
       {
@@ -93,10 +106,20 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       },
       {
         get label() {
-          return uiText("Chats");
+          return uiText("Chats & tabs");
         },
         to: "/settings/chat-threads",
-        icon: MessageSquareIcon,
+        icon: MessagesSquareIcon,
+      },
+      {
+        // Archive and Trash share one page with two tabs; each tab keeps its
+        // own URL so existing links and search results still land correctly.
+        get label() {
+          return uiText("Chat history");
+        },
+        to: "/settings/archived",
+        icon: ArchiveIcon,
+        activePaths: ["/settings/recently-deleted"],
       },
       {
         get label() {
@@ -107,7 +130,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       },
       {
         get label() {
-          return uiText("Keybindings");
+          return uiText("Keyboard");
         },
         to: "/settings/keybindings",
         icon: KeyboardIcon,
@@ -116,83 +139,76 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
   {
     get label() {
-      return uiText("AI & Integrations");
+      return uiText("Agents", undefined, "settings nav group");
     },
     items: [
       {
         get label() {
-          return uiText("Providers");
+          return uiText("Agents");
         },
         to: "/settings/providers",
         icon: BotIcon,
+        activePaths: ["/settings/mcp"],
+        activePrefixes: ["/settings/providers/"],
       },
       {
         get label() {
-          return uiText("Cafe tools");
-        },
-        to: "/settings/mcp",
-        icon: PlugIcon,
-      },
-      {
-        get label() {
-          return uiText("Dictation");
+          return uiText("Voice");
         },
         to: "/settings/dictation",
         icon: MicIcon,
       },
       {
         get label() {
-          return uiText("Source control");
+          return uiText("Git");
         },
         to: "/settings/source-control",
         icon: GitBranchIcon,
       },
+    ],
+  },
+  {
+    get label() {
+      return uiText("Access");
+    },
+    items: [
       {
         get label() {
-          return uiText("Connections");
+          return uiText("Remote access");
         },
         to: "/settings/connections",
-        icon: MonitorSmartphoneIcon,
-      },
-    ],
-  },
-  {
-    get label() {
-      return uiText("Data");
-    },
-    items: [
-      {
-        get label() {
-          return uiText("Usage");
-        },
-        to: "/settings/stats",
-        icon: BarChart3Icon,
-      },
-      {
-        get label() {
-          return uiText("History");
-        },
-        to: "/settings/archived",
-        icon: ArchiveIcon,
-        activePaths: ["/settings/recently-deleted"],
-      },
-    ],
-  },
-  {
-    get label() {
-      return uiText("Advanced");
-    },
-    items: [
-      {
-        get label() {
-          return uiText("Diagnostics");
-        },
-        to: "/settings/diagnostics",
-        icon: ActivityIcon,
+        icon: GlobeIcon,
       },
     ],
   },
 ];
+
+/** Usage is a dashboard, not a setting: pinned below the groups on its own. */
+export const SETTINGS_USAGE_ITEM: SettingsNavItem = {
+  get label() {
+    return uiText("Usage");
+  },
+  to: "/settings/stats",
+  icon: BarChart3Icon,
+};
+
+export const SETTINGS_FOOTER_ITEMS: ReadonlyArray<SettingsNavItem> = [
+  {
+    get label() {
+      return uiText("About & diagnostics");
+    },
+    to: "/settings/diagnostics",
+    icon: InfoIcon,
+  },
+];
+
+export function isSettingsNavItemActive(item: SettingsNavItem, pathname: string): boolean {
+  return (
+    pathname === item.to ||
+    (item.activePaths?.includes(pathname) ?? false) ||
+    (item.activePrefixes?.some((prefix) => pathname.startsWith(prefix)) ?? false)
+  );
+}
 
 export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const uiLocale = useUiLocale();
@@ -206,9 +222,19 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       if (isMobile) {
         setOpenMobile(false);
       }
-      void navigate({ to, replace: true });
+      void navigate({
+        to,
+        replace: true,
+        viewTransition:
+          !isMobile &&
+          to !== pathname &&
+          CSS.supports("selector(:active-view-transition-type(settings))") &&
+          !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+            ? { types: ["settings"] }
+            : false,
+      });
     },
-    [isMobile, navigate, setOpenMobile],
+    [isMobile, navigate, pathname, setOpenMobile],
   );
   const handleBackClick = useCallback(() => {
     if (isMobile) {
@@ -216,8 +242,14 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     }
     navigateBackWithinApp();
   }, [isMobile, navigateBackWithinApp, setOpenMobile]);
+  // Search can land on any page, including Usage and the footer items, so it
+  // sees every item.
   const navItems = useMemo(
-    () => uiPresentation.SETTINGS_NAV_GROUPS.flatMap((group) => group.items),
+    () => [
+      ...uiPresentation.SETTINGS_NAV_GROUPS.flatMap((group) => group.items),
+      uiPresentation.SETTINGS_USAGE_ITEM,
+      ...uiPresentation.SETTINGS_FOOTER_ITEMS,
+    ],
     [uiPresentation],
   );
   const search = useSettingsSearchController({ navItems });
@@ -233,6 +265,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           <SettingsNavGroups
             pathname={pathname}
             groups={uiPresentation.SETTINGS_NAV_GROUPS}
+            usageItem={uiPresentation.SETTINGS_USAGE_ITEM}
             // Returning from results fades the menu back in; the first render does not animate.
             className={search.hasSearched ? "animate-enter-fade" : undefined}
             onSectionClick={handleSectionClick}
@@ -241,16 +274,46 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       </SidebarContent>
 
       <SidebarSeparator />
-      <SidebarFooter className="p-2">
+      <SidebarFooter className="gap-0.5 p-2">
         <SidebarMenu>
+          {uiPresentation.SETTINGS_FOOTER_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = isSettingsNavItemActive(item, pathname);
+            return (
+              <SidebarMenuItem key={item.to}>
+                <SidebarMenuButton
+                  size="sm"
+                  isActive={isActive}
+                  className={cn(
+                    "gap-2 px-2.5 py-2 text-(length:--text-ui) max-md:min-h-11",
+                    isActive
+                      ? "text-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                  onClick={() => handleSectionClick(item.to)}
+                >
+                  <Icon className="size-4" />
+                  <span>{item.label}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            );
+          })}
           <SidebarMenuItem>
             <SidebarMenuButton
               size="sm"
-              className="gap-2 px-2 py-2 text-(length:--text-ui) text-muted-foreground hover:bg-accent hover:text-foreground max-md:min-h-11"
+              className="gap-2 px-2.5 py-2 text-(length:--text-ui) text-muted-foreground hover:bg-accent hover:text-foreground max-md:min-h-11"
               onClick={handleBackClick}
             >
               <ArrowLeftIcon className="size-4" />
-              <span>{uiText("Back", undefined, undefined, uiLocale)}</span>
+              <span className="flex-1">
+                {uiText("Back to chats", undefined, undefined, uiLocale)}
+              </span>
+              <kbd
+                aria-hidden="true"
+                className="rounded-sm bg-muted px-1 font-sans text-2xs text-muted-foreground max-md:hidden"
+              >
+                {uiText("Esc", undefined, undefined, uiLocale)}
+              </kbd>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
@@ -262,61 +325,131 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
 function SettingsNavGroups({
   pathname,
   groups,
+  usageItem,
   className,
   onSectionClick,
 }: {
   readonly pathname: string;
   readonly groups: ReadonlyArray<SettingsNavGroup>;
+  readonly usageItem: SettingsNavItem;
   readonly className: string | undefined;
   readonly onSectionClick: (to: SettingsSectionPath) => void;
 }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  // One highlight slides between items with `transform` instead of each item
+  // painting its own background, so changing page reads as one movement.
+  const [indicator, setIndicator] = useState<{ top: number; height: number } | null>(null);
+  const [hasPlacedIndicator, setHasPlacedIndicator] = useState(false);
+
+  const measure = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const active = container.querySelector<HTMLElement>(
+      "[data-settings-nav-item][data-active=true]",
+    );
+    if (!active) {
+      setIndicator(null);
+      return;
+    }
+    const top =
+      active.getBoundingClientRect().top -
+      container.getBoundingClientRect().top +
+      container.scrollTop;
+    const height = active.offsetHeight;
+    setIndicator((previous) =>
+      previous?.top === top && previous.height === height ? previous : { top, height },
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    measure();
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => measure());
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [measure, pathname, groups]);
+
+  useLayoutEffect(() => {
+    if (indicator && !hasPlacedIndicator) {
+      const frame = requestAnimationFrame(() => setHasPlacedIndicator(true));
+      return () => cancelAnimationFrame(frame);
+    }
+    return undefined;
+  }, [indicator, hasPlacedIndicator]);
+
+  const renderItem = (item: SettingsNavItem) => {
+    const Icon = item.icon;
+    const isActive = isSettingsNavItemActive(item, pathname);
+    return (
+      <SidebarMenuItem key={item.to}>
+        <SidebarMenuButton
+          size="sm"
+          isActive={isActive}
+          data-settings-nav-item=""
+          // text-(length:--text-ui): `cn` would treat a bare `text-ui` as a
+          // colour and drop it beside the colour. The shared indicator paints
+          // the active background, so the item itself stays transparent.
+          className={cn(
+            "relative z-10 gap-2.5 px-2.5 py-2 text-left text-(length:--text-ui) max-md:min-h-11 data-[active=true]:bg-transparent data-[active=true]:hover:bg-transparent",
+            isActive
+              ? "font-medium text-foreground"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+          onClick={() => onSectionClick(item.to)}
+        >
+          <Icon
+            className={cn(
+              "size-4 shrink-0 transition-colors duration-(--duration-fast)",
+              isActive ? "text-primary" : "text-subtle-foreground",
+            )}
+          />
+          <span className="truncate">{item.label}</span>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    );
+  };
+
   return (
-    <div className={cn("flex w-full min-w-0 flex-col gap-2", className)}>
+    <div
+      ref={containerRef}
+      className={cn("relative flex w-full min-w-0 flex-col gap-3 px-2 pt-3 pb-2", className)}
+    >
+      {indicator ? (
+        <span
+          aria-hidden="true"
+          data-slot="settings-nav-indicator"
+          className={cn(
+            "pointer-events-none absolute inset-x-2 top-0 z-0 rounded-lg bg-sidebar-accent",
+            hasPlacedIndicator &&
+              "transition-[translate,height] duration-(--duration-slow) ease-(--ease-out)",
+          )}
+          style={{ height: indicator.height, translate: `0 ${indicator.top}px` }}
+        >
+          <span className="absolute top-1.5 bottom-1.5 left-0 w-0.5 rounded-full bg-primary" />
+        </span>
+      ) : null}
       {groups.map((group) => (
-        <SidebarGroup key={group.label} className="px-2 py-2 first:pt-3">
+        <div key={group.label} className="relative min-w-0">
           {/* Same section-label treatment as the sidebar's Chats/Projects
                 headings; size and colour are explicit so they win over the
                 primitive's text-xs/text-sidebar-foreground. */}
-          <SidebarGroupLabel className="label-overline h-6 px-2 text-2xs text-subtle-foreground">
+          <div className="label-overline flex h-6 items-center px-2.5 text-2xs text-subtle-foreground">
             {group.label}
-          </SidebarGroupLabel>
-          <SidebarMenu>
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const isActive =
-                pathname === item.to || (item.activePaths?.includes(pathname) ?? false);
-              return (
-                <SidebarMenuItem key={item.to}>
-                  <SidebarMenuButton
-                    size="sm"
-                    isActive={isActive}
-                    // text-(length:--text-ui): `cn` would treat a bare
-                    // `text-ui` as a colour and drop it beside the colour.
-                    className={
-                      isActive
-                        ? "gap-2.5 px-2.5 py-2 text-left text-(length:--text-ui) font-medium text-foreground max-md:min-h-11"
-                        : "gap-2.5 px-2.5 py-2 text-left text-(length:--text-ui) text-muted-foreground hover:text-foreground max-md:min-h-11"
-                    }
-                    onClick={() => onSectionClick(item.to)}
-                  >
-                    <Icon
-                      className={
-                        isActive
-                          ? "size-4 shrink-0 text-foreground"
-                          : "size-4 shrink-0 text-subtle-foreground"
-                      }
-                    />
-                    <span className="truncate">{item.label}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              );
-            })}
-          </SidebarMenu>
-        </SidebarGroup>
+          </div>
+          <SidebarMenu>{group.items.map(renderItem)}</SidebarMenu>
+        </div>
       ))}
+      <div className="relative border-t border-border-subtle pt-3">
+        <SidebarMenu>{renderItem(usageItem)}</SidebarMenu>
+      </div>
     </div>
   );
 }
 
 // Finite source-owned labels/helpers only; no received or user data.
-const UI_PRESENTATION_SOURCES = { SETTINGS_NAV_GROUPS };
+const UI_PRESENTATION_SOURCES = {
+  SETTINGS_NAV_GROUPS,
+  SETTINGS_USAGE_ITEM,
+  SETTINGS_FOOTER_ITEMS,
+};

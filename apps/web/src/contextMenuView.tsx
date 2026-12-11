@@ -5,6 +5,8 @@ import {
   Archive,
   ArchiveRestore,
   ArrowRight,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   FolderInput,
   GitFork,
@@ -21,9 +23,20 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { Fragment, useRef } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { randomUUID } from "./lib/utils";
+import { registerAndroidBackHandler } from "./environments/android/backHandler";
+import { hasOnScreenKeyboard } from "./hooks/useMediaQuery";
+import { cn, randomUUID } from "./lib/utils";
+import {
+  Drawer,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerPanel,
+  DrawerPopup,
+  DrawerTitle,
+} from "./components/ui/drawer";
+import type { Drawer as DrawerPrimitive } from "@base-ui/react/drawer";
 
 import {
   Menu,
@@ -150,6 +163,133 @@ const exitingMenuTeardowns = new Set<() => void>();
 // document is hidden). Well above the fast exit duration.
 const EXIT_TEARDOWN_BACKSTOP_MS = 1000;
 
+function MobileContextMenuDrawer<T extends string>({
+  items,
+  actionsRef,
+  registerPopup,
+  onSelect,
+  onClose,
+  onCloseComplete,
+}: {
+  readonly items: readonly ContextMenuItem<T>[];
+  readonly actionsRef: React.RefObject<DrawerPrimitive.Root.Actions | null>;
+  readonly registerPopup: (element: HTMLDivElement | null) => (() => void) | undefined;
+  readonly onSelect: (id: T) => void;
+  readonly onClose: (fromEscape: boolean) => void;
+  readonly onCloseComplete: () => void;
+}) {
+  const [stack, setStack] = useState<
+    ReadonlyArray<{ readonly title: string; readonly items: readonly ContextMenuItem<T>[] }>
+  >([]);
+  const stackRef = useRef(stack);
+  stackRef.current = stack;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    return registerAndroidBackHandler(() => {
+      if (stackRef.current.length > 0) {
+        setStack((prev) => prev.slice(0, -1));
+        return true;
+      }
+      onCloseRef.current(true);
+      return true;
+    });
+  }, []);
+  const currentLevel = stack.at(-1);
+  const activeItems = currentLevel?.items ?? items;
+
+  return (
+    <Drawer
+      side="bottom"
+      defaultOpen
+      actionsRef={actionsRef}
+      disableBackHandler
+      onOpenChange={(open, details) => {
+        if (!open) onClose(details.reason === "escape-key");
+      }}
+      onOpenChangeComplete={(open) => {
+        if (!open) onCloseComplete();
+      }}
+    >
+      <DrawerPopup ref={registerPopup} side="bottom" showCloseButton={false} className="pb-safe">
+        <DrawerHeader
+          className={currentLevel ? "border-b border-border-subtle pb-2.5 pt-1" : "sr-only"}
+        >
+          {currentLevel ? (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                aria-label={uiText("Back")}
+                onClick={() => setStack((prev) => prev.slice(0, -1))}
+              >
+                <ChevronLeft className="size-4" />
+              </button>
+              <DrawerTitle className="font-sans text-sm font-medium">
+                {currentLevel.title}
+              </DrawerTitle>
+            </div>
+          ) : (
+            <DrawerTitle>{uiText("Actions")}</DrawerTitle>
+          )}
+          <DrawerDescription className="sr-only">{uiText("Actions")}</DrawerDescription>
+        </DrawerHeader>
+        <DrawerPanel className="px-3 pt-1 pb-2">
+          <div role="menu" aria-label={uiText("Actions")} className="space-y-0.5">
+            {activeItems.map((item, index) => {
+              const { icon: Icon, group } = decoration(item.id);
+              const children = item.children?.length ? item.children : undefined;
+              return (
+                <Fragment key={item.id}>
+                  {index > 0 && group !== decoration(activeItems[index - 1]!.id).group ? (
+                    <div className="my-1.5 h-px bg-border-subtle" />
+                  ) : null}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={item.disabled}
+                    className={cn(
+                      "focus-ring flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors active:bg-accent disabled:pointer-events-none disabled:opacity-45",
+                      item.destructive
+                        ? "text-destructive-foreground hover:bg-destructive/10"
+                        : "text-foreground hover:bg-accent",
+                    )}
+                    onClick={() => {
+                      if (children) {
+                        setStack((prev) => [...prev, { title: item.label, items: children }]);
+                      } else {
+                        onSelect(item.id);
+                      }
+                    }}
+                  >
+                    <Icon className="size-4 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                    {children ? (
+                      <ChevronRight
+                        className="size-4 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </button>
+                </Fragment>
+              );
+            })}
+          </div>
+          <div className="mt-2 border-t border-border-subtle pt-2">
+            <button
+              type="button"
+              className="focus-ring flex min-h-11 w-full items-center justify-center rounded-xl bg-muted/60 px-3 py-2 text-sm font-medium text-foreground transition-colors active:bg-accent"
+              onClick={() => onClose(false)}
+            >
+              {uiText("Cancel")}
+            </button>
+          </div>
+        </DrawerPanel>
+      </DrawerPopup>
+    </Drawer>
+  );
+}
+
 /** The shell owns only one menu at a time. Base UI supplies keyboard traversal,
  * submenus, focus management and viewport collision handling. A resolved item
  * is still merely a user choice; callers retain exact chat/action admission. */
@@ -173,6 +313,9 @@ export function showContextMenu<T extends string>(
   // Each teardown deletes only its own entry, which Set iteration tolerates.
   for (const finishExit of exitingMenuTeardowns) finishExit();
   if (items.length === 0) return Promise.resolve(null);
+  const useBottomDrawer =
+    hasOnScreenKeyboard() ||
+    (typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches);
   const host = document.createElement("div");
   host.dataset.contextMenuHost = "true";
   document.body.appendChild(host);
@@ -210,6 +353,7 @@ export function showContextMenu<T extends string>(
     let tornDown = false;
     let exitBackstop: number | undefined;
     const actionsRef: { current: MenuPrimitive.Root.Actions | null } = { current: null };
+    const drawerActionsRef: { current: DrawerPrimitive.Root.Actions | null } = { current: null };
     const teardown = () => {
       if (tornDown) return;
       tornDown = true;
@@ -226,11 +370,11 @@ export function showContextMenu<T extends string>(
       // Defer cleanup until the library has finished its current event/update.
       queueMicrotask(() => {
         const focusWasInside = containsFocus(document.activeElement);
-        const actions = actionsRef.current;
+        const actions = useBottomDrawer ? drawerActionsRef.current : actionsRef.current;
         if (immediate || tornDown || !actions) {
           teardown();
         } else {
-          // Close through Base UI so the shared Menu exit transition plays;
+          // Close through Base UI so the shared Menu/Drawer exit transition plays;
           // the root unmounts when it reports completion. A closing positioner
           // is inert, so the fading panel takes no clicks or focus, and
           // `resolved` already ignores any late item event. Focus restoration
@@ -255,45 +399,56 @@ export function showContextMenu<T extends string>(
     const menu = { previousFocus, containsFocus, dismiss };
     currentMenu = menu;
     root.render(
-      <Menu
-        actionsRef={actionsRef}
-        defaultOpen
-        defaultTriggerId={triggerId}
-        modal={false}
-        onOpenChange={(open, details) => {
-          if (!open) finish(null, details.reason === "escape-key");
-        }}
-        onOpenChangeComplete={(open) => {
-          // Unmount outside Base UI's own flush once the exit has finished.
-          if (!open) queueMicrotask(teardown);
-        }}
-      >
-        {/* The registered trigger supplies Base UI's floating-tree identity even
-          though this imperative menu is anchored to the original gesture. */}
-        <MenuTrigger id={triggerId} hidden tabIndex={-1} aria-hidden="true" />
-        <MenuPopup
-          ref={registerPopup}
-          aria-label={uiText("Actions")}
-          className={panelClass}
-          positionerClassName={positionerClass}
-          anchor={anchor}
-          align="start"
-          side="bottom"
-          sideOffset={0}
-          finalFocus={false}
+      useBottomDrawer ? (
+        <MobileContextMenuDrawer
+          items={items}
+          actionsRef={drawerActionsRef}
+          registerPopup={registerPopup}
+          onSelect={(id) => finish(id, true)}
+          onClose={(fromEscape) => finish(null, fromEscape)}
+          onCloseComplete={() => queueMicrotask(teardown)}
+        />
+      ) : (
+        <Menu
+          actionsRef={actionsRef}
+          defaultOpen
+          defaultTriggerId={triggerId}
+          modal={false}
+          onOpenChange={(open, details) => {
+            if (!open) finish(null, details.reason === "escape-key");
+          }}
+          onOpenChangeComplete={(open) => {
+            // Unmount outside Base UI's own flush once the exit has finished.
+            if (!open) queueMicrotask(teardown);
+          }}
         >
-          <MenuEntries
-            items={items}
-            select={(id) => finish(id, true)}
-            registerPopup={registerPopup}
-            canRestoreSubmenuFocus={() =>
-              currentMenu === menu &&
-              !resolved &&
-              (containsFocus(document.activeElement) || document.activeElement === document.body)
-            }
-          />
-        </MenuPopup>
-      </Menu>,
+          {/* The registered trigger supplies Base UI's floating-tree identity even
+            though this imperative menu is anchored to the original gesture. */}
+          <MenuTrigger id={triggerId} hidden tabIndex={-1} aria-hidden="true" />
+          <MenuPopup
+            ref={registerPopup}
+            aria-label={uiText("Actions")}
+            className={panelClass}
+            positionerClassName={positionerClass}
+            anchor={anchor}
+            align="start"
+            side="bottom"
+            sideOffset={0}
+            finalFocus={false}
+          >
+            <MenuEntries
+              items={items}
+              select={(id) => finish(id, true)}
+              registerPopup={registerPopup}
+              canRestoreSubmenuFocus={() =>
+                currentMenu === menu &&
+                !resolved &&
+                (containsFocus(document.activeElement) || document.activeElement === document.body)
+              }
+            />
+          </MenuPopup>
+        </Menu>
+      ),
     );
   });
 }

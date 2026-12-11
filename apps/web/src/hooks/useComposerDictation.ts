@@ -67,6 +67,8 @@ export interface ComposerDictationController {
    * caller must not submit the interim text that happened to be visible.
    */
   readonly finish: () => Promise<boolean>;
+  readonly startRecording: () => Promise<boolean>;
+  readonly cancel: () => void;
   readonly toggle: () => void;
 }
 
@@ -317,22 +319,45 @@ export function useComposerDictation(
     return phaseRef.current === "idle";
   }, [stop]);
 
+  const startRecording = useCallback((): Promise<boolean> => {
+    if (phaseRef.current !== "idle" && phaseRef.current !== "error") {
+      return pendingStartPromiseRef.current ?? Promise.resolve(phaseRef.current === "recording");
+    }
+    const operation = start();
+    pendingStartPromiseRef.current = operation;
+    const clearOperation = () => {
+      if (pendingStartPromiseRef.current === operation) {
+        pendingStartPromiseRef.current = null;
+      }
+    };
+    void operation.then(clearOperation, clearOperation);
+    return operation;
+  }, [start]);
+
+  const cancel = useCallback(() => {
+    const ownedRange = ownedRangeRef.current;
+    const sessionKey = inputRef.current.sessionKey;
+    cancelActiveSession();
+    if (ownedRange && ownedRange.renderedText.length > 0) {
+      inputRef.current.replaceComposerRange({
+        start: ownedRange.start,
+        end: ownedRange.start + ownedRange.renderedText.length,
+        replacement: "",
+        expectedText: ownedRange.renderedText,
+      });
+    }
+    transition(sessionKey, "idle");
+  }, [cancelActiveSession, transition]);
+
   const toggle = useCallback(() => {
     if (phaseRef.current === "recording") {
       void stop();
       return;
     }
     if (phaseRef.current === "idle" || phaseRef.current === "error") {
-      const operation = start();
-      pendingStartPromiseRef.current = operation;
-      const clearOperation = () => {
-        if (pendingStartPromiseRef.current === operation) {
-          pendingStartPromiseRef.current = null;
-        }
-      };
-      void operation.then(clearOperation, clearOperation);
+      void startRecording();
     }
-  }, [start, stop]);
+  }, [startRecording, stop]);
 
   // A route/configuration change invalidates both the owned text range and the
   // ephemeral credential. Cleanup does not mutate React state during unmount;
@@ -374,6 +399,8 @@ export function useComposerDictation(
               ? uiText("Dictation stopped", undefined, undefined, uiLocale)
               : uiText("Dictation ready", undefined, undefined, uiLocale),
     finish,
+    startRecording,
+    cancel,
     toggle,
   };
 }

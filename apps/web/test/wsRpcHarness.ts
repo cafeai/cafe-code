@@ -59,6 +59,8 @@ const STREAM_METHODS = new Set<string>([
   WS_METHODS.subscribeServerConfig,
   WS_METHODS.subscribeServerLifecycle,
   WS_METHODS.serverSubscribeProviderCommands,
+  WS_METHODS.serverSubscribeProviderQuota,
+  WS_METHODS.serverSubscribeGeminiQuotaRefresh,
 ]);
 
 const ALL_RPC_METHODS = Array.from(WsRpcGroup.requests.keys());

@@ -28,6 +28,18 @@
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"
     },
+    "./devicePreferences": {
+      "types": "./src/devicePreferences.ts",
+      "import": "./src/devicePreferences.ts"
+    },
+    "./workspaceState": {
+      "types": "./src/workspaceState.ts",
+      "import": "./src/workspaceState.ts"
+    },
+    "./notifications": {
+      "types": "./src/notifications.ts",
+      "import": "./src/notifications.ts"
+    },
     "./codexContextWindow": {
       "types": "./src/codexContextWindow.ts",
       "import": "./src/codexContextWindow.ts"

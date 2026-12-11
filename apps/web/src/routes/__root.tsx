@@ -13,10 +13,12 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { QueryClient, useQueryClient } from "@tanstack/react-query";
 
 import { AmbianceLayer } from "../ambiance/AmbianceLayer";
+import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { TaskAtriumOverlay } from "../components/atrium/TaskAtriumOverlay";
 import { ThreadSecretsDialogHost } from "../components/ThreadSecretsDialog";
 import { APP_DISPLAY_NAME } from "../branding";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
+import { usePrimaryEnvironmentId } from "../environments/primary";
 import {
   readWorkspaceEnvironmentId,
   useWorkspaceEnvironmentId,
@@ -26,6 +28,7 @@ import { CommandPalette } from "../components/CommandPalette";
 import { InitialBackendBootstrapSurface } from "../components/InitialBackendBootstrapSurface";
 import { OnboardingSurface } from "../components/OnboardingSurface";
 import { SplashScreen } from "../components/SplashScreen";
+import { ClientPresenceReporter } from "../components/ClientPresenceReporter";
 import { DesktopNotificationWatcher } from "../components/DesktopNotificationWatcher";
 import { ProviderUpdateLaunchNotification } from "../components/ProviderUpdateLaunchNotification";
 import {
@@ -42,9 +45,16 @@ import {
 import { TooltipProvider } from "../components/ui/tooltip";
 import { resolveAndPersistPreferredEditor } from "../editorPreferences";
 import { readLocalApi } from "../localApi";
+import { getLocalShellCapabilities } from "../localCapabilities";
 import { useSettings, useClientSettingsHydrated } from "../hooks/useSettings";
-import { resolveDeskOpenPolicy } from "../deskModel";
-import { useDeskStore } from "../deskStore";
+import {
+  hasNonDefaultWorkspaceDeskStructure,
+  resolveDeskOpenPolicy,
+  toWorkspaceDeskState,
+} from "../deskModel";
+import { subscribeDeskStructuralChanges, useDeskStore } from "../deskStore";
+import { readEnvironmentApi } from "../environmentApi";
+import { applyWorkspaceStateSnapshotToStore } from "../hooks/useWorkspaceState";
 import {
   deriveLogicalProjectKeyFromSettings,
   derivePhysicalProjectKeyFromPath,
@@ -211,11 +221,13 @@ function RootRouteView() {
       <AppearanceSettingsSync />
       <WebAppBrandingSync />
       <DeskOpenPolicySync />
+      <DeskServerSync />
       <TaskAtriumOverlay />
       <ThreadSecretsDialogHost />
       <AmbianceLayer />
       <PowerSaveBlockerSync />
       {primaryEnvironmentAuthenticated ? <ProviderUpdateLaunchNotification /> : null}
+      {primaryEnvironmentAuthenticated ? <ClientPresenceReporter /> : null}
       {primaryEnvironmentAuthenticated ? <DesktopNotificationWatcher /> : null}
       <CommandPalette>
         <AppSidebarLayout>
@@ -243,6 +255,7 @@ function RootRouteView() {
         ) : (
           appShell
         )}
+        <ConfirmDialogHost />
         {shutdownOverlay}
       </AnchoredToastProvider>
     </ToastProvider>
@@ -416,9 +429,9 @@ function EnvironmentConnectionManagerBootstrap() {
 }
 
 function PowerSaveBlockerSync() {
-  const mode = useSettings((settings) => settings.powerSaveBlockerMode);
-  const environmentId = useWorkspaceEnvironmentId();
-  const chatsRunning = useStore((state) => selectAnyThreadRunning(state, environmentId));
+  const mode = useSettings((settings) => settings.powerSaveBlockerMode, { environmentId: null });
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const chatsRunning = useStore((state) => selectAnyThreadRunning(state, primaryEnvironmentId));
 
   useEffect(() => {
     const setPowerSaveBlockerState = window.desktopBridge?.setPowerSaveBlockerState;
@@ -443,6 +456,78 @@ function DeskOpenPolicySync() {
   useEffect(() => {
     useDeskStore.getState().setOpenPolicy(policy);
   }, [policy]);
+  return null;
+}
+
+/** Syncs structural Desk layout/tabs with servers advertising `serverDesk`
+ * while keeping viewport selection, focus, previews, drafts and undo local. */
+function DeskServerSync() {
+  const deskEnvironmentId = useDeskStore((state) => state.desk.environmentId);
+  const serverConfig = useServerConfig(deskEnvironmentId);
+  const serverDeskSupported = Boolean(serverConfig?.environment.capabilities?.serverDesk);
+  const remoteDesk = serverConfig?.workspaceState?.desk ?? null;
+  const seededEnvironmentsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!deskEnvironmentId || !serverDeskSupported) return;
+    if (remoteDesk !== null) {
+      useDeskStore.getState().applyServerDesk(deskEnvironmentId, remoteDesk);
+      return;
+    }
+    if (seededEnvironmentsRef.current.has(deskEnvironmentId)) return;
+    const localDesk = useDeskStore.getState().desk;
+    if (localDesk.environmentId !== deskEnvironmentId) return;
+    if (!hasNonDefaultWorkspaceDeskStructure(localDesk)) return;
+    const workspaceApi = readEnvironmentApi(deskEnvironmentId)?.workspace;
+    if (!workspaceApi) return;
+    seededEnvironmentsRef.current.add(deskEnvironmentId);
+    const seed = toWorkspaceDeskState(localDesk, 0);
+    void workspaceApi
+      .updateDesk({ desk: seed })
+      .then((snapshot) => {
+        applyWorkspaceStateSnapshotToStore(deskEnvironmentId, snapshot);
+        if (snapshot.desk) {
+          useDeskStore.getState().applyServerDesk(deskEnvironmentId, snapshot.desk);
+        }
+      })
+      .catch(() => {
+        seededEnvironmentsRef.current.delete(deskEnvironmentId);
+      });
+  }, [deskEnvironmentId, remoteDesk, serverDeskSupported]);
+
+  useEffect(() => {
+    if (!deskEnvironmentId || !serverDeskSupported) return;
+    return subscribeDeskStructuralChanges((changedEnvId, nextDesk) => {
+      if (changedEnvId !== deskEnvironmentId) return;
+      const workspaceApi = readEnvironmentApi(changedEnvId)?.workspace;
+      if (!workspaceApi) return;
+      const currentRevision = useDeskStore.getState().serverDeskRevision;
+      const nextPayload = toWorkspaceDeskState(nextDesk, (currentRevision ?? 0) + 1);
+      void workspaceApi
+        .updateDesk({
+          desk: nextPayload,
+          ...(currentRevision !== null ? { expectedRevision: currentRevision } : {}),
+        })
+        .then((snapshot) => {
+          applyWorkspaceStateSnapshotToStore(changedEnvId, snapshot);
+          if (snapshot.desk) {
+            useDeskStore.getState().applyServerDesk(changedEnvId, snapshot.desk);
+          }
+        })
+        .catch(() => {
+          void workspaceApi
+            .getState()
+            .then((snapshot) => {
+              applyWorkspaceStateSnapshotToStore(changedEnvId, snapshot);
+              if (snapshot.desk) {
+                useDeskStore.getState().applyServerDesk(changedEnvId, snapshot.desk);
+              }
+            })
+            .catch(() => undefined);
+        });
+    });
+  }, [deskEnvironmentId, serverDeskSupported]);
+
   return null;
 }
 
@@ -472,7 +557,11 @@ function AppearanceSettingsSync() {
   // Drawn a little brighter in light mode and deeper in dark mode (themeAccent.ts).
   useEffect(() => {
     applyAppAccentColor(appAccentColor, resolvedTheme);
+    const frame = window.requestAnimationFrame(() => {
+      syncBrowserChromeTheme();
+    });
     return () => {
+      window.cancelAnimationFrame(frame);
       applyAppAccentColor(undefined, resolvedTheme);
     };
   }, [appAccentColor, resolvedTheme]);
@@ -487,7 +576,11 @@ function AppearanceSettingsSync() {
   // The sidebar's stars, glow and tint always follow the accent color.
   useEffect(() => {
     applySidebarAccentColor(appAccentColor);
+    const frame = window.requestAnimationFrame(() => {
+      syncBrowserChromeTheme();
+    });
     return () => {
+      window.cancelAnimationFrame(frame);
       applySidebarAccentColor(undefined);
     };
   }, [appAccentColor]);
@@ -621,49 +714,64 @@ function EventRouter() {
         return;
       }
 
+      const canOpenLocalEditor = getLocalShellCapabilities().canOpenLocalEditor;
       toastManager.add(
         stackedThreadToast({
           type: "warning",
           title: uiText("Invalid keybindings configuration", undefined, undefined, uiLocale),
           description: issue.message,
-          actionVariant: "outline",
-          actionProps: {
-            children: uiText("Open keybindings.json", undefined, undefined, uiLocale),
-            onClick: () => {
-              const api = readLocalApi();
-              if (!api) {
-                return;
-              }
+          ...(canOpenLocalEditor
+            ? {
+                actionVariant: "outline" as const,
+                actionProps: {
+                  children: uiText("Open keybindings.json", undefined, undefined, uiLocale),
+                  onClick: () => {
+                    const api = readLocalApi();
+                    if (!api) {
+                      return;
+                    }
 
-              void Promise.resolve(serverConfig ?? api.server.getConfig())
-                .then((config) => {
-                  const editor = resolveAndPersistPreferredEditor(config.availableEditors);
-                  if (!editor) {
-                    throw new Error("No available editors found.");
-                  }
-                  return api.shell.openInEditor(config.keybindingsConfigPath, editor);
-                })
-                .catch((error) => {
-                  toastManager.add(
-                    stackedThreadToast({
-                      type: "error",
-                      title: uiText(
-                        "Unable to open keybindings file",
-                        undefined,
-                        undefined,
-                        uiLocale,
-                      ),
-                      description:
-                        error instanceof Error
-                          ? error.message === "No available editors found."
-                            ? uiText("No available editors found.", undefined, undefined, uiLocale)
-                            : error.message
-                          : uiText("Unknown error opening file.", undefined, undefined, uiLocale),
-                    }),
-                  );
-                });
-            },
-          },
+                    void Promise.resolve(serverConfig ?? api.server.getConfig())
+                      .then((config) => {
+                        const editor = resolveAndPersistPreferredEditor(config.availableEditors);
+                        if (!editor) {
+                          throw new Error("No available editors found.");
+                        }
+                        return api.shell.openInEditor(config.keybindingsConfigPath, editor);
+                      })
+                      .catch((error) => {
+                        toastManager.add(
+                          stackedThreadToast({
+                            type: "error",
+                            title: uiText(
+                              "Unable to open keybindings file",
+                              undefined,
+                              undefined,
+                              uiLocale,
+                            ),
+                            description:
+                              error instanceof Error
+                                ? error.message === "No available editors found."
+                                  ? uiText(
+                                      "No available editors found.",
+                                      undefined,
+                                      undefined,
+                                      uiLocale,
+                                    )
+                                  : error.message
+                                : uiText(
+                                    "Unknown error opening file.",
+                                    undefined,
+                                    undefined,
+                                    uiLocale,
+                                  ),
+                          }),
+                        );
+                      });
+                  },
+                },
+              }
+            : {}),
         }),
       );
     },

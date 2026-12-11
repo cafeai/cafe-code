@@ -1,3 +1,4 @@
+import { ArrowRightLeftIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { uiText } from "@cafecode/shared/i18n";
 import { useUiLocale } from "~/i18n";
@@ -16,6 +17,7 @@ import {
 } from "../../environments/relay/androidMetadata";
 import { listRelayTargetIds, removeRelayTarget } from "../../environments/relay/storage";
 import { Button } from "../ui/button";
+import { SwipeableRow } from "../ui/SwipeableRow";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 export function AndroidRelayConnectionSettings() {
@@ -126,33 +128,49 @@ export function AndroidRelayConnectionSettings() {
         }
       />
       {otherTargets.map((id) => (
-        <SettingsRow
+        <SwipeableRow
           key={id}
-          title={formatRelayTargetLabel(id)}
-          description={uiText("Saved paired computer", undefined, undefined, uiLocale)}
-          control={
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                onClick={() => void leaveToRelayEntry(null, id)}
-              >
-                {uiText("Switch", undefined, undefined, uiLocale)}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={busy}
-                onClick={() => void handleRemoveOther(id)}
-              >
-                {uiText("Remove", undefined, undefined, uiLocale)}
-              </Button>
-            </div>
-          }
-        />
+          disabled={busy}
+          leftAction={{
+            label: uiText("Switch", undefined, undefined, uiLocale),
+            icon: ArrowRightLeftIcon,
+            tone: "primary",
+            onTrigger: () => void leaveToRelayEntry(null, id),
+          }}
+          rightAction={{
+            label: uiText("Remove", undefined, undefined, uiLocale),
+            icon: Trash2Icon,
+            tone: "destructive",
+            onTrigger: () => void handleRemoveOther(id),
+          }}
+        >
+          <SettingsRow
+            title={formatRelayTargetLabel(id)}
+            description={uiText("Saved paired computer", undefined, undefined, uiLocale)}
+            control={
+              <div className="flex items-center gap-2 [@media(hover:none)_and_(pointer:coarse)]:hidden">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void leaveToRelayEntry(null, id)}
+                >
+                  {uiText("Switch", undefined, undefined, uiLocale)}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void handleRemoveOther(id)}
+                >
+                  {uiText("Remove", undefined, undefined, uiLocale)}
+                </Button>
+              </div>
+            }
+          />
+        </SwipeableRow>
       ))}
       <SettingsRow
         searchId="connections.androidPairNew"

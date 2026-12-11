@@ -6,6 +6,10 @@ import {
   useLocalStorage,
 } from "./hooks/useLocalStorage";
 import { useMemo } from "react";
+import {
+  getMachineSettingsSnapshot,
+  hasAuthoritativeMachineSettings,
+} from "./hooks/machineSettingsState";
 import { splitPathAndPosition } from "./path-links";
 
 const LAST_EDITOR_KEY = "cafe-code:last-editor";
@@ -157,7 +161,20 @@ export async function openInPreferredEditor(
   targetPath: string,
 ): Promise<EditorId | null> {
   const { availableEditors, clientSettings } = await api.server.getConfig();
-  if (clientSettings.defaultEditor === "system-default") {
+  let defaultEditor = clientSettings.defaultEditor;
+  if (
+    typeof window !== "undefined" &&
+    typeof window.desktopBridge?.getMachineSettings === "function"
+  ) {
+    try {
+      defaultEditor = (await window.desktopBridge.getMachineSettings()).defaultEditor;
+    } catch {
+      defaultEditor = getMachineSettingsSnapshot().defaultEditor;
+    }
+  } else if (hasAuthoritativeMachineSettings()) {
+    defaultEditor = getMachineSettingsSnapshot().defaultEditor;
+  }
+  if (defaultEditor === "system-default") {
     // Native associations accept filesystem paths, not editor line/column
     // syntax. Parsing from the end preserves Windows drive-letter colons.
     const path = splitPathAndPosition(targetPath).path;
@@ -177,11 +194,11 @@ export async function openInPreferredEditor(
     return "file-manager";
   }
 
-  if (availableEditors.includes(clientSettings.defaultEditor)) {
+  if (availableEditors.includes(defaultEditor)) {
     // Explicit settings take precedence over the last editor picked from an
     // action menu. Keep the complete target so editor adapters can navigate.
-    await api.shell.openInEditor(targetPath, clientSettings.defaultEditor);
-    return clientSettings.defaultEditor;
+    await api.shell.openInEditor(targetPath, defaultEditor);
+    return defaultEditor;
   }
 
   const editor = resolveAndPersistPreferredEditor(availableEditors);

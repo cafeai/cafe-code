@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { EnvironmentId, RelayNetworkSettings, ServerSettings } from "@cafecode/contracts";
 import { canonicalBytes, Id32, readCanonical } from "@cafecode/relay/protocol";
 import {
@@ -6,6 +7,16 @@ import {
   privateIdentityBytes,
   type RelayIdentity,
 } from "@cafecode/relay/crypto";
+import { DirectCircuit } from "@cafecode/relay/directCircuit";
+import {
+  deriveStunUrls,
+  P2pSignalMessage,
+  readP2pSignals,
+  RELAY_P2P_LIMITS,
+  RELAY_P2P_PROTOCOL,
+  RELAY_P2P_SIGNAL_PATH,
+  writeP2pSignal,
+} from "@cafecode/relay/p2p";
 import { NetworkDescriptor, relayHttpEndpoint, verifyNetwork } from "@cafecode/relay/descriptor";
 import { createInvitationUrl } from "@cafecode/relay/invitation";
 import { RelayHost } from "@cafecode/relay/host";
@@ -13,7 +24,7 @@ import { NativeHostWorkClient, type HostWorkTls } from "@cafecode/relay/nativeHo
 import { serveRelayedHttp, HttpOpen, relativeAppPath } from "@cafecode/relay/http";
 import { relayRpcProtocol } from "@cafecode/relay/rpc";
 import { connectNative } from "@cafecode/relay/nativeWire";
-import { unopaqueBounded } from "@cafecode/relay/bytes";
+import { opaque, unopaqueBounded } from "@cafecode/relay/bytes";
 import { RelayError } from "@cafecode/relay/errors";
 import {
   RELAY_VIEWER_PATH,
@@ -21,9 +32,15 @@ import {
   RELAY_VIEWER_PROBE_PATH,
 } from "@cafecode/relay/viewerBundle";
 import { openRelayViewerBundle, RELAY_VIEWER_BUILD_DIGEST } from "./viewerBundle.ts";
-import type { RelayStream, SessionAuthResult } from "@cafecode/relay/session";
+import { RelaySession, type RelayStream, type SessionAuthResult } from "@cafecode/relay/session";
+import { relayResources } from "@cafecode/relay/wire";
 import type { RelayDial } from "@cafecode/relay/client";
 import type { RelayNode } from "@cafecode/relay/descriptor";
+import {
+  WebRtcHelperClient,
+  type WebRtcPeerRequest,
+  type WebRtcPeerSession,
+} from "./webrtcHelper.ts";
 import { Lifetime } from "@cafecode/relay/lifetime";
 import { discoverNetwork } from "@cafecode/relay/discovery";
 import { CAFE_RELAY_NETWORK } from "@cafecode/relay/cafeNetwork";
@@ -80,12 +97,15 @@ type Handler = Effect.Effect<
 >;
 interface RuntimeShape {
   readonly setEnabled: (enabled: boolean) => Effect.Effect<void, RelayError>;
+  readonly setP2pEnabled: (enabled: boolean) => Effect.Effect<void, RelayError>;
   readonly setNetworks: (
     networks: readonly RelayNetworkSettings[],
   ) => Effect.Effect<void, RelayError>;
   readonly start: (handler: Handler) => Effect.Effect<void, never, Scope.Scope>;
   readonly status: Effect.Effect<{
     readonly enabled: boolean;
+    readonly p2pEnabled?: boolean;
+    readonly p2pAvailable?: boolean;
     readonly phase?: string;
     readonly configured?: boolean;
     readonly networks: readonly { readonly networkId: string; readonly serving: number }[];
@@ -112,6 +132,9 @@ export interface RelayRuntimeIOShape {
   readonly hostWorkTls?: HostWorkTls;
   readonly defaultNetwork?: RelayNetworkSettings;
   readonly fetchNetwork?: typeof globalThis.fetch;
+  readonly webrtcHelperPath?: string;
+  readonly createWebRtcPeer?: (request: WebRtcPeerRequest) => WebRtcPeerSession;
+  readonly stunUrls?: readonly string[];
 }
 export class RelayRuntimeIO extends Context.Service<RelayRuntimeIO, RelayRuntimeIOShape>()(
   "cafecode/relay/RelayRuntimeIO",
@@ -187,6 +210,18 @@ export const makeRelayRuntime = Effect.gen(function* () {
   const hostWork = new NativeHostWorkClient(
     Option.isSome(connector) ? connector.value.hostWorkTls : undefined,
   );
+  const webrtcHelper = new WebRtcHelperClient(
+    Option.isSome(connector) && connector.value.webrtcHelperPath
+      ? { candidatePath: connector.value.webrtcHelperPath }
+      : undefined,
+  );
+  const hasWebRtcPeerBackend = () =>
+    (Option.isSome(connector) && connector.value.createWebRtcPeer !== undefined) ||
+    webrtcHelper.hasVerifiedBinary();
+  const createWebRtcPeer = (request: WebRtcPeerRequest): WebRtcPeerSession =>
+    Option.isSome(connector) && connector.value.createWebRtcPeer
+      ? connector.value.createWebRtcPeer(request)
+      : webrtcHelper.createPeer(request);
   const runWith = Effect.runPromiseWith(services);
   const run = async <A, E>(effect: Effect.Effect<A, E>, signal?: AbortSignal): Promise<A> => {
     const result = await runWith(Effect.result(effect), signal ? { signal } : undefined);
@@ -212,11 +247,20 @@ export const makeRelayRuntime = Effect.gen(function* () {
   const parsed = raw ? readCanonical(RelayHostConfig, raw, 32_768) : undefined;
   const settings = yield* ServerSettingsService;
   let desiredEnabled = parsed !== undefined;
+  let desiredP2pEnabled = true;
   let selectedNetworks: readonly RelayNetworkSettings[] = [];
   let preferenceRevision = 0,
     savedRevision = 0;
   let saving: Promise<void> | undefined;
   let observedSettings = "";
+  const directResources = relayResources();
+  const directSessions = new Set<RelaySession>();
+  let pendingDirectHandshakes = 0;
+  const retireDirectSessions = () => {
+    for (const session of [...directSessions]) {
+      session.retire();
+    }
+  };
   const create = async (lifetime: Lifetime): Promise<HostEntry[]> => {
     const hosts: HostEntry[] = [];
     try {
@@ -338,6 +382,361 @@ export const makeRelayRuntime = Effect.gen(function* () {
                   { environmentId, operation: "resume", credential: auth.bearerToken },
                 ),
               );
+            let hostRef: RelayHost | undefined;
+            const entryDirectSessions = new Set<RelaySession>();
+            const abortEntryDirect = () => {
+              for (const directSession of [...entryDirectSessions]) {
+                directSession.retire();
+              }
+            };
+            lifetime.signal.addEventListener("abort", abortEntryDirect, { once: true });
+
+            const handleP2pUpgrade = async (stream: RelayStream) => {
+              if (!desiredP2pEnabled || !hasWebRtcPeerBackend() || !active || !lifetime.active) {
+                throw new RelayError("UNAVAILABLE");
+              }
+              if (
+                directSessions.size + pendingDirectHandshakes >= 16 ||
+                pendingDirectHandshakes >= 8
+              ) {
+                throw new RelayError("BUSY");
+              }
+              pendingDirectHandshakes++;
+              const directNonce = opaque(randomBytes(16));
+              const rawStunUrls =
+                Option.isSome(connector) && connector.value.stunUrls
+                  ? connector.value.stunUrls
+                  : deriveStunUrls(descriptor);
+              const stunUrls = rawStunUrls.slice(0, RELAY_P2P_LIMITS.maxStunUrls);
+              const handshakeAbort = new AbortController();
+              const onAbort = () => handshakeAbort.abort(new RelayError("UNAVAILABLE"));
+              const deadline = lifetime.deadline(RELAY_P2P_LIMITS.handshakeMs);
+              deadline.signal.addEventListener("abort", onAbort, { once: true });
+              stream.signal.addEventListener("abort", onAbort, { once: true });
+
+              let peer: WebRtcPeerSession | undefined;
+              let offerMsg:
+                | { readonly viewerNonce: string; readonly admissionPublicKey: string }
+                | undefined;
+              let remoteCandidates = 0;
+              let peerAdopted = false;
+              let resolvePeerReady!: (ready: WebRtcPeerSession) => void;
+              const peerReady = new Promise<WebRtcPeerSession>((resolve) => {
+                resolvePeerReady = resolve;
+              });
+              void peerReady.catch(() => {});
+
+              try {
+                await stream.accept({
+                  protocol: RELAY_P2P_PROTOCOL,
+                  directNonce,
+                  stunUrls,
+                });
+
+                const readLoop = readP2pSignals(
+                  stream,
+                  async (message) => {
+                    if (handshakeAbort.signal.aborted) throw new RelayError("UNAVAILABLE");
+                    if (message.type === "offer") {
+                      if (peer) throw new RelayError("PROTOCOL_ERROR");
+                      if (!desiredP2pEnabled || !active || !lifetime.active) {
+                        throw new RelayError("UNAVAILABLE");
+                      }
+                      offerMsg = {
+                        viewerNonce: message.viewerNonce,
+                        admissionPublicKey: message.admissionPublicKey,
+                      };
+                      const created = createWebRtcPeer({ stunUrls, offerSdp: message.sdp });
+                      peer = created;
+                      created.onLocalCandidate((cand) => {
+                        if (handshakeAbort.signal.aborted || peerAdopted || !stream.active) return;
+                        void writeP2pSignal(stream, {
+                          type: "candidate",
+                          candidate: cand.candidate,
+                          sdpMid: cand.sdpMid,
+                          sdpMLineIndex: cand.sdpMLineIndex,
+                        }).catch(() => {});
+                      });
+                      created.onLocalGatheringComplete(() => {
+                        if (handshakeAbort.signal.aborted || peerAdopted || !stream.active) return;
+                        void writeP2pSignal(stream, { type: "end" }).catch(() => {});
+                      });
+                      const answerSdp = await created.answerSdp;
+                      if (
+                        handshakeAbort.signal.aborted ||
+                        !desiredP2pEnabled ||
+                        !active ||
+                        !lifetime.active
+                      ) {
+                        throw new RelayError("UNAVAILABLE");
+                      }
+                      await writeP2pSignal(stream, { type: "answer", sdp: answerSdp });
+                      resolvePeerReady(created);
+                      return;
+                    }
+                    if (message.type === "candidate") {
+                      if (!peer) throw new RelayError("PROTOCOL_ERROR");
+                      remoteCandidates++;
+                      if (remoteCandidates > RELAY_P2P_LIMITS.maxCandidates) {
+                        throw new RelayError("PROTOCOL_ERROR");
+                      }
+                      peer.addRemoteCandidate({
+                        candidate: message.candidate,
+                        sdpMid: message.sdpMid,
+                        sdpMLineIndex: message.sdpMLineIndex,
+                      });
+                      return;
+                    }
+                    if (message.type === "end") {
+                      return;
+                    }
+                    if (message.type === "abort") {
+                      throw new RelayError("UNAVAILABLE");
+                    }
+                    throw new RelayError("PROTOCOL_ERROR");
+                  },
+                  handshakeAbort.signal,
+                );
+                void readLoop.catch(() => {});
+
+                const abortedPromise = new Promise<never>((_, reject) => {
+                  if (handshakeAbort.signal.aborted) {
+                    reject(new RelayError("UNAVAILABLE"));
+                    return;
+                  }
+                  handshakeAbort.signal.addEventListener(
+                    "abort",
+                    () => reject(new RelayError("UNAVAILABLE")),
+                    { once: true },
+                  );
+                });
+                void abortedPromise.catch(() => {});
+
+                const readFailed = readLoop.then(
+                  () =>
+                    peer
+                      ? new Promise<never>(() => {})
+                      : Promise.reject(new RelayError("INCOMPLETE")),
+                  (error) => Promise.reject(error),
+                );
+                void readFailed.catch(() => {});
+
+                const openedPeer = await Promise.race([
+                  peerReady.then(async (readyPeer) => {
+                    await readyPeer.opened;
+                    return readyPeer;
+                  }),
+                  readFailed,
+                  abortedPromise,
+                ]);
+
+                if (!active || !lifetime.active || !desiredP2pEnabled || !offerMsg) {
+                  throw new RelayError("UNAVAILABLE");
+                }
+
+                const circuit = new DirectCircuit({
+                  channel: openedPeer.channel,
+                  resources: directResources,
+                  networkId: descriptor.networkId,
+                  offer: {
+                    locator: entry.locator,
+                    registrationId: directNonce,
+                    viewerCircuitNonce: offerMsg.viewerNonce,
+                    admissionPublicKey: offerMsg.admissionPublicKey,
+                    recovery: false,
+                  },
+                  direction: "host",
+                });
+                peerAdopted = true;
+
+                let directSession: RelaySession;
+                try {
+                  directSession = await RelaySession.open({
+                    circuit,
+                    direction: "host",
+                    identity,
+                    handlers: makeHandlers(true, offerMsg.admissionPublicKey),
+                  });
+                } catch (sessionError) {
+                  circuit.retire();
+                  throw sessionError;
+                }
+                if (!active || !lifetime.active || !desiredP2pEnabled) {
+                  await directSession.close();
+                  return;
+                }
+                directSessions.add(directSession);
+                entryDirectSessions.add(directSession);
+                void directSession.closed
+                  .then(() => directSession.close())
+                  .then(() => {
+                    directSessions.delete(directSession);
+                    entryDirectSessions.delete(directSession);
+                  })
+                  .catch(() => {
+                    directSessions.delete(directSession);
+                    entryDirectSessions.delete(directSession);
+                  });
+
+                await writeP2pSignal(stream, { type: "end" }, true).catch(() => {});
+                stream.retire();
+              } catch (error) {
+                if (!peerAdopted) {
+                  peer?.close();
+                  if (stream.active) {
+                    await writeP2pSignal(
+                      stream,
+                      { type: "abort", reason: "UNAVAILABLE" },
+                      true,
+                    ).catch(() => {});
+                    stream.retire();
+                  }
+                }
+                throw error;
+              } finally {
+                pendingDirectHandshakes--;
+                deadline.cancel();
+                deadline.signal.removeEventListener("abort", onAbort);
+                stream.signal.removeEventListener("abort", onAbort);
+              }
+            };
+
+            const makeHandlers = (viaDirect: boolean, directAdmissionKey?: string) => ({
+              authenticate: async (
+                auth: Parameters<typeof relayAuth.authenticate>[1],
+                deviceKey: string,
+              ) => {
+                if (!active || !lifetime.active) throw new RelayError("UNAVAILABLE");
+                if (viaDirect && auth.operation !== "resume") throw new RelayError("AUTH_REJECTED");
+                const result = await run(relayAuth.authenticate({ ...scope, deviceKey }, auth));
+                if (!active || !lifetime.active) throw new RelayError("UNAVAILABLE");
+                return {
+                  ...result.result,
+                  ...(viewerBundle && RELAY_VIEWER_BUILD_DIGEST
+                    ? { viewerBuildDigest: RELAY_VIEWER_BUILD_DIGEST }
+                    : {}),
+                };
+              },
+              validate: async (auth: SessionAuthResult, deviceKey: string) => {
+                await resume(auth, deviceKey);
+                if (!active || !lifetime.active) throw new RelayError("UNAVAILABLE");
+              },
+              ...(viaDirect && directAdmissionKey
+                ? {
+                    tickets: () =>
+                      hostRef ? hostRef.mintResumeTickets(directAdmissionKey) : Promise.resolve([]),
+                  }
+                : {}),
+              open: async (stream: RelayStream, metadata: unknown) => {
+                if (!active || !lifetime.active || !handler || !stream.owner.auth)
+                  throw new RelayError("AUTH_REQUIRED");
+                const ownedHandler = handler,
+                  authenticated = await resume(stream.owner.auth, stream.owner.remotePublicKey);
+                if (!active || !lifetime.active || !stream.active)
+                  throw new RelayError("UNAVAILABLE");
+                const validate = relayAuth
+                  .validateBinding(
+                    { ...scope, deviceKey: stream.owner.remotePublicKey },
+                    authenticated.session,
+                  )
+                  .pipe(
+                    Effect.mapError(
+                      () => new AuthError({ message: "Unauthorized request.", status: 401 }),
+                    ),
+                    Effect.tap(() =>
+                      active && lifetime.active && stream.active
+                        ? Effect.void
+                        : Effect.fail(
+                            new AuthError({ message: "Unauthorized request.", status: 401 }),
+                          ),
+                    ),
+                  );
+                const requestContext = { sessionId: authenticated.session.sessionId, validate };
+                const requestScope = await run(Scope.make());
+                const handle = (
+                  request: Request,
+                  upgrade?: HttpServerRequest.HttpServerRequest["upgrade"],
+                ) =>
+                  run(
+                    ownedHandler.pipe(
+                      Effect.provideService(
+                        HttpServerRequest.HttpServerRequest,
+                        new RelayServerRequest(HttpServerRequest.fromWeb(request), upgrade),
+                      ),
+                      Effect.provideService(RelayRequestContext, requestContext),
+                      Scope.provide(requestScope),
+                    ),
+                    stream.signal,
+                  );
+                let releaseViewerBytes: (() => void) | undefined;
+                try {
+                  if (stream.kind === "rpc") {
+                    const open = readCanonical(HttpOpen, canonicalBytes(metadata));
+                    if (open.method === "GET" && open.path === RELAY_P2P_SIGNAL_PATH) {
+                      if (viaDirect) throw new RelayError("PROTOCOL_ERROR");
+                      await handleP2pUpgrade(stream);
+                      return;
+                    }
+                    if (!isRelayAppRoute(open.method, open.path, true))
+                      throw new RelayError("PROTOCOL_ERROR");
+                    const protocol = relayRpcProtocol(open.headers);
+                    const socket = relayEffectSocket(stream, protocol).pipe(
+                      Effect.tap(() =>
+                        Effect.tryPromise({
+                          try: () => stream.accept({ protocol }),
+                          catch: () => new RelayError("UNAVAILABLE"),
+                        }).pipe(Effect.orDie),
+                      ),
+                    );
+                    await handle(
+                      new Request("https://relay.cafecode.invalid" + open.path, {
+                        headers: { authorization: "Bearer " + stream.owner.auth.bearerToken },
+                        signal: stream.signal,
+                      }),
+                      socket,
+                    );
+                    stream.retire();
+                  } else
+                    await serveRelayedHttp(stream, metadata, async (request) => {
+                      const url = new URL(request.url);
+                      if (
+                        request.method === "GET" &&
+                        !url.search &&
+                        url.pathname === RELAY_VIEWER_PROBE_PATH &&
+                        request.headers.get("accept") === RELAY_VIEWER_PROBE_ACCEPT
+                      ) {
+                        return Response.json({
+                          relayViewerBuildDigest: viewerBundle ? RELAY_VIEWER_BUILD_DIGEST : null,
+                        });
+                      }
+                      if (
+                        request.method === "GET" &&
+                        !url.search &&
+                        url.pathname.startsWith(RELAY_VIEWER_PATH + "/")
+                      ) {
+                        return viewerBundle
+                          ? viewerBundle(
+                              url.pathname,
+                              stream.signal,
+                              (release) => {
+                                releaseViewerBytes = release;
+                              },
+                              request.headers.get("accept-encoding"),
+                            )
+                          : new Response(null, { status: 404 });
+                      }
+                      if (!isRelayAppRoute(request.method, url.pathname + url.search))
+                        throw new RelayError("PROTOCOL_ERROR");
+                      const response = await handle(request);
+                      return HttpServerResponse.toWeb(response, { context: handlerServices });
+                    });
+                } finally {
+                  releaseViewerBytes?.();
+                  await run(Scope.close(requestScope, Exit.void));
+                }
+              },
+            });
+
             const host = new RelayHost({
               network: descriptor,
               work: hostWork,
@@ -356,127 +755,9 @@ export const makeRelayRuntime = Effect.gen(function* () {
               ...(Option.isSome(connector) && connector.value.measureLatency
                 ? { measureLatency: connector.value.measureLatency }
                 : {}),
-              handlers: {
-                authenticate: async (auth, deviceKey) => {
-                  if (!active || !lifetime.active) throw new RelayError("UNAVAILABLE");
-                  const result = await run(relayAuth.authenticate({ ...scope, deviceKey }, auth));
-                  if (!active || !lifetime.active) throw new RelayError("UNAVAILABLE");
-                  return {
-                    ...result.result,
-                    ...(viewerBundle && RELAY_VIEWER_BUILD_DIGEST
-                      ? { viewerBuildDigest: RELAY_VIEWER_BUILD_DIGEST }
-                      : {}),
-                  };
-                },
-                validate: async (auth, deviceKey) => {
-                  await resume(auth, deviceKey);
-                  if (!active || !lifetime.active) throw new RelayError("UNAVAILABLE");
-                },
-                open: async (stream: RelayStream, metadata) => {
-                  if (!active || !lifetime.active || !handler || !stream.owner.auth)
-                    throw new RelayError("AUTH_REQUIRED");
-                  const ownedHandler = handler,
-                    authenticated = await resume(stream.owner.auth, stream.owner.remotePublicKey);
-                  if (!active || !lifetime.active || !stream.active)
-                    throw new RelayError("UNAVAILABLE");
-                  const validate = relayAuth
-                    .validateBinding(
-                      { ...scope, deviceKey: stream.owner.remotePublicKey },
-                      authenticated.session,
-                    )
-                    .pipe(
-                      Effect.mapError(
-                        () => new AuthError({ message: "Unauthorized request.", status: 401 }),
-                      ),
-                      Effect.tap(() =>
-                        active && lifetime.active && stream.active
-                          ? Effect.void
-                          : Effect.fail(
-                              new AuthError({ message: "Unauthorized request.", status: 401 }),
-                            ),
-                      ),
-                    );
-                  const requestContext = { sessionId: authenticated.session.sessionId, validate };
-                  const requestScope = await run(Scope.make());
-                  const handle = (
-                    request: Request,
-                    upgrade?: HttpServerRequest.HttpServerRequest["upgrade"],
-                  ) =>
-                    run(
-                      ownedHandler.pipe(
-                        Effect.provideService(
-                          HttpServerRequest.HttpServerRequest,
-                          new RelayServerRequest(HttpServerRequest.fromWeb(request), upgrade),
-                        ),
-                        Effect.provideService(RelayRequestContext, requestContext),
-                        Scope.provide(requestScope),
-                      ),
-                      stream.signal,
-                    );
-                  let releaseViewerBytes: (() => void) | undefined;
-                  try {
-                    if (stream.kind === "rpc") {
-                      const open = readCanonical(HttpOpen, canonicalBytes(metadata));
-                      if (!isRelayAppRoute(open.method, open.path, true))
-                        throw new RelayError("PROTOCOL_ERROR");
-                      const protocol = relayRpcProtocol(open.headers);
-                      const socket = relayEffectSocket(stream, protocol).pipe(
-                        Effect.tap(() =>
-                          Effect.tryPromise({
-                            try: () => stream.accept({ protocol }),
-                            catch: () => new RelayError("UNAVAILABLE"),
-                          }).pipe(Effect.orDie),
-                        ),
-                      );
-                      await handle(
-                        new Request("https://relay.cafecode.invalid" + open.path, {
-                          headers: { authorization: "Bearer " + stream.owner.auth.bearerToken },
-                          signal: stream.signal,
-                        }),
-                        socket,
-                      );
-                      stream.retire();
-                    } else
-                      await serveRelayedHttp(stream, metadata, async (request) => {
-                        const url = new URL(request.url);
-                        if (
-                          request.method === "GET" &&
-                          !url.search &&
-                          url.pathname === RELAY_VIEWER_PROBE_PATH &&
-                          request.headers.get("accept") === RELAY_VIEWER_PROBE_ACCEPT
-                        ) {
-                          return Response.json({
-                            relayViewerBuildDigest: viewerBundle ? RELAY_VIEWER_BUILD_DIGEST : null,
-                          });
-                        }
-                        if (
-                          request.method === "GET" &&
-                          !url.search &&
-                          url.pathname.startsWith(RELAY_VIEWER_PATH + "/")
-                        ) {
-                          return viewerBundle
-                            ? viewerBundle(
-                                url.pathname,
-                                stream.signal,
-                                (release) => {
-                                  releaseViewerBytes = release;
-                                },
-                                request.headers.get("accept-encoding"),
-                              )
-                            : new Response(null, { status: 404 });
-                        }
-                        if (!isRelayAppRoute(request.method, url.pathname + url.search))
-                          throw new RelayError("PROTOCOL_ERROR");
-                        const response = await handle(request);
-                        return HttpServerResponse.toWeb(response, { context: handlerServices });
-                      });
-                  } finally {
-                    releaseViewerBytes?.();
-                    await run(Scope.close(requestScope, Exit.void));
-                  }
-                },
-              },
+              handlers: makeHandlers(false),
             });
+            hostRef = host;
             hosts.push({
               host,
               descriptor,
@@ -504,7 +785,8 @@ export const makeRelayRuntime = Effect.gen(function* () {
       );
   });
   const applySettings = (value: ServerSettings) => {
-    const signature = JSON.stringify([value.relayEnabled, value.relayNetworks]);
+    const nextP2pEnabled = value.relayP2pEnabled ?? true;
+    const signature = JSON.stringify([value.relayEnabled, nextP2pEnabled, value.relayNetworks]);
     if (signature === observedSettings) return;
     observedSettings = signature;
     if (saving) return;
@@ -512,6 +794,9 @@ export const makeRelayRuntime = Effect.gen(function* () {
       JSON.stringify(selectedNetworks) !== JSON.stringify(value.relayNetworks);
     selectedNetworks = value.relayNetworks;
     desiredEnabled = value.relayEnabled ?? parsed !== undefined;
+    const disabledP2p = desiredP2pEnabled && !nextP2pEnabled;
+    desiredP2pEnabled = nextP2pEnabled;
+    if (disabledP2p) retireDirectSessions();
     controller.request(desiredEnabled, true, networksChanged);
   };
   {
@@ -532,6 +817,7 @@ export const makeRelayRuntime = Effect.gen(function* () {
           settings.updateSettingsWith(() =>
             Effect.sync(() => ({
               relayEnabled: desiredEnabled,
+              relayP2pEnabled: desiredP2pEnabled,
               relayNetworks: [...selectedNetworks],
             })),
           ),
@@ -553,12 +839,18 @@ export const makeRelayRuntime = Effect.gen(function* () {
   let closing: Promise<void> | undefined;
   const close = () => {
     active = false;
+    retireDirectSessions();
+    const stopDirect = Promise.allSettled([...directSessions].map((session) => session.close()));
     const stopping = controller.close();
-    return (closing ??= Promise.allSettled([stopping, saving]).then(() => hostWork.close()));
+    return (closing ??= Promise.allSettled([stopping, stopDirect, saving]).then(async () => {
+      await Promise.allSettled([hostWork.close(), webrtcHelper.close()]);
+    }));
   };
   yield* Effect.addFinalizer(() => Effect.promise(close));
   const status = Effect.sync(() => ({
     enabled: controller.enabled,
+    p2pEnabled: desiredP2pEnabled,
+    p2pAvailable: hasWebRtcPeerBackend(),
     configured: true,
     phase: controller.phase,
     networkSettings: selectedNetworks,
@@ -626,6 +918,17 @@ export const makeRelayRuntime = Effect.gen(function* () {
           desiredEnabled = enabled;
           preferenceRevision++;
           controller.request(enabled, false);
+          return savePreferences();
+        },
+        catch: () => new RelayError("UNAVAILABLE"),
+      }),
+    setP2pEnabled: (enabled) =>
+      Effect.tryPromise({
+        try: () => {
+          if (!active) throw new RelayError("UNAVAILABLE");
+          desiredP2pEnabled = enabled;
+          if (!enabled) retireDirectSessions();
+          preferenceRevision++;
           return savePreferences();
         },
         catch: () => new RelayError("UNAVAILABLE"),

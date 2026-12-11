@@ -6,7 +6,12 @@ import * as os from "node:os";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import * as path from "node:path";
 import { describe, expect, it, vi, type TestContext } from "vitest";
-import { makeSessionMcpFiles, type SessionMcpFiles } from "./sessionFiles.ts";
+import {
+  isTempStorageFullError,
+  makeSessionMcpFiles,
+  SessionMcpFilesError,
+  type SessionMcpFiles,
+} from "./sessionFiles.ts";
 
 // Native ESM namespace descriptors cannot be replaced by a scoped spy. Expose
 // a mutable module facade while delegating every filesystem operation to the
@@ -261,4 +266,50 @@ describe("private MCP session files", () => {
       });
     },
   );
+
+  it("classifies ENOSPC, EDQUOT, and Linux errno -122 as temp-storage-full without leaking paths", async (context) => {
+    expect(isTempStorageFullError(Object.assign(new Error("no space"), { code: "ENOSPC" }))).toBe(
+      true,
+    );
+    expect(isTempStorageFullError(Object.assign(new Error("quota"), { code: "EDQUOT" }))).toBe(
+      true,
+    );
+    expect(
+      isTempStorageFullError(
+        Object.assign(new Error("Unknown system error -122"), {
+          code: "Unknown system error -122",
+          errno: -122,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isTempStorageFullError(
+        new Error("wrapped", { cause: Object.assign(new Error("mac quota"), { errno: -69 }) }),
+      ),
+    ).toBe(true);
+    expect(isTempStorageFullError(Object.assign(new Error("denied"), { code: "EACCES" }))).toBe(
+      false,
+    );
+
+    await withFiles(context, async (f) => {
+      const open = fs.open;
+      const quotaError = Object.assign(new Error("Unknown system error -122, write /private/tmp"), {
+        code: "Unknown system error -122",
+        errno: -122,
+      });
+      const openFailure = vi.spyOn(fs, "open").mockImplementation((filePath, flags, mode) => {
+        if (typeof filePath === "string" && path.basename(filePath) === "connection.json") {
+          f.roots.add(path.dirname(filePath));
+          return Promise.reject(quotaError);
+        }
+        return open(filePath, flags, mode);
+      });
+      f.ownRestore(() => openFailure.mockRestore());
+
+      const caught = await f.create().catch((error: unknown) => error);
+      expect(caught).toBeInstanceOf(SessionMcpFilesError);
+      expect((caught as SessionMcpFilesError).reason).toBe("temp-storage-full");
+      expect((caught as SessionMcpFilesError).message).not.toContain("/private/");
+    });
+  });
 });

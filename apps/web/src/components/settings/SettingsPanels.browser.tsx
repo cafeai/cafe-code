@@ -26,14 +26,29 @@ import { MAX_SIDEBAR_BRAND_IMAGE_FILE_BYTES } from "@cafecode/contracts/settings
 import { parseImageHeader } from "@cafecode/shared/rasterImageHeader";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
 import type { ReactNode } from "react";
 import { getUiLocale, resolveUiLocale, setUiLocale } from "@cafecode/shared/i18n";
 import { applyClientSettingsPatch } from "@cafecode/shared/clientSettings";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useSettings } from "../../hooks/useSettings";
+import {
+  __resetDevicePreferencesForTests,
+  DEVICE_PREFERENCES_STORAGE_KEY,
+  getDevicePreferencesSnapshot,
+  updateDevicePreferences,
+} from "../../hooks/devicePreferencesState";
+import {
+  __resetMachineSettingsForTests,
+  getMachineSettingsSnapshot,
+  MACHINE_SETTINGS_STORAGE_KEY,
+} from "../../hooks/machineSettingsState";
+import {
+  __resetDeviceKeybindingsForTests,
+  DEVICE_KEYBINDINGS_STORAGE_KEY,
+} from "../../hooks/deviceKeybindingsState";
 import { useUiLocale } from "../../i18n";
 import {
   selectWorkspaceEnvironment,
@@ -79,6 +94,20 @@ import {
 import { MacKeepAwakeSettings } from "./MacKeepAwakeSettings";
 import { SourceControlSettingsPanel } from "./SourceControlSettings";
 import { CodexDeviceLoginDialog } from "./CodexDeviceLoginDialog";
+
+/** The Agents page reads Agent access status through React Query; the real
+ * app provides the client at its root. */
+function ProviderSettingsPanelWithQuery() {
+  const [queryClient] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  );
+  const [accountId, selectAccount] = useState<ProviderInstanceId | null>(null);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ProviderSettingsPanel accountId={accountId} onSelectAccount={selectAccount} />
+    </QueryClientProvider>
+  );
+}
 
 function renderWithTestRouter(children: ReactNode) {
   const queryClient = new QueryClient({
@@ -1045,6 +1074,12 @@ describe("settings panels", () => {
     Reflect.deleteProperty(window, "nativeApi");
     document.body.innerHTML = "";
     resetServerStateForTests();
+    __resetDevicePreferencesForTests();
+    __resetMachineSettingsForTests();
+    __resetDeviceKeybindingsForTests();
+    localStorage.removeItem(DEVICE_PREFERENCES_STORAGE_KEY);
+    localStorage.removeItem(MACHINE_SETTINGS_STORAGE_KEY);
+    localStorage.removeItem(DEVICE_KEYBINDINGS_STORAGE_KEY);
     await __resetLocalApiForTests();
     authAccessHarness.reset();
     remoteDeviceLoginHarness.environmentId = undefined;
@@ -1055,13 +1090,14 @@ describe("settings panels", () => {
 
   it("persists explicit language choices independently of the selected remote workspace", async () => {
     const desktopBridge = createDesktopBridgeStub();
+    const setDevicePreferences = vi.fn().mockResolvedValue(undefined);
+    desktopBridge.setDevicePreferences = setDevicePreferences;
     window.desktopBridge = desktopBridge;
     const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
     const config = createBaseServerConfig();
-    setServerConfigSnapshot({
-      ...config,
-      clientSettings: { ...config.clientSettings, languagePreference: "en" },
-    });
+    setServerConfigSnapshot(config);
+    updateDevicePreferences({ languagePreference: "en" });
+    setDevicePreferences.mockClear();
     selectWorkspaceEnvironment(EnvironmentId.make("isolated-remote-language-fixture"));
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
@@ -1080,20 +1116,26 @@ describe("settings panels", () => {
       await page.getByRole("combobox").click();
       await page.getByRole("option", { name, exact: true }).click();
       await vi.waitFor(() => {
-        expect(getServerConfig()?.clientSettings.languagePreference).toBe(value);
+        expect(getDevicePreferencesSnapshot().languagePreference).toBe(value);
         expect(getUiLocale()).toBe(value);
-        expect(updateClientSettings).toHaveBeenLastCalledWith({ languagePreference: value });
+        expect(setDevicePreferences).toHaveBeenLastCalledWith(
+          expect.objectContaining({ languagePreference: value }),
+        );
       });
       await expect.element(page.getByRole("combobox")).toHaveTextContent(name);
     }
     await page.getByRole("combobox").click();
     await page.getByRole("option", { name: "System default", exact: true }).click();
     await vi.waitFor(() => {
-      expect(getServerConfig()?.clientSettings.languagePreference).toBe("system");
+      expect(getDevicePreferencesSnapshot().languagePreference).toBe("system");
       expect(getUiLocale()).toBe("ja");
-      expect(updateClientSettings).toHaveBeenLastCalledWith({ languagePreference: "system" });
+      expect(setDevicePreferences).toHaveBeenLastCalledWith(
+        expect.objectContaining({ languagePreference: "system" }),
+      );
     });
-    expect(updateClientSettings).toHaveBeenCalledTimes(4);
+    expect(setDevicePreferences).toHaveBeenCalledTimes(4);
+    // Language is strictly device-local (Tier 2) and never mutates any server.
+    expect(updateClientSettings).not.toHaveBeenCalled();
   });
 
   it("preserves saved helper choices and resets to Sol 6.1 with Medium reasoning", async () => {
@@ -1230,8 +1272,10 @@ describe("settings panels", () => {
       </AppAtomRegistryProvider>,
     );
 
-    await expect.element(page.getByText("Local server")).toBeInTheDocument();
+    await expect.element(page.getByText("This computer")).toBeInTheDocument();
     await expect.element(page.getByLabelText("Enable network access")).toBeDisabled();
+    // The restart guidance lives in the row's info tip.
+    await page.getByRole("button", { name: "About network access" }).click();
     await expect
       .element(page.getByText("Restart the server so other devices on your network can reach it."))
       .toBeInTheDocument();
@@ -1378,7 +1422,7 @@ describe("settings panels", () => {
     expect(page.getByRole("button", { name: "Edit addresses" }).elements()).toHaveLength(1);
   });
 
-  it("shows advertised endpoints by default and lets users hide them", async () => {
+  it("lists reachable addresses and chooses the one used in pairing links", async () => {
     window.desktopBridge = createDesktopBridgeStub({
       serverExposureState: {
         mode: "network-accessible",
@@ -1432,22 +1476,25 @@ describe("settings panels", () => {
       </AppAtomRegistryProvider>,
     );
 
-    await expect.element(page.getByText("http://192.168.86.39:3773/").first()).toBeInTheDocument();
-    await expect
-      .element(page.getByRole("heading", { name: "Local network", exact: true }))
-      .toBeInTheDocument();
+    // Every reachable address is a copyable chip; the pairing default is marked.
+    const addresses = page.getByRole("list", { name: "Addresses" });
+    await expect.element(addresses.getByText("http://192.168.86.39:3773/")).toBeInTheDocument();
+    await expect.element(addresses.getByText("http://127.0.0.1:3773/")).toBeInTheDocument();
+    const lanChip = () =>
+      document.querySelector<HTMLElement>(
+        '[data-endpoint-id="desktop-lan:http://192.168.86.39:3773"]',
+      );
+    await vi.waitFor(() => expect(lanChip()?.textContent).toContain("Default"));
 
-    await page.getByRole("button", { name: "Hide" }).click();
-
+    // The address used in pairing links is chosen from the Pair a device row.
+    await page
+      .getByRole("button", { name: "Address used in pairing links: Local network" })
+      .click();
+    await page.getByRole("menuitemradio", { name: /This machine/ }).click();
     await expect
-      .element(page.getByRole("heading", { name: "Local network", exact: true }))
-      .not.toBeInTheDocument();
-    await page.getByRole("button", { name: "+1" }).click();
-    await expect
-      .element(page.getByRole("heading", { name: "Local network", exact: true }))
+      .element(page.getByRole("button", { name: "Address used in pairing links: This machine" }))
       .toBeInTheDocument();
-    await page.getByRole("button", { name: "Set as default" }).first().click();
-    await expect.element(page.getByText("http://127.0.0.1:3773/").first()).toBeInTheDocument();
+    await vi.waitFor(() => expect(lanChip()?.textContent).not.toContain("Default"));
   });
 
   it("shows diagnostics inside About with a diagnostics link", async () => {
@@ -1463,7 +1510,7 @@ describe("settings panels", () => {
     await expect
       .element(page.getByRole("heading", { name: "Diagnostics", exact: true }))
       .toBeInTheDocument();
-    await expect.element(page.getByRole("link", { name: "View diagnostics" })).toBeInTheDocument();
+    await expect.element(page.getByRole("link", { name: "Open diagnostics" })).toBeInTheDocument();
     await expect
       .element(
         page.getByText(
@@ -1994,6 +2041,13 @@ describe("settings panels", () => {
 
   it("persists the keep-awake preference from System settings", async () => {
     const desktopBridge = createDesktopBridgeStub();
+    const setMachineSettings = vi.fn(async (patch) => ({
+      defaultEditor: "system-default" as const,
+      powerSaveBlockerMode: "off" as const,
+      keepAwakeWithLidClosed: false,
+      ...patch,
+    }));
+    desktopBridge.setMachineSettings = setMachineSettings;
     window.desktopBridge = desktopBridge;
     const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
     setServerConfigSnapshot(createBaseServerConfig());
@@ -2004,14 +2058,18 @@ describe("settings panels", () => {
       </AppAtomRegistryProvider>,
     );
 
-    await expect.element(page.getByText("Keep awake")).toBeInTheDocument();
-    await page.getByLabelText("Keep awake").click();
-
-    await page.getByText("During chats", { exact: true }).click();
+    await expect.element(page.getByText("Keep awake", { exact: true })).toBeInTheDocument();
+    await page
+      .getByRole("group", { name: "Keep awake" })
+      .getByRole("button", { name: "During chats", exact: true })
+      .click();
 
     await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ powerSaveBlockerMode: "during-chats" });
+      expect(getMachineSettingsSnapshot().powerSaveBlockerMode).toBe("during-chats");
+      expect(setMachineSettings).toHaveBeenCalledWith({ powerSaveBlockerMode: "during-chats" });
     });
+    // Keep-awake is strictly machine-local (Tier 1) and never mutates server clientSettings.
+    expect(updateClientSettings).not.toHaveBeenCalled();
   });
   it("keeps closed-lid work off by default and persists the native Mac toggle", async (context) => {
     const renderPower = powerFixture(context);
@@ -2131,15 +2189,17 @@ describe("settings panels", () => {
     try {
       mounted = await renderWithTestRouter(
         <AppAtomRegistryProvider>
-          <SystemSettingsPanel />
+          <AppearanceSettingsPanel />
         </AppAtomRegistryProvider>,
       );
-      await page.getByLabelText("Keep awake").click();
-      await page.getByText("During chats", { exact: true }).click();
+      await page
+        .getByRole("group", { name: "Sidebar image" })
+        .getByRole("button", { name: "Match color", exact: true })
+        .click();
       await vi.waitFor(() =>
         expect(errorLog).toHaveBeenCalledWith("[CLIENT_SETTINGS] client update failed", failure),
       );
-      expect(getServerConfig()?.clientSettings.powerSaveBlockerMode).toBe("during-chats");
+      expect(getServerConfig()?.clientSettings.sidebarImageSource).toBe("match");
       expect(toast).not.toHaveBeenCalled();
     } finally {
       errorLog.mockRestore();
@@ -2149,6 +2209,8 @@ describe("settings panels", () => {
 
   it("persists the chat selection copy preference from Chat settings", async () => {
     const desktopBridge = createDesktopBridgeStub();
+    const setDevicePreferences = vi.fn().mockResolvedValue(undefined);
+    desktopBridge.setDevicePreferences = setDevicePreferences;
     window.desktopBridge = desktopBridge;
     const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
     setServerConfigSnapshot(createBaseServerConfig());
@@ -2159,51 +2221,60 @@ describe("settings panels", () => {
       </AppAtomRegistryProvider>,
     );
 
-    await expect.element(page.getByText("Chat selection copy")).toBeInTheDocument();
-    await expect.element(page.getByText("Markdown", { exact: true })).toBeInTheDocument();
-    await page.getByLabelText("Chat selection copy format").click();
-    await page.getByText("Plain text", { exact: true }).click();
+    await expect.element(page.getByText("Copy selected text as")).toBeInTheDocument();
+    const copyFormat = page.getByRole("group", { name: "Chat selection copy format" });
+    await expect
+      .element(copyFormat.getByRole("button", { name: "Markdown", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    await copyFormat.getByRole("button", { name: "Plain text", exact: true }).click();
 
     await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ chatCopyFormat: "plainText" });
+      expect(getDevicePreferencesSnapshot().chatCopyFormat).toBe("plainText");
+      expect(setDevicePreferences).toHaveBeenCalledWith(
+        expect.objectContaining({ chatCopyFormat: "plainText" }),
+      );
     });
+    expect(updateClientSettings).not.toHaveBeenCalled();
   });
 
   it("persists single-click behavior from Chat settings and resets it to preview", async () => {
     const desktopBridge = createDesktopBridgeStub();
+    const setDevicePreferences = vi.fn().mockResolvedValue(undefined);
+    desktopBridge.setDevicePreferences = setDevicePreferences;
     window.desktopBridge = desktopBridge;
     const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
-    updateClientSettings.mockImplementation(async (patch) => ({
-      ...DEFAULT_CLIENT_SETTINGS,
-      ...patch,
-    }));
     setServerConfigSnapshot(createBaseServerConfig());
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
         <ChatSettingsPanel />
       </AppAtomRegistryProvider>,
     );
-    await page.getByLabelText("Chat click behavior").click();
-    await page.getByRole("option", { name: "Open", exact: true }).click();
+    await page
+      .getByRole("group", { name: "Chat click behavior" })
+      .getByRole("button", { name: "Open tab", exact: true })
+      .click();
     await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ chatClickBehavior: "open" });
-      expect(getServerConfig()?.clientSettings.chatClickBehavior).toBe("open");
+      expect(getDevicePreferencesSnapshot().chatClickBehavior).toBe("open");
+      expect(setDevicePreferences).toHaveBeenCalledWith(
+        expect.objectContaining({ chatClickBehavior: "open" }),
+      );
     });
     await page.getByRole("button", { name: "Reset clicking a chat to default" }).click();
     await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenLastCalledWith({ chatClickBehavior: "preview" });
-      expect(getServerConfig()?.clientSettings.chatClickBehavior).toBe("preview");
+      expect(getDevicePreferencesSnapshot().chatClickBehavior).toBe("preview");
+      expect(setDevicePreferences).toHaveBeenLastCalledWith(
+        expect.objectContaining({ chatClickBehavior: "preview" }),
+      );
     });
+    expect(updateClientSettings).not.toHaveBeenCalled();
   });
 
   it("persists hiding chat tabs from Chat settings and resets it to shown", async () => {
     const desktopBridge = createDesktopBridgeStub();
+    const setDevicePreferences = vi.fn().mockResolvedValue(undefined);
+    desktopBridge.setDevicePreferences = setDevicePreferences;
     window.desktopBridge = desktopBridge;
     const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
-    updateClientSettings.mockImplementation(async (patch) => ({
-      ...DEFAULT_CLIENT_SETTINGS,
-      ...patch,
-    }));
     setServerConfigSnapshot(createBaseServerConfig());
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
@@ -2212,14 +2283,27 @@ describe("settings panels", () => {
     );
     await page.getByLabelText("Show chat tabs").click();
     await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ showDeskTabs: false });
-      expect(getServerConfig()?.clientSettings.showDeskTabs).toBe(false);
+      expect(getDevicePreferencesSnapshot().showDeskTabs).toBe(false);
+      expect(setDevicePreferences).toHaveBeenCalledWith(
+        expect.objectContaining({ showDeskTabs: false }),
+      );
     });
-    await page.getByRole("button", { name: "Reset chat tabs to default" }).click();
+    await page.getByRole("button", { name: "Reset tab bar to default" }).click();
     await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenLastCalledWith({ showDeskTabs: true });
-      expect(getServerConfig()?.clientSettings.showDeskTabs).toBe(true);
+      expect(getDevicePreferencesSnapshot().showDeskTabs).toBe(true);
+      expect(setDevicePreferences).toHaveBeenLastCalledWith(
+        expect.objectContaining({ showDeskTabs: true }),
+      );
     });
+    // Desk lives beside the tab bar on Chats & tabs.
+    await page.getByLabelText("Enable Desk").click();
+    await vi.waitFor(() => {
+      expect(getDevicePreferencesSnapshot().deskEnabled).toBe(false);
+      expect(setDevicePreferences).toHaveBeenLastCalledWith(
+        expect.objectContaining({ deskEnabled: false }),
+      );
+    });
+    expect(updateClientSettings).not.toHaveBeenCalled();
   });
 
   it("groups project defaults in General and hides desktop-only controls in browsers", async () => {
@@ -2233,9 +2317,14 @@ describe("settings panels", () => {
     await expect.element(page.getByRole("heading", { name: "General", exact: true })).toBeVisible();
     await expect.element(page.getByText("Language", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Time format", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("Default project folder", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("Default editor", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Start in", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Project folder", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Open file links in", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Keep awake", { exact: true })).not.toBeInTheDocument();
+    // A browser has no native folder picker for this computer.
+    await expect
+      .element(page.getByRole("button", { name: "Browse", exact: true }))
+      .not.toBeInTheDocument();
   });
 
   it("persists appearance preferences from Appearance settings", async () => {
@@ -2252,11 +2341,15 @@ describe("settings panels", () => {
     );
 
     await expect
-      .element(page.getByRole("heading", { name: "Weather effects", exact: true }))
+      .element(page.getByRole("heading", { name: "Effects", exact: true }))
       .toBeInTheDocument();
     await expect
       .element(page.getByRole("switch", { name: "Enable Task Atrium" }))
       .not.toBeInTheDocument();
+    // Desk moved to Chats & tabs; the weather and Atrium color pickers are gone.
+    await expect.element(page.getByLabelText("Enable Desk")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Weather color")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Atrium color")).not.toBeInTheDocument();
     await expect.element(page.getByText("Language", { exact: true })).not.toBeInTheDocument();
     await expect.element(page.getByText("Time format", { exact: true })).not.toBeInTheDocument();
     const setColorInput = (ariaLabel: string, value: string) => {
@@ -2274,16 +2367,17 @@ describe("settings panels", () => {
     };
 
     await expect
-      .element(page.getByRole("heading", { name: "Accent color", exact: true }))
+      .element(page.getByRole("heading", { name: "Accent", exact: true }))
       .toBeInTheDocument();
     await expect.element(page.getByText("Interface size")).toBeInTheDocument();
     await page.getByRole("button", { name: "Larger interface" }).click();
 
     await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ interfaceScalePercent: 105 });
+      expect(getDevicePreferencesSnapshot().interfaceScalePercent).toBe(105);
     });
+    expect(updateClientSettings).not.toHaveBeenCalled();
 
-    setColorInput("Branding prefix", "Acme");
+    setColorInput("Sidebar name", "Acme");
 
     await vi.waitFor(() => {
       expect(updateClientSettings).toHaveBeenCalledWith({ brandWordmarkPrefix: "Acme" });
@@ -2413,9 +2507,9 @@ describe("settings panels", () => {
     expect(updateClientSettings).toHaveBeenCalledTimes(callsBeforeInvalidImage);
 
     await expect
-      .element(page.getByRole("heading", { name: "Accent color", exact: true }))
+      .element(page.getByRole("heading", { name: "Accent", exact: true }))
       .toBeInTheDocument();
-    setColorInput("App accent color", "#dc2626");
+    setColorInput("Custom accent color", "#dc2626");
 
     await vi.waitFor(() => {
       expect(updateClientSettings).toHaveBeenCalledWith({ appAccentColor: "#dc2626" });
@@ -2434,17 +2528,20 @@ describe("settings panels", () => {
       .element(page.getByRole("button", { name: "Violet", exact: true }))
       .toHaveAttribute("aria-pressed", "true");
 
-    await page.getByLabelText("Enable Desk").click();
-
-    await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ deskEnabled: false });
-    });
-
-    await expect.element(page.getByText("Sidebar search")).toBeInTheDocument();
+    await expect.element(page.getByText("Search button")).toBeInTheDocument();
     await page.getByLabelText("Show sidebar search").click();
 
     await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ showSidebarSearch: false });
+      expect(getDevicePreferencesSnapshot().showSidebarSearch).toBe(false);
+    });
+
+    // The image credit only applies while an image is shown, so it is nested
+    // under the image row and hidden once the image is turned off.
+    await expect.element(page.getByText("Show image credit")).toBeVisible();
+    await page.getByLabelText("Show sidebar image credit").click();
+
+    await vi.waitFor(() => {
+      expect(updateClientSettings).toHaveBeenCalledWith({ showSidebarAttribution: false });
     });
 
     await imageModes.getByRole("button", { name: "Off", exact: true }).click();
@@ -2452,40 +2549,70 @@ describe("settings panels", () => {
     await vi.waitFor(() => {
       expect(updateClientSettings).toHaveBeenCalledWith({ showSidebarMascot: false });
     });
-
-    await expect.element(page.getByText("Sidebar attribution")).toBeInTheDocument();
-    await page.getByLabelText("Show sidebar attribution").click();
-
-    await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ showSidebarAttribution: false });
-    });
+    await expect
+      .element(page.getByRole("switch", { name: "Show sidebar image credit" }))
+      .not.toBeInTheDocument();
 
     await expect.element(page.getByText("Animate while unfocused")).toBeInTheDocument();
     await page.getByLabelText("Keep animations running in background").click();
 
     await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ continueBackgroundAnimations: true });
+      expect(getDevicePreferencesSnapshot().continueBackgroundAnimations).toBe(true);
     });
 
-    await expect.element(page.getByText("Sidebar star speed")).toBeInTheDocument();
-    await page.getByLabelText("Increase sidebar star speed").click();
+    await expect.element(page.getByText("Sidebar star speed")).not.toBeInTheDocument();
 
-    await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ sidebarStarSpeed: 1.25 });
-    });
-
+    // The default "plugged-in" motion is Drift with Pause on battery on.
+    const stars = page.getByRole("group", { name: "Sidebar stars" });
     await expect
-      .element(page.getByLabelText("Sidebar star motion"))
-      .toHaveTextContent("Drift when plugged in");
-    await page.getByLabelText("Sidebar star motion").click();
-    await page.getByRole("option", { name: "Still", exact: true }).click();
-
+      .element(stars.getByRole("button", { name: "Drift", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect
+      .element(page.getByRole("switch", { name: "Pause sidebar stars on battery" }))
+      .toBeChecked();
+    await page.getByRole("switch", { name: "Pause sidebar stars on battery" }).click();
     await vi.waitFor(() => {
-      expect(updateClientSettings).toHaveBeenCalledWith({ sidebarStarMotion: "still" });
+      expect(getDevicePreferencesSnapshot().sidebarStarMotion).toBe("drift");
+    });
+    await stars.getByRole("button", { name: "Still", exact: true }).click();
+    await vi.waitFor(() => {
+      expect(getDevicePreferencesSnapshot().sidebarStarMotion).toBe("still");
+    });
+    await stars.getByRole("button", { name: "Off", exact: true }).click();
+    await vi.waitFor(() => {
+      expect(getDevicePreferencesSnapshot().sidebarStarMotion).toBe("off");
+    });
+
+    // Effect controls unfold only after the master switch is turned on.
+    // Folded settings are hidden from the accessibility tree, not just clipped.
+    await expect
+      .element(page.getByRole("slider", { name: "Effect strength" }))
+      .not.toBeInTheDocument();
+    await page.getByRole("switch", { name: "Background effects" }).click();
+    await vi.waitFor(() => {
+      expect(getDevicePreferencesSnapshot().ambianceEnabled).toBe(true);
+    });
+    await expect.element(page.getByRole("slider", { name: "Effect strength" })).toBeVisible();
+    await page.getByRole("button", { name: "Aurora effect" }).click();
+    await vi.waitFor(() => {
+      expect(getDevicePreferencesSnapshot().ambianceEffect).toBe("aurora");
+    });
+    await expect
+      .element(page.getByRole("button", { name: "Lattice effect" }))
+      .not.toBeInTheDocument();
+    await page.getByRole("button", { name: /Show all/ }).click();
+    await expect.element(page.getByRole("button", { name: "Lattice effect" })).toBeVisible();
+    await page.getByRole("switch", { name: "React to chat activity" }).click();
+    await vi.waitFor(() => {
+      expect(getDevicePreferencesSnapshot().ambianceReactMode).toBe("off");
+    });
+    await page.getByRole("button", { name: "Show effects on the chat" }).click();
+    await vi.waitFor(() => {
+      expect(getDevicePreferencesSnapshot().ambianceSurfaceThread).toBe(false);
     });
   });
 
-  it("unlocks the Dekai icon after ten clicks on the Icon title and restores it the same way", async (context) => {
+  it("unlocks the Dekai icon after ten clicks on the App icon title and restores it the same way", async (context) => {
     const owner = iconFixture(context);
     try {
       await owner.own(() => page.viewport(1100, 900));
@@ -2519,7 +2646,7 @@ describe("settings panels", () => {
         </AppAtomRegistryProvider>,
       );
 
-      const iconTitle = page.getByRole("button", { name: "Icon", exact: true });
+      const iconTitle = page.getByRole("button", { name: "App icon", exact: true });
       await owner.own(() =>
         expect
           .element(page.getByRole("button", { name: "Default", exact: true }))
@@ -2598,6 +2725,13 @@ describe("settings panels", () => {
   it("shows detected editor icons in the Files default editor selector", async () => {
     const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     const desktopBridge = createDesktopBridgeStub();
+    const setMachineSettings = vi.fn(async (patch) => ({
+      defaultEditor: "system-default" as const,
+      powerSaveBlockerMode: "off" as const,
+      keepAwakeWithLidClosed: false,
+      ...patch,
+    }));
+    desktopBridge.setMachineSettings = setMachineSettings;
     window.desktopBridge = desktopBridge;
     const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
     setServerConfigSnapshot({
@@ -2629,8 +2763,10 @@ describe("settings panels", () => {
       await page.getByText("VS Code", { exact: true }).click();
 
       await vi.waitFor(() => {
-        expect(updateClientSettings).toHaveBeenCalledWith({ defaultEditor: "vscode" });
+        expect(getMachineSettingsSnapshot().defaultEditor).toBe("vscode");
+        expect(setMachineSettings).toHaveBeenCalledWith({ defaultEditor: "vscode" });
       });
+      expect(updateClientSettings).not.toHaveBeenCalled();
       await expect
         .element(
           page.getByTestId("default-editor-selected-option").getByText("VS Code", { exact: true }),
@@ -2749,17 +2885,15 @@ describe("settings panels", () => {
       .toBeInTheDocument();
     await expect.element(page.getByText("Revoke others")).toBeInTheDocument();
     await expect.element(page.getByText("This Mac")).toBeInTheDocument();
-    await page.getByRole("button", { name: "Create link", exact: true }).click();
-    await expect.element(page.getByText("Create pairing link")).toBeInTheDocument();
-    await page.getByRole("button", { name: "Create link", exact: true }).click();
+    await page.getByRole("button", { name: "New code", exact: true }).click();
+    await expect.element(page.getByLabelText("Device name (optional)")).toBeInTheDocument();
+    await page.getByRole("button", { name: "Create code", exact: true }).click();
     authAccessHarness.emitPairingLinkUpserted(pairingLinks[0]!);
     authAccessHarness.emitClientUpserted(clientSessions[1]!);
     await expect
-      .element(page.getByText("Client · Mobile · iOS · Safari · 192.168.1.88"))
+      .element(page.getByText("Mobile · iOS · Safari · 192.168.1.88"))
       .toBeInTheDocument();
-    await expect
-      .element(page.getByRole("button", { name: /^Copy pairing URL for:/ }))
-      .toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Copy link" })).toBeInTheDocument();
     await expect.element(page.getByText("Revoke others")).toBeInTheDocument();
   });
 
@@ -2818,14 +2952,14 @@ describe("settings panels", () => {
     await expect.element(passwordSwitch).not.toBeDisabled();
     await expect.element(passwordSwitch).not.toBeChecked();
     await passwordSwitch.click();
-    await expect.element(page.getByText("Enable admin password")).toBeInTheDocument();
+    // Enabling opens an inline form (password fields are not textboxes).
     await page
-      .getByRole("textbox", { name: "Admin password", exact: true })
+      .getByLabelText("Admin password", { exact: true })
       .fill("correct horse battery staple");
     await page
-      .getByRole("textbox", { name: "Confirm password", exact: true })
+      .getByLabelText("Confirm password", { exact: true })
       .fill("correct horse battery staple");
-    await page.getByRole("button", { name: "Enable", exact: true }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
 
     await expect.element(passwordSwitch).toBeChecked();
     await expect
@@ -3053,7 +3187,7 @@ describe("settings panels", () => {
       .element(page.getByRole("heading", { name: "Paired devices", exact: true }))
       .toBeInTheDocument();
     await expect
-      .element(page.getByRole("button", { name: "Create link", exact: true }))
+      .element(page.getByRole("button", { name: "New code", exact: true }))
       .not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Promote to owner" })).toHaveLength(1);
     await expect.element(page.getByRole("button", { name: "Revoke", exact: true })).toHaveLength(1);
@@ -3062,16 +3196,22 @@ describe("settings panels", () => {
     await expect.element(page.getByText("Promote device to owner?")).toBeInTheDocument();
     await page.getByRole("button", { name: "Promote", exact: true }).click();
     expect(roleCalls).toEqual([{ sessionId: "session-relay", role: "owner" }]);
-    await expect.element(page.getByText("Owner · Mobile · Android")).toBeInTheDocument();
+    // Role and activity are the row's summary; device details are its status.
+    await expect
+      .element(page.getByRole("button", { name: "Demote to client" }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("Mobile · Android")).toBeInTheDocument();
 
     await page.getByRole("button", { name: "Demote to client" }).click();
     expect(roleCalls).toEqual([
       { sessionId: "session-relay", role: "owner" },
       { sessionId: "session-relay", role: "client" },
     ]);
-    await expect.element(page.getByText("Client · Mobile · Android")).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Promote to owner" }))
+      .toBeInTheDocument();
 
-    // Turning on network exposure reveals Create link with the owner grant option.
+    // Turning on network exposure reveals New code with the owner grant option.
     window.desktopBridge = createDesktopBridgeStub({
       serverExposureState: {
         mode: "network-accessible",
@@ -3086,14 +3226,14 @@ describe("settings panels", () => {
       </AppAtomRegistryProvider>,
     );
 
-    await page.getByRole("button", { name: "Create link", exact: true }).click();
+    await page.getByRole("button", { name: "New code", exact: true }).click();
     const ownerGrantCheckbox = page.getByRole("checkbox", {
       name: /Grant owner access to this device/,
     });
     await expect.element(ownerGrantCheckbox).not.toBeChecked();
     await ownerGrantCheckbox.click();
-    await page.getByPlaceholder("e.g. Living room iPad").fill("Trusted phone");
-    await page.getByRole("button", { name: "Create link", exact: true }).click();
+    await page.getByLabelText("Device name (optional)").fill("Trusted phone");
+    await page.getByRole("button", { name: "Create code", exact: true }).click();
     expect(pairingPayloads).toEqual([{ label: "Trusted phone", role: "owner" }]);
     await expect.element(page.getByText("Trusted phone")).toBeInTheDocument();
     await expect.element(page.getByText(/^Owner · Expires/)).toBeInTheDocument();
@@ -3262,7 +3402,7 @@ describe("settings panels", () => {
     expect(openInEditor).toHaveBeenCalledWith("/repo/project/.t3/logs", "cursor");
   });
 
-  it("opens the file-backed system prompt with the configured editor from Chat settings", async () => {
+  it("opens the file-backed system prompt with the configured editor from Agents settings", async () => {
     const config: ServerConfig = {
       ...createBaseServerConfig(),
       availableEditors: ["vscode", "cursor"],
@@ -3274,7 +3414,7 @@ describe("settings panels", () => {
 
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <ChatSettingsPanel />
+        <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
 
@@ -3310,7 +3450,7 @@ describe("settings panels", () => {
     });
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <ChatSettingsPanel />
+        <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
 
@@ -3373,7 +3513,11 @@ describe("settings panels", () => {
       confirm.mockResolvedValue(false);
       mounted = await renderWithTestRouter(
         <AppAtomRegistryProvider>
-          {panel === "system prompt" ? <ChatSettingsPanel /> : <KeybindingsSettingsPanel />}
+          {panel === "system prompt" ? (
+            <ProviderSettingsPanelWithQuery />
+          ) : (
+            <KeybindingsSettingsPanel />
+          )}
         </AppAtomRegistryProvider>,
       );
 
@@ -3400,7 +3544,7 @@ describe("settings panels", () => {
     });
     mounted = await renderWithTestRouter(
       <AppAtomRegistryProvider>
-        <ChatSettingsPanel />
+        <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
 
@@ -3425,7 +3569,7 @@ describe("settings panels", () => {
     try {
       mounted = await renderWithTestRouter(
         <AppAtomRegistryProvider>
-          <ChatSettingsPanel />
+          <ProviderSettingsPanelWithQuery />
         </AppAtomRegistryProvider>,
       );
 
@@ -3499,7 +3643,7 @@ describe("settings panels", () => {
       mounted = await renderWithTestRouter(
         <AppAtomRegistryProvider>
           <WorkspaceEnvironmentProvider>
-            <ProviderSettingsPanel />
+            <ProviderSettingsPanelWithQuery />
           </WorkspaceEnvironmentProvider>
         </AppAtomRegistryProvider>,
       );
@@ -3642,7 +3786,7 @@ describe("settings panels", () => {
         mounted = await renderWithTestRouter(
           <AppAtomRegistryProvider>
             <WorkspaceEnvironmentProvider>
-              <ProviderSettingsPanel />
+              <ProviderSettingsPanelWithQuery />
             </WorkspaceEnvironmentProvider>
           </AppAtomRegistryProvider>,
         );
@@ -3722,7 +3866,7 @@ describe("settings panels", () => {
       mounted = await renderWithTestRouter(
         <AppAtomRegistryProvider>
           <WorkspaceEnvironmentProvider>
-            <ProviderSettingsPanel />
+            <ProviderSettingsPanelWithQuery />
           </WorkspaceEnvironmentProvider>
         </AppAtomRegistryProvider>,
       );
@@ -3742,19 +3886,17 @@ describe("settings panels", () => {
       const updateSettings = installProviderAccountSettings(config);
       mounted = await render(
         <AppAtomRegistryProvider>
-          <ProviderSettingsPanel />
+          <ProviderSettingsPanelWithQuery />
         </AppAtomRegistryProvider>,
       );
 
       await page.getByRole("button", { name: "Add account", exact: true }).click();
       await page.getByRole("radio", { name: "Axiom", exact: true }).click();
-      await page.getByRole("button", { name: "Next", exact: true }).click();
       await page.getByLabelText(/Display name/).fill(displayName);
       await page.getByRole("button", { name: /^Advanced/ }).click();
       await expect
         .element(page.getByRole("textbox", { name: /^Instance ID/ }))
         .toHaveValue("axiom_2");
-      await page.getByRole("button", { name: "Next", exact: true }).click();
       await page.getByRole("button", { name: "Add account", exact: true }).click();
 
       expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
@@ -3782,15 +3924,14 @@ describe("settings panels", () => {
       const updateSettings = installProviderAccountSettings(config);
       mounted = await render(
         <AppAtomRegistryProvider>
-          <ProviderSettingsPanel />
+          <ProviderSettingsPanelWithQuery />
         </AppAtomRegistryProvider>,
       );
 
       await page.getByRole("button", { name: "Add account", exact: true }).click();
       await page.getByRole("radio", { name }).click();
-      await page.getByRole("button", { name: "Next", exact: true }).click();
       await page.getByLabelText(/Display name/).fill("Personal");
-      await page.getByRole("button", { name: "Next", exact: true }).click();
+      await page.getByRole("button", { name: "Advanced", exact: true }).click();
       await expect
         .element(page.getByRole("switch", { name: "Create a private provider home" }))
         .toBeChecked();
@@ -3826,23 +3967,19 @@ describe("settings panels", () => {
     const updateSettings = installProviderAccountSettings(config);
     mounted = await render(
       <AppAtomRegistryProvider>
-        <ProviderSettingsPanel />
+        <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
 
     await page.getByRole("button", { name: "Add account", exact: true }).click();
-    await page.getByRole("button", { name: "Next", exact: true }).click();
     await page.getByRole("button", { name: /^Advanced/ }).click();
     await expect
       .element(page.getByRole("textbox", { name: /^Instance ID/ }))
       .toHaveValue("codex_2");
-    await page.getByRole("button", { name: /Provider: Codex/ }).click();
     await page.getByRole("radio", { name: "Axiom", exact: true }).click();
-    await page.getByRole("button", { name: "Next", exact: true }).click();
     await expect
       .element(page.getByRole("textbox", { name: /^Instance ID/ }))
       .toHaveValue("axiom_3");
-    await page.getByRole("button", { name: "Next", exact: true }).click();
     await page.getByRole("button", { name: "Add account", exact: true }).click();
     expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
       providerInstances: {
@@ -3852,7 +3989,7 @@ describe("settings panels", () => {
     });
   });
 
-  it("opens directly to Identity from a Gemini card and launches login after Add & log in", async () => {
+  it("opens the inline form for Gemini from its account row and launches login after Add & log in", async () => {
     const base = createBaseServerConfig();
     const existingGemini = {
       driver: ProviderDriverKind.make("gemini"),
@@ -3875,19 +4012,18 @@ describe("settings panels", () => {
     window.nativeApi!.server.subscribeProviderDeviceLogin = subscribeProviderDeviceLogin;
     mounted = await render(
       <AppAtomRegistryProvider>
-        <ProviderSettingsPanel />
+        <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
 
-    await page.getByRole("button", { name: "Add another Gemini account", exact: true }).click();
+    await page.getByRole("button", { name: "More actions for Gemini", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Add another Gemini account", exact: true }).click();
     await expect
       .element(page.getByRole("heading", { name: "Add Gemini account", exact: true }))
       .toBeVisible();
-    await expect
-      .element(page.getByText(/Antigravity CLI doesn’t show account emails/))
-      .toBeVisible();
+    await expect.element(page.getByRole("radio", { name: "Gemini", exact: true })).toBeChecked();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     await page.getByLabelText(/Display name/).fill("Gemini Work");
-    await page.getByRole("button", { name: "Next", exact: true }).click();
     await page.getByRole("button", { name: "Add & log in", exact: true }).click();
 
     const expectedId = ProviderInstanceId.make("gemini_gemini_work");
@@ -3998,7 +4134,7 @@ describe("settings panels", () => {
 
     mounted = await render(
       <AppAtomRegistryProvider>
-        <ProviderSettingsPanel />
+        <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
 
@@ -4031,49 +4167,44 @@ describe("settings panels", () => {
   });
 
   it.each(["", "invalid id", "codex", "axiom"])(
-    "shows the invalid account ID %j before leaving Identity",
+    "shows the invalid account ID %j before saving",
     async (invalidId) => {
       const updateSettings = installProviderAccountSettings(createBaseServerConfig());
       mounted = await render(
         <AppAtomRegistryProvider>
-          <ProviderSettingsPanel />
+          <ProviderSettingsPanelWithQuery />
         </AppAtomRegistryProvider>,
       );
       await page.getByRole("button", { name: "Add account", exact: true }).click();
       await page.getByRole("radio", { name: "Axiom", exact: true }).click();
-      await page.getByRole("button", { name: "Next", exact: true }).click();
       await page.getByRole("button", { name: /^Advanced/ }).click();
       const input = page.getByRole("textbox", { name: /^Instance ID/ });
       await input.fill(invalidId);
-      await page.getByRole("button", { name: "Next", exact: true }).click();
+      await page.getByRole("button", { name: "Add account", exact: true }).click();
       await expect.element(page.getByRole("alert")).toBeVisible();
       await expect.element(input).toHaveFocus();
       await expect.element(input).toHaveAttribute("aria-invalid", "true");
-      await expect
-        .element(page.getByRole("button", { name: "Add account", exact: true }))
-        .not.toBeInTheDocument();
       expect(updateSettings).not.toHaveBeenCalled();
     },
   );
 
-  it("returns to and focuses an ID error discovered when creating from Config", async () => {
+  it("reopens Advanced and focuses an account ID that became unavailable", async () => {
     const config = createBaseServerConfig();
     const updateSettings = installProviderAccountSettings(config);
     mounted = await render(
       <AppAtomRegistryProvider>
-        <ProviderSettingsPanel />
+        <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
     await page.getByRole("button", { name: "Add account", exact: true }).click();
     await page.getByRole("radio", { name: "Axiom", exact: true }).click();
-    await page.getByRole("button", { name: "Next", exact: true }).click();
     await page.getByRole("button", { name: /^Advanced/ }).click();
     await page.getByRole("textbox", { name: /^Instance ID/ }).fill("axiom_custom");
     await page.getByLabelText(/Display name/).fill("Work Axiom");
     await expect
       .element(page.getByRole("textbox", { name: /^Instance ID/ }))
       .toHaveValue("axiom_custom");
-    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByRole("button", { name: "Advanced", exact: true }).click();
     const concurrentAccount = { driver: ProviderDriverKind.make("axiom"), enabled: true };
     setServerConfigSnapshot({
       ...config,
@@ -4093,7 +4224,6 @@ describe("settings panels", () => {
     expect(updateSettings).not.toHaveBeenCalled();
     await page.getByRole("textbox", { name: /^Instance ID/ }).fill("axiom_work");
     await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
-    await page.getByRole("button", { name: "Next", exact: true }).click();
     await page.getByRole("button", { name: "Add account", exact: true }).click();
     expect(updateSettings).toHaveBeenCalledExactlyOnceWith({
       providerInstances: {
@@ -4139,15 +4269,17 @@ describe("settings panels", () => {
     const updateSettings = installProviderAccountSettings(config, updateClientSettings);
     mounted = await render(
       <AppAtomRegistryProvider>
-        <ProviderSettingsPanel />
+        <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
     await expect
       .element(page.getByRole("switch", { name: "Enable Axiom", exact: true }))
       .toBeChecked();
+    await page.getByRole("button", { name: "More actions for Axiom", exact: true }).click();
     await expect
-      .element(page.getByRole("button", { name: "Delete provider instance axiom", exact: true }))
+      .element(page.getByRole("menuitem", { name: "Delete provider instance axiom", exact: true }))
       .not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
     await page.getByRole("switch", { name: "Enable Axiom", exact: true }).click();
     expect(updateSettings.mock.calls[0]?.[0].providerInstances).toEqual({
       axiom: { driver: "axiom", enabled: false },
@@ -4229,7 +4361,7 @@ describe("settings panels", () => {
 
       mounted = await render(
         <AppAtomRegistryProvider>
-          <ProviderSettingsPanel />
+          <ProviderSettingsPanelWithQuery />
         </AppAtomRegistryProvider>,
       );
 
@@ -4237,11 +4369,9 @@ describe("settings panels", () => {
       expect(updateSettings).not.toHaveBeenCalled();
       await page.getByRole("button", { name: "Add account", exact: true }).click();
       await page.getByRole("radio", { name: "Axiom", exact: true }).click();
-      await page.getByRole("button", { name: "Next", exact: true }).click();
       await page.getByLabelText(/Display name/).fill("Personal Axiom");
       await page.getByRole("button", { name: /^Advanced/ }).click();
       await page.getByRole("textbox", { name: /^Instance ID/ }).fill(instanceId);
-      await page.getByRole("button", { name: "Next", exact: true }).click();
       await page.getByLabelText("Binary path").fill("axiomcli");
       await page.getByRole("button", { name: "Add account", exact: true }).click();
 
@@ -4261,6 +4391,15 @@ describe("settings panels", () => {
           [instanceId]: axiomInstance,
         },
       });
+      await page.getByRole("button", { name: "Open Personal Axiom settings", exact: true }).click();
+      await expect
+        .element(page.getByRole("heading", { name: "Personal Axiom settings", exact: true }))
+        .toBeVisible();
+      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+      await page.getByRole("tab", { name: "Advanced", exact: true }).click();
+      await expect.element(page.getByLabelText("Binary path")).toHaveValue("axiomcli");
+      await page.getByRole("button", { name: "Back to accounts", exact: true }).click();
+      await expect.element(page.getByRole("heading", { name: "Axiom", exact: true })).toBeVisible();
       await expect
         .element(
           page.getByRole("button", {
@@ -4280,7 +4419,10 @@ describe("settings panels", () => {
       });
       expect(updateClientSettings).not.toHaveBeenCalled();
       await page
-        .getByRole("button", { name: `Delete provider instance ${instanceId}`, exact: true })
+        .getByRole("button", { name: "More actions for Personal Axiom", exact: true })
+        .click();
+      await page
+        .getByRole("menuitem", { name: `Delete provider instance ${instanceId}`, exact: true })
         .click();
       await expect
         .element(page.getByRole("heading", { name: "Personal Axiom", exact: true }))
@@ -4326,7 +4468,7 @@ describe("settings panels", () => {
 
     mounted = await render(
       <AppAtomRegistryProvider>
-        <ProviderSettingsPanel />
+        <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
 
@@ -4389,7 +4531,7 @@ describe("settings panels", () => {
 
     mounted = await render(
       <AppAtomRegistryProvider>
-        <ProviderSettingsPanel />
+        <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
 
@@ -4435,7 +4577,7 @@ describe("settings panels", () => {
 
     mounted = await render(
       <AppAtomRegistryProvider>
-        <ProviderSettingsPanel />
+        <ProviderSettingsPanelWithQuery />
       </AppAtomRegistryProvider>,
     );
 

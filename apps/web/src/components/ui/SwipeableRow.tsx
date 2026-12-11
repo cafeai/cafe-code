@@ -1,0 +1,406 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
+import { useHasOnScreenKeyboard, useIsMobile } from "~/hooks/useMediaQuery";
+import { triggerHaptic } from "~/lib/haptics";
+import { cn } from "~/lib/utils";
+
+export type SwipeRowActionTone = "primary" | "neutral" | "destructive" | "warning";
+
+export interface SwipeRowButtonSpec {
+  readonly label: string;
+  readonly icon: ComponentType<{ className?: string }>;
+  readonly tone?: SwipeRowActionTone;
+  readonly disabled?: boolean;
+  readonly onTrigger: () => void;
+}
+
+export interface SwipeRowActionConfig extends SwipeRowButtonSpec {
+  readonly secondaryAction?: SwipeRowButtonSpec;
+}
+
+interface SwipeableRowProps {
+  readonly leftAction?: SwipeRowActionConfig | undefined;
+  readonly rightAction?: SwipeRowActionConfig | undefined;
+  readonly disabled?: boolean;
+  readonly forceEnable?: boolean;
+  readonly className?: string;
+  readonly children: ReactNode;
+}
+
+const REVEAL_THRESHOLD_PX = 28;
+const COMMIT_THRESHOLD_PX = 108;
+const COMMIT_VELOCITY_PX_PER_MS = 0.55;
+const SINGLE_ACTION_WIDTH_PX = 68;
+const DOUBLE_ACTION_WIDTH_PX = 128;
+
+function toneClassName(tone: SwipeRowActionTone | undefined): string {
+  switch (tone) {
+    case "destructive":
+      return "bg-destructive text-white";
+    case "warning":
+      return "bg-amber-600 text-white dark:bg-amber-500 dark:text-black";
+    case "primary":
+      return "bg-primary text-primary-foreground";
+    case "neutral":
+    default:
+      return "bg-muted text-foreground";
+  }
+}
+
+function trayWidthForAction(config: SwipeRowActionConfig | undefined): number {
+  if (!config) return 0;
+  return config.secondaryAction ? DOUBLE_ACTION_WIDTH_PX : SINGLE_ACTION_WIDTH_PX;
+}
+
+export function SwipeableRow({
+  leftAction,
+  rightAction,
+  disabled = false,
+  forceEnable = false,
+  className,
+  children,
+}: SwipeableRowProps) {
+  const isTouchOrMobile = useHasOnScreenKeyboard() || useIsMobile();
+  const enabled =
+    (forceEnable || isTouchOrMobile) && !disabled && Boolean(leftAction || rightAction);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [offsetX, setOffsetX] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const [revealedSide, setRevealedSide] = useState<"left" | "right" | null>(null);
+
+  const offsetRef = useRef(0);
+  const revealedSideRef = useRef<"left" | "right" | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const cleanupWindowListenersRef = useRef<(() => void) | null>(null);
+
+  const leftActionRef = useRef(leftAction);
+  leftActionRef.current = leftAction;
+  const rightActionRef = useRef(rightAction);
+  rightActionRef.current = rightAction;
+
+  const setOffset = useCallback((next: number) => {
+    offsetRef.current = next;
+    setOffsetX(next);
+  }, []);
+
+  const closeTray = useCallback(() => {
+    revealedSideRef.current = null;
+    setRevealedSide(null);
+    setOffset(0);
+  }, [setOffset]);
+
+  useEffect(() => {
+    if (!enabled) {
+      closeTray();
+    }
+  }, [closeTray, enabled]);
+
+  useEffect(() => {
+    if (revealedSide === null) return;
+    const handleOutsideTouch = (event: TouchEvent) => {
+      const root = rootRef.current;
+      if (!root || !(event.target instanceof Node) || root.contains(event.target)) {
+        return;
+      }
+      closeTray();
+    };
+    window.addEventListener("touchstart", handleOutsideTouch, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("touchstart", handleOutsideTouch, { capture: true });
+    };
+  }, [closeTray, revealedSide]);
+
+  useEffect(() => {
+    return () => {
+      cleanupWindowListenersRef.current?.();
+      cleanupWindowListenersRef.current = null;
+    };
+  }, []);
+
+  const handleTouchStart = useCallback(
+    (event: React.TouchEvent<HTMLDivElement>) => {
+      if (!enabled || event.touches.length !== 1) return;
+      const touch = event.touches.item(0);
+      if (!touch) return;
+
+      cleanupWindowListenersRef.current?.();
+      suppressNextClickRef.current = false;
+
+      const startX = touch.clientX;
+      const startY = touch.clientY;
+      const baseOffset = offsetRef.current;
+      const startTime = Date.now();
+      let lockState: "pending" | "locked" | "yielded" = "pending";
+      let thresholdHapticFired = false;
+
+      const detach = () => {
+        window.removeEventListener("touchmove", onWindowTouchMove, { capture: true });
+        window.removeEventListener("touchend", onWindowTouchEnd, { capture: true });
+        window.removeEventListener("touchcancel", onWindowTouchCancel, { capture: true });
+        if (cleanupWindowListenersRef.current === detach) {
+          cleanupWindowListenersRef.current = null;
+        }
+      };
+
+      const clampRowOffset = (rawOffset: number): number => {
+        const allowRightSwipe = Boolean(leftActionRef.current) || baseOffset < 0;
+        const allowLeftSwipe = Boolean(rightActionRef.current) || baseOffset > 0;
+        let clamped = rawOffset;
+        if (clamped > 0 && !allowRightSwipe) clamped = 0;
+        if (clamped < 0 && !allowLeftSwipe) clamped = 0;
+        const maxRight = leftActionRef.current ? 156 : 0;
+        const maxLeft = rightActionRef.current ? -156 : 0;
+        return Math.max(maxLeft, Math.min(maxRight, clamped));
+      };
+
+      const onWindowTouchMove = (moveEvent: TouchEvent) => {
+        if (lockState === "yielded") return;
+        if (moveEvent.touches.length !== 1) {
+          lockState = "yielded";
+          setDragging(false);
+          setOffset(
+            revealedSideRef.current === "left"
+              ? trayWidthForAction(leftActionRef.current)
+              : revealedSideRef.current === "right"
+                ? -trayWidthForAction(rightActionRef.current)
+                : 0,
+          );
+          detach();
+          return;
+        }
+        const moveTouch = moveEvent.touches.item(0);
+        if (!moveTouch) return;
+        const dx = moveTouch.clientX - startX;
+        const dy = moveTouch.clientY - startY;
+
+        if (lockState === "pending") {
+          if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+          if (Math.abs(dy) >= Math.abs(dx)) {
+            lockState = "yielded";
+            detach();
+            return;
+          }
+          const wantsRight = dx > 0;
+          const allowed = wantsRight
+            ? Boolean(leftActionRef.current) || baseOffset < 0
+            : Boolean(rightActionRef.current) || baseOffset > 0;
+          if (!allowed) {
+            // Unconfigured side yields cleanly so an enclosing drawer can dismiss.
+            lockState = "yielded";
+            detach();
+            return;
+          }
+          lockState = "locked";
+          suppressNextClickRef.current = true;
+          setDragging(true);
+        }
+
+        // Claim the horizontal drag ahead of Base UI DrawerViewport's document
+        // capture listener so row swipes don't drag an enclosing drawer.
+        moveEvent.stopPropagation();
+        if (moveEvent.cancelable) {
+          moveEvent.preventDefault();
+        }
+
+        const nextOffset = clampRowOffset(baseOffset + dx);
+        setOffset(nextOffset);
+
+        const activeConfig = nextOffset > 0 ? leftActionRef.current : rightActionRef.current;
+        if (
+          activeConfig &&
+          !activeConfig.disabled &&
+          Math.abs(nextOffset) >= COMMIT_THRESHOLD_PX &&
+          !thresholdHapticFired
+        ) {
+          thresholdHapticFired = true;
+          triggerHaptic("gestureThreshold");
+        } else if (Math.abs(nextOffset) < COMMIT_THRESHOLD_PX) {
+          thresholdHapticFired = false;
+        }
+      };
+
+      const finishGesture = (endEvent: TouchEvent, cancelled: boolean) => {
+        detach();
+        if (lockState !== "locked") return;
+        setDragging(false);
+
+        if (cancelled) {
+          closeTray();
+          return;
+        }
+
+        const endTouch = endEvent.changedTouches.item(0);
+        const dx = endTouch ? endTouch.clientX - startX : 0;
+        const duration = Math.max(1, Date.now() - startTime);
+        const velocity = Math.abs(dx) / duration;
+        const finalOffset = offsetRef.current;
+
+        if (finalOffset > 0 && leftActionRef.current) {
+          const action = leftActionRef.current;
+          if (
+            !action.disabled &&
+            baseOffset >= 0 &&
+            (finalOffset >= COMMIT_THRESHOLD_PX ||
+              (finalOffset >= 40 && dx > 40 && velocity >= COMMIT_VELOCITY_PX_PER_MS))
+          ) {
+            if (!thresholdHapticFired) triggerHaptic("gestureThreshold");
+            closeTray();
+            action.onTrigger();
+            return;
+          }
+          if (finalOffset >= REVEAL_THRESHOLD_PX) {
+            revealedSideRef.current = "left";
+            setRevealedSide("left");
+            setOffset(trayWidthForAction(action));
+            return;
+          }
+        } else if (finalOffset < 0 && rightActionRef.current) {
+          const action = rightActionRef.current;
+          const absFinal = Math.abs(finalOffset);
+          if (
+            !action.disabled &&
+            baseOffset <= 0 &&
+            (absFinal >= COMMIT_THRESHOLD_PX ||
+              (absFinal >= 40 && dx < -40 && velocity >= COMMIT_VELOCITY_PX_PER_MS))
+          ) {
+            if (!thresholdHapticFired) triggerHaptic("gestureThreshold");
+            closeTray();
+            action.onTrigger();
+            return;
+          }
+          if (absFinal >= REVEAL_THRESHOLD_PX) {
+            revealedSideRef.current = "right";
+            setRevealedSide("right");
+            setOffset(-trayWidthForAction(action));
+            return;
+          }
+        }
+
+        closeTray();
+      };
+
+      const onWindowTouchEnd = (endEvent: TouchEvent) => finishGesture(endEvent, false);
+      const onWindowTouchCancel = (cancelEvent: TouchEvent) => finishGesture(cancelEvent, true);
+
+      cleanupWindowListenersRef.current = detach;
+      window.addEventListener("touchmove", onWindowTouchMove, { capture: true, passive: false });
+      window.addEventListener("touchend", onWindowTouchEnd, { capture: true, passive: true });
+      window.addEventListener("touchcancel", onWindowTouchCancel, { capture: true, passive: true });
+    },
+    [closeTray, enabled, setOffset],
+  );
+
+  const handleClickCapture = useCallback<React.MouseEventHandler<HTMLDivElement>>(
+    (event) => {
+      if (suppressNextClickRef.current) {
+        suppressNextClickRef.current = false;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (revealedSideRef.current !== null) {
+        // Tapping row content while actions are revealed closes the tray
+        // unless the user tapped directly on one of the tray buttons.
+        const target = event.target;
+        if (!(target instanceof Element && target.closest("[data-swipe-row-actions]"))) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeTray();
+        }
+      }
+    },
+    [closeTray],
+  );
+
+  if (!enabled) {
+    return <>{children}</>;
+  }
+
+  const showLeftTray = Boolean(leftAction) && (offsetX > 2 || revealedSide === "left");
+  const showRightTray = Boolean(rightAction) && (offsetX < -2 || revealedSide === "right");
+  const isCommittedPreview =
+    (offsetX >= COMMIT_THRESHOLD_PX && leftAction && !leftAction.disabled) ||
+    (offsetX <= -COMMIT_THRESHOLD_PX && rightAction && !rightAction.disabled);
+
+  const renderTrayAction = (spec: SwipeRowButtonSpec, grow: boolean) => {
+    const Icon = spec.icon;
+    return (
+      <button
+        key={spec.label}
+        type="button"
+        disabled={spec.disabled}
+        aria-label={spec.label}
+        className={cn(
+          "flex h-full min-w-14 flex-col items-center justify-center gap-0.5 px-2.5 text-[11px] font-medium transition-opacity disabled:opacity-45",
+          grow ? "flex-1" : "shrink-0",
+          toneClassName(spec.tone),
+        )}
+        onClick={(event) => {
+          event.stopPropagation();
+          closeTray();
+          spec.onTrigger();
+        }}
+      >
+        <Icon className="size-4 shrink-0" aria-hidden="true" />
+        <span className="max-w-16 truncate">{spec.label}</span>
+      </button>
+    );
+  };
+
+  return (
+    <div
+      ref={rootRef}
+      data-swipeable-row="true"
+      data-swipe-dragging={dragging ? "true" : undefined}
+      data-cafe-swipe-ignore={dragging || revealedSide !== null ? "true" : undefined}
+      className={cn("relative overflow-hidden touch-pan-y", className)}
+      onTouchStart={handleTouchStart}
+      onClickCapture={handleClickCapture}
+    >
+      {showLeftTray && leftAction ? (
+        <div
+          data-swipe-row-actions="left"
+          className="absolute inset-y-0 left-0 flex items-stretch overflow-hidden"
+          style={{ width: Math.max(0, offsetX) }}
+        >
+          {leftAction.secondaryAction && !isCommittedPreview
+            ? renderTrayAction(leftAction.secondaryAction, false)
+            : null}
+          {renderTrayAction(leftAction, true)}
+        </div>
+      ) : null}
+
+      {showRightTray && rightAction ? (
+        <div
+          data-swipe-row-actions="right"
+          className="absolute inset-y-0 right-0 flex items-stretch overflow-hidden"
+          style={{ width: Math.max(0, -offsetX) }}
+        >
+          {rightAction.secondaryAction && !isCommittedPreview
+            ? renderTrayAction(rightAction.secondaryAction, false)
+            : null}
+          {renderTrayAction(rightAction, true)}
+        </div>
+      ) : null}
+
+      <div
+        className={cn(
+          "relative z-10 min-w-0",
+          !dragging && "transition-transform duration-200 ease-out",
+        )}
+        style={{
+          transform: offsetX !== 0 ? `translate3d(${offsetX}px, 0, 0)` : undefined,
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}

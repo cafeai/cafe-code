@@ -506,6 +506,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           updatedAt: "2026-02-24T00:00:03.000Z",
           archivedAt: null,
           deletedAt: null,
+          lastReadAt: null,
           messages: [
             {
               id: asMessageId("message-1"),
@@ -617,6 +618,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           },
           createdAt: "2026-02-24T00:00:02.000Z",
           updatedAt: "2026-02-24T00:00:03.000Z",
+          lastReadAt: null,
           archivedAt: null,
           deletedAt: null,
           session: {

@@ -20,11 +20,11 @@ it again without leaving the chat. A grouped project returns on its own if a new
 folder (such as a new worktree) joins it. The Hidden list is saved with your Cafe
 settings, so it follows you between the desktop app and the browser.
 
-While reviewing earlier messages, hover or focus **Scroll to bottom** to reveal
-its compact options popout. Choose **Hide until bottom** to dismiss the button
-without moving the chat or changing review mode. The options chevron also works
-with a click, keyboard or touch. Reaching the actual bottom automatically clears
-the choice, so the button returns on your next scroll up. The temporary choice
+While reviewing earlier messages after the current message scrolls offscreen below
+the viewport, hover or focus **Scroll to bottom** to reveal its compact options
+popout. Choose **Hide until bottom** to dismiss the button without moving the
+chat or changing review mode. Reaching the actual bottom automatically clears the
+choice, so the button returns when you scroll past the current message again. The temporary choice
 follows that exact chat across tabs in the current layout (including another
 view of the same chat), never another environment's chat. It is not saved across
 app restarts; incoming messages and a requested-but-unfinished scroll do not

@@ -50,11 +50,19 @@ import { useSettings } from "./useSettings";
 // command/target identities below remain the server's idempotency boundary.
 const pendingHistoryRecoveries = new Set<string>();
 
+/**
+ * How long an archive/Trash toast keeps its Undo action. Longer than an
+ * ordinary toast because it replaces the old confirmation dialog: the person
+ * needs time to notice a mistaken click. Base UI pauses it while hovered.
+ */
+const THREAD_REMOVAL_UNDO_TOAST_MS = 8_000;
+
+type ThreadRemovalKind = "archive" | "trash";
+
 export function useThreadActions() {
   const uiLocale = useUiLocale();
 
   const sidebarThreadSortOrder = useSettings((settings) => settings.sidebarThreadSortOrder);
-  const confirmThreadDelete = useSettings((settings) => settings.confirmThreadDelete);
   const clearComposerDraftForThread = useComposerDraftStore((store) => store.clearDraftThread);
   const clearProjectDraftThreadById = useComposerDraftStore(
     (store) => store.clearProjectDraftThreadById,
@@ -724,47 +732,167 @@ export function useThreadActions() {
     ],
   );
 
-  const confirmAndDeleteThread = useCallback(
-    async (target: ScopedThreadRef) => {
-      const api = readEnvironmentApi(target.environmentId);
-      // This public entry point must not swallow missing-connection failures
-      // before it can delegate to the same exact-target deletion boundary.
-      if (!api) {
-        throw new Error(
-          uiText(
-            "Environment API not found for environment {environmentId}",
-            {
-              environmentId: target.environmentId,
-            },
-            undefined,
-            uiLocale,
-          ),
-        );
+  /**
+   * Reverse an acknowledged archive or move to Trash for exactly the captured
+   * chats. Each chat gets one fresh unarchive/restore command through its own
+   * environment; nothing is retried, and an unavailable environment is never
+   * replaced by a peer that happens to reuse the same chat ID. Resolves with
+   * how many chats could not be brought back.
+   */
+  const reverseThreadRemoval = useCallback(
+    async (kind: ThreadRemovalKind, targets: readonly ScopedThreadRef[]): Promise<number> => {
+      let failed = 0;
+      const environmentIds = new Set<ScopedThreadRef["environmentId"]>();
+      for (const target of targets) {
+        const api = readEnvironmentApi(target.environmentId);
+        if (!api) {
+          failed += 1;
+          continue;
+        }
+        try {
+          await api.orchestration.dispatchCommand({
+            type: kind === "archive" ? "thread.unarchive" : "thread.restore",
+            commandId: newCommandId(),
+            threadId: target.threadId,
+          });
+          environmentIds.add(target.environmentId);
+        } catch {
+          failed += 1;
+        }
       }
-      const localApi = readLocalApi();
-      const resolved = resolveThreadTarget(target);
+      for (const environmentId of environmentIds) {
+        // A restored chat that was archived before deletion returns to the
+        // archive, so a Trash undo refreshes both history lists.
+        refreshArchivedThreadsForEnvironment(environmentId);
+        if (kind === "trash") refreshDeletedThreadsForEnvironment(environmentId);
+      }
+      return failed;
+    },
+    [],
+  );
 
-      if (confirmThreadDelete && localApi) {
-        const title = resolved?.thread.title ?? uiText("this chat", undefined, undefined, uiLocale);
-        const confirmed = await localApi.dialogs.confirm(
-          [
-            uiText('Move "{title}" to the Recycle Bin?', { title: title }, undefined, uiLocale),
+  /**
+   * Archive and Trash act immediately (they replaced the confirmation dialogs)
+   * and offer one Undo for the whole gesture. Undo is bound to the exact
+   * environment/chat identities captured here, runs at most once, and reports
+   * failure with fixed Cafe copy rather than any received error text.
+   */
+  const offerThreadRemovalUndo = useCallback(
+    (kind: ThreadRemovalKind, targets: readonly ScopedThreadRef[]) => {
+      if (targets.length === 0) return;
+      const captured = targets.map((target) =>
+        scopeThreadRef(target.environmentId, target.threadId),
+      );
+      const count = captured.length;
+      let used = false;
+      const toastId = toastManager.add({
+        title:
+          kind === "archive"
+            ? uiText(
+                "{count, plural, one {Chat archived} other {# chats archived}}",
+                { count },
+                undefined,
+                uiLocale,
+              )
+            : uiText(
+                "{count, plural, one {Chat moved to Trash} other {# chats moved to Trash}}",
+                { count },
+                undefined,
+                uiLocale,
+              ),
+        timeout: THREAD_REMOVAL_UNDO_TOAST_MS,
+        actionProps: {
+          children: uiText("Undo", undefined, undefined, uiLocale),
+          className: "text-primary",
+          onClick: () => {
+            if (used) return;
+            used = true;
+            toastManager.close(toastId);
+            void reverseThreadRemoval(kind, captured).then((failed) => {
+              if (failed === 0) return;
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: uiText("Could not undo", undefined, undefined, uiLocale),
+                  description:
+                    kind === "archive"
+                      ? uiText(
+                          "{count, plural, one {Restore the chat from Archive instead.} other {Restore the chats from Archive instead.}}",
+                          { count: failed },
+                          undefined,
+                          uiLocale,
+                        )
+                      : uiText(
+                          "{count, plural, one {Restore the chat from Trash instead.} other {Restore the chats from Trash instead.}}",
+                          { count: failed },
+                          undefined,
+                          uiLocale,
+                        ),
+                  data: { hideCopyButton: true },
+                }),
+              );
+            });
+          },
+        },
+        data: { actionVariant: "link" },
+      });
+    },
+    [reverseThreadRemoval, uiLocale],
+  );
+
+  /** Archive one chat immediately, then offer Undo. */
+  const archiveThreadWithUndo = useCallback(
+    async (target: ScopedThreadRef) => {
+      await archiveThread(target);
+      offerThreadRemovalUndo("archive", [target]);
+    },
+    [archiveThread, offerThreadRemovalUndo],
+  );
+
+  /**
+   * Move chats to Trash (soft delete) immediately, then offer one Undo for
+   * every chat that was moved. The existing worktree-cleanup question, exact
+   * session stop and navigation stay inside `deleteThread`. A missing exact
+   * environment refuses the whole gesture before anything is mutated; a later
+   * failure still offers Undo for the chats already moved, then rejects.
+   */
+  const moveThreadsToTrash = useCallback(
+    async (targets: readonly ScopedThreadRef[]) => {
+      if (targets.length === 0) return;
+      for (const target of targets) {
+        if (!readEnvironmentApi(target.environmentId)) {
+          throw new Error(
             uiText(
-              "You can restore it from Settings > Recently Deleted.",
-              undefined,
+              "Environment API not found for environment {environmentId}",
+              { environmentId: target.environmentId },
               undefined,
               uiLocale,
             ),
-          ].join("\n"),
-        );
-        if (!confirmed) {
-          return;
+          );
         }
       }
-
-      await deleteThread(target);
+      // A batch tells each deletion about its siblings so fallback navigation
+      // and orphaned-worktree detection never pick another chat being removed.
+      const batch =
+        targets.length > 1
+          ? { deletedThreadKeys: new Set(targets.map((target) => scopedThreadKey(target))) }
+          : {};
+      const moved: ScopedThreadRef[] = [];
+      try {
+        for (const target of targets) {
+          await deleteThread(target, batch);
+          moved.push(target);
+        }
+      } finally {
+        offerThreadRemovalUndo("trash", moved);
+      }
     },
-    [confirmThreadDelete, deleteThread, resolveThreadTarget, uiLocale],
+    [deleteThread, offerThreadRemovalUndo, uiLocale],
+  );
+
+  const moveThreadToTrash = useCallback(
+    (target: ScopedThreadRef) => moveThreadsToTrash([target]),
+    [moveThreadsToTrash],
   );
 
   /**
@@ -874,10 +1002,12 @@ export function useThreadActions() {
     restoreThreadGroup,
     updateThreadMetadata,
     archiveThread,
+    archiveThreadWithUndo,
     unarchiveThread,
     restoreThread,
     deleteThread,
-    confirmAndDeleteThread,
+    moveThreadToTrash,
+    moveThreadsToTrash,
     hardDeleteThread,
     continueInNewChat,
     duplicateThread,

@@ -3,8 +3,11 @@ import type {
   OrchestrationShellSnapshot,
   OrchestrationShellStreamEvent,
   ServerConfig,
+  ServerConfigClientSettingsUpdatedPayload,
+  ServerConfigKeybindingsUpdatedPayload,
   ServerConfigProviderStatusesPayload,
   ServerConfigSettingsUpdatedPayload,
+  ServerConfigWorkspaceStateUpdatedPayload,
   ServerLifecycleWelcomePayload,
 } from "@cafecode/contracts";
 import type { KnownEnvironment } from "@cafecode/client-runtime";
@@ -41,6 +44,9 @@ interface EnvironmentConnectionInput extends OrchestrationHandlers {
   readonly onConfigSnapshot?: (config: ServerConfig) => void;
   readonly onProviderStatuses?: (payload: ServerConfigProviderStatusesPayload) => void;
   readonly onSettingsUpdated?: (payload: ServerConfigSettingsUpdatedPayload) => void;
+  readonly onClientSettingsUpdated?: (payload: ServerConfigClientSettingsUpdatedPayload) => void;
+  readonly onKeybindingsUpdated?: (payload: ServerConfigKeybindingsUpdatedPayload) => void;
+  readonly onWorkspaceStateUpdated?: (payload: ServerConfigWorkspaceStateUpdatedPayload) => void;
   readonly onWelcome?: (payload: ServerLifecycleWelcomePayload) => void;
 }
 
@@ -133,6 +139,30 @@ export function createEnvironmentConnection(
             // The owner patches its current selected-server config, not an old
             // connection-local snapshot which could overwrite newer settings.
             input.onSettingsUpdated?.(event.payload);
+            return;
+          }
+          if (
+            event.type === "clientSettingsUpdated" &&
+            input.kind === "saved" &&
+            observedConfigSnapshot
+          ) {
+            input.onClientSettingsUpdated?.(event.payload);
+            return;
+          }
+          if (
+            event.type === "keybindingsUpdated" &&
+            input.kind === "saved" &&
+            observedConfigSnapshot
+          ) {
+            input.onKeybindingsUpdated?.(event.payload);
+            return;
+          }
+          if (
+            event.type === "workspaceStateUpdated" &&
+            input.kind === "saved" &&
+            observedConfigSnapshot
+          ) {
+            input.onWorkspaceStateUpdated?.(event.payload);
             return;
           }
           if (event.type !== "snapshot") {

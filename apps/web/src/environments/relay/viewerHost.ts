@@ -115,7 +115,7 @@ export async function openHostViewer(relay: BrowserRelay): Promise<void> {
       "allow-downloads",
       "allow-popups",
     );
-    frame.allow = "clipboard-write 'src'";
+    frame.allow = "clipboard-write 'src'; microphone 'src'; fullscreen 'src'";
     frame.referrerPolicy = "no-referrer";
     frame.style.cssText =
       "position:fixed;inset:0;width:100%;height:100%;border:0;visibility:hidden";

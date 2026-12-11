@@ -29,6 +29,16 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   fullAccessChats: Schema.optionalKey(Schema.Boolean),
   // Older backends keep follow-up queues local to the client browser storage.
   serverFollowUpQueue: Schema.optionalKey(Schema.Boolean),
+  // Normalized SQLite-backed workspace preferences, favorites, pricing, dismissals.
+  workspaceState: Schema.optionalKey(Schema.Boolean),
+  // Server-synced Desk groups, ordered server thread tabs, and split layout.
+  serverDesk: Schema.optionalKey(Schema.Boolean),
+  // Remote owner-editable system prompt RPCs (`server.getSystemPrompt`/`server.setSystemPrompt`).
+  serverSystemPrompt: Schema.optionalKey(Schema.Boolean),
+  // Server-authoritative per-thread monotonic read cursors (`lastReadAt`).
+  serverReadState: Schema.optionalKey(Schema.Boolean),
+  // Server-side presence tracking & 15-minute desktop-inactivity notification routing.
+  clientPresence: Schema.optionalKey(Schema.Boolean),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
 

@@ -25,6 +25,9 @@ import { Button } from "../ui/button";
 import { ComposerPromptEditor, type ComposerPromptEditorHandle } from "../ComposerPromptEditor";
 import { cafeSecretIssueMessage } from "../../cafeSecrets/feedback";
 import type { CafeSecretSendIssue } from "../../cafeSecrets/cafeSecretsClient";
+import { useHorizontalCanvasSwipe } from "../../hooks/useTouchGestures";
+import { triggerHaptic } from "../../lib/haptics";
+import { cn } from "~/lib/utils";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 
 export interface ComposerAsyncQuestionsPanelProps {
@@ -310,6 +313,30 @@ function ScopedAsyncQuestionsPanel({
     }
   };
 
+  const activeIndex = question ? pending.findIndex((entry) => entry.id === question.id) : -1;
+  const questionSwipeHandlers = useHorizontalCanvasSwipe({
+    enabled: Boolean(question) && pending.length > 1 && !submitting,
+    allowInsideDialogOrDrawer: true,
+    onSwipeLeft: () => {
+      if (activeIndex < 0) return;
+      const next = pending[activeIndex + 1];
+      if (!next) return;
+      triggerHaptic("tick");
+      setSelectedId(next.id);
+      setErrorCode(null);
+      setSecretIssue(null);
+    },
+    onSwipeRight: () => {
+      if (activeIndex < 0) return;
+      const prev = pending[activeIndex - 1];
+      if (!prev) return;
+      triggerHaptic("tick");
+      setSelectedId(prev.id);
+      setErrorCode(null);
+      setSecretIssue(null);
+    },
+  });
+
   if (!question)
     return errorCode ? (
       <p
@@ -334,7 +361,13 @@ function ScopedAsyncQuestionsPanel({
           uiLocale,
         )}
       </summary>
-      <div className="max-h-[40vh] animate-enter-rise space-y-3 overflow-y-auto overscroll-contain px-3 pb-3">
+      <div
+        className="max-h-[40vh] animate-enter-rise space-y-3 overflow-y-auto overscroll-contain px-3 pb-3 touch-pan-y"
+        onTouchStart={questionSwipeHandlers.onTouchStart}
+        onTouchMove={questionSwipeHandlers.onTouchMove}
+        onTouchEnd={questionSwipeHandlers.onTouchEnd}
+        onTouchCancel={questionSwipeHandlers.onTouchCancel}
+      >
         {handledElsewhere && (
           <p role="status" className="text-xs text-muted-foreground">
             {uiText(
@@ -388,6 +421,17 @@ function ScopedAsyncQuestionsPanel({
                 ))}
               </SelectPopup>
             </Select>
+            <span className="flex items-center gap-1" aria-hidden="true">
+              {pending.map((entry, index) => (
+                <span
+                  key={entry.id}
+                  className={cn(
+                    "h-1.5 rounded-full transition-all",
+                    index === activeIndex ? "w-3 bg-primary" : "w-1.5 bg-muted-foreground/35",
+                  )}
+                />
+              ))}
+            </span>
           </div>
         )}
         <p className="whitespace-pre-wrap break-words font-medium">{question.title}</p>

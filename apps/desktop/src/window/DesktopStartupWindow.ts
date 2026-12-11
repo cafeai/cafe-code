@@ -17,6 +17,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
+import * as DesktopDevicePreferences from "../settings/DesktopDevicePreferences.ts";
 import {
   createDesktopStartupDocument,
   DESKTOP_STARTUP_STYLE,
@@ -214,14 +215,25 @@ export const layer = Layer.effect(
     const electronTheme = yield* ElectronTheme.ElectronTheme;
     const electronApp = yield* ElectronApp.ElectronApp;
     const state = yield* DesktopState.DesktopState;
+    const devicePreferences = yield* Effect.serviceOption(
+      DesktopDevicePreferences.DesktopDevicePreferences,
+    );
     const clientSettings = yield* DesktopClientSettings.DesktopClientSettings;
     return yield* makeDesktopStartupWindow({
       create: electronWindow.create,
       appearance: Effect.gen(function* () {
-        const settings = yield* clientSettings.get;
+        const prefs = Option.isSome(devicePreferences)
+          ? yield* devicePreferences.value.get
+          : Option.none();
+        const scalePercent = Option.isSome(prefs)
+          ? prefs.value.interfaceScalePercent
+          : Option.match(yield* clientSettings.get, {
+              onNone: () => 100,
+              onSome: (settings) => settings.interfaceScalePercent,
+            });
         return {
           dark: yield* electronTheme.shouldUseDarkColors,
-          scalePercent: Option.isSome(settings) ? settings.value.interfaceScalePercent : 100,
+          scalePercent,
         };
       }),
       onThemeUpdated: electronTheme.onUpdated,

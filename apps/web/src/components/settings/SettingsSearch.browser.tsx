@@ -49,20 +49,20 @@ function Page({ pathname }: { pathname: string }) {
   }
   return (
     <SettingsPageContainer title="Appearance">
-      <SettingsSection title="Interface">
+      <SettingsSection title="Effects">
         <SettingsRow
-          searchId="appearance.accentColor"
-          title="Accent color"
-          control={<button type="button">Accent picker</button>}
+          searchId="appearance.sidebarStarMotion"
+          title="Sidebar stars"
+          control={<button type="button">Stars picker</button>}
         />
       </SettingsSection>
       {/* Pushes the next row below the fold so opening it must scroll. */}
       <div style={{ height: 1600 }} />
-      <SettingsSection title="Sidebar">
+      <SettingsSection title="Theme">
         <SettingsRow
-          searchId="appearance.weatherColor"
-          title="Weather color"
-          control={<button type="button">Weather picker</button>}
+          searchId="appearance.accentColor"
+          title="Accent"
+          control={<button type="button">Accent picker</button>}
         />
       </SettingsSection>
     </SettingsPageContainer>
@@ -243,8 +243,8 @@ function observeAppearanceNavigation({
 
 const searchInput = () => page.getByRole("combobox", { name: "Search settings" });
 const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')];
-const effectsRow = () =>
-  document.querySelector<HTMLElement>('[data-settings-search-id="appearance.weatherColor"]');
+const targetRow = () =>
+  document.querySelector<HTMLElement>('[data-settings-search-id="appearance.accentColor"]');
 const optionTitles = () =>
   [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((option) =>
     option.querySelector("span > span")?.textContent?.trim(),
@@ -277,7 +277,7 @@ function observeSettingsSearchScroll(host: HTMLElement) {
     };
   };
   const readRow = () =>
-    host.querySelector<HTMLElement>('[data-settings-search-id="appearance.weatherColor"]');
+    host.querySelector<HTMLElement>('[data-settings-search-id="appearance.accentColor"]');
   const scrollOwner = (target: HTMLElement | null) => {
     // No selector-derived identity is logged. Include overflow:hidden only
     // when it really has a vertical scroll range, as scrollIntoView can move it.
@@ -498,14 +498,14 @@ describe("Settings search", () => {
       await mountOwned();
       assertActive();
       diagnostic.mark("mounted");
-      expect(page.getByRole("button", { name: "Keybindings" }).element()).toBeTruthy();
+      expect(page.getByRole("button", { name: "Keyboard" }).element()).toBeTruthy();
       diagnostic.mark("before-fill");
-      await native(() => searchInput().fill("color"));
+      await native(() => searchInput().fill("stars"));
       assertActive();
       diagnostic.mark("after-fill");
 
       await vi.waitFor(() => {
-        expect(optionTitles().slice(0, 2)).toEqual(["Accent color", "Weather color"]);
+        expect(optionTitles().slice(0, 2)).toEqual(["Sidebar stars", "Accent"]);
       });
       assertActive();
       diagnostic.mark("results-observed");
@@ -541,21 +541,21 @@ describe("Settings search", () => {
       assertActive();
       diagnostic.mark("navigate-observed");
       await vi.waitFor(() => {
-        expect(effectsRow()?.hasAttribute(SETTINGS_SEARCH_HIGHLIGHT_ATTRIBUTE)).toBe(true);
-        expect(document.activeElement?.textContent).toBe("Weather picker");
+        expect(targetRow()?.hasAttribute(SETTINGS_SEARCH_HIGHLIGHT_ATTRIBUTE)).toBe(true);
+        expect(document.activeElement?.textContent).toBe("Accent picker");
       });
       assertActive();
       diagnostic.mark("focus-observed");
       // The row was scrolled into the visible part of the page.
       await vi.waitFor(() => {
-        const rect = effectsRow()!.getBoundingClientRect();
+        const rect = targetRow()!.getBoundingClientRect();
         expect(rect.top).toBeGreaterThanOrEqual(0);
         expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
       });
       assertActive();
       diagnostic.mark("visible-observed");
       // The search stays open with the opened result marked.
-      expect(input.value).toBe("color");
+      expect(input.value).toBe("stars");
       expect(options()[1]?.getAttribute("aria-current")).toBe("page");
       // The transient assertions observe actual navigation, not a possibly
       // delayed native ACK. That same original Enter must still succeed before
@@ -565,10 +565,10 @@ describe("Settings search", () => {
       diagnostic.mark("after-enter");
 
       // Interacting with the page ends the highlight early.
-      await native(() => page.getByRole("button", { name: "Accent picker" }).click());
+      await native(() => page.getByRole("button", { name: "Stars picker" }).click());
       assertActive();
       await vi.waitFor(() => {
-        expect(effectsRow()?.hasAttribute(SETTINGS_SEARCH_HIGHLIGHT_ATTRIBUTE)).toBe(false);
+        expect(targetRow()?.hasAttribute(SETTINGS_SEARCH_HIGHLIGHT_ATTRIBUTE)).toBe(false);
       });
       assertActive();
       diagnostic.mark("highlight-cleared");
@@ -589,7 +589,7 @@ describe("Settings search", () => {
     try {
       await owner.mount();
       owner.assertActive();
-      await owner.native(() => searchInput().fill("weather color"));
+      await owner.native(() => searchInput().fill("accent"));
       owner.assertActive();
       fixture.navigate.mockImplementation(async ({ to }: SettingsSearchNavigation) => {
         fixture.pathname = to;
@@ -611,8 +611,8 @@ describe("Settings search", () => {
       // while that same Enter is in flight, then require its original result.
       await vi.waitFor(() => {
         expect(document.querySelector("[data-settings-search-input]")).toBeNull();
-        expect(effectsRow()?.hasAttribute(SETTINGS_SEARCH_HIGHLIGHT_ATTRIBUTE)).toBe(true);
-        expect(document.activeElement?.textContent).toBe("Weather picker");
+        expect(targetRow()?.hasAttribute(SETTINGS_SEARCH_HIGHLIGHT_ATTRIBUTE)).toBe(true);
+        expect(document.activeElement?.textContent).toBe("Accent picker");
       });
       owner.assertActive();
       await entered;
@@ -633,7 +633,10 @@ describe("Settings search", () => {
       owner.assertActive();
       const navigation = observeAppearanceNavigation({ signal, onTestFinished });
       const clicked = owner.native(() =>
-        page.getByRole("option", { name: /Accent color/ }).click(),
+        page
+          .getByRole("option", { name: /^Accent/ })
+          .first()
+          .click(),
       );
       await navigation.observe(clicked);
       owner.assertActive();
@@ -690,7 +693,7 @@ describe("Settings search", () => {
       await userEvent.keyboard("{Escape}");
       await vi.waitFor(() => {
         expect(input.value).toBe("");
-        expect(page.getByRole("button", { name: "Keybindings" }).element()).toBeTruthy();
+        expect(page.getByRole("button", { name: "Keyboard" }).element()).toBeTruthy();
       });
       expect(document.activeElement).toBe(input);
 

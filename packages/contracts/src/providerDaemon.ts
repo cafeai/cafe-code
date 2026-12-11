@@ -660,11 +660,21 @@ export const ProviderDaemonEventRecord = Schema.Struct({
 });
 export type ProviderDaemonEventRecord = typeof ProviderDaemonEventRecord.Type;
 
+export const ProviderDaemonStartupFailureCategory = Schema.Literals([
+  "temp-storage-full",
+  "management-tools-attach",
+  "glide-attach",
+  "glide-activate",
+  "glide-capacity",
+]);
+export type ProviderDaemonStartupFailureCategory = typeof ProviderDaemonStartupFailureCategory.Type;
+
 export const ProviderDaemonRpcError = Schema.Struct({
   tag: Schema.String,
   message: Schema.String,
   sessionReconfigurationRefusal: Schema.optional(ProviderDaemonSessionReconfigurationRefusal),
   failedRootRetirementRefusal: Schema.optional(ProviderDaemonFailedRootRetirementRefusal),
+  startupFailureCategory: Schema.optional(ProviderDaemonStartupFailureCategory),
   diagnostics: Schema.optional(ProviderDaemonErrorDiagnostics),
 });
 export type ProviderDaemonRpcError = typeof ProviderDaemonRpcError.Type;

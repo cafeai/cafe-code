@@ -85,6 +85,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
   /** True while the picker-open catalogue refresh is in flight. */
   refreshing?: boolean;
+  layout?: "popover" | "sheet";
   onRequestClose?: () => void;
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
 }) {
@@ -553,12 +554,16 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     };
   }, [filteredModelKeys]);
 
+  const isSheetLayout = props.layout === "sheet";
+
   return (
     <TooltipProvider delay={0}>
       <div
         ref={surfaceRef}
         className={cn(
-          "relative flex max-h-96 w-screen max-w-100 overflow-hidden rounded-lg border bg-popover not-dark:bg-clip-padding text-popover-foreground shadow-lg/5 before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)] dark:before:shadow-[0_-1px_--theme(--color-white/6%)]",
+          isSheetLayout
+            ? "relative flex min-h-0 max-h-[82dvh] w-full flex-1 overflow-hidden text-popover-foreground"
+            : "relative flex max-h-96 w-screen max-w-100 overflow-hidden rounded-lg border bg-popover not-dark:bg-clip-padding text-popover-foreground shadow-lg/5 before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)] dark:before:shadow-[0_-1px_--theme(--color-white/6%)]",
           isLocked && !showLockedInstanceSidebar ? "flex-col" : "flex-row",
         )}
         data-model-picker-refreshing={props.refreshing === true ? "true" : undefined}

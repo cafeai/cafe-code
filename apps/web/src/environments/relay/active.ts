@@ -12,6 +12,7 @@ import { saveRelayTarget } from "./storage";
 import { readAndroidBridge } from "../android/bridge";
 import type { RelaySession, ResumeTicket } from "@cafecode/relay/session";
 import * as Schema from "effect/Schema";
+import { upgradeSessionToP2p, type P2pDialer, type P2pUpgradeResult } from "./p2p";
 import { RelayWebSocket } from "./socket";
 
 const LatencyReply = Schema.Struct({ version: Schema.Literal(1) });
@@ -56,10 +57,15 @@ export function savedTransportTickets(
     };
   });
 }
+export type RelayTransportMode = "relayed" | "direct";
+
 export type BrowserRelay = Pick<
   ActiveRelay,
   "environmentId" | "httpBaseUrl" | "wsBaseUrl" | "request" | "socket" | "close"
->;
+> & {
+  readonly transportMode?: RelayTransportMode;
+  readonly onTransportChange?: (listener: (mode: RelayTransportMode) => void) => () => void;
+};
 let primary: BrowserRelay | undefined;
 const saved = new Map<string, ActiveRelay>();
 const suffix = ".cafecode-relay.invalid";
@@ -86,6 +92,14 @@ export class ActiveRelay {
   private lastRttProbeAt = 0;
   private unlistenTickets: (() => void) | undefined;
   private persistQueue: Promise<void> = Promise.resolve();
+  private transport: RelayTransportMode = "relayed";
+  private readonly transportListeners = new Set<(mode: RelayTransportMode) => void>();
+  private readonly activeSockets = new Set<RelayWebSocket>();
+  private readonly superseded = new Set<{ readonly close: () => Promise<void> }>();
+  private upgrading: Promise<void> | undefined;
+  private upgradeAttempt = 0;
+  private p2pFailures = 0;
+  private p2pBackoffUntil = 0;
   private readonly removeNetworkListeners: () => void;
 
   constructor(
@@ -95,6 +109,7 @@ export class ActiveRelay {
     initialLifetime?: Lifetime,
     private readonly persist = saveRelayTarget,
     initialNetwork?: NetworkDescriptor,
+    private readonly p2pDialer: P2pDialer = upgradeSessionToP2p,
   ) {
     this.record = record;
     this.identity = identity;
@@ -106,8 +121,34 @@ export class ActiveRelay {
     const urls = savedRelayUrls(record.id);
     this.httpBaseUrl = urls.httpBaseUrl;
     this.wsBaseUrl = urls.wsBaseUrl;
-    if (initial) this.bindTickets(initial);
+    if (initial) {
+      this.bindTickets(initial);
+      this.scheduleP2pUpgrade(initial);
+    }
     this.removeNetworkListeners = this.installNetworkListeners();
+  }
+
+  get transportMode(): RelayTransportMode {
+    return this.transport;
+  }
+
+  onTransportChange(listener: (mode: RelayTransportMode) => void): () => void {
+    this.transportListeners.add(listener);
+    return () => {
+      this.transportListeners.delete(listener);
+    };
+  }
+
+  private setTransport(mode: RelayTransportMode): void {
+    if (this.transport === mode) return;
+    this.transport = mode;
+    for (const listener of [...this.transportListeners]) {
+      try {
+        listener(mode);
+      } catch {
+        /* Listener errors must never disrupt relay transport transitions. */
+      }
+    }
   }
 
   private installNetworkListeners(): () => void {
@@ -116,26 +157,145 @@ export class ActiveRelay {
       if (!this.lifetime.active) return;
       this.current?.session.probeLiveness(5_000);
     };
+    const onNetworkChange = () => {
+      if (!this.lifetime.active) return;
+      this.p2pFailures = 0;
+      this.p2pBackoffUntil = 0;
+      probe();
+      if (this.current?.session.active && this.transport === "relayed") {
+        this.scheduleP2pUpgrade(this.current);
+      }
+    };
     const onVisibility = () => {
       if (typeof document !== "undefined" && document.visibilityState === "visible") probe();
     };
-    window.addEventListener("online", probe);
+    window.addEventListener("online", onNetworkChange);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
     }
     const connection = (navigator as Navigator & { connection?: EventTarget }).connection;
-    connection?.addEventListener?.("change", probe);
+    connection?.addEventListener?.("change", onNetworkChange);
     const unsubAndroid = readAndroidBridge()?.onNativeEvent((event) => {
-      if (event.type === "resume" || event.type === "network-available") probe();
+      if (event.type === "resume") probe();
+      else if (event.type === "network-available") onNetworkChange();
     });
     return () => {
-      window.removeEventListener("online", probe);
+      window.removeEventListener("online", onNetworkChange);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
       }
-      connection?.removeEventListener?.("change", probe);
+      connection?.removeEventListener?.("change", onNetworkChange);
       unsubAndroid?.();
     };
+  }
+
+  private scheduleP2pUpgrade(relayed: Awaited<ReturnType<typeof connectViewer>>): void {
+    if (
+      !this.lifetime.active ||
+      !relayed.session.active ||
+      this.current !== relayed ||
+      this.transport === "direct" ||
+      this.upgrading
+    ) {
+      return;
+    }
+    if (this.p2pFailures > 0 && monotonicMillis() < this.p2pBackoffUntil) {
+      return;
+    }
+
+    const attempt = ++this.upgradeAttempt;
+    const attemptController = new AbortController();
+    const onLifetimeAbort = () => attemptController.abort(new RelayError("UNAVAILABLE"));
+    this.lifetime.signal.addEventListener("abort", onLifetimeAbort, { once: true });
+
+    let job!: Promise<void>;
+    job = (async () => {
+      let direct: P2pUpgradeResult | undefined;
+      try {
+        await relayed.session.authorized;
+        if (
+          !this.lifetime.active ||
+          this.current !== relayed ||
+          attempt !== this.upgradeAttempt ||
+          attemptController.signal.aborted
+        ) {
+          return;
+        }
+        direct = await this.p2pDialer({
+          session: relayed.session,
+          target: {
+            networkId: this.record.networkId,
+            hostPublicKey: this.record.hostPublicKey,
+            environmentId: this.record.environmentId,
+            locator: this.record.locator,
+            preferredNodeId: this.record.preferredNodeId,
+            bearerToken: this.record.bearerToken,
+          },
+          identity: this.identity,
+          admissionIdentity: relayed.admissionIdentity,
+          signal: attemptController.signal,
+        });
+        if (
+          !this.lifetime.active ||
+          this.current !== relayed ||
+          !direct.session.active ||
+          attempt !== this.upgradeAttempt
+        ) {
+          await direct.close().catch(() => {});
+          return;
+        }
+
+        this.p2pFailures = 0;
+        this.p2pBackoffUntil = 0;
+
+        try {
+          const pushedTickets = savedTransportTickets(direct);
+          if (pushedTickets.length > 0) {
+            this.record = { ...this.record, tickets: pushedTickets };
+            void this.persistSerialized(this.record).catch(() => {});
+          }
+        } catch {
+          /* Ignore non-usable ticket batches without preventing P2P promotion. */
+        }
+
+        const promoted = direct;
+        this.current = promoted;
+        this.bindTickets(promoted);
+        this.setTransport("direct");
+
+        // Hand over active /ws sockets before draining the superseded relay circuit
+        // so long-lived RPC streams reconnect directly without deadlocking close.
+        for (const ws of [...this.activeSockets]) {
+          ws.handover();
+        }
+
+        void promoted.session.closed.then(() => {
+          if (this.current === promoted && this.lifetime.active) {
+            this.current = undefined;
+            this.setTransport("relayed");
+          }
+        });
+
+        const supersededOwner = { close: () => relayed.close() };
+        this.superseded.add(supersededOwner);
+        this.lifetime.later(2_000, () => {
+          if (!this.superseded.delete(supersededOwner)) return;
+          void supersededOwner.close().catch(() => {});
+        });
+      } catch {
+        await direct?.close().catch(() => {});
+        if (this.lifetime.active && this.current === relayed && attempt === this.upgradeAttempt) {
+          this.p2pFailures += 1;
+          const delayMs = Math.min(300_000, 30_000 * 2 ** (this.p2pFailures - 1));
+          this.p2pBackoffUntil = monotonicMillis() + delayMs;
+        }
+      } finally {
+        this.lifetime.signal.removeEventListener("abort", onLifetimeAbort);
+        if (this.upgrading === job) this.upgrading = undefined;
+      }
+    })();
+
+    this.upgrading = job;
   }
 
   private recordViewerRtt(nodeId: string, rttMs: number): void {
@@ -244,6 +404,8 @@ export class ActiveRelay {
     return job;
   }
   private async resume(): Promise<RelaySession> {
+    this.upgradeAttempt++;
+    this.setTransport("relayed");
     await this.current?.close();
     const hadCache = this.cachedNetwork !== undefined;
     let network = await this.resolveNetwork(false);
@@ -305,6 +467,7 @@ export class ActiveRelay {
       this.current = connection;
       this.bindTickets(connection);
       this.probePeerRtts(network);
+      this.scheduleP2pUpgrade(connection);
       return connection.session;
     } catch (error) {
       await connection.close();
@@ -315,11 +478,15 @@ export class ActiveRelay {
     return fetchRelayed(await this.session(), path, init);
   }
   socket(url: string): WebSocket {
-    return new RelayWebSocket(url, () => this.session());
+    const ws = new RelayWebSocket(url, () => this.session());
+    this.activeSockets.add(ws);
+    ws.addEventListener("close", () => this.activeSockets.delete(ws), { once: true });
+    return ws;
   }
   retire(): void {
     const hostname = new URL(this.httpBaseUrl).hostname;
     if (saved.get(hostname) === this) saved.delete(hostname);
+    this.upgradeAttempt++;
     this.unlistenTickets?.();
     this.unlistenTickets = undefined;
     this.removeNetworkListeners();
@@ -328,8 +495,15 @@ export class ActiveRelay {
   }
   close(): Promise<void> {
     this.retire();
+    this.transportListeners.clear();
     return (this.closing ??= (async () => {
-      await Promise.allSettled([this.current?.close(), this.acquiring]);
+      await Promise.allSettled([
+        this.current?.close(),
+        this.acquiring,
+        this.upgrading,
+        ...[...this.superseded].map((entry) => entry.close().catch(() => {})),
+      ]);
+      this.superseded.clear();
       await Promise.all([this.lifetime.close(), this.initialLifetime?.close()]);
     })());
   }

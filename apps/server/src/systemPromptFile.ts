@@ -1,8 +1,13 @@
-import { ServerSystemPromptFileError } from "@cafecode/contracts";
+import {
+  MAX_SYSTEM_PROMPT_BYTES,
+  ServerSystemPromptFileError,
+  type ServerGetSystemPromptResult,
+} from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
+import * as Random from "effect/Random";
 
 function isNotFoundError(error: PlatformError.PlatformError): boolean {
   return error.reason._tag === "NotFound";
@@ -65,4 +70,64 @@ export const ensureSystemPromptFile = Effect.fn(function* (systemPromptPath: str
   yield* fs
     .writeFileString(systemPromptPath, "")
     .pipe(Effect.mapError((error) => toSystemPromptFileError("create", error)));
+});
+
+export const readSystemPromptFile = Effect.fn(function* (
+  systemPromptPath: string,
+): Effect.fn.Return<
+  ServerGetSystemPromptResult,
+  ServerSystemPromptFileError,
+  FileSystem.FileSystem
+> {
+  const fs = yield* FileSystem.FileSystem;
+  const exists = yield* fs.exists(systemPromptPath).pipe(Effect.orElseSucceed(() => false));
+  if (!exists) {
+    return { content: "", exists: false };
+  }
+  const contents = yield* fs
+    .readFileString(systemPromptPath)
+    .pipe(
+      Effect.catch((error) =>
+        isNotFoundError(error)
+          ? Effect.succeed("")
+          : Effect.fail(toSystemPromptFileError("read", error)),
+      ),
+    );
+  if (Buffer.byteLength(contents, "utf8") > MAX_SYSTEM_PROMPT_BYTES) {
+    return yield* new ServerSystemPromptFileError({
+      message: "System prompt file exceeds the maximum allowed size.",
+    });
+  }
+  return { content: contents, exists: true };
+});
+
+export const writeSystemPromptFile = Effect.fn(function* (
+  systemPromptPath: string,
+  content: string,
+): Effect.fn.Return<
+  ServerGetSystemPromptResult,
+  ServerSystemPromptFileError,
+  FileSystem.FileSystem | Path.Path
+> {
+  if (Buffer.byteLength(content, "utf8") > MAX_SYSTEM_PROMPT_BYTES) {
+    return yield* new ServerSystemPromptFileError({
+      message: "System prompt exceeds the maximum allowed size.",
+    });
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* fs
+    .makeDirectory(path.dirname(systemPromptPath), { recursive: true })
+    .pipe(Effect.mapError((error) => toSystemPromptFileError("write", error)));
+
+  const suffix = (yield* Random.nextUUIDv4).replace(/-/g, "");
+  const tempPath = `${systemPromptPath}.${process.pid}.${suffix}.tmp`;
+  yield* fs
+    .writeFileString(tempPath, content)
+    .pipe(Effect.mapError((error) => toSystemPromptFileError("write", error)));
+  yield* fs.rename(tempPath, systemPromptPath).pipe(
+    Effect.tapError(() => fs.remove(tempPath).pipe(Effect.ignore)),
+    Effect.mapError((error) => toSystemPromptFileError("write", error)),
+  );
+  return { content, exists: true };
 });

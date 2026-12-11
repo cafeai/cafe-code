@@ -1,0 +1,299 @@
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+import { TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
+import {
+  AmbianceEffect,
+  AmbianceIntensity,
+  AmbianceOpacity,
+  AmbianceReactMode,
+  ChatClickBehavior,
+  ChatCopyFormat,
+  type ClientSettings,
+  type ClientSettingsKey,
+  DEFAULT_AMBIANCE_ATRIUM_COLOR,
+  DEFAULT_AMBIANCE_ATRIUM_ENABLED,
+  DEFAULT_AMBIANCE_COLOR,
+  DEFAULT_AMBIANCE_EFFECT,
+  DEFAULT_AMBIANCE_ENABLED,
+  DEFAULT_AMBIANCE_INTENSITY,
+  DEFAULT_AMBIANCE_OPACITY,
+  DEFAULT_AMBIANCE_REACT_MODE,
+  DEFAULT_AMBIANCE_SURFACE_COMPOSER,
+  DEFAULT_AMBIANCE_SURFACE_SIDEBAR,
+  DEFAULT_AMBIANCE_SURFACE_THREAD,
+  DEFAULT_CHAT_CLICK_BEHAVIOR,
+  DEFAULT_CHAT_COPY_FORMAT,
+  DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS,
+  DEFAULT_DEFAULT_EDITOR,
+  DEFAULT_DESK_ENABLED,
+  DEFAULT_INTERFACE_SCALE_PERCENT,
+  DEFAULT_POWER_SAVE_BLOCKER_MODE,
+  DEFAULT_SHOW_SIDEBAR_SEARCH,
+  DEFAULT_SIDEBAR_STAR_MOTION,
+  DEFAULT_SIDEBAR_STAR_SPEED,
+  DEFAULT_SIDEBAR_THREAD_PREVIEW_COUNT,
+  DEFAULT_TIMESTAMP_FORMAT,
+  DEFAULT_UI_LANGUAGE_PREFERENCE,
+  DefaultEditorSelection,
+  InterfaceScalePercent,
+  PowerSaveBlockerMode,
+  SidebarStarMotion,
+  SidebarStarSpeed,
+  SidebarThreadPreviewCount,
+  TimestampFormat,
+  UiLanguagePreference,
+} from "./settings.ts";
+
+// ── Tier 1: Machine-local Desktop settings (this computer only) ─────────────
+
+export const MachineSettingsSchema = Schema.Struct({
+  defaultEditor: DefaultEditorSelection.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_DEFAULT_EDITOR)),
+  ),
+  powerSaveBlockerMode: PowerSaveBlockerMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_POWER_SAVE_BLOCKER_MODE)),
+  ),
+  keepAwakeWithLidClosed: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+});
+export type MachineSettings = typeof MachineSettingsSchema.Type;
+
+export const MachineSettingsPatch = Schema.Struct({
+  defaultEditor: Schema.optionalKey(DefaultEditorSelection),
+  powerSaveBlockerMode: Schema.optionalKey(PowerSaveBlockerMode),
+  keepAwakeWithLidClosed: Schema.optionalKey(Schema.Boolean),
+});
+export type MachineSettingsPatch = typeof MachineSettingsPatch.Type;
+
+export const DEFAULT_MACHINE_SETTINGS: MachineSettings = Schema.decodeSync(MachineSettingsSchema)(
+  {},
+);
+
+export type MachineSettingsKey = keyof MachineSettings;
+
+export const MACHINE_SETTINGS_KEYS = [
+  "defaultEditor",
+  "powerSaveBlockerMode",
+  "keepAwakeWithLidClosed",
+] as const satisfies ReadonlyArray<MachineSettingsKey>;
+
+const MACHINE_SETTINGS_KEY_SET = new Set<string>(MACHINE_SETTINGS_KEYS);
+
+export function isMachineSettingsKey(value: string): value is MachineSettingsKey {
+  return MACHINE_SETTINGS_KEY_SET.has(value);
+}
+
+// ── Tier 2: Device-local preferences (this client/device only) ──────────────
+
+export const DevicePreferencesSchema = Schema.Struct({
+  languagePreference: UiLanguagePreference.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_UI_LANGUAGE_PREFERENCE)),
+  ),
+  chatClickBehavior: ChatClickBehavior.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_CLICK_BEHAVIOR)),
+  ),
+  showDeskTabs: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  deskEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_DESK_ENABLED)),
+  ),
+  autoOpenPlanSidebar: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  dismissedFirstRunHints: Schema.Array(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  notificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  userInputNotificationsEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  confirmThreadArchive: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  confirmThreadDelete: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  interfaceScalePercent: InterfaceScalePercent.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_INTERFACE_SCALE_PERCENT)),
+  ),
+  continueBackgroundAnimations: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS)),
+  ),
+  showSidebarSearch: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SHOW_SIDEBAR_SEARCH)),
+  ),
+  sidebarStarSpeed: SidebarStarSpeed.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_STAR_SPEED)),
+  ),
+  sidebarStarMotion: SidebarStarMotion.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_STAR_MOTION)),
+  ),
+  ambianceEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AMBIANCE_ENABLED)),
+  ),
+  ambianceEffect: AmbianceEffect.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AMBIANCE_EFFECT)),
+  ),
+  ambianceIntensity: AmbianceIntensity.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AMBIANCE_INTENSITY)),
+  ),
+  ambianceOpacity: AmbianceOpacity.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AMBIANCE_OPACITY)),
+  ),
+  ambianceReactMode: AmbianceReactMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AMBIANCE_REACT_MODE)),
+  ),
+  ambianceSurfaceSidebar: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AMBIANCE_SURFACE_SIDEBAR)),
+  ),
+  ambianceSurfaceThread: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AMBIANCE_SURFACE_THREAD)),
+  ),
+  ambianceSurfaceComposer: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AMBIANCE_SURFACE_COMPOSER)),
+  ),
+  ambianceColor: TrimmedString.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AMBIANCE_COLOR)),
+  ),
+  ambianceAtriumEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AMBIANCE_ATRIUM_ENABLED)),
+  ),
+  ambianceAtriumColor: TrimmedString.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AMBIANCE_ATRIUM_COLOR)),
+  ),
+  sidebarThreadPreviewCount: SidebarThreadPreviewCount.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_THREAD_PREVIEW_COUNT)),
+  ),
+  timestampFormat: TimestampFormat.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMESTAMP_FORMAT)),
+  ),
+  chatCopyFormat: ChatCopyFormat.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_COPY_FORMAT)),
+  ),
+});
+export type DevicePreferences = typeof DevicePreferencesSchema.Type;
+
+export const DevicePreferencesPatch = Schema.Struct({
+  languagePreference: Schema.optionalKey(UiLanguagePreference),
+  chatClickBehavior: Schema.optionalKey(ChatClickBehavior),
+  showDeskTabs: Schema.optionalKey(Schema.Boolean),
+  deskEnabled: Schema.optionalKey(Schema.Boolean),
+  autoOpenPlanSidebar: Schema.optionalKey(Schema.Boolean),
+  dismissedFirstRunHints: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  notificationsEnabled: Schema.optionalKey(Schema.Boolean),
+  userInputNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
+  confirmThreadArchive: Schema.optionalKey(Schema.Boolean),
+  confirmThreadDelete: Schema.optionalKey(Schema.Boolean),
+  interfaceScalePercent: Schema.optionalKey(InterfaceScalePercent),
+  continueBackgroundAnimations: Schema.optionalKey(Schema.Boolean),
+  showSidebarSearch: Schema.optionalKey(Schema.Boolean),
+  sidebarStarSpeed: Schema.optionalKey(SidebarStarSpeed),
+  sidebarStarMotion: Schema.optionalKey(SidebarStarMotion),
+  ambianceEnabled: Schema.optionalKey(Schema.Boolean),
+  ambianceEffect: Schema.optionalKey(AmbianceEffect),
+  ambianceIntensity: Schema.optionalKey(AmbianceIntensity),
+  ambianceOpacity: Schema.optionalKey(AmbianceOpacity),
+  ambianceReactMode: Schema.optionalKey(AmbianceReactMode),
+  ambianceSurfaceSidebar: Schema.optionalKey(Schema.Boolean),
+  ambianceSurfaceThread: Schema.optionalKey(Schema.Boolean),
+  ambianceSurfaceComposer: Schema.optionalKey(Schema.Boolean),
+  ambianceColor: Schema.optionalKey(TrimmedString),
+  ambianceAtriumEnabled: Schema.optionalKey(Schema.Boolean),
+  ambianceAtriumColor: Schema.optionalKey(TrimmedString),
+  sidebarThreadPreviewCount: Schema.optionalKey(SidebarThreadPreviewCount),
+  timestampFormat: Schema.optionalKey(TimestampFormat),
+  chatCopyFormat: Schema.optionalKey(ChatCopyFormat),
+});
+export type DevicePreferencesPatch = typeof DevicePreferencesPatch.Type;
+
+export const DEFAULT_DEVICE_PREFERENCES: DevicePreferences = Schema.decodeSync(
+  DevicePreferencesSchema,
+)({});
+
+export type DevicePreferencesKey = keyof DevicePreferences;
+
+export const DEVICE_PREFERENCES_KEYS = Object.keys(
+  DevicePreferencesSchema.fields,
+) as ReadonlyArray<DevicePreferencesKey>;
+
+const DEVICE_PREFERENCES_KEY_SET = new Set<string>(DEVICE_PREFERENCES_KEYS);
+
+export function isDevicePreferencesKey(value: string): value is DevicePreferencesKey {
+  return DEVICE_PREFERENCES_KEY_SET.has(value);
+}
+
+export function extractDevicePreferences(
+  source: Pick<ClientSettings, DevicePreferencesKey>,
+  options?: { readonly includeNotifications?: boolean },
+): DevicePreferences {
+  const includeNotifications = options?.includeNotifications ?? true;
+  return {
+    languagePreference: source.languagePreference,
+    chatClickBehavior: source.chatClickBehavior,
+    showDeskTabs: source.showDeskTabs,
+    deskEnabled: source.deskEnabled,
+    autoOpenPlanSidebar: source.autoOpenPlanSidebar,
+    dismissedFirstRunHints: [...source.dismissedFirstRunHints],
+    notificationsEnabled: includeNotifications ? source.notificationsEnabled : false,
+    userInputNotificationsEnabled: includeNotifications
+      ? source.userInputNotificationsEnabled
+      : false,
+    confirmThreadArchive: source.confirmThreadArchive,
+    confirmThreadDelete: source.confirmThreadDelete,
+    interfaceScalePercent: source.interfaceScalePercent,
+    continueBackgroundAnimations: source.continueBackgroundAnimations,
+    showSidebarSearch: source.showSidebarSearch,
+    sidebarStarSpeed: source.sidebarStarSpeed,
+    sidebarStarMotion: source.sidebarStarMotion,
+    ambianceEnabled: source.ambianceEnabled,
+    ambianceEffect: source.ambianceEffect,
+    ambianceIntensity: source.ambianceIntensity,
+    ambianceOpacity: source.ambianceOpacity,
+    ambianceReactMode: source.ambianceReactMode,
+    ambianceSurfaceSidebar: source.ambianceSurfaceSidebar,
+    ambianceSurfaceThread: source.ambianceSurfaceThread,
+    ambianceSurfaceComposer: source.ambianceSurfaceComposer,
+    ambianceColor: source.ambianceColor,
+    ambianceAtriumEnabled: source.ambianceAtriumEnabled,
+    ambianceAtriumColor: source.ambianceAtriumColor,
+    sidebarThreadPreviewCount: source.sidebarThreadPreviewCount,
+    timestampFormat: source.timestampFormat,
+    chatCopyFormat: source.chatCopyFormat,
+  };
+}
+
+// ── Tier 3A & 3B key classifications (for clean routing & reset scoping) ────
+
+export const SERVER_BRANDING_SETTING_KEYS = [
+  "onboardingCompleted",
+  "showSidebarMascot",
+  "showSidebarAttribution",
+  "brandWordmarkPrefix",
+  "sidebarBrandImage",
+  "sidebarImageSource",
+  "sidebarBrandImageDataUrl",
+  "appAccentColor",
+  "themeAccentColor",
+] as const satisfies ReadonlyArray<ClientSettingsKey>;
+
+const SERVER_BRANDING_SETTING_KEY_SET = new Set<string>(SERVER_BRANDING_SETTING_KEYS);
+
+export function isServerBrandingSettingKey(
+  value: string,
+): value is (typeof SERVER_BRANDING_SETTING_KEYS)[number] {
+  return SERVER_BRANDING_SETTING_KEY_SET.has(value);
+}
+
+export const WORKSPACE_STATE_SETTING_KEYS = [
+  "hiddenSidebarProjectKeys",
+  "dismissedProviderUpdateNotificationKeys",
+  "modelPricingOverrides",
+  "dismissedTaskAtriumErrors",
+  "favorites",
+  "providerModelPreferences",
+  "sidebarProjectGroupingMode",
+  "sidebarProjectGroupingOverrides",
+  "sidebarProjectSortOrder",
+  "sidebarThreadSortOrder",
+] as const satisfies ReadonlyArray<ClientSettingsKey>;
+
+const WORKSPACE_STATE_SETTING_KEY_SET = new Set<string>(WORKSPACE_STATE_SETTING_KEYS);
+
+export function isWorkspaceStateSettingKey(
+  value: string,
+): value is (typeof WORKSPACE_STATE_SETTING_KEYS)[number] {
+  return WORKSPACE_STATE_SETTING_KEY_SET.has(value);
+}

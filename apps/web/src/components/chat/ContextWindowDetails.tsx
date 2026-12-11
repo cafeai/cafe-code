@@ -1,6 +1,7 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { UiMessage } from "~/i18n";
+import { ChevronRightIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { ServerProviderAccountRateLimits } from "@cafecode/contracts";
 
@@ -8,7 +9,9 @@ import { cn } from "~/lib/utils";
 import { type ContextWindowSnapshot, formatContextWindowTokens } from "~/lib/contextWindow";
 import { formatTokensPerSecond } from "~/lib/generationRate";
 import { formatCodexRateLimitPresentation } from "~/lib/codexRateLimits";
+import { useUiStateStore } from "../../uiStateStore";
 import { ProviderAccountQuotaDetails, UsageMeterBar } from "../ProviderAccountQuotaDetails";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import type { ProviderQuotaState } from "./useProviderQuota";
 import type { GeminiQuotaTarget } from "./useGeminiQuotaRefresh";
 import { SubagentConcurrencyDetails } from "./SubagentConcurrencyControl";
@@ -24,6 +27,7 @@ import {
 
 /** Section label in the docked rail, matching its "Scheduled" heading. */
 const PANEL_SECTION_LABEL_CLASS_NAME = "text-xs font-medium text-muted-foreground";
+type ContextWindowLayout = "popover" | "panel";
 
 function formatPercentage(value: number | null): string | null {
   if (value === null || !Number.isFinite(value)) {
@@ -48,7 +52,7 @@ export function ContextWindowDetails(props: {
   readonly sessionQuota?: ProviderQuotaState | undefined;
   readonly geminiQuotaTarget?: GeminiQuotaTarget | undefined;
   readonly selectedModel?: string | null | undefined;
-  readonly layout?: "popover" | "panel";
+  readonly layout?: ContextWindowLayout;
   readonly headerAction?: ReactNode;
   readonly usageResetAction?: ReactNode;
   readonly subagentConcurrency?: SubagentConcurrencyPresentation | null | undefined;
@@ -56,6 +60,8 @@ export function ContextWindowDetails(props: {
 }) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
+  const contextWindowCollapsed = useUiStateStore((state) => state.contextWindowCollapsed);
+  const setContextWindowCollapsed = useUiStateStore((state) => state.setContextWindowCollapsed);
 
   const usage = props.usage ?? null;
   const layout = props.layout ?? "popover";
@@ -63,17 +69,13 @@ export function ContextWindowDetails(props: {
     compactDetails: true,
     trackQuotaAge: props.showAntigravityQuotaStatus,
   });
-  const usedPercentage = usage ? formatPercentage(usage.usedPercentage) : null;
-  const hasUsage = usage !== null;
   const hasSessionQuota = props.sessionQuota !== undefined;
   const hasAccountQuota = quota !== null || hasSessionQuota || props.showAntigravityQuotaStatus;
   const hasSubagentLimit = formatSubagentConcurrencyLimit(props.subagentConcurrency) !== null;
   const hasContextOverride =
     formatCodexContextWindowOverride(props.codexContextWindow, uiLocale) !== null;
-  const hasProcessed = usage !== null && (usage.totalProcessedTokens ?? 0) > usage.usedTokens;
-  const generationRate = usage?.generationRate;
 
-  if (!hasUsage && !hasAccountQuota && !hasSubagentLimit && !hasContextOverride) {
+  if (!usage && !hasAccountQuota && !hasSubagentLimit && !hasContextOverride) {
     return (
       <p className="text-ui text-subtle-foreground">
         {uiText("Waiting for usage from this chat.", undefined, undefined, uiLocale)}
@@ -81,6 +83,7 @@ export function ContextWindowDetails(props: {
     );
   }
 
+  const contextLabel = uiText("Context window", undefined, undefined, uiLocale);
   return (
     <div
       className={cn(
@@ -88,109 +91,35 @@ export function ContextWindowDetails(props: {
         layout === "panel" ? "flex min-h-0 flex-col gap-2.5" : "space-y-1.5",
       )}
     >
-      {layout === "popover" && (hasUsage || !hasSessionQuota || props.headerAction) ? (
+      {usage ? (
+        <Collapsible
+          className="min-w-0 shrink-0"
+          open={!contextWindowCollapsed}
+          onOpenChange={(open) => setContextWindowCollapsed(!open)}
+        >
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <CollapsibleTrigger className="focus-ring group flex w-full min-w-0 items-center gap-1 rounded-sm text-left text-xs font-medium text-foreground hover:text-foreground/85">
+              <ChevronRightIcon
+                aria-hidden="true"
+                className="size-3 shrink-0 text-muted-foreground transition-transform duration-(--duration-fast) group-data-[panel-open]:rotate-90 motion-reduce:transition-none"
+              />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{contextLabel}</span>
+            </CollapsibleTrigger>
+            {layout === "popover" ? props.headerAction : null}
+          </div>
+          <CollapsiblePanel className="h-auto overflow-visible transition-none duration-0">
+            <ContextWindowUsage usage={usage} layout={layout} />
+          </CollapsiblePanel>
+        </Collapsible>
+      ) : layout === "popover" && (!hasSessionQuota || props.headerAction) ? (
         <div className="flex items-center justify-between gap-2">
           <div className="label-overline">
-            {hasUsage || !hasSessionQuota
-              ? uiText("Context window", undefined, undefined, uiLocale)
-              : uiText("Usage", undefined, undefined, uiLocale)}
+            {hasSessionQuota ? uiText("Usage", undefined, undefined, uiLocale) : contextLabel}
           </div>
           {props.headerAction}
         </div>
-      ) : hasUsage || !hasSessionQuota ? (
-        // The docked rail labels each part the way its Scheduled section does.
-        <div className={PANEL_SECTION_LABEL_CLASS_NAME}>
-          {uiText("Context window", undefined, undefined, uiLocale)}
-        </div>
-      ) : null}
-
-      {hasUsage && layout === "panel" ? (
-        <UsageMeterBar percent={usage.usedPercentage ?? 0} testId="context" />
-      ) : null}
-
-      {hasUsage ? (
-        <div data-context-window-facts className="flex min-w-0 flex-col gap-1 leading-tight">
-          {hasUsage && usage.maxTokens !== null && usedPercentage ? (
-            <div
-              className={cn(
-                "text-foreground",
-                layout === "panel"
-                  ? "text-ui font-medium tabular-nums"
-                  : "whitespace-nowrap text-xs font-medium tabular-nums",
-                "leading-tight",
-              )}
-            >
-              <UiMessage
-                message={
-                  "<percentage></percentage><separator></separator><used></used><divider></divider><capacity>{maximum} context used</capacity>"
-                }
-                values={{
-                  maximum: formatContextWindowTokens(usage.maxTokens ?? null),
-                  capacity: renderContextCapacity,
-                }}
-                slots={{
-                  percentage: <span>{usedPercentage}</span>,
-                  separator: <span className="mx-1">⋅</span>,
-                  used: <span>{formatContextWindowTokens(usage.usedTokens)}</span>,
-                  divider: <span>/</span>,
-                }}
-              />
-            </div>
-          ) : hasUsage ? (
-            <div
-              className={
-                layout === "panel"
-                  ? "text-ui leading-tight text-foreground tabular-nums"
-                  : "text-sm leading-tight text-foreground"
-              }
-            >
-              {uiText(
-                "{tokens} tokens used so far",
-                {
-                  tokens: formatContextWindowTokens(usage.usedTokens),
-                },
-                undefined,
-                uiLocale,
-              )}
-            </div>
-          ) : null}
-
-          {hasProcessed || generationRate ? (
-            <div
-              className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 text-xs leading-tight text-muted-foreground tabular-nums"
-              data-context-window-statistics
-            >
-              {hasProcessed ? (
-                <span
-                  className="min-w-0 max-w-full"
-                  title={uiText(
-                    "Total processed: {tokens} tokens",
-                    { tokens: formatContextWindowTokens(usage?.totalProcessedTokens ?? null) },
-                    undefined,
-                    uiLocale,
-                  )}
-                >
-                  {uiText(
-                    "Processed: {tokens}",
-                    { tokens: formatContextWindowTokens(usage?.totalProcessedTokens ?? null) },
-                    undefined,
-                    uiLocale,
-                  )}
-                </span>
-              ) : null}
-              {generationRate ? (
-                <span className="min-w-0 max-w-full">
-                  {uiText(
-                    "Speed: {rate} tok/s",
-                    { rate: formatTokensPerSecond(generationRate) },
-                    undefined,
-                    uiLocale,
-                  )}
-                </span>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
+      ) : !hasSessionQuota ? (
+        <div className={PANEL_SECTION_LABEL_CLASS_NAME}>{contextLabel}</div>
       ) : null}
 
       {hasAccountQuota ? (
@@ -198,8 +127,8 @@ export function ContextWindowDetails(props: {
           className={cn(
             "text-xs",
             layout === "panel" ? "flex min-h-0 flex-col" : "space-y-1",
-            hasUsage && "border-t border-border-subtle pt-2",
-            layout === "panel" && hasUsage && "mt-1",
+            usage && "border-t border-border-subtle pt-2",
+            layout === "panel" && usage && "mt-1",
           )}
         >
           <ProviderAccountQuotaDetails
@@ -226,6 +155,107 @@ export function ContextWindowDetails(props: {
           ) : null}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function ContextWindowUsage({
+  usage,
+  layout,
+}: {
+  readonly usage: ContextWindowSnapshot;
+  readonly layout: ContextWindowLayout;
+}) {
+  const uiLocale = useUiLocale();
+  const usedPercentage = formatPercentage(usage.usedPercentage);
+  const hasProcessed = (usage.totalProcessedTokens ?? 0) > usage.usedTokens;
+  const generationRate = usage.generationRate;
+
+  return (
+    <div className={cn("animate-enter-rise", layout === "panel" ? "space-y-2.5 pt-2.5" : "pt-1.5")}>
+      {layout === "panel" ? (
+        <UsageMeterBar percent={usage.usedPercentage ?? 0} testId="context" />
+      ) : null}
+      <div data-context-window-facts className="flex min-w-0 flex-col gap-1 leading-tight">
+        {usage.maxTokens !== null && usedPercentage ? (
+          <div
+            className={cn(
+              "text-foreground",
+              layout === "panel"
+                ? "text-ui font-medium tabular-nums"
+                : "whitespace-nowrap text-xs font-medium tabular-nums",
+              "leading-tight",
+            )}
+          >
+            <UiMessage
+              message={
+                "<percentage></percentage><separator></separator><used></used><divider></divider><capacity>{maximum} context used</capacity>"
+              }
+              values={{
+                maximum: formatContextWindowTokens(usage.maxTokens ?? null),
+                capacity: renderContextCapacity,
+              }}
+              slots={{
+                percentage: <span>{usedPercentage}</span>,
+                separator: <span className="mx-1">⋅</span>,
+                used: <span>{formatContextWindowTokens(usage.usedTokens)}</span>,
+                divider: <span>/</span>,
+              }}
+            />
+          </div>
+        ) : (
+          <div
+            className={
+              layout === "panel"
+                ? "text-ui leading-tight text-foreground tabular-nums"
+                : "text-sm leading-tight text-foreground"
+            }
+          >
+            {uiText(
+              "{tokens} tokens used so far",
+              { tokens: formatContextWindowTokens(usage.usedTokens) },
+              undefined,
+              uiLocale,
+            )}
+          </div>
+        )}
+
+        {hasProcessed || generationRate ? (
+          <div
+            className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 text-xs leading-tight text-muted-foreground tabular-nums"
+            data-context-window-statistics
+          >
+            {hasProcessed ? (
+              <span
+                className="min-w-0 max-w-full"
+                title={uiText(
+                  "Total processed: {tokens} tokens",
+                  { tokens: formatContextWindowTokens(usage.totalProcessedTokens ?? null) },
+                  undefined,
+                  uiLocale,
+                )}
+              >
+                {uiText(
+                  "Processed: {tokens}",
+                  { tokens: formatContextWindowTokens(usage.totalProcessedTokens ?? null) },
+                  undefined,
+                  uiLocale,
+                )}
+              </span>
+            ) : null}
+            {generationRate ? (
+              <span className="min-w-0 max-w-full">
+                {uiText(
+                  "Speed: {rate} tok/s",
+                  { rate: formatTokensPerSecond(generationRate) },
+                  undefined,
+                  uiLocale,
+                )}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

@@ -2,11 +2,11 @@ import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import {
   type ApprovalRequestId,
-  type CodexReviewTarget,
   DEFAULT_MODEL,
   defaultInstanceIdForDriver,
   type EnvironmentId,
   FollowUpQueueItemId,
+  IsoDateTime,
   type DesktopRendererDebugSnapshot,
   isProviderDriverKind,
   MessageId,
@@ -61,6 +61,7 @@ import {
   useState,
   type ReactNode,
   type RefObject,
+  type TouchEvent as ReactTouchEvent,
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useGitStatus } from "~/lib/gitStatusState";
@@ -89,7 +90,9 @@ import type { ProviderQuotaContext } from "./chat/useProviderQuota";
 import { geminiQuotaTarget } from "./chat/useGeminiQuotaRefresh";
 import { claudeChatQuotaScope, selectedQuotaDriver } from "../lib/claudeSessionQuota";
 import { readEnvironmentApi } from "../environmentApi";
-import { deskTabKey } from "../deskModel";
+import { deskGroupForTab, deskTabKey } from "../deskModel";
+import { sortThreads } from "../lib/threadSort";
+import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../threadRoutes";
 import { useDeskStore } from "../deskStore";
 import { getWorkspaceServerConfig } from "../environments/workspaceApi";
 import { MessageForkDialog } from "./chat/MessageForkDialog";
@@ -137,6 +140,7 @@ import {
 import {
   selectProjectByRef,
   selectProjectsForEnvironment,
+  selectSnoozedUserInputRequestIds,
   selectThreadByRef,
   selectThreadsForEnvironment,
   selectThreadDetailHydratedByRef,
@@ -157,6 +161,9 @@ import { useTurnDiffSummaries } from "../hooks/useTurnDiffSummaries";
 import { useCommandPaletteStore } from "../commandPaletteStore";
 import { buildTemporaryWorktreeBranchName } from "@cafecode/shared/git";
 import { useHasOnScreenKeyboard, useIsMobile, useMediaQuery } from "../hooks/useMediaQuery";
+import { useHorizontalCanvasSwipe } from "../hooks/useTouchGestures";
+import { triggerHaptic } from "../lib/haptics";
+import { useOptionalSidebar } from "./ui/sidebar";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import { deriveLatestContextWindowSnapshot } from "../lib/contextWindow";
 import {
@@ -209,6 +216,7 @@ import {
   type ComposerImageAttachment,
   type ComposerThreadDraftState,
   type DraftThreadEnvMode,
+  deriveEffectiveComposerModelState,
   useComposerDraftStore,
   flushComposerDraftPersistence,
   type DraftId,
@@ -251,6 +259,7 @@ import { useScrollToBottomDismissal } from "./chat/useScrollToBottomDismissal";
 import type { SubagentDetailSelection } from "./chat/SubagentDetailView";
 import { useTaskAtriumStore } from "./atrium/taskAtriumStore";
 import {
+  isTimelineCurrentMessageOffscreenBelow,
   isTimelineScrolledToEnd,
   shouldPreserveTimelineScrollReviewIntent,
 } from "./chat/MessagesTimeline.helpers";
@@ -321,9 +330,9 @@ import {
   useServerAvailableEditors,
   getServerConfig,
   useServerConfig,
-  useServerKeybindings,
   useServerTerminal,
 } from "~/rpc/serverState";
+import { useDeviceKeybindings } from "~/hooks/deviceKeybindingsState";
 import {
   buildServerFollowUpEnqueueAttachments,
   buildServerFollowUpUpdateAttachments,
@@ -1183,6 +1192,7 @@ export default function ChatView(props: ChatViewProps) {
       if (activeComposerHandle.current === handle) activeComposerHandle.current = null;
     };
   });
+  const [isTimelineScrolledAway, setIsTimelineScrolledAway] = useState(false);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [timelineAutoFollowTail, setTimelineAutoFollowTail] = useState(
     initialTimelinePosition?.following ?? true,
@@ -1248,6 +1258,10 @@ export default function ChatView(props: ChatViewProps) {
   const isMobile = useIsMobile();
   const isMacDesktopTitlebar = useMacDesktopTitlebar();
   const hasOnScreenKeyboard = useHasOnScreenKeyboard();
+  const [mobileSessionSheetOpen, setMobileSessionSheetOpen] = useState(false);
+  useEffect(() => {
+    setMobileSessionSheetOpen(false);
+  }, [routeThreadKey]);
   const draftPlanSidebarOpen =
     routeKind === "draft" ? draftPlanSidebarOpenByThreadKey[routeThreadKey] : undefined;
   const planSidebarOpenPreference =
@@ -2195,23 +2209,62 @@ export default function ChatView(props: ChatViewProps) {
                 : "disconnected",
         }
       : null;
+  const activeThreadServerLastReadAt =
+    routeKind === "server" ? serverThread?.lastReadAt : undefined;
+  const activeEnvironmentSupportsServerReadState = Boolean(
+    useServerConfig(environmentId)?.environment.capabilities?.serverReadState,
+  );
   useEffect(() => {
     if (!pane.active || !pane.visible) return;
     if (!serverThread?.id) return;
     if (!latestTurnSettled) return;
-    if (!activeLatestTurn?.completedAt) return;
-    const turnCompletedAt = Date.parse(activeLatestTurn.completedAt);
+    const targetCompletedAt = activeLatestTurn?.completedAt;
+    if (!targetCompletedAt) return;
+    const turnCompletedAt = Date.parse(targetCompletedAt);
     if (Number.isNaN(turnCompletedAt)) return;
-    const lastVisitedAt = activeThreadLastVisitedAt ? Date.parse(activeThreadLastVisitedAt) : NaN;
-    if (!Number.isNaN(lastVisitedAt) && lastVisitedAt >= turnCompletedAt) return;
 
-    markThreadVisited(
-      scopedThreadKey(scopeThreadRef(serverThread.environmentId, serverThread.id)),
-      activeLatestTurn.completedAt,
-    );
+    const effectiveReadAt =
+      activeEnvironmentSupportsServerReadState && activeThreadServerLastReadAt !== undefined
+        ? activeThreadServerLastReadAt
+        : activeThreadLastVisitedAt;
+    const lastReadMs = effectiveReadAt ? Date.parse(effectiveReadAt) : NaN;
+    if (!Number.isNaN(lastReadMs) && lastReadMs >= turnCompletedAt) return;
+
+    const markIfFocused = () => {
+      if (typeof document !== "undefined") {
+        if (document.visibilityState !== "visible") return;
+        if (typeof document.hasFocus === "function" && !document.hasFocus()) return;
+      }
+      if (!activeEnvironmentSupportsServerReadState) {
+        markThreadVisited(
+          scopedThreadKey(scopeThreadRef(serverThread.environmentId, serverThread.id)),
+          targetCompletedAt,
+        );
+      }
+      const envApi = readEnvironmentApi(serverThread.environmentId);
+      if (activeEnvironmentSupportsServerReadState && envApi?.orchestration.markThreadRead) {
+        void envApi.orchestration
+          .markThreadRead({
+            threadId: serverThread.id,
+            readAt: IsoDateTime.make(targetCompletedAt),
+          })
+          .catch(() => undefined);
+      }
+    };
+
+    markIfFocused();
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    window.addEventListener("focus", markIfFocused);
+    document.addEventListener("visibilitychange", markIfFocused);
+    return () => {
+      window.removeEventListener("focus", markIfFocused);
+      document.removeEventListener("visibilitychange", markIfFocused);
+    };
   }, [
+    activeEnvironmentSupportsServerReadState,
     activeLatestTurn?.completedAt,
     activeThreadLastVisitedAt,
+    activeThreadServerLastReadAt,
     latestTurnSettled,
     markThreadVisited,
     serverThread?.environmentId,
@@ -2219,6 +2272,31 @@ export default function ChatView(props: ChatViewProps) {
     pane.active,
     pane.visible,
   ]);
+
+  const observedServerModelRef = useRef<{
+    readonly threadKey: string;
+    readonly serialized: string;
+  } | null>(null);
+  const serverThreadModelSelectionJson =
+    routeKind === "server" && serverThread ? JSON.stringify(serverThread.modelSelection) : null;
+  useEffect(() => {
+    if (routeKind !== "server" || !serverThread || serverThreadModelSelectionJson === null) {
+      observedServerModelRef.current = null;
+      return;
+    }
+    const previous = observedServerModelRef.current;
+    observedServerModelRef.current = {
+      threadKey: routeThreadKey,
+      serialized: serverThreadModelSelectionJson,
+    };
+    if (
+      previous !== null &&
+      previous.threadKey === routeThreadKey &&
+      previous.serialized !== serverThreadModelSelectionJson
+    ) {
+      useComposerDraftStore.getState().reconcileServerModelSelection(routeThreadRef);
+    }
+  }, [routeKind, routeThreadKey, routeThreadRef, serverThread, serverThreadModelSelectionJson]);
 
   const selectedProviderByThreadId = composerActiveProvider ?? null;
   const threadProvider =
@@ -2519,8 +2597,17 @@ export default function ChatView(props: ChatViewProps) {
   const activePendingIsResponding = activePendingUserInput
     ? respondingUserInputRequestIds.includes(activePendingUserInput.requestId)
     : false;
+  const serverSnoozedUserInputRequestIds = useStore((state) =>
+    selectSnoozedUserInputRequestIds(
+      state,
+      routeKind === "server" && serverThread
+        ? scopeThreadRef(environmentId, serverThread.id)
+        : null,
+    ),
+  );
   const activePendingAutoResolutionSnoozed = activePendingUserInput
-    ? snoozedUserInputRequestIds.includes(activePendingUserInput.requestId)
+    ? snoozedUserInputRequestIds.includes(activePendingUserInput.requestId) ||
+      serverSnoozedUserInputRequestIds.includes(activePendingUserInput.requestId)
     : false;
 
   useEffect(() => {
@@ -2924,7 +3011,7 @@ export default function ChatView(props: ChatViewProps) {
       ? null
       : (activeThread?.worktreePath ?? activeProject?.cwd ?? null);
   const gitStatusQuery = useGitStatus({ environmentId, cwd: gitCwd });
-  const keybindings = useServerKeybindings();
+  const keybindings = useDeviceKeybindings();
   const availableEditors = useServerAvailableEditors();
   const terminal = useServerTerminal();
   // Prefer an instance-id match so a custom Codex instance (e.g.
@@ -4370,11 +4457,33 @@ export default function ChatView(props: ChatViewProps) {
     [],
   );
 
-  // Debounce *showing* the scroll-to-bottom pill so it doesn't flash during
-  // thread switches.  LegendList fires scroll events with isAtEnd=false while
-  // initialScrollAtEnd is settling; hiding is always immediate.
-  const showScrollDebouncer = useRef(
-    new Debouncer(() => setShowScrollToBottom(true), { wait: 150 }),
+  // Debounce *showing* the scroll-away fade and scroll-to-bottom pill so they
+  // don't flash during thread switches. LegendList fires scroll events with
+  // isAtEnd=false while initialScrollAtEnd is settling; hiding is always immediate.
+  const isCurrentMessageOffscreenBelowRef = useRef(false);
+  const showScrollFadeDebouncer = useRef(
+    new Debouncer(
+      () => {
+        if (timelineUserScrollIntentSinceResetRef.current && isAtEndRef.current === false) {
+          setIsTimelineScrolledAway(true);
+        }
+      },
+      { wait: 150 },
+    ),
+  );
+  const showScrollToBottomDebouncer = useRef(
+    new Debouncer(
+      () => {
+        if (
+          timelineUserScrollIntentSinceResetRef.current &&
+          isAtEndRef.current === false &&
+          isCurrentMessageOffscreenBelowRef.current
+        ) {
+          setShowScrollToBottom(true);
+        }
+      },
+      { wait: 150 },
+    ),
   );
   const clearTimelineUserScrollIntentSettle = useCallback(() => {
     timelineUserScrollIntentSettleUntilMsRef.current = 0;
@@ -4387,26 +4496,34 @@ export default function ChatView(props: ChatViewProps) {
     (reason = "hide-scroll-to-bottom") => {
       const isStateChanging =
         !isAtEndRef.current ||
+        isCurrentMessageOffscreenBelowRef.current ||
         timelineUserScrollIntentSinceResetRef.current ||
         !timelineAutoFollowTail ||
+        isTimelineScrolledAway ||
         showScrollToBottom;
       if (isStateChanging || reason.startsWith("local-message-submit")) {
         recordChatViewTimelineScrollDebugEvent(reason, {
           previousIsAtEnd: isAtEndRef.current,
+          previousCurrentMessageOffscreenBelow: isCurrentMessageOffscreenBelowRef.current,
           previousUserScrollIntentSinceReset: timelineUserScrollIntentSinceResetRef.current,
           previousAutoFollowTail: timelineAutoFollowTail,
+          previousTimelineScrolledAway: isTimelineScrolledAway,
           previousShowScrollToBottom: showScrollToBottom,
         });
       }
       isAtEndRef.current = true;
+      isCurrentMessageOffscreenBelowRef.current = false;
       timelineUserScrollIntentSinceResetRef.current = false;
       clearTimelineUserScrollIntentSettle();
       setTimelineAutoFollowTail(true);
-      showScrollDebouncer.current.cancel();
+      showScrollFadeDebouncer.current.cancel();
+      showScrollToBottomDebouncer.current.cancel();
+      setIsTimelineScrolledAway(false);
       setShowScrollToBottom(false);
     },
     [
       clearTimelineUserScrollIntentSettle,
+      isTimelineScrolledAway,
       recordChatViewTimelineScrollDebugEvent,
       showScrollToBottom,
       timelineAutoFollowTail,
@@ -4488,7 +4605,10 @@ export default function ChatView(props: ChatViewProps) {
             action: "preserve-user-scroll-intent-during-settle",
             settleUntilMs: timelineUserScrollIntentSettleUntilMsRef.current,
           });
-          showScrollDebouncer.current.cancel();
+          showScrollFadeDebouncer.current.cancel();
+          showScrollToBottomDebouncer.current.cancel();
+          isCurrentMessageOffscreenBelowRef.current = false;
+          setIsTimelineScrolledAway(false);
           setShowScrollToBottom(false);
           setTimelineAutoFollowTail(false);
           return;
@@ -4513,7 +4633,10 @@ export default function ChatView(props: ChatViewProps) {
           isAtEnd,
           action: "ignore-without-user-scroll-intent",
         });
-        showScrollDebouncer.current.cancel();
+        showScrollFadeDebouncer.current.cancel();
+        showScrollToBottomDebouncer.current.cancel();
+        isCurrentMessageOffscreenBelowRef.current = false;
+        setIsTimelineScrolledAway(false);
         setShowScrollToBottom(false);
         return;
       }
@@ -4525,7 +4648,10 @@ export default function ChatView(props: ChatViewProps) {
         action: "show-pill-after-debounce",
       });
       isAtEndRef.current = false;
-      showScrollDebouncer.current.maybeExecute();
+      showScrollFadeDebouncer.current.maybeExecute();
+      if (isCurrentMessageOffscreenBelowRef.current) {
+        showScrollToBottomDebouncer.current.maybeExecute();
+      }
     },
     [
       clearTimelineUserScrollIntentSettle,
@@ -4535,6 +4661,27 @@ export default function ChatView(props: ChatViewProps) {
       timelineAutoFollowTail,
     ],
   );
+  const onCurrentMessageOffscreenBelowChange = useCallback((offscreenBelow: boolean) => {
+    if (!offscreenBelow) {
+      isCurrentMessageOffscreenBelowRef.current = false;
+      showScrollToBottomDebouncer.current.cancel();
+      setShowScrollToBottom(false);
+      return;
+    }
+
+    if (!timelineUserScrollIntentSinceResetRef.current) {
+      isCurrentMessageOffscreenBelowRef.current = false;
+      showScrollToBottomDebouncer.current.cancel();
+      setShowScrollToBottom(false);
+      return;
+    }
+
+    if (isCurrentMessageOffscreenBelowRef.current) return;
+    isCurrentMessageOffscreenBelowRef.current = true;
+    if (isAtEndRef.current === false) {
+      showScrollToBottomDebouncer.current.maybeExecute();
+    }
+  }, []);
   const onTimelineUserScrollIntent = useCallback(() => {
     timelineForcedScrollGenerationRef.current += 1;
     clearTimelineUserScrollIntentSettle();
@@ -4542,6 +4689,7 @@ export default function ChatView(props: ChatViewProps) {
     timelineUserScrollIntentSettleUntilMsRef.current = settleUntilMs;
     recordChatViewTimelineScrollDebugEvent("timeline-user-scroll-intent", {
       previousAutoFollowTail: timelineAutoFollowTail,
+      previousTimelineScrolledAway: isTimelineScrolledAway,
       previousShowScrollToBottom: showScrollToBottom,
       settleUntilMs,
     });
@@ -4560,11 +4708,17 @@ export default function ChatView(props: ChatViewProps) {
       const state = legendListRef.current?.getState?.();
       if (state) {
         onIsAtEndChange(isTimelineScrolledToEnd(state));
+        const scroller = legendListRef.current?.getScrollableNode?.() ?? null;
+        onCurrentMessageOffscreenBelowChange(
+          isTimelineCurrentMessageOffscreenBelow(state, { scroller }),
+        );
       }
     }, TIMELINE_USER_SCROLL_INTENT_SETTLE_MS);
   }, [
     clearTimelineUserScrollIntentSettle,
+    isTimelineScrolledAway,
     onIsAtEndChange,
+    onCurrentMessageOffscreenBelowChange,
     recordChatViewTimelineScrollDebugEvent,
     showScrollToBottom,
     timelineAutoFollowTail,
@@ -4573,6 +4727,8 @@ export default function ChatView(props: ChatViewProps) {
   useEffect(
     () => () => {
       clearTimelineUserScrollIntentSettle();
+      showScrollFadeDebouncer.current.cancel();
+      showScrollToBottomDebouncer.current.cancel();
     },
     [clearTimelineUserScrollIntentSettle],
   );
@@ -4589,12 +4745,17 @@ export default function ChatView(props: ChatViewProps) {
     });
     timelineForcedScrollGenerationRef.current += 1;
     const following = initialTimelinePosition?.following ?? true;
+    const currentMessageOffscreenBelow =
+      !following && Boolean(initialTimelinePosition?.currentMessageOffscreenBelow);
     isAtEndRef.current = following;
+    isCurrentMessageOffscreenBelowRef.current = currentMessageOffscreenBelow;
     timelineUserScrollIntentSinceResetRef.current = !following;
     clearTimelineUserScrollIntentSettle();
     setTimelineAutoFollowTail(following);
-    showScrollDebouncer.current.cancel();
-    setShowScrollToBottom(!following);
+    showScrollFadeDebouncer.current.cancel();
+    showScrollToBottomDebouncer.current.cancel();
+    setIsTimelineScrolledAway(!following);
+    setShowScrollToBottom(currentMessageOffscreenBelow);
   }, [
     activeThread?.id,
     clearTimelineUserScrollIntentSettle,
@@ -6829,6 +6990,11 @@ export default function ChatView(props: ChatViewProps) {
         toastManager.close(previousFailureToastId);
       }
       setThreadError(threadIdForSend, null, sendAttemptThreadRef);
+      if (isServerThread) {
+        useComposerDraftStore
+          .getState()
+          .reconcileServerModelSelection(sendAttemptThreadRef, ctxSelectedModelSelection);
+      }
       turnStartSucceeded = true;
     })().catch((err: unknown) => {
       const retryComposerImages = composerImagesSnapshot.map(cloneComposerImageForRetry);
@@ -8031,7 +8197,22 @@ export default function ChatView(props: ChatViewProps) {
           .catch(() => undefined);
       }
     }
+    const heartbeatId = window.setInterval(() => {
+      const held = editingServerFollowUpRef.current;
+      if (
+        !held ||
+        held.environmentId !== environmentId ||
+        held.threadId !== activeThreadId ||
+        held.itemId !== itemId
+      ) {
+        return;
+      }
+      void readEnvironmentApi(environmentId)
+        ?.orchestration.setFollowUpEditHold?.({ threadId: activeThreadId, itemId })
+        .catch(() => undefined);
+    }, 20_000);
     return () => {
+      window.clearInterval(heartbeatId);
       const held = editingServerFollowUpRef.current;
       if (
         held &&
@@ -8906,7 +9087,7 @@ export default function ChatView(props: ChatViewProps) {
         scopeThreadRef(activeThread.environmentId, activeThread.id),
         nextModelSelection,
       );
-      setStickyComposerModelSelection(nextModelSelection);
+      setStickyComposerModelSelection(nextModelSelection, activeThread.environmentId);
       scheduleComposerFocus();
     },
     [
@@ -9212,85 +9393,6 @@ export default function ChatView(props: ChatViewProps) {
     ],
   );
 
-  const reviewDisabled =
-    activeThread?.session?.status !== "ready" ||
-    isSendBusy ||
-    isComposerConnecting ||
-    isWorking ||
-    isRevertingCheckpoint ||
-    activeEnvironmentUnavailable;
-  const startCodeReview = useCallback(
-    async (codexReview: CodexReviewTarget) => {
-      const sendContext = readComposerHandle(composerRef)?.getSendContext();
-      const currentThread = activeThread
-        ? selectThreadByRef(
-            useStore.getState(),
-            scopeThreadRef(activeThread.environmentId, activeThread.id),
-          )
-        : undefined;
-      // The menu and dialog follow the effective picker selection. Recheck the
-      // current handle and canonical session immediately before dispatch too:
-      // a stale menu callback must never submit to a previously selected account.
-      if (
-        !isServerThread ||
-        !chatViewMountedRef.current ||
-        currentRouteThreadKeyRef.current !== routeThreadKey ||
-        reviewDisabled ||
-        !currentThread ||
-        !sendContext ||
-        sendContext.selectedProvider !== "codex" ||
-        currentThread.session?.provider !== "codex" ||
-        currentThread.session.status !== "ready" ||
-        currentThread.session.providerInstanceId !==
-          sendContext.selectedModelSelection.instanceId ||
-        currentThread.modelSelection.instanceId !== sendContext.selectedModelSelection.instanceId ||
-        currentThread.runtimeMode !== activeThread?.runtimeMode ||
-        currentThread.interactionMode !== activeThread?.interactionMode ||
-        currentThread.session.createdAt !== activeThread?.session?.createdAt ||
-        currentThread.session.subagentRuntimeId !== activeThread?.session?.subagentRuntimeId
-      ) {
-        throw new Error("The selected Codex account or session changed. Reopen the review.");
-      }
-      const api = readEnvironmentApi(currentThread.environmentId);
-      if (!api) throw new Error("The chat is disconnected.");
-      const text =
-        codexReview.type === "uncommittedChanges"
-          ? "Code review: uncommitted changes"
-          : codexReview.type === "baseBranch"
-            ? `Code review against ${codexReview.branch}`
-            : codexReview.type === "commit"
-              ? `Code review of commit ${codexReview.sha}`
-              : `Code review: ${codexReview.instructions}`;
-      await api.orchestration.dispatchCommand({
-        type: "thread.turn.start",
-        commandId: newCommandId(),
-        threadId: currentThread.id,
-        message: {
-          messageId: MessageId.make(crypto.randomUUID()),
-          role: "user",
-          text,
-          attachments: [],
-        },
-        codexReview,
-        // Native review uses the admitted saved session's review settings. The
-        // exact selected account was checked above; unsent model traits stay inert.
-        modelSelection: currentThread.modelSelection,
-        runtimeMode: DEFAULT_RUNTIME_MODE,
-        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-        createdAt: new Date().toISOString(),
-      });
-    },
-    [
-      activeThread,
-      composerRef,
-      isServerThread,
-      reviewDisabled,
-      routeThreadKey,
-      setThreadError,
-      uiPresentation,
-    ],
-  );
-
   if (!activeThread) {
     return <NoActiveThreadState />;
   }
@@ -9394,41 +9496,194 @@ export default function ChatView(props: ChatViewProps) {
             contextPolicyStatus.runtimeCapabilities.codexContextCompaction === true,
         })
       : null;
-  const sessionRailRateLimits = shouldSurfaceProviderAccountRateLimits(activeProviderStatus)
-    ? (activeProviderStatus?.accountRateLimits ?? null)
+  const sessionRailProviderInstanceId = subagentPolicyInstanceId;
+  const sessionRailProviderStatus =
+    subagentPolicyEntries.find((entry) => entry.instanceId === sessionRailProviderInstanceId)
+      ?.snapshot ??
+    providerStatuses.find((status) => status.instanceId === sessionRailProviderInstanceId) ??
+    null;
+  const sessionRailQuotaDriver = selectedQuotaDriver({
+    instanceId: sessionRailProviderInstanceId,
+    configuredDriver: settings.providerInstances?.[sessionRailProviderInstanceId]?.driver,
+    snapshot: sessionRailProviderStatus,
+    session: activeThread.session,
+  });
+  const sessionRailSelectedModel = deriveEffectiveComposerModelState({
+    draft: {
+      activeProvider: composerActiveProvider,
+      modelSelectionByProvider: composerQuotaModels ?? {},
+    },
+    providers: providerStatuses,
+    selectedProvider: sessionRailQuotaDriver ?? subagentPolicyDriver,
+    selectedInstanceId: sessionRailProviderInstanceId,
+    threadModelSelection: activeThread.modelSelection,
+    projectModelSelection: activeProject?.defaultModelSelection,
+    settings,
+  }).selectedModel;
+  const sessionRailRateLimits = shouldSurfaceProviderAccountRateLimits(sessionRailProviderStatus)
+    ? (sessionRailProviderStatus?.accountRateLimits ?? null)
     : null;
   const quotaConnected =
     environmentId === primaryEnvironmentId
       ? quotaConnectionStatus.phase === "connected"
       : savedRuntime?.connectionState === "connected";
   const sessionRailQuotaContext: ProviderQuotaContext | undefined =
-    selectedQuotaDriver({
-      instanceId: activeThread.modelSelection.instanceId,
-      configuredDriver: settings.providerInstances[activeThread.modelSelection.instanceId]?.driver,
-      snapshot: activeProviderStatus,
-      session: activeThread.session,
-    }) === "claudeAgent"
+    sessionRailQuotaDriver === "claudeAgent"
       ? {
           environmentId,
-          selectedModel:
-            composerQuotaModels?.[activeThread.modelSelection.instanceId]?.model ??
-            activeThread.modelSelection.model,
+          selectedModel: sessionRailSelectedModel,
           ...claudeChatQuotaScope({
-            instanceId: activeThread.modelSelection.instanceId,
-            threadId: activeThread.id,
+            instanceId: sessionRailProviderInstanceId,
+            threadId: isServerThread ? activeThread.id : null,
             session: activeThread.session,
           }),
           scopeRevision: providerSkillsScopeRevision({
             cwd: gitCwd,
-            instanceId: activeThread.modelSelection.instanceId,
+            instanceId: sessionRailProviderInstanceId,
             settings,
-            snapshot: activeProviderStatus ?? null,
+            snapshot: sessionRailProviderStatus,
           }),
           connected: quotaConnected,
         }
       : undefined;
   const shouldRenderRightColumn =
     (shouldRenderPlanSidebar && !shouldUsePlanSidebarSheet) || sessionRailVisible;
+  const isMobileRightDrawerOpen = mobileSessionSheetOpen || shouldRenderPlanSidebar;
+  const sidebarContext = useOptionalSidebar();
+  const sidebarOpenMobile = sidebarContext?.isMobile ? sidebarContext.openMobile : false;
+  const rightDrawerSwipeHandlers = useHorizontalCanvasSwipe({
+    enabled:
+      shouldUsePlanSidebarSheet &&
+      (isMobile || hasOnScreenKeyboard) &&
+      !sidebarOpenMobile &&
+      !isMobileRightDrawerOpen &&
+      selectedSubagent === null &&
+      expandedImage === null,
+    onSwipeLeft: () => {
+      triggerHaptic("tick");
+      setMobileSessionSheetOpen(true);
+    },
+  });
+
+  const headerSwipeRef = useRef<{ startX: number; startY: number } | null>(null);
+  const suppressHeaderClickRef = useRef(false);
+  const cycleHeaderConversation = useCallback(
+    (direction: "previous" | "next") => {
+      const currentTabKey =
+        props.routeKind === "draft" && props.draftId
+          ? deskTabKey({ kind: "draft", draftId: props.draftId })
+          : deskTabKey({ kind: "server", threadRef: routeThreadRef });
+      const desk = useDeskStore.getState().desk;
+      const group = deskGroupForTab(desk, currentTabKey);
+      if (group && group.tabs.length > 1) {
+        const currentIndex = group.tabs.indexOf(currentTabKey);
+        if (currentIndex !== -1) {
+          const delta = direction === "next" ? 1 : -1;
+          const nextTabKey =
+            group.tabs[(currentIndex + delta + group.tabs.length) % group.tabs.length];
+          const nextTarget = nextTabKey ? desk.targets[nextTabKey] : undefined;
+          if (nextTarget) {
+            triggerHaptic("tick");
+            useDeskStore.getState().dispatch({
+              type: "open",
+              target: nextTarget,
+              preview: false,
+              groupId: group.id,
+            });
+            if (nextTarget.kind === "server") {
+              void navigate({
+                to: "/$environmentId/$threadId",
+                params: buildThreadRouteParams(nextTarget.threadRef),
+              });
+            } else {
+              void navigate({
+                to: "/draft/$draftId",
+                params: buildDraftThreadRouteParams(nextTarget.draftId),
+              });
+            }
+            return;
+          }
+        }
+      }
+
+      if (props.routeKind !== "server") return;
+      const scopedThreads = selectThreadsForEnvironment(
+        useStore.getState(),
+        activeThread.environmentId,
+      ).filter(
+        (candidate) =>
+          candidate.archivedAt == null &&
+          (activeThread.projectId !== null
+            ? candidate.projectId === activeThread.projectId
+            : candidate.projectId === null),
+      );
+      const sortedThreads = sortThreads(scopedThreads, "updated_at");
+      if (sortedThreads.length <= 1) return;
+      const currentIndex = sortedThreads.findIndex((candidate) => candidate.id === activeThread.id);
+      if (currentIndex === -1) return;
+      const delta = direction === "next" ? 1 : -1;
+      const nextThread =
+        sortedThreads[(currentIndex + delta + sortedThreads.length) % sortedThreads.length];
+      if (!nextThread || nextThread.id === activeThread.id) return;
+      triggerHaptic("tick");
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(scopeThreadRef(activeThread.environmentId, nextThread.id)),
+      });
+    },
+    [
+      activeThread.environmentId,
+      activeThread.id,
+      activeThread.projectId,
+      navigate,
+      props.draftId,
+      props.routeKind,
+      routeThreadRef,
+    ],
+  );
+
+  const handleHeaderTouchStart = useCallback(
+    (event: ReactTouchEvent<HTMLElement>) => {
+      suppressHeaderClickRef.current = false;
+      if (!isMobile || event.touches.length !== 1) {
+        headerSwipeRef.current = null;
+        return;
+      }
+      const touch = event.touches.item(0);
+      if (!touch) return;
+      headerSwipeRef.current = { startX: touch.clientX, startY: touch.clientY };
+    },
+    [isMobile],
+  );
+
+  const handleHeaderTouchEnd = useCallback(
+    (event: ReactTouchEvent<HTMLElement>) => {
+      const swipe = headerSwipeRef.current;
+      headerSwipeRef.current = null;
+      if (!swipe || !isMobile) return;
+      const touch = event.changedTouches.item(0);
+      if (!touch) return;
+      const dx = touch.clientX - swipe.startX;
+      const dy = touch.clientY - swipe.startY;
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+      if (dy >= 36 && dy > absX * 1.3) {
+        suppressHeaderClickRef.current = true;
+        triggerHaptic("tick");
+        useCommandPaletteStore.getState().setOpen(true);
+        return;
+      }
+      if (absX >= 48 && absX > absY * 1.3) {
+        suppressHeaderClickRef.current = true;
+        cycleHeaderConversation(dx < 0 ? "next" : "previous");
+      }
+    },
+    [cycleHeaderConversation, isMobile],
+  );
+
+  const handleHeaderTouchCancel = useCallback(() => {
+    headerSwipeRef.current = null;
+  }, []);
 
   const headerControls = (
     <ChatHeader
@@ -9453,6 +9708,7 @@ export default function ChatView(props: ChatViewProps) {
           open (data attribute set by ChatComposer) to maximize vertical room. */}
       <header
         data-chat-view-header="true"
+        data-cafe-swipe-ignore={isMobile ? "true" : undefined}
         data-mac-titlebar={!props.navigationSlot && isMacDesktopTitlebar}
         className={cn(
           "group-has-[[data-chat-composer-keyboard-open=true]]/chat-view:hidden",
@@ -9460,8 +9716,18 @@ export default function ChatView(props: ChatViewProps) {
             ? "shrink-0"
             : isElectron
               ? "border-b border-border drag-region flex h-[52px] items-center px-3 sm:px-5 wco:h-[env(titlebar-area-height)] wco:pr-[calc(100vw-env(titlebar-area-width)-env(titlebar-area-x)+1em)]"
-              : "border-b border-border pb-2 pl-[calc(env(safe-area-inset-left)+0.75rem)] pr-[calc(env(safe-area-inset-right)+0.75rem)] pt-2 sm:pb-3 sm:pl-[calc(env(safe-area-inset-left)+1.25rem)] sm:pr-[calc(env(safe-area-inset-right)+1.25rem)] sm:pt-3",
+              : "border-b border-border py-0.5 pl-[calc(env(safe-area-inset-left)+0.75rem)] pr-[calc(env(safe-area-inset-right)+0.75rem)] sm:pl-[calc(env(safe-area-inset-left)+1.25rem)] sm:pr-[calc(env(safe-area-inset-right)+1.25rem)] md:py-3",
         )}
+        onTouchStart={handleHeaderTouchStart}
+        onTouchEnd={handleHeaderTouchEnd}
+        onTouchCancel={handleHeaderTouchCancel}
+        onClickCapture={(event) => {
+          if (suppressHeaderClickRef.current) {
+            suppressHeaderClickRef.current = false;
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
       >
         {props.navigationSlot ? props.navigationSlot(headerControls) : headerControls}
       </header>
@@ -9512,7 +9778,12 @@ export default function ChatView(props: ChatViewProps) {
       {/* Main content area with optional plan / session rail */}
       <div className="flex min-h-0 min-w-0 flex-1">
         {/* Chat column */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
+          {...(shouldUsePlanSidebarSheet && (isMobile || hasOnScreenKeyboard)
+            ? rightDrawerSwipeHandlers
+            : {})}
+        >
           {/* Provider health must not resize the independently docked Tasks panel. */}
           <ProviderStatusBanner status={activeProviderStatus} />
           {/* Messages Wrapper */}
@@ -9594,11 +9865,12 @@ export default function ChatView(props: ChatViewProps) {
               skills={activeProviderStatus?.skills ?? EMPTY_PROVIDER_SKILLS}
               stickToEndRevision={stickTimelineToEndRevision}
               autoFollowTail={timelineAutoFollowTail}
-              fadeBottomEdge={showScrollToBottom}
+              fadeBottomEdge={isTimelineScrolledAway}
               initialViewPosition={initialTimelinePosition}
               viewPositionCache={timelineViews}
               viewPositionKey={routeThreadKey}
               onIsAtEndChange={onIsAtEndChange}
+              onCurrentMessageOffscreenBelowChange={onCurrentMessageOffscreenBelowChange}
               onObservedBottom={
                 pane.visible && scrollControlDismissal.dismissed
                   ? scrollControlDismissal.observeBottom
@@ -9618,7 +9890,7 @@ export default function ChatView(props: ChatViewProps) {
           {/* Mobile browsers can already exclude the system nav bar from the
               viewport while reporting safe-area-inset-bottom. Adding that inset
               here would leave phantom space beneath the composer. */}
-          <div className="pl-[calc(env(safe-area-inset-left)+0.75rem)] pr-[calc(env(safe-area-inset-right)+0.75rem)] pb-3 pt-1.5 sm:pl-[calc(env(safe-area-inset-left)+1.25rem)] sm:pr-[calc(env(safe-area-inset-right)+1.25rem)] sm:pb-4 sm:pt-2">
+          <div className="pb-2 pt-1 pl-[calc(env(safe-area-inset-left)+0.75rem)] pr-[calc(env(safe-area-inset-right)+0.75rem)] sm:pl-[calc(env(safe-area-inset-left)+1.25rem)] sm:pr-[calc(env(safe-area-inset-right)+1.25rem)] md:pb-4 md:pt-2">
             {codexRecovery && !sessionRailVisible ? (
               <div className="mx-auto mb-2 max-w-208">
                 <CodexRecoveryNotice
@@ -9661,8 +9933,6 @@ export default function ChatView(props: ChatViewProps) {
                     phase === "running" || isSendBusy ? activeWorkStartedAt : null
                   }
                   onFocusSessionRail={() => sessionRailFocusRef.current?.focus()}
-                  onStartCodeReview={startCodeReview}
-                  codeReviewDisabled={reviewDisabled}
                   composerRef={composerRef}
                   composerDraftTarget={composerDraftTarget}
                   environmentId={environmentId}
@@ -9703,7 +9973,6 @@ export default function ChatView(props: ChatViewProps) {
                   sessionRailVisible={sessionRailVisible}
                   {...(canDockSessionRail ? { onShowSessionRail: showSessionRail } : {})}
                   goalControlsSupported={goalControlsSupported}
-                  runtimeMode={runtimeMode}
                   lockedProvider={lockedProvider}
                   providerStatuses={providerStatuses as ServerProvider[]}
                   activeProjectDefaultModelSelection={activeProject?.defaultModelSelection}
@@ -9797,19 +10066,21 @@ export default function ChatView(props: ChatViewProps) {
                 onOpenSubagentDetail={openSubagentDetail}
                 usage={sessionRailUsage}
                 rateLimits={sessionRailRateLimits}
-                showAntigravityQuotaStatus={shouldShowAntigravityQuotaStatus(activeProviderStatus)}
+                showAntigravityQuotaStatus={shouldShowAntigravityQuotaStatus(
+                  sessionRailProviderStatus,
+                )}
                 quotaContext={sessionRailQuotaContext}
                 geminiQuotaTarget={
                   quotaConnected
-                    ? geminiQuotaTarget(environmentId, activeProviderStatus)
+                    ? geminiQuotaTarget(environmentId, sessionRailProviderStatus)
                     : undefined
                 }
                 subagentConcurrency={sessionRailSubagentConcurrency}
                 codexContextWindow={sessionRailContextOverride}
                 usageResetAction={
                   <ProviderUsageResetButton
-                    key={`${environmentId}:${activeProviderStatus?.instanceId ?? ""}`}
-                    provider={activeProviderStatus}
+                    key={`${environmentId}:${sessionRailProviderStatus?.instanceId ?? ""}`}
+                    provider={sessionRailProviderStatus}
                     request={(input) =>
                       requireEnvironmentConnection(environmentId).client.server.usageReset(input)
                     }
@@ -9824,17 +10095,70 @@ export default function ChatView(props: ChatViewProps) {
       </div>
       {/* end horizontal flex container */}
 
-      {shouldUsePlanSidebarSheet && hasPlanSidebarContent ? (
-        <RightPanelSheet open={shouldRenderPlanSidebar} onClose={closePlanSidebar}>
-          <PlanSidebar
-            activeProposedPlan={visibleSidebarProposedPlan}
-            label={planSidebarLabel}
-            environmentId={environmentId}
-            markdownCwd={gitCwd ?? undefined}
-            workspaceRoot={activeWorkspaceRoot}
-            mode="sheet"
-            onClose={closePlanSidebar}
-          />
+      {shouldUsePlanSidebarSheet ? (
+        <RightPanelSheet
+          open={isMobileRightDrawerOpen}
+          onClose={() => {
+            setMobileSessionSheetOpen(false);
+            if (planSidebarOpen) closePlanSidebar();
+          }}
+        >
+          <div className="flex min-h-0 flex-1 flex-col pt-safe pr-safe">
+            {hasPlanSidebarContent ? (
+              <PlanSidebar
+                activeProposedPlan={visibleSidebarProposedPlan}
+                label={planSidebarLabel}
+                environmentId={environmentId}
+                markdownCwd={gitCwd ?? undefined}
+                workspaceRoot={activeWorkspaceRoot}
+                mode="sheet"
+                framed={false}
+                className="max-h-[52%] min-h-0 shrink-0 border-b border-border/60"
+                onClose={() => {
+                  setMobileSessionSheetOpen(false);
+                  if (planSidebarOpen) closePlanSidebar();
+                }}
+              />
+            ) : null}
+            <SessionRail
+              active={isMobileRightDrawerOpen}
+              codexRecovery={codexRecovery}
+              onStopCodexRecovery={() => void onInterrupt()}
+              codexRecoveryStopDisabled={activeEnvironmentUnavailable || stopInFlight}
+              scheduledFollowups={scheduledFollowupsContext}
+              providerTasks={providerTasksContext}
+              plan={composerActivePlan}
+              subagents={activeSubagentEntries}
+              onOpenSubagentDetail={openSubagentDetail}
+              usage={sessionRailUsage}
+              rateLimits={sessionRailRateLimits}
+              showAntigravityQuotaStatus={shouldShowAntigravityQuotaStatus(
+                sessionRailProviderStatus,
+              )}
+              quotaContext={sessionRailQuotaContext}
+              geminiQuotaTarget={
+                quotaConnected
+                  ? geminiQuotaTarget(environmentId, sessionRailProviderStatus)
+                  : undefined
+              }
+              subagentConcurrency={sessionRailSubagentConcurrency}
+              codexContextWindow={sessionRailContextOverride}
+              usageResetAction={
+                <ProviderUsageResetButton
+                  key={`${environmentId}:${sessionRailProviderStatus?.instanceId ?? ""}`}
+                  provider={sessionRailProviderStatus}
+                  request={(input) =>
+                    requireEnvironmentConnection(environmentId).client.server.usageReset(input)
+                  }
+                />
+              }
+              onShowInComposer={() => {
+                setMobileSessionSheetOpen(false);
+                if (planSidebarOpen) closePlanSidebar();
+              }}
+              className="min-h-0 flex-1"
+            />
+          </div>
         </RightPanelSheet>
       ) : null}
 

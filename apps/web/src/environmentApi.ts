@@ -24,6 +24,9 @@ export function createEnvironmentApi(rpcClient: WsRpcClient): EnvironmentApi {
       resolveUrl: rpcClient.server.resolveInteractionUrl,
     },
     scheduledFollowups: rpcClient.scheduledFollowups,
+    workspace: rpcClient.workspace,
+    presence: rpcClient.presence,
+    notifications: rpcClient.notifications,
     projects: {
       searchEntries: rpcClient.projects.searchEntries,
       writeFile: rpcClient.projects.writeFile,
@@ -61,6 +64,7 @@ export function createEnvironmentApi(rpcClient: WsRpcClient): EnvironmentApi {
       getThreadTurnWorkLogPresence: rpcClient.orchestration.getThreadTurnWorkLogPresence,
       hardDeleteThread: rpcClient.orchestration.hardDeleteThread,
       setFollowUpEditHold: rpcClient.orchestration.setFollowUpEditHold,
+      markThreadRead: rpcClient.orchestration.markThreadRead,
       repairAssistantMessageFromProviderJournal:
         rpcClient.orchestration.repairAssistantMessageFromProviderJournal,
       repairThreadAssistantMessages: rpcClient.orchestration.repairThreadAssistantMessages,

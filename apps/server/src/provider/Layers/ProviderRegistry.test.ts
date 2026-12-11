@@ -21,6 +21,7 @@ import * as CodexErrors from "effect-codex-app-server/errors";
 import {
   ClaudeSettings,
   CodexSettings,
+  DEFAULT_MODEL,
   DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -3867,8 +3868,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
           // selectable without launching app-server or changing the first row
           // used by unconfigured accounts. Other catalogue rows can evolve.
           const modelSlugs = status.models.map((model) => model.slug);
-          assert.strictEqual(modelSlugs[0], "gpt-6-astra");
-          assert.includeMembers(modelSlugs, ["gpt-6.2-astra", "gpt-6.2-sol"]);
+          assert.strictEqual(modelSlugs[0], DEFAULT_MODEL);
+          assert.includeMembers(modelSlugs, ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol"]);
           const reasoningDescriptor = (slug: string) => {
             const descriptor = status.models
               .find((model) => model.slug === slug)

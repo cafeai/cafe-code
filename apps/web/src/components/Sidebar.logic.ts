@@ -84,7 +84,7 @@ export function buildSidebarThreadContextMenuItems(input: {
     });
   }
 
-  items.push({ id: "delete", label: uiText("Move to Recycle Bin"), destructive: true });
+  items.push({ id: "delete", label: uiText("Move to Trash"), destructive: true });
   return items;
 }
 
@@ -208,6 +208,7 @@ type ThreadStatusInput = Pick<
   | "session"
   | "liveWork"
   | "origin"
+  | "lastReadAt"
 > & {
   lastVisitedAt?: string | undefined;
   /** Earliest upcoming enabled scheduled follow-up (navigation presence only). */
@@ -336,11 +337,13 @@ export function hasUnseenCompletion(thread: ThreadStatusInput): boolean {
   if (!thread.latestTurn?.completedAt) return false;
   const completedAt = Date.parse(thread.latestTurn.completedAt);
   if (Number.isNaN(completedAt)) return false;
-  if (!thread.lastVisitedAt) return true;
+  const effectiveReadAt =
+    thread.lastReadAt !== undefined ? thread.lastReadAt : thread.lastVisitedAt;
+  if (!effectiveReadAt) return true;
 
-  const lastVisitedAt = Date.parse(thread.lastVisitedAt);
-  if (Number.isNaN(lastVisitedAt)) return true;
-  return completedAt > lastVisitedAt;
+  const lastReadAtMs = Date.parse(effectiveReadAt);
+  if (Number.isNaN(lastReadAtMs)) return true;
+  return completedAt > lastReadAtMs;
 }
 
 export function shouldClearThreadSelectionOnMouseDown(target: HTMLElement | null): boolean {

@@ -17,7 +17,12 @@ import { SessionCredentialService } from "../auth/Services/SessionCredentialServ
 import { SessionCredentialServiceLive } from "../auth/Layers/SessionCredentialService.ts";
 import { ServerSecretStoreLive } from "../auth/Layers/ServerSecretStore.ts";
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
-import { makeManagementMcpSession } from "./sessionConnection.ts";
+import {
+  makeManagementMcpSession,
+  McpSessionError,
+  toMcpAttachmentProcessError,
+} from "./sessionConnection.ts";
+import { SessionMcpFilesError } from "./sessionFiles.ts";
 import { MANAGEMENT_SESSION_TOKEN_PREFIX, makeManagementSessionRuntime } from "./sessionRuntime.ts";
 import { readBridgeConnection } from "./localBridge.ts";
 import * as Schema from "effect/Schema";
@@ -388,4 +393,38 @@ it.layer(NodeServices.layer)("launch-time management connection", (it) => {
         yield* fallbackBinding.dispose;
       }).pipe(Effect.scoped, Effect.provide(sessionsLayer.pipe(Layer.provideMerge(configLayer)))),
   );
+
+  it("maps temp-storage-full and generic MCP attachment failures to typed startup categories", () => {
+    const quotaFromFiles = toMcpAttachmentProcessError({
+      provider: "codex",
+      threadId: ThreadId.make("thread-temp-full"),
+      cause: new SessionMcpFilesError("temp-storage-full"),
+      fallbackDetail: "Could not attach Cafe management tools.",
+      fallbackCategory: "management-tools-attach",
+    });
+    expect(quotaFromFiles.startupFailureCategory).toBe("temp-storage-full");
+    expect(quotaFromFiles.detail).toContain("temporary directory");
+
+    const quotaFromMcpError = toMcpAttachmentProcessError({
+      provider: "claudeAgent",
+      threadId: ThreadId.make("thread-temp-full-2"),
+      cause: new McpSessionError({
+        message: "The server temporary directory is full or over its disk quota.",
+        startupFailureCategory: "temp-storage-full",
+      }),
+      fallbackDetail: "Could not attach Cafe management tools.",
+      fallbackCategory: "management-tools-attach",
+    });
+    expect(quotaFromMcpError.startupFailureCategory).toBe("temp-storage-full");
+
+    const genericAttach = toMcpAttachmentProcessError({
+      provider: "codex",
+      threadId: ThreadId.make("thread-generic"),
+      cause: new Error("Synthetic error"),
+      fallbackDetail: "Could not attach Cafe management tools.",
+      fallbackCategory: "management-tools-attach",
+    });
+    expect(genericAttach.startupFailureCategory).toBe("management-tools-attach");
+    expect(genericAttach.detail).toBe("Could not attach Cafe management tools.");
+  });
 });

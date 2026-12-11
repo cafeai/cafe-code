@@ -183,8 +183,8 @@ describe("Grok sandbox consent in provider settings", () => {
     expect(onCardUpdate).not.toHaveBeenCalled();
     await mounted?.unmount();
 
-    const onDialogUpdate = await mountCard(instance, provider, { settingsOpen: true });
-    await page.getByRole("button", { name: /^Advanced/ }).click();
+    const onDetailUpdate = await mountCard(instance, provider, { settingsOpen: true });
+    await page.getByRole("tab", { name: "Advanced", exact: true }).click();
     await expect
       .element(page.getByText("Protected connection checks", { exact: true }))
       .toBeVisible();
@@ -192,7 +192,7 @@ describe("Grok sandbox consent in provider settings", () => {
       .element(page.getByText("The last check verified that the sandbox starts."))
       .toBeVisible();
     await expect.element(page.getByRole("button", { name: "Use without sandbox" })).toBeVisible();
-    expect(onDialogUpdate).not.toHaveBeenCalled();
+    expect(onDetailUpdate).not.toHaveBeenCalled();
   });
 
   it("does not expose Grok consent actions or classify a different provider's sandbox field", async () => {

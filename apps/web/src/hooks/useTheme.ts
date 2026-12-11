@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
+import type { CafeAndroidBridge } from "../environments/android/bridge";
+import { readAndroidBridge } from "../environments/android/bridge";
 import { useWorkspaceEnvironmentId } from "../environments/workspace";
 import { usePrimaryEnvironmentId } from "../environments/primary";
 
@@ -21,6 +23,12 @@ const DYNAMIC_THEME_COLOR_SELECTOR = `meta[name="${THEME_COLOR_META_NAME}"][data
 let listeners: Array<() => void> = [];
 const snapshots = new Map<string, ThemeSnapshot>();
 let lastDesktopTheme: Theme | null = null;
+let lastAndroidBarState: {
+  readonly bridge: CafeAndroidBridge;
+  readonly backgroundColor: string;
+  readonly isDark: boolean;
+} | null = null;
+let colorResolutionContext: CanvasRenderingContext2D | null | undefined;
 
 function emitChange() {
   for (const listener of listeners) listener();
@@ -83,18 +91,96 @@ function resolveBrowserChromeSurface(): HTMLElement {
   );
 }
 
+function toHexByte(channel: number): string {
+  return Math.max(0, Math.min(255, Math.round(channel)))
+    .toString(16)
+    .padStart(2, "0");
+}
+
+function resolveCssColorToHex(value: string): string | null {
+  const trimmed = value.trim();
+  const hexMatch = /^#([0-9a-f]{6})$/i.exec(trimmed);
+  if (hexMatch?.[1]) {
+    return `#${hexMatch[1].toLowerCase()}`;
+  }
+  const rgbMatch =
+    /^rgba?\(\s*([+-]?\d*\.?\d+)\s*[,\s]\s*([+-]?\d*\.?\d+)\s*[,\s]\s*([+-]?\d*\.?\d+)(?:\s*[,/]\s*([+-]?\d*\.?\d+%?))?\s*\)$/i.exec(
+      trimmed,
+    );
+  if (rgbMatch) {
+    const r = Number(rgbMatch[1]);
+    const g = Number(rgbMatch[2]);
+    const b = Number(rgbMatch[3]);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}`;
+    }
+  }
+  if (colorResolutionContext === undefined && typeof document !== "undefined") {
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 1;
+      colorResolutionContext = canvas.getContext("2d", { willReadFrequently: true });
+    } catch {
+      colorResolutionContext = null;
+    }
+  }
+  const ctx = colorResolutionContext;
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, 1, 1);
+  ctx.fillStyle = "rgba(0, 0, 0, 0)";
+  ctx.fillStyle = trimmed;
+  ctx.fillRect(0, 0, 1, 1);
+  const pixel = ctx.getImageData(0, 0, 1, 1).data;
+  if ((pixel[3] ?? 0) === 0) return null;
+  return `#${toHexByte(pixel[0] ?? 0)}${toHexByte(pixel[1] ?? 0)}${toHexByte(pixel[2] ?? 0)}`;
+}
+
+function syncAndroidSystemBarAppearance(backgroundColor: string) {
+  const bridge = readAndroidBridge();
+  if (typeof bridge?.setSystemBarAppearance !== "function") return;
+  const hexColor = resolveCssColorToHex(backgroundColor);
+  if (!hexColor) return;
+  const isDark = document.documentElement.classList.contains("dark");
+  if (
+    lastAndroidBarState &&
+    lastAndroidBarState.bridge === bridge &&
+    lastAndroidBarState.backgroundColor === hexColor &&
+    lastAndroidBarState.isDark === isDark
+  ) {
+    return;
+  }
+  lastAndroidBarState = { bridge, backgroundColor: hexColor, isDark };
+  void bridge.setSystemBarAppearance({ backgroundColor: hexColor, isDark }).catch(() => {
+    if (
+      lastAndroidBarState?.bridge === bridge &&
+      lastAndroidBarState.backgroundColor === hexColor &&
+      lastAndroidBarState.isDark === isDark
+    ) {
+      lastAndroidBarState = null;
+    }
+  });
+}
+
 export function syncBrowserChromeTheme() {
   if (typeof document === "undefined" || typeof getComputedStyle === "undefined") return;
-  const surfaceColor = normalizeThemeColor(
-    getComputedStyle(resolveBrowserChromeSurface()).backgroundColor,
-  );
-  const fallbackColor = normalizeThemeColor(getComputedStyle(document.body).backgroundColor);
+  const surface = resolveBrowserChromeSurface();
+  if (surface === document.body) {
+    document.body.style.removeProperty("background-color");
+  }
+  const surfaceColor = normalizeThemeColor(getComputedStyle(surface).backgroundColor);
+  let fallbackColor: string | null = null;
+  if (!surfaceColor) {
+    document.body.style.removeProperty("background-color");
+    fallbackColor = normalizeThemeColor(getComputedStyle(document.body).backgroundColor);
+  }
   const backgroundColor = surfaceColor ?? fallbackColor;
   if (!backgroundColor) return;
 
   document.documentElement.style.backgroundColor = backgroundColor;
   document.body.style.backgroundColor = backgroundColor;
   ensureThemeColorMetaTag().setAttribute("content", backgroundColor);
+  syncAndroidSystemBarAppearance(backgroundColor);
 }
 
 const THEME_TRANSITION_CLASS = "theme-transition";
@@ -140,6 +226,7 @@ function applyTheme(theme: Theme, animate = false) {
   themeTransitionTimer = setTimeout(() => {
     root.classList.remove(THEME_TRANSITION_CLASS);
     themeTransitionTimer = null;
+    syncBrowserChromeTheme();
   }, THEME_TRANSITION_MS);
 }
 
@@ -251,4 +338,19 @@ export function useTheme() {
   }, [theme]);
 
   return { theme, setTheme, resolvedTheme } as const;
+}
+
+/**
+ * Read-only subscription to this device's primary (local) resolved theme,
+ * unaffected by which remote workspace is currently viewed and without
+ * mutating the active document's dark class.
+ */
+export function usePrimaryResolvedTheme(): "light" | "dark" {
+  const subscribePrimary = useCallback(
+    (listener: () => void) => subscribe(listener, STORAGE_KEY),
+    [],
+  );
+  const readPrimary = useCallback(() => getSnapshot(STORAGE_KEY), []);
+  const snapshot = useSyncExternalStore(subscribePrimary, readPrimary, getServerSnapshot);
+  return snapshot.theme === "system" ? (snapshot.systemDark ? "dark" : "light") : snapshot.theme;
 }

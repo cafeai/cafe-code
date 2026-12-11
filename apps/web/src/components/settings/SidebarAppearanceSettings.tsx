@@ -1,6 +1,5 @@
 import {
   DEFAULT_BRAND_WORDMARK_PREFIX,
-  DEFAULT_DESK_ENABLED,
   DEFAULT_SHOW_SIDEBAR_ATTRIBUTION,
   DEFAULT_SHOW_SIDEBAR_MASCOT,
   DEFAULT_SHOW_SIDEBAR_SEARCH,
@@ -29,7 +28,7 @@ import {
   useDesktopAppIconState,
 } from "../../appIconState";
 import { themedAppIconUrl } from "../../appIconThemes";
-import { useTheme } from "../../hooks/useTheme";
+import { usePrimaryResolvedTheme } from "../../hooks/useTheme";
 import {
   resolveSidebarImageColor,
   SIDEBAR_IMAGE_COLORS,
@@ -42,7 +41,13 @@ import { SegmentedControl } from "../ui/segmented-control";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { registerSecretIconTap } from "./secretIconTaps";
-import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
+import {
+  SettingResetButton,
+  SettingsNested,
+  SettingsNestedRow,
+  SettingsRow,
+  SettingsSection,
+} from "./settingsLayout";
 
 const APP_ICON_ACCEPT = "image/png,image/jpeg,image/webp";
 const APP_ICON_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
@@ -175,6 +180,7 @@ export function SidebarSettingsSection() {
         });
       } catch (error) {
         setImageError(
+          // brandingImages.ts only throws Cafe-authored messages.
           error instanceof Error
             ? error.message
             : uiText("Could not upload that image.", undefined, undefined, uiLocale),
@@ -198,7 +204,7 @@ export function SidebarSettingsSection() {
     <SettingsSection title={uiText("Sidebar", undefined, undefined, uiLocale)}>
       <SettingsRow
         searchId="appearance.sidebarImage"
-        title={uiText("Sidebar image", undefined, undefined, uiLocale)}
+        title={uiText("Image", undefined, "sidebar image", uiLocale)}
         resetAction={
           imageModeChanged && !uploading ? (
             <SettingResetButton
@@ -219,47 +225,55 @@ export function SidebarSettingsSection() {
           imageError ? <span className="text-destructive-foreground">{imageError}</span> : null
         }
         control={
-          <div className="flex flex-col items-end gap-3">
-            <SegmentedControl<SidebarImageMode>
-              aria-label={uiText("Sidebar image", undefined, undefined, uiLocale)}
-              value={mode}
-              onValueChange={setMode}
-              options={[
-                { value: "off", label: uiText("Off", undefined, undefined, uiLocale) },
-                { value: "match", label: uiText("Match color", undefined, undefined, uiLocale) },
-                { value: "custom", label: uiText("Custom", undefined, undefined, uiLocale) },
-              ]}
-            />
-            <div className={cn("flex items-end gap-3", mode === "off" && "opacity-50")}>
-              {mode === "custom" ? (
-                <Button
-                  disabled={uploading}
-                  size="xs"
-                  variant="outline"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  {uploading ? <Spinner aria-hidden="true" className="size-3.5" /> : null}
-                  {uiText("Choose image", undefined, undefined, uiLocale)}
-                </Button>
-              ) : null}
-              {showsEmptyCustomCard ? (
-                <div className="flex h-32 w-[6.4rem] items-center justify-center rounded-2xl border border-dashed border-border-strong text-2xs text-subtle-foreground">
+          <SegmentedControl<SidebarImageMode>
+            aria-label={uiText("Sidebar image", undefined, undefined, uiLocale)}
+            value={mode}
+            onValueChange={setMode}
+            options={[
+              { value: "off", label: uiText("Off", undefined, undefined, uiLocale) },
+              { value: "match", label: uiText("Match color", undefined, undefined, uiLocale) },
+              { value: "custom", label: uiText("Custom", undefined, undefined, uiLocale) },
+            ]}
+          />
+        }
+      >
+        <SettingsNested open={mode !== "off"}>
+          <div className="flex items-center gap-3 py-2">
+            {showsEmptyCustomCard ? (
+              <div className="flex h-16 w-12 shrink-0 items-center justify-center rounded-lg border border-dashed border-border-strong text-2xs text-subtle-foreground">
+                <PlusIcon aria-hidden="true" className="size-4" />
+                <span className="sr-only">
                   {uiText("No image", undefined, undefined, uiLocale)}
-                </div>
-              ) : (
-                <img
-                  alt=""
-                  aria-hidden="true"
-                  className="h-32 w-[6.4rem] shrink-0 select-none rounded-2xl object-cover ring-1 ring-border"
-                  draggable={false}
-                  height={128}
-                  width={102}
-                  sizes={previewUrl ? undefined : sidebarImage.sizes}
-                  src={previewUrl ?? sidebarImage.src}
-                  srcSet={previewUrl ? undefined : sidebarImage.srcSet}
-                />
-              )}
-            </div>
+                </span>
+              </div>
+            ) : (
+              <img
+                alt=""
+                aria-hidden="true"
+                className="h-16 w-12 shrink-0 select-none rounded-lg object-cover ring-1 ring-border"
+                draggable={false}
+                height={64}
+                width={48}
+                sizes={previewUrl ? undefined : sidebarImage.sizes}
+                src={previewUrl ?? sidebarImage.src}
+                srcSet={previewUrl ? undefined : sidebarImage.srcSet}
+              />
+            )}
+            {mode === "custom" ? (
+              <Button
+                disabled={uploading}
+                size="xs"
+                variant="outline"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {uploading ? <Spinner aria-hidden="true" className="size-3.5" /> : null}
+                {uiText("Choose image", undefined, undefined, uiLocale)}
+              </Button>
+            ) : (
+              <span className="text-xs text-muted-foreground">
+                {uiText("Follows your accent color.", undefined, undefined, uiLocale)}
+              </span>
+            )}
             <input
               ref={fileInputRef}
               type="file"
@@ -271,79 +285,76 @@ export function SidebarSettingsSection() {
               onChange={(event) => void handleImageChange(event)}
             />
           </div>
-        }
-      />
+          <SettingsNestedRow
+            searchId="appearance.sidebarAttribution"
+            title={uiText("Show image credit", undefined, undefined, uiLocale)}
+            resetAction={
+              settings.showSidebarAttribution !==
+              DEFAULT_UNIFIED_SETTINGS.showSidebarAttribution ? (
+                <SettingResetButton
+                  label={uiText("image credit", undefined, undefined, uiLocale)}
+                  onClick={() =>
+                    updateSettings({ showSidebarAttribution: DEFAULT_SHOW_SIDEBAR_ATTRIBUTION })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                checked={settings.showSidebarAttribution}
+                onCheckedChange={(checked) =>
+                  updateSettings({ showSidebarAttribution: Boolean(checked) })
+                }
+                aria-label={uiText("Show sidebar image credit", undefined, undefined, uiLocale)}
+              />
+            }
+          />
+        </SettingsNested>
+      </SettingsRow>
 
       <SettingsRow
         searchId="appearance.brandingPrefix"
-        title={uiText("Branding prefix", undefined, undefined, uiLocale)}
+        title={uiText("Name", undefined, "sidebar wordmark", uiLocale)}
+        // Live wordmark preview while typing (DraftInput commits on blur).
+        description={
+          <span aria-hidden="true" className="inline-flex min-w-0 items-center gap-1">
+            <CafeCodeWordmark className="min-w-0 truncate" prefix={previewPrefix} />
+            <span className={SIDEBAR_STAGE_BADGE_CLASS_NAME}>{APP_STAGE_LABEL}</span>
+          </span>
+        }
         resetAction={
           settings.brandWordmarkPrefix !== DEFAULT_UNIFIED_SETTINGS.brandWordmarkPrefix ? (
             <SettingResetButton
-              label={uiText("branding prefix", undefined, undefined, uiLocale)}
+              label={uiText("sidebar name", undefined, undefined, uiLocale)}
               onClick={() => updateSettings({ brandWordmarkPrefix: DEFAULT_BRAND_WORDMARK_PREFIX })}
             />
           ) : null
         }
         control={
-          <div className="flex w-full flex-col items-stretch gap-2 sm:w-52">
-            <DraftInput
-              aria-label={uiText("Branding prefix", undefined, undefined, uiLocale)}
-              maxLength={MAX_BRAND_WORDMARK_PREFIX_LENGTH}
-              placeholder={DEFAULT_BRAND_WORDMARK_PREFIX}
-              value={settings.brandWordmarkPrefix}
-              onInput={(event) =>
-                setPrefixDraft({
-                  saved: settings.brandWordmarkPrefix,
-                  value: event.currentTarget.value,
-                })
-              }
-              onCommit={(value) =>
-                updateSettings({
-                  brandWordmarkPrefix: value.trim().slice(0, MAX_BRAND_WORDMARK_PREFIX_LENGTH),
-                })
-              }
-            />
-            <div
-              aria-hidden="true"
-              className="flex min-w-0 items-center gap-1 rounded-lg border border-border-subtle bg-sunken px-3 py-2"
-            >
-              <CafeCodeWordmark className="min-w-0 truncate" prefix={previewPrefix} />
-              <span className={SIDEBAR_STAGE_BADGE_CLASS_NAME}>{APP_STAGE_LABEL}</span>
-            </div>
-          </div>
-        }
-      />
-
-      <SettingsRow
-        searchId="appearance.desk"
-        title={uiText("Desk", undefined, undefined, uiLocale)}
-        description={uiText(
-          "Off shows only Projects, without the Desk/Projects switch.",
-          undefined,
-          undefined,
-          uiLocale,
-        )}
-        resetAction={
-          settings.deskEnabled !== DEFAULT_UNIFIED_SETTINGS.deskEnabled ? (
-            <SettingResetButton
-              label={uiText("Desk", undefined, undefined, uiLocale)}
-              onClick={() => updateSettings({ deskEnabled: DEFAULT_DESK_ENABLED })}
-            />
-          ) : null
-        }
-        control={
-          <Switch
-            checked={settings.deskEnabled}
-            onCheckedChange={(checked) => updateSettings({ deskEnabled: Boolean(checked) })}
-            aria-label={uiText("Enable Desk", undefined, undefined, uiLocale)}
+          <DraftInput
+            className="w-full sm:w-48"
+            aria-label={uiText("Sidebar name", undefined, undefined, uiLocale)}
+            maxLength={MAX_BRAND_WORDMARK_PREFIX_LENGTH}
+            placeholder={DEFAULT_BRAND_WORDMARK_PREFIX}
+            value={settings.brandWordmarkPrefix}
+            onInput={(event) =>
+              setPrefixDraft({
+                saved: settings.brandWordmarkPrefix,
+                value: event.currentTarget.value,
+              })
+            }
+            onCommit={(value) =>
+              updateSettings({
+                brandWordmarkPrefix: value.trim().slice(0, MAX_BRAND_WORDMARK_PREFIX_LENGTH),
+              })
+            }
           />
         }
       />
 
       <SettingsRow
         searchId="appearance.sidebarSearch"
-        title={uiText("Sidebar search", undefined, undefined, uiLocale)}
+        title={uiText("Search button", undefined, undefined, uiLocale)}
         resetAction={
           settings.showSidebarSearch !== DEFAULT_UNIFIED_SETTINGS.showSidebarSearch ? (
             <SettingResetButton
@@ -360,30 +371,7 @@ export function SidebarSettingsSection() {
           />
         }
       />
-
-      <SettingsRow
-        searchId="appearance.sidebarAttribution"
-        title={uiText("Sidebar attribution", undefined, undefined, uiLocale)}
-        resetAction={
-          settings.showSidebarAttribution !== DEFAULT_UNIFIED_SETTINGS.showSidebarAttribution ? (
-            <SettingResetButton
-              label={uiText("sidebar attribution", undefined, undefined, uiLocale)}
-              onClick={() =>
-                updateSettings({ showSidebarAttribution: DEFAULT_SHOW_SIDEBAR_ATTRIBUTION })
-              }
-            />
-          ) : null
-        }
-        control={
-          <Switch
-            checked={settings.showSidebarAttribution}
-            onCheckedChange={(checked) =>
-              updateSettings({ showSidebarAttribution: Boolean(checked) })
-            }
-            aria-label={uiText("Show sidebar attribution", undefined, undefined, uiLocale)}
-          />
-        }
-      />
+      <AppIconSettingsRow />
     </SettingsSection>
   );
 }
@@ -400,20 +388,20 @@ function useObjectUrl(bytes: Uint8Array | null | undefined): string | null {
 
 function appIconTileClass(selected: boolean) {
   return cn(
-    "flex size-18 items-center justify-center overflow-hidden rounded-2xl bg-muted ring-1 ring-border transition-shadow duration-(--duration-fast)",
+    "flex size-10 items-center justify-center overflow-hidden rounded-xl bg-muted ring-1 ring-border transition-shadow duration-(--duration-fast)",
     selected && "ring-2 ring-primary ring-offset-2 ring-offset-card",
   );
 }
 
 /**
  * Desktop app only: this computer's Dock/taskbar icon. Default is colored like
- * the accent color and theme; clicking the "Icon" title 10 times swaps it for
- * Dekai (and back). A custom upload replaces both.
+ * the accent color and theme; clicking the "App icon" title 10 times swaps it
+ * for Dekai (and back). A custom upload replaces both.
  */
-export function AppIconSettingsSection() {
+export function AppIconSettingsRow() {
   const uiLocale = useUiLocale();
-  const { resolvedTheme } = useTheme();
-  const accentColor = useSettings((settings) => settings.appAccentColor);
+  const resolvedTheme = usePrimaryResolvedTheme();
+  const accentColor = useSettings((settings) => settings.appAccentColor, { environmentId: null });
   const state = useDesktopAppIconState();
   const available = isDesktopAppIconAvailable();
   const [busy, setBusy] = useState(false);
@@ -539,101 +527,98 @@ export function AppIconSettingsSection() {
   const selectedSource = state?.source ?? "default";
 
   return (
-    <SettingsSection title={uiText("App icon", undefined, undefined, uiLocale)}>
-      <SettingsRow
-        searchId="appearance.appIcon"
-        title={
+    <SettingsRow
+      searchId="appearance.appIcon"
+      title={
+        <button
+          type="button"
+          className="cursor-default select-none outline-hidden focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={handleTitleClick}
+        >
+          {uiText("App icon", undefined, undefined, uiLocale)}
+        </button>
+      }
+      resetAction={
+        state && (state.variant !== "standard" || state.source !== "default") && !busy ? (
+          <SettingResetButton
+            label={uiText("app icon", undefined, undefined, uiLocale)}
+            onClick={() => void applyDefault("standard")}
+          />
+        ) : null
+      }
+      status={
+        status ? (
+          <span className={status.error ? "text-destructive-foreground" : undefined}>
+            {status.text}
+          </span>
+        ) : null
+      }
+      control={
+        <div className="flex items-start gap-4" aria-busy={busy}>
           <button
             type="button"
-            className="cursor-default select-none outline-hidden focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={handleTitleClick}
+            aria-pressed={selectedSource === "default"}
+            disabled={!state || busy}
+            className="flex cursor-pointer flex-col items-center gap-1.5 text-2xs text-muted-foreground outline-hidden disabled:cursor-default aria-pressed:text-foreground focus-visible:[&>span]:ring-2 focus-visible:[&>span]:ring-ring"
+            onClick={() => void applyDefault(variant)}
           >
-            {uiText("Icon", undefined, "app icon setting", uiLocale)}
-          </button>
-        }
-        description={uiText("Default follows the accent color.", undefined, undefined, uiLocale)}
-        resetAction={
-          state && (state.variant !== "standard" || state.source !== "default") && !busy ? (
-            <SettingResetButton
-              label={uiText("app icon", undefined, undefined, uiLocale)}
-              onClick={() => void applyDefault("standard")}
-            />
-          ) : null
-        }
-        status={
-          status ? (
-            <span className={status.error ? "text-destructive-foreground" : undefined}>
-              {status.text}
+            <span className={appIconTileClass(selectedSource === "default")}>
+              <img
+                alt=""
+                className="size-full object-cover"
+                draggable={false}
+                src={themedAppIconUrl(variant, colorId, resolvedTheme)}
+              />
             </span>
-          ) : null
-        }
-        control={
-          <div className="flex items-start gap-4" aria-busy={busy}>
-            <button
-              type="button"
-              aria-pressed={selectedSource === "default"}
-              disabled={!state || busy}
-              className="flex cursor-pointer flex-col items-center gap-1.5 text-2xs text-muted-foreground outline-hidden disabled:cursor-default aria-pressed:text-foreground focus-visible:[&>span]:ring-2 focus-visible:[&>span]:ring-ring"
-              onClick={() => void applyDefault(variant)}
-            >
-              <span className={appIconTileClass(selectedSource === "default")}>
+            {variant === "dekai"
+              ? uiText("Dekai", undefined, "secret app icon name", uiLocale)
+              : uiText("Default", undefined, "default app icon", uiLocale)}
+          </button>
+          <button
+            type="button"
+            aria-pressed={selectedSource === "custom"}
+            disabled={!state || busy}
+            className="flex cursor-pointer flex-col items-center gap-1.5 text-2xs text-muted-foreground outline-hidden disabled:cursor-default aria-pressed:text-foreground focus-visible:[&>span]:ring-2 focus-visible:[&>span]:ring-ring"
+            onClick={() => {
+              if (!state) return;
+              // Without a stored icon, or when it is already in use, choose a new image.
+              if (!customPreviewUrl || state.source === "custom") {
+                fileInputRef.current?.click();
+                return;
+              }
+              setBusy(true);
+              void setDesktopAppIcon({ variant: state.variant, source: "custom" })
+                .catch(failed)
+                .finally(() => setBusy(false));
+            }}
+          >
+            <span className={appIconTileClass(selectedSource === "custom")}>
+              {busy ? (
+                <Spinner aria-hidden="true" className="size-4" />
+              ) : customPreviewUrl ? (
                 <img
                   alt=""
                   className="size-full object-cover"
                   draggable={false}
-                  src={themedAppIconUrl(variant, colorId, resolvedTheme)}
+                  src={customPreviewUrl}
                 />
-              </span>
-              {variant === "dekai"
-                ? uiText("Dekai", undefined, "secret app icon name", uiLocale)
-                : uiText("Default", undefined, "default app icon", uiLocale)}
-            </button>
-            <button
-              type="button"
-              aria-pressed={selectedSource === "custom"}
-              disabled={!state || busy}
-              className="flex cursor-pointer flex-col items-center gap-1.5 text-2xs text-muted-foreground outline-hidden disabled:cursor-default aria-pressed:text-foreground focus-visible:[&>span]:ring-2 focus-visible:[&>span]:ring-ring"
-              onClick={() => {
-                if (!state) return;
-                // Without a stored icon, or when it is already in use, choose a new image.
-                if (!customPreviewUrl || state.source === "custom") {
-                  fileInputRef.current?.click();
-                  return;
-                }
-                setBusy(true);
-                void setDesktopAppIcon({ variant: state.variant, source: "custom" })
-                  .catch(failed)
-                  .finally(() => setBusy(false));
-              }}
-            >
-              <span className={appIconTileClass(selectedSource === "custom")}>
-                {busy ? (
-                  <Spinner aria-hidden="true" className="size-4" />
-                ) : customPreviewUrl ? (
-                  <img
-                    alt=""
-                    className="size-full object-cover"
-                    draggable={false}
-                    src={customPreviewUrl}
-                  />
-                ) : (
-                  <PlusIcon aria-hidden="true" className="size-5 text-subtle-foreground" />
-                )}
-              </span>
-              {uiText("Custom", undefined, undefined, uiLocale)}
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept={APP_ICON_ACCEPT}
-              aria-label={uiText("App icon file", undefined, undefined, uiLocale)}
-              className="sr-only"
-              tabIndex={-1}
-              onChange={(event) => void handleCustomFile(event)}
-            />
-          </div>
-        }
-      />
-    </SettingsSection>
+              ) : (
+                <PlusIcon aria-hidden="true" className="size-5 text-subtle-foreground" />
+              )}
+            </span>
+            {uiText("Custom", undefined, undefined, uiLocale)}
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={APP_ICON_ACCEPT}
+            aria-label={uiText("App icon file", undefined, undefined, uiLocale)}
+            className="sr-only"
+            tabIndex={-1}
+            onChange={(event) => void handleCustomFile(event)}
+          />
+        </div>
+      }
+    />
   );
 }

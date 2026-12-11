@@ -361,6 +361,7 @@ it("requires an explicit Debug native-state sharing choice and keeps it out of P
     </TooltipProvider>
   );
   mounted = await render(card(fixture.instance));
+  await page.getByRole("tab", { name: "Advanced", exact: true }).click();
   const sharing = page.getByRole("switch", {
     name: "Allow shared native provider state",
     exact: true,
@@ -387,7 +388,7 @@ it("requires an explicit Debug native-state sharing choice and keeps it out of P
   expect(fixture.onRestartRuntime).not.toHaveBeenCalled();
 });
 
-it("edits a scoped account concurrency default without changing runtime config or restarting", async () => {
+it("shows one merged subagent limit and migrates a legacy runtime value only on edit", async () => {
   const fixture = cardFixture("minimal", true);
   const instance = { ...fixture.instance, config: { maxConcurrentSubagents: 6 } };
   const card = (current: ProviderInstanceConfig) => (
@@ -413,18 +414,26 @@ it("edits a scoped account concurrency default without changing runtime config o
     </TooltipProvider>
   );
   mounted = await render(card(instance));
-  const input = page.getByRole("spinbutton", { name: "Default subagent limit", exact: true });
+  const input = page.getByRole("spinbutton", { name: "Subagents at once", exact: true });
+  // Reading shows the legacy runtime value and warns that saving moves it.
+  await expect.element(input).toHaveValue(6);
+  await expect
+    .element(page.getByText(/Saving moves this out of the runtime settings/))
+    .toBeVisible();
+  expect(fixture.onUpdate).not.toHaveBeenCalled();
   await input.fill("12");
   await page.getByRole("heading", { name: `${fixture.displayName} settings`, exact: true }).click();
+  // One update stores the account default and removes the legacy key, so
+  // the two stored limits can no longer disagree.
   expect(fixture.onUpdate).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      defaultMaxConcurrentSubagents: 12,
-      config: { maxConcurrentSubagents: 6 },
-    }),
+    expect.objectContaining({ defaultMaxConcurrentSubagents: 12, config: {} }),
   );
   // Mirror the settings acknowledgement before testing reset: an unchanged
   // blank value is deliberately not an update in the shared blur editor.
-  await mounted.rerender(card({ ...instance, defaultMaxConcurrentSubagents: 12 }));
+  await mounted.rerender(card({ ...instance, config: {}, defaultMaxConcurrentSubagents: 12 }));
+  await expect
+    .element(page.getByText(/Saving moves this out of the runtime settings/))
+    .not.toBeInTheDocument();
   fixture.onUpdate.mockClear();
   await input.fill("65");
   await page.getByRole("heading", { name: `${fixture.displayName} settings`, exact: true }).click();
@@ -500,7 +509,7 @@ it("validates and clears the Codex account context default without runtime write
   expect(api.ensureLocalApi).not.toHaveBeenCalled();
 });
 
-it("keeps runtime settings in a collapsed Advanced section with the reload warning", async () => {
+it("keeps runtime settings in the Advanced tab with the reload warning", async () => {
   const fixture = cardFixture("minimal", true);
   const instance = {
     ...fixture.instance,
@@ -527,24 +536,23 @@ it("keeps runtime settings in a collapsed Advanced section with the reload warni
       />
     </TooltipProvider>,
   );
-  // Collapsed by default; the trigger still says a stored value differs from
-  // its default (the default binary path does not count).
-  const trigger = page.getByRole("button", { name: "Advanced · 1 customized" });
-  await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+  const trigger = page.getByRole("tab", { name: "Advanced", exact: true });
+  await expect.element(trigger).toHaveAttribute("aria-selected", "false");
   await expect
     .element(page.getByRole("textbox", { name: "Codex home folder" }))
     .not.toBeInTheDocument();
   await trigger.click();
-  await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect.element(trigger).toHaveAttribute("aria-selected", "true");
   await expect
     .element(page.getByText("Saving these reloads the account and can end active chats."))
     .toBeVisible();
   await expect
     .element(page.getByRole("textbox", { name: "Codex home folder" }))
     .toHaveValue("/test/codex-home");
+  // The legacy runtime limit is merged into Defaults → Subagents at once.
   await expect
     .element(page.getByRole("spinbutton", { name: "Maximum concurrent subagents" }))
-    .toBeVisible();
+    .not.toBeInTheDocument();
   await expect
     .element(page.getByRole("textbox", { name: "VARIABLE_NAME" }))
     .not.toBeInTheDocument();
@@ -580,7 +588,6 @@ function expectControlsWithinHeader(card: HTMLElement, inline: boolean) {
   }
 
   const controls = Array.from(actions.querySelectorAll<HTMLElement>("button, [role='switch']"));
-  expect(controls.length).toBeGreaterThanOrEqual(3);
   for (const [index, control] of controls.entries()) {
     const bounds = control.getBoundingClientRect();
     expect(bounds.width).toBeGreaterThan(0);
@@ -691,17 +698,20 @@ describe("Provider instance card layout", () => {
         .first()
         .click();
       expect(eligible.onSettingsOpenChange).toHaveBeenCalledExactlyOnceWith(true);
+      const actions = page
+        .getByRole("button", { name: `More actions for ${eligible.displayName}`, exact: true })
+        .first();
+      await actions.click();
       await page
-        .getByRole("button", {
+        .getByRole("menuitem", {
           name: `Clear ${eligible.displayName} as default provider`,
           exact: true,
         })
-        .first()
         .click();
       expect(eligible.onSetDefaultProvider).toHaveBeenCalledExactlyOnceWith(false);
+      await actions.click();
       await page
-        .getByRole("button", { name: `Restart ${eligible.displayName} runtime`, exact: true })
-        .first()
+        .getByRole("menuitem", { name: `Restart ${eligible.displayName} runtime`, exact: true })
         .click();
       expect(eligible.onRestartRuntime).toHaveBeenCalledOnce();
       await page
@@ -772,24 +782,37 @@ describe("Provider instance card layout", () => {
       .click();
     expect(minimal!.onSettingsOpenChange).toHaveBeenCalledExactlyOnceWith(true);
     await page
-      .getByRole("button", { name: `Set ${minimal!.displayName} as default provider`, exact: true })
+      .getByRole("button", { name: `More actions for ${minimal!.displayName}`, exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", {
+        name: `Set ${minimal!.displayName} as default provider`,
+        exact: true,
+      })
       .click();
     expect(minimal!.onSetDefaultProvider).toHaveBeenCalledExactlyOnceWith(true);
+    const more = page.getByRole("button", {
+      name: `More actions for ${multiple!.displayName}`,
+      exact: true,
+    });
+    await more.click();
     await page
-      .getByRole("button", {
+      .getByRole("menuitem", {
         name: `Clear ${multiple!.displayName} as default provider`,
         exact: true,
       })
       .click();
     expect(multiple!.onSetDefaultProvider).toHaveBeenCalledExactlyOnceWith(false);
+    await more.click();
     await page
-      .getByRole("button", { name: `Restart ${multiple!.displayName} runtime`, exact: true })
+      .getByRole("menuitem", { name: `Restart ${multiple!.displayName} runtime`, exact: true })
       .click();
     expect(multiple!.onRestartRuntime).toHaveBeenCalledOnce();
     await page.getByRole("button", { name: "Log in", exact: true }).click();
     expect(login!.onLogIn).toHaveBeenCalledOnce();
+    await more.click();
     await page
-      .getByRole("button", {
+      .getByRole("menuitem", {
         name: `Delete provider instance ${multiple!.instanceId}`,
         exact: true,
       })

@@ -799,62 +799,6 @@ describe("ChatView full app (standalone)", () => {
         }
       },
     );
-    it("dispatches native review without clearing unconfirmed inherited account policy", async () => {
-      const base = policySnapshot(undefined, 12);
-      const mounted = await mountChatView({
-        viewport: WIDE_FOOTER_VIEWPORT,
-        snapshot: base,
-        configureFixture: (next) => {
-          configureLiveDefaults(next);
-          next.serverConfig = {
-            ...next.serverConfig,
-            providers: next.serverConfig.providers.map((provider) => ({
-              ...provider,
-              runtimeCapabilities: {
-                liveSteer: "unsupported",
-                threadGoals: "unsupported",
-                ...provider.runtimeCapabilities,
-                subagentConcurrency: false,
-              },
-            })),
-          };
-        },
-        resolveRpc: (body) =>
-          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 2 } : undefined,
-      });
-      try {
-        await waitForServerConfigToApply();
-        const prompt = "Keep this unsent review draft";
-        useComposerDraftStore.getState().setPrompt(THREAD_REF, prompt);
-        await page.getByRole("button", { name: "Code review", exact: true }).click();
-        await page.getByRole("button", { name: "Start review", exact: true }).click();
-        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(prompt);
-        await vi.waitFor(() =>
-          expect(wsRequests.filter((body) => body.type === "thread.turn.start")).toHaveLength(1),
-        );
-        expect(wsRequests.find((body) => body.type === "thread.turn.start")).toMatchObject({
-          threadId: THREAD_ID,
-          message: {
-            text: "Code review: uncommitted changes",
-            attachments: [],
-          },
-          codexReview: { type: "uncommittedChanges" },
-        });
-        expect(
-          wsRequests.some(
-            (body) => body.type === "thread.create" || body.type === "thread.session.stop",
-          ),
-        ).toBe(false);
-        expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.subagentLimits).toEqual(
-          base.threads[0]!.subagentLimits,
-        );
-        expect(
-          getServerConfig()?.settings.providerInstances[account]?.defaultMaxConcurrentSubagents,
-        ).toBe(12);
-      } finally {
-        await mounted.cleanup();
-      }
-    });
     it("dispatches a send exactly once after optional policy support changes during preparation", async (context) => {
       // An older owner can still return a saved Plan setting during preparation.
       const original = policySnapshot(undefined, 12);

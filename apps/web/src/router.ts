@@ -3,10 +3,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRouter, RouterHistory } from "@tanstack/react-router";
 
 import { AppAtomRegistryProvider } from "./rpc/atomRegistry";
+import { installSettingsReturnTracker } from "./hooks/useSettingsBackNavigation";
 import { routeTree } from "./routeTree.gen";
 
-export function getRouter(history: RouterHistory) {
+export function getRouter(
+  history: RouterHistory,
+  options?: { readonly persistSettingsReturnHistory?: boolean },
+) {
   const queryClient = new QueryClient();
+  installSettingsReturnTracker(history, {
+    persistToSessionStorage: options?.persistSettingsReturnHistory ?? false,
+  });
 
   return createRouter({
     routeTree,

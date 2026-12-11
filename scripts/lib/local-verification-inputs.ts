@@ -213,7 +213,11 @@ function excludedSource(path: string): boolean {
   if (/^apps\/web\/\.tanstack\/tmp(?:\/|$)/u.test(path)) return true;
   // Direct manual `cargo build` inside the native Rust helper crates writes into
   // their gitignored target directories; build scripts use apps/server/build.
-  if (/^apps\/server\/native\/(?:cafe-mcp-bridge|cafe-process-monitor)\/target(?:\/|$)/u.test(path))
+  if (
+    /^apps\/server\/native\/(?:cafe-mcp-bridge|cafe-process-monitor|cafe-webrtc-helper)\/target(?:\/|$)/u.test(
+      path,
+    )
+  )
     return true;
   const workspace = sourceWorkspaceRoot(path);
   if (workspace !== undefined) {

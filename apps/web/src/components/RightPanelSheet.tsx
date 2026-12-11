@@ -1,7 +1,7 @@
 import { type ReactNode } from "react";
 
 import { RIGHT_PANEL_SHEET_CLASS_NAME } from "../rightPanelLayout";
-import { Sheet, SheetPopup } from "./ui/sheet";
+import { Drawer, DrawerPopup } from "./ui/drawer";
 
 export function RightPanelSheet(props: {
   children: ReactNode;
@@ -9,7 +9,8 @@ export function RightPanelSheet(props: {
   onClose: () => void;
 }) {
   return (
-    <Sheet
+    <Drawer
+      side="right"
       open={props.open}
       onOpenChange={(open) => {
         if (!open) {
@@ -17,14 +18,14 @@ export function RightPanelSheet(props: {
         }
       }}
     >
-      <SheetPopup
+      <DrawerPopup
         side="right"
         showCloseButton={false}
-        keepMounted
+        showHandle={false}
         className={RIGHT_PANEL_SHEET_CLASS_NAME}
       >
         {props.children}
-      </SheetPopup>
-    </Sheet>
+      </DrawerPopup>
+    </Drawer>
   );
 }

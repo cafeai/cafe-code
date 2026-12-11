@@ -35,6 +35,7 @@ import {
   resolveEffectiveEnvMode,
   shouldIncludeBranchPickerItem,
 } from "./BranchToolbar.logic";
+import { useHasOnScreenKeyboard } from "../hooks/useMediaQuery";
 import { Button } from "./ui/button";
 import {
   Combobox,
@@ -47,6 +48,14 @@ import {
   ComboboxStatus,
   ComboboxTrigger,
 } from "./ui/combobox";
+import {
+  Drawer,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerPopup,
+  DrawerTitle,
+  DrawerTrigger,
+} from "./ui/drawer";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 
 interface BranchToolbarBranchSelectorProps {
@@ -593,6 +602,106 @@ export function BranchToolbarBranchSelector({
     );
   }
 
+  const useBottomDrawer = useHasOnScreenKeyboard();
+
+  const branchSearchInput = (
+    <div className="border-b p-1">
+      <ComboboxInput
+        className="[&_input]:font-sans rounded-md"
+        inputClassName="ring-0"
+        placeholder={uiText("Search refs...", undefined, undefined, uiLocale)}
+        showTrigger={false}
+        size="sm"
+        value={branchQuery}
+        onChange={(event) => setBranchQuery(event.target.value)}
+      />
+    </div>
+  );
+
+  const branchListContent = (listClassName?: string, virtualHeight?: string) => (
+    <>
+      <ComboboxEmpty>{uiText("No refs found.", undefined, undefined, uiLocale)}</ComboboxEmpty>
+      {shouldVirtualizeBranchList ? (
+        <ComboboxListVirtualized>
+          <LegendList<string>
+            ref={branchListRef}
+            data={filteredBranchPickerItems}
+            keyExtractor={(item) => item}
+            renderItem={({ item, index }) => renderPickerItem(item, index)}
+            estimatedItemSize={useBottomDrawer ? 40 : 28}
+            drawDistance={336}
+            onEndReached={() => {
+              if (hasNextPage && !isFetchingNextPage) {
+                void fetchNextPage().catch(() => undefined);
+              }
+            }}
+            style={{ maxHeight: virtualHeight ?? "14rem" }}
+          />
+        </ComboboxListVirtualized>
+      ) : (
+        <ComboboxList ref={setBranchListRef} className={listClassName ?? "max-h-56"}>
+          {filteredBranchPickerItems.map((itemValue, index) => renderPickerItem(itemValue, index))}
+        </ComboboxList>
+      )}
+      {branchStatusText ? <ComboboxStatus>{branchStatusText}</ComboboxStatus> : null}
+    </>
+  );
+
+  if (useBottomDrawer) {
+    return (
+      <Drawer side="bottom" open={isBranchMenuOpen} onOpenChange={handleOpenChange}>
+        <DrawerTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="xs"
+              className={cn("min-w-0 text-muted-foreground hover:text-foreground", className)}
+              disabled={(isBranchesSearchPending && refs.length === 0) || isBranchActionPending}
+            />
+          }
+        >
+          <span className="min-w-0 max-w-[240px] truncate">{triggerLabel}</span>
+          <ChevronDownIcon className="shrink-0" />
+        </DrawerTrigger>
+        <DrawerPopup side="bottom" showCloseButton={false} className="max-h-[82dvh] p-0 pb-safe">
+          <DrawerHeader className="sr-only">
+            <DrawerTitle>{uiText("Select branch", undefined, undefined, uiLocale)}</DrawerTitle>
+            <DrawerDescription>
+              {uiText("Search or create a Git ref.", undefined, undefined, uiLocale)}
+            </DrawerDescription>
+          </DrawerHeader>
+          <Combobox
+            inline
+            items={branchPickerItems}
+            filteredItems={filteredBranchPickerItems}
+            autoHighlight
+            virtualized={shouldVirtualizeBranchList}
+            onItemHighlighted={(_value, eventDetails) => {
+              if (
+                !isBranchMenuOpen ||
+                eventDetails.index < 0 ||
+                eventDetails.reason !== "keyboard"
+              ) {
+                return;
+              }
+              branchListRef.current?.scrollIndexIntoView?.({
+                index: eventDetails.index,
+                animated: false,
+              });
+            }}
+            open
+            value={resolvedActiveBranch}
+          >
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden [&_[role='option']]:min-h-10">
+              <div className="px-2 pt-1">{branchSearchInput}</div>
+              {branchListContent("min-h-0 flex-1 max-h-[60dvh]", "60dvh")}
+            </div>
+          </Combobox>
+        </DrawerPopup>
+      </Drawer>
+    );
+  }
+
   return (
     <Combobox
       items={branchPickerItems}
@@ -621,44 +730,8 @@ export function BranchToolbarBranchSelector({
         <ChevronDownIcon className="shrink-0" />
       </ComboboxTrigger>
       <ComboboxPopup align="end" side="top" className="w-80">
-        <div className="border-b p-1">
-          <ComboboxInput
-            className="[&_input]:font-sans rounded-md"
-            inputClassName="ring-0"
-            placeholder={uiText("Search refs...", undefined, undefined, uiLocale)}
-            showTrigger={false}
-            size="sm"
-            value={branchQuery}
-            onChange={(event) => setBranchQuery(event.target.value)}
-          />
-        </div>
-        <ComboboxEmpty>{uiText("No refs found.", undefined, undefined, uiLocale)}</ComboboxEmpty>
-
-        {shouldVirtualizeBranchList ? (
-          <ComboboxListVirtualized>
-            <LegendList<string>
-              ref={branchListRef}
-              data={filteredBranchPickerItems}
-              keyExtractor={(item) => item}
-              renderItem={({ item, index }) => renderPickerItem(item, index)}
-              estimatedItemSize={28}
-              drawDistance={336}
-              onEndReached={() => {
-                if (hasNextPage && !isFetchingNextPage) {
-                  void fetchNextPage().catch(() => undefined);
-                }
-              }}
-              style={{ maxHeight: "14rem" }}
-            />
-          </ComboboxListVirtualized>
-        ) : (
-          <ComboboxList ref={setBranchListRef} className="max-h-56">
-            {filteredBranchPickerItems.map((itemValue, index) =>
-              renderPickerItem(itemValue, index),
-            )}
-          </ComboboxList>
-        )}
-        {branchStatusText ? <ComboboxStatus>{branchStatusText}</ComboboxStatus> : null}
+        {branchSearchInput}
+        {branchListContent()}
       </ComboboxPopup>
     </Combobox>
   );

@@ -5,6 +5,7 @@ import {
   replaceClientSettingsSnapshot,
   setClientSettingsHydrated,
 } from "./hooks/clientSettingsState";
+import { readBrowserDevicePreferences } from "./hooks/devicePreferencesState";
 import { initializeUiLocale } from "./i18n";
 
 /** Read only the existing public client preference. The restricted recording
@@ -40,6 +41,36 @@ export async function initializeApplicationLanguage(
   // the window. Do not add an IPC/file-read wait to desktop first paint; the
   // ordinary existing settings hydration/authoritative stream still follows.
   if (bridge?.initialUiLocale) return dispose;
+
+  if (bridge && typeof bridge.getDevicePreferences === "function") {
+    try {
+      const devicePrefs = await bridge.getDevicePreferences();
+      if (devicePrefs) {
+        replaceClientSettingsSnapshot({
+          ...DEFAULT_CLIENT_SETTINGS,
+          languagePreference: devicePrefs.languagePreference,
+        });
+        setUiLocale(resolveUiLocale(devicePrefs.languagePreference, systemLanguages));
+        setClientSettingsHydrated(true);
+        initializeUiLocale(document);
+        return dispose;
+      }
+    } catch {
+      // Preference availability is not provider/session authority.
+    }
+  } else if (!bridge) {
+    const devicePrefs = readBrowserDevicePreferences();
+    if (devicePrefs) {
+      replaceClientSettingsSnapshot({
+        ...DEFAULT_CLIENT_SETTINGS,
+        languagePreference: devicePrefs.languagePreference,
+      });
+      setUiLocale(resolveUiLocale(devicePrefs.languagePreference, systemLanguages));
+      setClientSettingsHydrated(true);
+      initializeUiLocale(document);
+      return dispose;
+    }
+  }
 
   let persisted: ClientSettings | null = null;
   try {

@@ -29,6 +29,63 @@ describe("Desk timeline review state", () => {
       initialScrollAtEnd: false,
       initialScrollIndex: { index: 2, viewOffset: -15 },
     });
+    expect(cache.get("env:thread")?.currentMessageOffscreenBelow).toBe(false);
+    rememberTimelineView(
+      cache,
+      "env:tall-current-onscreen",
+      {
+        data: [{ id: "a" }, { id: "b" }],
+        start: 1,
+        scroll: 400,
+        contentLength: 3_000,
+        scrollLength: 500,
+        positionAtIndex: (index) => (index === 1 ? 200 : 0),
+      },
+      false,
+    );
+    expect(cache.get("env:tall-current-onscreen")?.currentMessageOffscreenBelow).toBe(false);
+    rememberTimelineView(
+      cache,
+      "env:current-offscreen-below",
+      {
+        data: [{ id: "a" }, { id: "b" }],
+        start: 0,
+        scroll: 100,
+        contentLength: 2_000,
+        scrollLength: 500,
+        positionAtIndex: (index) => (index === 1 ? 1_200 : 0),
+      },
+      false,
+    );
+    expect(cache.get("env:current-offscreen-below")?.currentMessageOffscreenBelow).toBe(true);
+    rememberTimelineView(
+      cache,
+      "env:explicit-offscreen",
+      {
+        data: [{ id: "a" }, { id: "b" }],
+        start: 0,
+        scroll: 100,
+        positionAtIndex: () => 0,
+      },
+      false,
+      true,
+    );
+    expect(cache.get("env:explicit-offscreen")?.currentMessageOffscreenBelow).toBe(true);
+    rememberTimelineView(
+      cache,
+      "env:following",
+      {
+        data: [{ id: "a" }, { id: "b" }],
+        start: 0,
+        scroll: 100,
+        contentLength: 2_000,
+        scrollLength: 500,
+        positionAtIndex: (index) => (index === 1 ? 1_200 : 0),
+      },
+      true,
+      true,
+    );
+    expect(cache.get("env:following")?.currentMessageOffscreenBelow).toBe(false);
   });
   it("keeps tail following and uses a bounded offset fallback for a missing row", () => {
     const position = { following: false, rowId: "gone", offset: 10, scroll: 250 };

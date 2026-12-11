@@ -3,6 +3,9 @@ import type { ContextMenuItem, LocalApi } from "@cafecode/contracts";
 
 import { resetGitStatusStateForTests } from "./lib/gitStatusState";
 import { __resetClientSettingsPersistenceForTests } from "./hooks/clientSettingsState";
+import { __resetDeviceKeybindingsForTests } from "./hooks/deviceKeybindingsState";
+import { __resetDevicePreferencesForTests } from "./hooks/devicePreferencesState";
+import { __resetMachineSettingsForTests } from "./hooks/machineSettingsState";
 import { resetSourceControlDiscoveryStateForTests } from "./lib/sourceControlDiscoveryState";
 import { resetRequestLatencyStateForTests } from "./rpc/requestLatencyState";
 import { resetServerStateForTests } from "./rpc/serverState";
@@ -18,6 +21,8 @@ import {
 import { getPrimaryKnownEnvironment } from "./environments/primary";
 import { type WsRpcClient } from "./rpc/wsRpcClient";
 import { showContextMenuFallback } from "./contextMenuFallback";
+import { readAndroidBridge } from "./environments/android/bridge";
+import { requestInAppConfirm } from "./lib/confirmDialog";
 import { getLocalShellCapabilities } from "./localCapabilities";
 import {
   readBrowserClientSettings,
@@ -52,7 +57,7 @@ function createBrowserLocalApi(rpcClient?: WsRpcClient): LocalApi {
         if (window.desktopBridge) {
           return window.desktopBridge.confirm(message);
         }
-        return window.confirm(message);
+        return requestInAppConfirm(message);
       },
     },
     shell: {
@@ -82,6 +87,11 @@ function createBrowserLocalApi(rpcClient?: WsRpcClient): LocalApi {
           if (!opened) {
             throw new Error(uiText("Unable to open link."));
           }
+          return;
+        }
+        const androidBridge = readAndroidBridge();
+        if (typeof androidBridge?.openExternal === "function") {
+          androidBridge.openExternal(url);
           return;
         }
 
@@ -205,6 +215,14 @@ function createBrowserLocalApi(rpcClient?: WsRpcClient): LocalApi {
         rpcClient
           ? rpcClient.server.openSystemPromptFile()
           : Promise.reject(unavailableLocalBackendError()),
+      getSystemPrompt: () =>
+        rpcClient
+          ? rpcClient.server.getSystemPrompt()
+          : Promise.reject(unavailableLocalBackendError()),
+      setSystemPrompt: (input) =>
+        rpcClient
+          ? rpcClient.server.setSystemPrompt(input)
+          : Promise.reject(unavailableLocalBackendError()),
       upsertKeybinding: (input) =>
         rpcClient
           ? rpcClient.server.upsertKeybinding(input)
@@ -286,6 +304,9 @@ export function ensureLocalApi(): LocalApi {
 export async function __resetLocalApiForTests() {
   cachedApi = undefined;
   __resetClientSettingsPersistenceForTests();
+  __resetMachineSettingsForTests();
+  __resetDevicePreferencesForTests();
+  __resetDeviceKeybindingsForTests();
   await resetEnvironmentServiceForTests();
   resetGitStatusStateForTests();
   resetSourceControlDiscoveryStateForTests();

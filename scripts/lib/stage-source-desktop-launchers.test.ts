@@ -54,6 +54,10 @@ async function stageLaunchFixture() {
       "export function ensureMacKeepAwakeHelper() {}",
     ],
     [
+      "apps/desktop/scripts/build-mac-notifications-addon.mjs",
+      "export function ensureMacNotificationsAddon() {}",
+    ],
+    [
       "apps/desktop/scripts/build-mac-provider-daemon-control-helper.mjs",
       "export function ensureMacProviderDaemonControlHelper() {}",
     ],

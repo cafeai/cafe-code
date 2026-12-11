@@ -63,7 +63,7 @@ it can reduce context room before compaction and permit more output cost; Cafe
 does not silently set a larger cap. See the [official environment reference](https://code.claude.com/docs/en/env-vars#claude_code_max_output_tokens).
 
 An explicit **Maximum response tokens** setting is now available per Claude
-account in Settings → Providers, supporting 1–128,000. Blank inherits native or
+account in Settings → Agents, supporting 1–128,000. Blank inherits native or
 environment policy. Saving reloads the account and can end sessions; change it
 between sessions. This is an intentional user setting, not automatic recovery,
 and neither enlarges every native child budget nor guarantees a final answer.

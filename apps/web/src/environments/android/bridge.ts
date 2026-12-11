@@ -5,11 +5,14 @@ import { utf8 } from "@cafecode/relay/bytes";
 import { RelayError } from "@cafecode/relay/errors";
 import { epochNow } from "@cafecode/relay/lifetime";
 
+export type AndroidHapticKind = "tick" | "confirm" | "reject" | "longPress" | "gestureThreshold";
+
 export type AndroidNativeEvent =
   | { readonly type: "resume" }
   | { readonly type: "network-available" }
   | { readonly type: "invitation"; readonly url: string }
-  | { readonly type: "notification-click"; readonly tag: string };
+  | { readonly type: "notification-click"; readonly tag: string }
+  | { readonly type: "push-token"; readonly token: string };
 
 export interface CafeAndroidBridge {
   readonly platform: "android";
@@ -23,9 +26,17 @@ export interface CafeAndroidBridge {
   consumePendingInvitationUrl(): Promise<string | null>;
   readClipboardText(): Promise<string | null>;
   showNotification(input: DesktopNotificationInput): Promise<DesktopNotificationResult>;
+  cancelNotification?(tag: string): Promise<void>;
+  reconcileActiveNotifications?(activeTags: readonly string[]): Promise<void>;
   consumePendingNotificationTag(): Promise<string | null>;
+  getNativePushToken?(): Promise<string | null>;
   onNativeEvent(listener: (event: AndroidNativeEvent) => void): () => void;
   openExternal(url: string): Promise<void>;
+  setSystemBarAppearance?(input: {
+    readonly backgroundColor: string;
+    readonly isDark: boolean;
+  }): Promise<void>;
+  haptic?(kind: AndroidHapticKind): Promise<void>;
 }
 
 export type AndroidInvitationFailureReason =

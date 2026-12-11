@@ -6,7 +6,7 @@ import { RelayLeg } from "./leg.ts";
 import { epochNow, Lifetime } from "./lifetime.ts";
 import { RELAY_LIMITS } from "./limits.ts";
 import { OUTER } from "./protocol.ts";
-import { RelaySession, type SessionHandlers } from "./session.ts";
+import { RelaySession, type ResumeTicket, type SessionHandlers } from "./session.ts";
 import { relayResources, type PacketConnection, type RelayResources } from "./wire.ts";
 import type { RelayDial } from "./client.ts";
 import * as Schema from "effect/Schema";
@@ -343,31 +343,7 @@ export class RelayHost {
         },
         ...(this.handlers.open ? { open: this.handlers.open } : {}),
         ...(this.handlers.validate ? { validate: this.handlers.validate } : {}),
-        tickets: async () => {
-          // Mint resume tickets across both primary and warm-standby relays so
-          // failover never needs the scarce unauthenticated recovery lane.
-          const targets = [...this.serving.values()].filter((entry) => entry.connection.active);
-          if (!targets.length) return [];
-          const perNode = targets.length > 1 ? 2 : 4;
-          const results = await Promise.allSettled(
-            targets.map(async (entry) => {
-              const issued = await entry.leg.mintTickets(
-                entry.registrationId,
-                "resume",
-                offer.admissionPublicKey,
-                perNode,
-                2_000,
-              );
-              return issued.tickets.map((ticket) => ({
-                ...ticket,
-                nodeId: entry.node.id,
-                registrationId: entry.registrationId,
-                admissionPublicKey: offer.admissionPublicKey,
-              }));
-            }),
-          );
-          return results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
-        },
+        tickets: () => this.mintResumeTickets(offer.admissionPublicKey),
       };
       let adopted = false;
       const opening = RelaySession.open({
@@ -431,6 +407,33 @@ export class RelayHost {
       await connection.close();
       throw new RelayError("UNAVAILABLE");
     }
+  }
+
+  async mintResumeTickets(admissionPublicKey: string): Promise<readonly ResumeTicket[]> {
+    if (!this.lifetime.active) return [];
+    // Mint resume tickets across both primary and warm-standby relays so
+    // failover never needs the scarce unauthenticated recovery lane.
+    const targets = [...this.serving.values()].filter((entry) => entry.connection.active);
+    if (!targets.length) return [];
+    const perNode = targets.length > 1 ? 2 : 4;
+    const results = await Promise.allSettled(
+      targets.map(async (entry) => {
+        const issued = await entry.leg.mintTickets(
+          entry.registrationId,
+          "resume",
+          admissionPublicKey,
+          perNode,
+          2_000,
+        );
+        return issued.tickets.map((ticket) => ({
+          ...ticket,
+          nodeId: entry.node.id,
+          registrationId: entry.registrationId,
+          admissionPublicKey,
+        }));
+      }),
+    );
+    return results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
   }
 
   async invitationTicket(): Promise<{

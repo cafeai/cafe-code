@@ -285,7 +285,7 @@ function storedRequestSummary(requestJson: string | null): Record<string, unknow
         ? { attachmentCount: readArrayLength(payload?.["attachments"]) }
         : {}),
       ...(modelSelection !== undefined ? { modelSelection } : {}),
-      ...(payload?.["resumeCursor"] === undefined
+      ...(payload?.["resumeCursor"] == null
         ? {}
         : {
             hasResumeCursor: true,
@@ -342,7 +342,7 @@ function storedResponseSummary(responseJson: string | null): Record<string, unkn
       ...(readStringField(value, "model") !== undefined
         ? { model: readStringField(value, "model") }
         : {}),
-      ...(value["resumeCursor"] === undefined
+      ...(value["resumeCursor"] == null
         ? {}
         : {
             hasResumeCursor: true,

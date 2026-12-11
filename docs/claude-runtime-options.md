@@ -4,7 +4,7 @@ Last updated: 2026-10-09 13:03:52 JST (UTC+0900)
 
 ## Choose a response budget per account
 
-In **Settings → Providers**, edit the Claude account and set **Maximum response
+In **Settings → Agents**, edit the Claude account and set **Maximum response
 tokens**. Cafe supports whole numbers from 1 to 128,000, including values above
 64,000. Leave it blank to inherit the account environment or native model default.
 Clearing the field removes Cafe's explicit override; it does not delete an

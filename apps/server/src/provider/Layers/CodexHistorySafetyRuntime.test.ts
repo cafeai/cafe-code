@@ -119,7 +119,7 @@ const fixture = (
                         ? { thread }
                         : request.method === "thread/turns/list"
                           ? { data: snapshotTurns, nextCursor: null }
-                          : request.method === "turn/start" || request.method === "review/start"
+                          : request.method === "turn/start"
                             ? { turn }
                             : request.method === "thread/goal/get"
                               ? { goal: null }
@@ -184,7 +184,6 @@ it.effect(
       assert.equal(session.lastError, CODEX_HISTORY_RECOVERY_REQUIRED_MESSAGE);
       for (const operation of [
         runtime.sendTurn({ input: "must not reach provider" }),
-        runtime.sendTurn({ codexReview: { type: "uncommittedChanges" } }),
         runtime.steerTurn({
           expectedTurnId: TurnId.make(nativeTurnId),
           input: "must not reach provider",
@@ -202,7 +201,6 @@ it.effect(
           [
             "turn/start",
             "turn/steer",
-            "review/start",
             "thread/compact/start",
             "thread/fork",
             "thread/goal/set",

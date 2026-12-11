@@ -1,12 +1,19 @@
 import { uiText, type UiLocale } from "./i18n.ts";
 
-/** Presentation categories retained for failure activities saved before Glide was retired. */
-export type ProviderStartupFailureCategory = "glide-attach" | "glide-activate" | "glide-capacity";
+/** Closed, server-authored startup failure categories safe for fixed UI copy. */
+export type ProviderStartupFailureCategory =
+  | "temp-storage-full"
+  | "management-tools-attach"
+  | "glide-attach"
+  | "glide-activate"
+  | "glide-capacity";
 
 export function readProviderStartupFailureCategory(
   value: unknown,
 ): ProviderStartupFailureCategory | undefined {
   switch (value) {
+    case "temp-storage-full":
+    case "management-tools-attach":
     case "glide-attach":
     case "glide-activate":
     case "glide-capacity":
@@ -16,12 +23,26 @@ export function readProviderStartupFailureCategory(
   }
 }
 
-/** Use fixed localized text for historical activities. */
+/** Use fixed localized text for classified startup failures. */
 export function providerStartupFailureDetail(
   category: ProviderStartupFailureCategory,
   locale: UiLocale = "en",
 ): string {
   switch (category) {
+    case "temp-storage-full":
+      return uiText(
+        "Server temporary storage (/tmp) is full or over quota. Free space and retry.",
+        undefined,
+        undefined,
+        locale,
+      );
+    case "management-tools-attach":
+      return uiText(
+        "Cafe management tools could not be attached for this session.",
+        undefined,
+        undefined,
+        locale,
+      );
     case "glide-attach":
       return uiText("Glide desktop tools could not be attached.", undefined, undefined, locale);
     case "glide-activate":

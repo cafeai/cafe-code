@@ -10,7 +10,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { renderAppIconPngs } from "./appIconRendering";
 import { THEMED_APP_ICON_SIZE, themedAppIconKey, themedAppIconUrl } from "./appIconThemes";
 import { useSettings } from "./hooks/useSettings";
-import { useTheme } from "./hooks/useTheme";
+import { usePrimaryResolvedTheme } from "./hooks/useTheme";
 import {
   resolveSidebarImageColor,
   type SidebarImageColorId,
@@ -115,8 +115,8 @@ let syncingKey: string | null = null;
  * icon is in use, and skips work when the stored rendering already matches.
  */
 export function useDesktopAppIconSync(): void {
-  const { resolvedTheme } = useTheme();
-  const accentColor = useSettings((settings) => settings.appAccentColor);
+  const resolvedTheme = usePrimaryResolvedTheme();
+  const accentColor = useSettings((settings) => settings.appAccentColor, { environmentId: null });
   const state = useDesktopAppIconState();
   const color = resolveSidebarImageColor(accentColor, resolvedTheme);
 

@@ -16,6 +16,7 @@ import {
 } from "../../lib/viewportKeyboardScroll";
 import { Button } from "../ui/button";
 import { useRelayImageResource } from "../../environments/relay/media";
+import { usePinchAndDoubleTapZoom } from "../../hooks/useTouchGestures";
 import type { ExpandedImageItem } from "./ExpandedImagePreview";
 
 const MAX_ZOOM = 8;
@@ -24,9 +25,11 @@ const ZOOM_STEP = 1.25;
 export function ExpandedImageViewer({
   item,
   onClose,
+  onAtFitZoomChange,
 }: {
   item: ExpandedImageItem;
   onClose: () => void;
+  onAtFitZoomChange?: (atFit: boolean) => void;
 }) {
   const uiLocale = useUiLocale();
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -70,6 +73,17 @@ export function ExpandedImageViewer({
   const minZoom = Math.min(0.1, fitScale);
   const scale = zoom === "fit" ? fitScale : zoom;
   const ready = imageSize.width > 0 && viewportSize.width > 0 && viewportSize.height > 0;
+  const atFitZoom = zoom === "fit" || scale <= fitScale + 0.01;
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  const fitScaleRef = useRef(fitScale);
+  fitScaleRef.current = fitScale;
+  const atFitZoomRef = useRef(atFitZoom);
+  atFitZoomRef.current = atFitZoom;
+
+  useEffect(() => {
+    onAtFitZoomChange?.(atFitZoom);
+  }, [atFitZoom, onAtFitZoomChange]);
 
   const changeZoom = useCallback(
     (next: number | "fit", point?: { x: number; y: number }) => {
@@ -97,6 +111,25 @@ export function ExpandedImageViewer({
     },
     [imageSize, minZoom, ready, scale],
   );
+  const changeZoomRef = useRef(changeZoom);
+  changeZoomRef.current = changeZoom;
+
+  usePinchAndDoubleTapZoom({
+    enabled: ready,
+    viewportRef,
+    getScale: () => scaleRef.current,
+    minScale: minZoom,
+    maxScale: MAX_ZOOM,
+    onZoom: (nextScale, point) => {
+      changeZoomRef.current(nextScale, point);
+    },
+    onDoubleTap: (point) => {
+      const targetScale = atFitZoomRef.current
+        ? Math.min(MAX_ZOOM, Math.max(fitScaleRef.current * 2.25, 1.5))
+        : "fit";
+      changeZoomRef.current(targetScale, point);
+    },
+  });
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
@@ -192,6 +225,7 @@ export function ExpandedImageViewer({
         <Button
           size="icon-xs"
           variant="ghost"
+          className="[@media(hover:none)_and_(pointer:coarse)]:hidden"
           aria-label={uiText("Zoom out", undefined, undefined, uiLocale)}
           disabled={!ready || scale <= minZoom}
           onClick={() => changeZoom(scale / ZOOM_STEP)}
@@ -207,6 +241,7 @@ export function ExpandedImageViewer({
         <Button
           size="icon-xs"
           variant="ghost"
+          className="[@media(hover:none)_and_(pointer:coarse)]:hidden"
           aria-label={uiText("Zoom in", undefined, undefined, uiLocale)}
           disabled={!ready || scale >= MAX_ZOOM}
           onClick={() => changeZoom(scale * ZOOM_STEP)}

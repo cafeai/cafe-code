@@ -38,6 +38,9 @@ import { showContextMenuFallback } from "../contextMenuFallback";
 import { createDeskState } from "../deskModel";
 import { useDeskStore } from "../deskStore";
 import { __resetEnvironmentApiOverridesForTests } from "../environmentApi";
+import { __resetDeviceKeybindingsForTests } from "../hooks/deviceKeybindingsState";
+import { __resetDevicePreferencesForTests } from "../hooks/devicePreferencesState";
+import { __resetMachineSettingsForTests } from "../hooks/machineSettingsState";
 import { resetSourceControlDiscoveryStateForTests } from "../lib/sourceControlDiscoveryState";
 import { isMacPlatform } from "../lib/utils";
 import { __resetLocalApiForTests } from "../localApi";
@@ -1762,6 +1765,9 @@ export function registerChatViewBrowserHooks(): void {
     wsRequests.length = 0;
     customWsRpcResolver = null;
     __resetEnvironmentApiOverridesForTests();
+    __resetDeviceKeybindingsForTests();
+    __resetDevicePreferencesForTests();
+    __resetMachineSettingsForTests();
     Reflect.deleteProperty(window, "desktopBridge");
     useComposerDraftStore.setState({
       draftsByThreadKey: {},
@@ -1769,6 +1775,7 @@ export function registerChatViewBrowserHooks(): void {
       logicalProjectDraftThreadKeyByLogicalProjectKey: {},
       stickyModelSelectionByProvider: {},
       stickyActiveProvider: null,
+      stickyByEnvironmentId: {},
     });
     useCommandPaletteStore.setState({
       open: false,

@@ -11,17 +11,19 @@ import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Separator } from "~/components/ui/separator";
 import {
-  Sheet,
-  SheetDescription,
-  SheetHeader,
-  SheetPopup,
-  SheetTitle,
-} from "~/components/ui/sheet";
+  Drawer,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerPopup,
+  DrawerSwipeArea,
+  DrawerTitle,
+} from "~/components/ui/drawer";
 import { Skeleton } from "~/components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { useIsMobile } from "~/hooks/useMediaQuery";
+import { useHorizontalCanvasSwipe } from "~/hooks/useTouchGestures";
 import { getLocalStorageItem, setLocalStorageItem } from "~/hooks/useLocalStorage";
-import { registerAndroidBackHandler } from "~/environments/android/backHandler";
+import { triggerHaptic } from "~/lib/haptics";
 import * as Schema from "effect/Schema";
 
 const SIDEBAR_COOKIE_NAME = "sidebar_state";
@@ -88,6 +90,10 @@ function useSidebar() {
   return context;
 }
 
+function useOptionalSidebar() {
+  return React.use(SidebarContext);
+}
+
 function SidebarProvider({
   defaultOpen = true,
   open: openProp,
@@ -150,6 +156,14 @@ function SidebarProvider({
     [state, open, setOpen, isMobile, openMobile, toggleSidebar],
   );
 
+  const canvasSwipeHandlers = useHorizontalCanvasSwipe({
+    enabled: isMobile && !openMobile,
+    onSwipeRight: () => {
+      triggerHaptic("tick");
+      setOpenMobile(true);
+    },
+  });
+
   return (
     <SidebarContext value={contextValue}>
       <div
@@ -166,6 +180,22 @@ function SidebarProvider({
           } as React.CSSProperties
         }
         {...props}
+        onTouchStart={(event) => {
+          props.onTouchStart?.(event);
+          canvasSwipeHandlers.onTouchStart(event);
+        }}
+        onTouchMove={(event) => {
+          props.onTouchMove?.(event);
+          canvasSwipeHandlers.onTouchMove(event);
+        }}
+        onTouchEnd={(event) => {
+          props.onTouchEnd?.(event);
+          canvasSwipeHandlers.onTouchEnd(event);
+        }}
+        onTouchCancel={(event) => {
+          props.onTouchCancel?.(event);
+          canvasSwipeHandlers.onTouchCancel(event);
+        }}
       >
         {children}
       </div>
@@ -190,13 +220,6 @@ function Sidebar({
   const uiLocale = useUiLocale();
 
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
-  React.useEffect(() => {
-    if (!isMobile || !openMobile) return;
-    return registerAndroidBackHandler(() => {
-      setOpenMobile(false);
-      return true;
-    });
-  }, [isMobile, openMobile, setOpenMobile]);
   const resolvedResizable = React.useMemo<SidebarResolvedResizableOptions | null>(() => {
     if (isMobile || collapsible === "none" || !resizable) {
       return null;
@@ -236,12 +259,22 @@ function Sidebar({
   if (isMobile) {
     return (
       <SidebarInstanceContext value={instanceContextValue}>
-        <Sheet onOpenChange={setOpenMobile} open={openMobile} {...props}>
-          <SheetPopup
+        <Drawer onOpenChange={setOpenMobile} open={openMobile} side={side}>
+          {!openMobile ? (
+            <DrawerSwipeArea
+              aria-hidden="true"
+              className={cn(
+                "fixed top-16 bottom-24 z-20 hidden w-4 pointer-coarse:block md:hidden",
+                side === "left" ? "left-0" : "right-0",
+              )}
+            />
+          ) : null}
+          <DrawerPopup
+            {...props}
             className={cn(
-              // This Sheet branch only renders below `md` (isMobile === max-md),
+              // This Drawer branch only renders below `md` (isMobile === max-md),
               // so the desktop (>=768px) persistent sidebar is never affected.
-              // Phones (max-sm) get a near-full-bleed Sheet; the 640-767px band
+              // Phones (max-sm) get a near-full-bleed Drawer; the 640-767px band
               // (folding-phone covers, split-screen, small tablets) gets a fixed
               // slide-over drawer over still-visible content instead of a
               // full-screen takeover that wastes the extra width.
@@ -252,19 +285,21 @@ function Sidebar({
             data-sidebar="sidebar"
             data-slot="sidebar"
             showCloseButton={false}
+            showHandle={false}
             side={side}
             style={
               {
                 "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
+                ...props.style,
               } as React.CSSProperties
             }
           >
-            <SheetHeader className="sr-only">
-              <SheetTitle>{uiText("Sidebar", undefined, undefined, uiLocale)}</SheetTitle>
-              <SheetDescription>
+            <DrawerHeader className="sr-only">
+              <DrawerTitle>{uiText("Sidebar", undefined, undefined, uiLocale)}</DrawerTitle>
+              <DrawerDescription>
                 {uiText("Displays the mobile sidebar.", undefined, undefined, uiLocale)}
-              </SheetDescription>
-            </SheetHeader>
+              </DrawerDescription>
+            </DrawerHeader>
             <div
               className={cn(
                 // No pb-safe: mobile browsers (e.g. Firefox Android) exclude the
@@ -278,8 +313,8 @@ function Sidebar({
             >
               {children}
             </div>
-          </SheetPopup>
-        </Sheet>
+          </DrawerPopup>
+        </Drawer>
       </SidebarInstanceContext>
     );
   }
@@ -1052,5 +1087,6 @@ export {
   SidebarRail,
   SidebarSeparator,
   SidebarTrigger,
+  useOptionalSidebar,
   useSidebar,
 };

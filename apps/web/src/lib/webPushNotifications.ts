@@ -1,4 +1,5 @@
 import { fetchAppResource } from "../environments/relay/active";
+import { readEmbeddedViewer } from "../environments/relay/viewerFrame";
 import { getUiLocale, subscribeUiLocale, uiText } from "@cafecode/shared/i18n";
 /**
  * Web Push client plumbing for the per-device notifications toggle.
@@ -13,6 +14,7 @@ export type WebPushSupport =
       readonly supported: false;
       readonly reason:
         | "insecure-context"
+        | "relay-viewer"
         | "no-service-worker"
         | "no-push-manager"
         | "no-notifications";
@@ -21,6 +23,9 @@ export type WebPushSupport =
 export function getWebPushSupport(): WebPushSupport {
   if (typeof window === "undefined" || !window.isSecureContext) {
     return { supported: false, reason: "insecure-context" };
+  }
+  if (readEmbeddedViewer() !== undefined) {
+    return { supported: false, reason: "relay-viewer" };
   }
   if (!("serviceWorker" in navigator)) {
     return { supported: false, reason: "no-service-worker" };
@@ -116,6 +121,9 @@ export async function enableWebPushNotifications(
  * endpoint. The update-only server route binds the exact endpoint and keys.
  * Serializing updates prevents an older locale response winning a newer one. */
 export function installWebPushLocaleSynchronization(): () => void {
+  if (typeof window !== "undefined" && readEmbeddedViewer() !== undefined) {
+    return () => {};
+  }
   let disposed = false;
   let pending = Promise.resolve();
   const update = () => {
@@ -145,6 +153,9 @@ export function installWebPushLocaleSynchronization(): () => void {
 
 /** Unsubscribe locally and remove the subscription server-side. */
 export async function disableWebPushNotifications(): Promise<void> {
+  if (typeof window !== "undefined" && readEmbeddedViewer() !== undefined) {
+    return;
+  }
   if (!("serviceWorker" in navigator)) return;
   const registration = await navigator.serviceWorker.getRegistration("/sw.js");
   const subscription = await registration?.pushManager.getSubscription();
@@ -165,6 +176,10 @@ function describeUnsupported(
     case "insecure-context":
       return uiText(
         "Push notifications require HTTPS. Connect to the server over HTTPS to enable them on this device.",
+      );
+    case "relay-viewer":
+      return uiText(
+        "Browser push notifications are unavailable inside Cafe Relay. Use the Android app or connect directly over HTTPS.",
       );
     case "no-service-worker":
     case "no-push-manager":

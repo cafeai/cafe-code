@@ -14,7 +14,7 @@ import { MaxConcurrentSubagents, SubagentLimits } from "./subagentLimits.ts";
 import { CodexContextWindowOverride } from "./codexContextWindow.ts";
 import { ProviderDiagnosticSnapshot } from "./providerDiagnostic.ts";
 import { RepositoryIdentity } from "./environment.ts";
-import { CodexReviewTarget } from "./codexReview.ts";
+import { LegacyCodexReviewTarget, RemovedCodexReviewField } from "./codexReview.ts";
 import { ProviderUserInputUnanswered, hasDisjointUserInputAnswers } from "./providerUserInput.ts";
 import { UserInputQuestion } from "./providerRuntime.ts";
 import {
@@ -65,6 +65,7 @@ export const ORCHESTRATION_WS_METHODS = {
   controlTask: "orchestration.controlTask",
   hardDeleteThread: "orchestration.hardDeleteThread",
   setFollowUpEditHold: "orchestration.setFollowUpEditHold",
+  markThreadRead: "orchestration.markThreadRead",
   repairAssistantMessageFromProviderJournal:
     "orchestration.repairAssistantMessageFromProviderJournal",
   repairThreadAssistantMessages: "orchestration.repairThreadAssistantMessages",
@@ -504,6 +505,7 @@ export const OrchestrationThread = Schema.Struct({
   latestTurn: Schema.NullOr(OrchestrationLatestTurn),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
+  lastReadAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   archivedAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   deletedAt: Schema.NullOr(IsoDateTime),
   messages: Schema.Array(OrchestrationMessage),
@@ -595,6 +597,7 @@ export const OrchestrationThreadShell = Schema.Struct({
   latestTurn: Schema.NullOr(OrchestrationLatestTurn),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
+  lastReadAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   archivedAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   deletedAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   session: Schema.NullOr(OrchestrationSession),
@@ -650,6 +653,11 @@ export const OrchestrationShellStreamEvent = Schema.Union([
     kind: Schema.Literal("thread-removed"),
     sequence: NonNegativeInt,
     threadId: ThreadId,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("thread-read-updated"),
+    threadId: ThreadId,
+    lastReadAt: IsoDateTime,
   }),
 ]);
 export type OrchestrationShellStreamEvent = typeof OrchestrationShellStreamEvent.Type;
@@ -1428,7 +1436,7 @@ export const ThreadTurnStartCommand = Schema.Struct({
   axiomCommand: Schema.optional(AxiomCommand),
   axiomWebEnabled: Schema.optional(Schema.Boolean),
   axiomMcpRevision: Schema.optional(AxiomMcpRevision),
-  codexReview: Schema.optional(CodexReviewTarget),
+  codexReview: RemovedCodexReviewField,
   deliveryPriority: Schema.optional(ProviderDeliveryPriority),
   commandId: CommandId,
   threadId: ThreadId,
@@ -1465,7 +1473,7 @@ const ClientThreadTurnStartCommand = Schema.Struct({
       Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
     ),
   ),
-  codexReview: Schema.optional(CodexReviewTarget),
+  codexReview: RemovedCodexReviewField,
   deliveryPriority: Schema.optional(ProviderDeliveryPriority),
   commandId: CommandId,
   threadId: ThreadId,
@@ -2351,7 +2359,7 @@ export const ThreadTurnStartRequestedPayload = Schema.Struct({
       Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
     ),
   ),
-  codexReview: Schema.optional(CodexReviewTarget),
+  codexReview: Schema.optional(LegacyCodexReviewTarget),
   deliveryPriority: Schema.optional(ProviderDeliveryPriority),
   messageId: MessageId,
   modelSelection: Schema.optional(ModelSelection),

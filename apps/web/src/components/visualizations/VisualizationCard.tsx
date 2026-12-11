@@ -308,7 +308,7 @@ export const VisualizationCard = memo(function VisualizationCard({
           value.artifactId !== reference.artifactId ||
           value.revisionId !== reference.revisionId ||
           value.frameId !== payload.frameId ||
-          value.expiresAtMs <= Date.now()
+          (value.ttlMs !== undefined ? value.ttlMs <= 0 : value.expiresAtMs <= Date.now())
         )
           throw new Error("visualization-grant-invalid");
         timer = setTimeout(() => void touch(), 10_000);
@@ -339,7 +339,7 @@ export const VisualizationCard = memo(function VisualizationCard({
           value.revisionId !== reference.revisionId ||
           value.purpose !== reference.purpose ||
           value.fullAccess !== true ||
-          value.expiresAtMs <= Date.now()
+          (value.ttlMs !== undefined ? value.ttlMs <= 0 : value.expiresAtMs <= Date.now())
         ) {
           retire(value);
           throw new Error("visualization-inline-invalid");

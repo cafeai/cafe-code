@@ -219,6 +219,31 @@ describe("desktop preload capability boundary", () => {
       IpcChannels.SHOW_NOTIFICATION_CHANNEL,
       notification,
     );
+    electron.invoke.mockResolvedValueOnce({
+      platform: "darwin",
+      supported: true,
+      canOpenSystemSettings: true,
+      issue: "permission-denied",
+      appDisplayName: "Cafe Code (Debug)",
+      bundleIdentifier: "com.cafeai.cafecode.debug.runtime.deadbeef",
+      macOS: null,
+    });
+    await expect(bridge.getNotificationDiagnostics?.()).resolves.toMatchObject({
+      issue: "permission-denied",
+    });
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IpcChannels.GET_NOTIFICATION_DIAGNOSTICS_CHANNEL,
+    );
+    electron.invoke.mockResolvedValueOnce("granted");
+    await expect(bridge.requestNotificationPermission?.()).resolves.toBe("granted");
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IpcChannels.REQUEST_NOTIFICATION_PERMISSION_CHANNEL,
+    );
+    electron.invoke.mockResolvedValueOnce(true);
+    await expect(bridge.openNotificationSettings?.()).resolves.toBe(true);
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IpcChannels.OPEN_NOTIFICATION_SETTINGS_CHANNEL,
+    );
     const onClick = vi.fn();
     const unsubscribe = bridge.onNotificationClick!(onClick);
     const [channel, wrapped] = electron.on.mock.calls.at(-1)!;

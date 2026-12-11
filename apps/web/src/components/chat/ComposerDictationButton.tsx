@@ -1,9 +1,18 @@
 import { useUiLocale } from "~/i18n";
-import { memo, type PointerEventHandler } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEventHandler,
+  type TouchEvent as ReactTouchEvent,
+} from "react";
 import { uiText } from "@cafecode/shared/i18n";
 import { LoaderCircleIcon, MicIcon, SquareIcon } from "lucide-react";
 
 import type { ComposerDictationPhase } from "~/hooks/useComposerDictation";
+import { triggerHaptic } from "~/lib/haptics";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Spin } from "../ui/spinner";
@@ -23,11 +32,138 @@ export const ComposerDictationButton = memo(function ComposerDictationButton(pro
   readonly preserveComposerFocusOnPointerDown?: boolean;
   readonly className?: string;
   readonly onToggle: () => void;
+  readonly onStart?: () => void;
+  readonly onStop?: () => void;
+  readonly onCancel?: () => void;
 }) {
   const uiLocale = useUiLocale();
+  const [holdMode, setHoldMode] = useState<"idle" | "holding" | "cancelling">("idle");
+  const holdTimerRef = useRef<number | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const holdStateRef = useRef<{
+    startX: number;
+    startY: number;
+    held: boolean;
+    locked: boolean;
+    cancelled: boolean;
+  } | null>(null);
+
+  const clearHoldTimer = useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearHoldTimer();
+    };
+  }, [clearHoldTimer]);
 
   const isRecording = props.phase === "recording";
   const isTransitioning = props.phase === "starting" || props.phase === "finalizing";
+
+  const handleTouchStart = useCallback(
+    (event: ReactTouchEvent<HTMLButtonElement>) => {
+      suppressNextClickRef.current = false;
+      clearHoldTimer();
+      setHoldMode("idle");
+      if (isRecording || isTransitioning || props.disabled || event.touches.length !== 1) {
+        holdStateRef.current = null;
+        return;
+      }
+      const touch = event.touches.item(0);
+      if (!touch) return;
+      const state = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        held: false,
+        locked: false,
+        cancelled: false,
+      };
+      holdStateRef.current = state;
+      holdTimerRef.current = window.setTimeout(() => {
+        holdTimerRef.current = null;
+        if (holdStateRef.current !== state || state.cancelled) return;
+        state.held = true;
+        suppressNextClickRef.current = true;
+        setHoldMode("holding");
+        triggerHaptic("longPress");
+        if (props.onStart) {
+          props.onStart();
+        } else {
+          props.onToggle();
+        }
+      }, 300);
+    },
+    [clearHoldTimer, isRecording, isTransitioning, props],
+  );
+
+  const handleTouchMove = useCallback(
+    (event: ReactTouchEvent<HTMLButtonElement>) => {
+      const state = holdStateRef.current;
+      if (!state || event.touches.length !== 1) return;
+      const touch = event.touches.item(0);
+      if (!touch) return;
+      const dx = touch.clientX - state.startX;
+      const dy = touch.clientY - state.startY;
+      if (!state.held) {
+        if (Math.hypot(dx, dy) > 12) {
+          clearHoldTimer();
+          holdStateRef.current = null;
+        }
+        return;
+      }
+      if (state.locked || state.cancelled) return;
+      if (dx <= -64) {
+        state.cancelled = true;
+        setHoldMode("cancelling");
+        triggerHaptic("reject");
+        if (props.onCancel) {
+          props.onCancel();
+        } else {
+          props.onToggle();
+        }
+        return;
+      }
+      if (dy <= -48) {
+        state.locked = true;
+        setHoldMode("idle");
+        triggerHaptic("confirm");
+      }
+    },
+    [clearHoldTimer, props],
+  );
+
+  const handleTouchEnd = useCallback(() => {
+    clearHoldTimer();
+    const state = holdStateRef.current;
+    holdStateRef.current = null;
+    setHoldMode("idle");
+    if (!state || !state.held || state.locked || state.cancelled) {
+      return;
+    }
+    if (props.onStop) {
+      props.onStop();
+    } else {
+      props.onToggle();
+    }
+  }, [clearHoldTimer, props]);
+
+  const handleTouchCancel = useCallback(() => {
+    clearHoldTimer();
+    const state = holdStateRef.current;
+    holdStateRef.current = null;
+    setHoldMode("idle");
+    if (state?.held && !state.locked && !state.cancelled) {
+      if (props.onCancel) {
+        props.onCancel();
+      } else {
+        props.onToggle();
+      }
+    }
+  }, [clearHoldTimer, props]);
   const label =
     props.phase === "starting"
       ? uiText("Connecting microphone", undefined, undefined, uiLocale)
@@ -45,7 +181,17 @@ export const ComposerDictationButton = memo(function ComposerDictationButton(pro
             : uiText("Start dictation", undefined, undefined, uiLocale);
 
   return (
-    <>
+    <span className="relative inline-flex items-center">
+      {holdMode !== "idle" ? (
+        <span
+          role="status"
+          className="pointer-events-none absolute right-0 bottom-full mb-2 whitespace-nowrap rounded-full border border-border bg-popover px-2.5 py-1 text-2xs font-medium text-popover-foreground shadow-md animate-enter-rise"
+        >
+          {holdMode === "cancelling"
+            ? uiText("Cancelled", undefined, undefined, uiLocale)
+            : uiText("← Slide to cancel · ↑ Lock", undefined, undefined, uiLocale)}
+        </span>
+      ) : null}
       <Button
         type="button"
         size="icon-sm"
@@ -65,7 +211,17 @@ export const ComposerDictationButton = memo(function ComposerDictationButton(pro
         {...(props.preserveComposerFocusOnPointerDown
           ? { onPointerDown: preventPointerFocus }
           : {})}
-        onClick={props.onToggle}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
+        onClick={() => {
+          if (suppressNextClickRef.current) {
+            suppressNextClickRef.current = false;
+            return;
+          }
+          props.onToggle();
+        }}
       >
         {/* The three glyphs stay mounted and crossfade so a phase change reads
             as one control changing state. Only the visible spinner animates.
@@ -110,6 +266,6 @@ export const ComposerDictationButton = memo(function ComposerDictationButton(pro
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {props.statusMessage}
       </span>
-    </>
+    </span>
   );
 });

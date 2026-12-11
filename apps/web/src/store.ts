@@ -1,4 +1,5 @@
 import type {
+  ApprovalRequestId,
   EnvironmentId,
   ModelSelection,
   MessageId,
@@ -112,6 +113,8 @@ export interface EnvironmentState {
   queuedFollowUpsByThreadId?: Record<ThreadId, readonly OrchestrationQueuedFollowUp[]>;
   /** Server-owned follow-up queue pause flags per thread. */
   followUpQueuePausedByThreadId?: Record<ThreadId, boolean>;
+  /** Server-projected snoozed user-input request IDs (stops auto-continue across all devices). */
+  snoozedUserInputRequestIdsByThreadId?: Record<ThreadId, readonly ApprovalRequestId[]>;
   proposedPlanIdsByThreadId: Record<ThreadId, string[]>;
   proposedPlanByThreadId: Record<ThreadId, Record<string, ProposedPlan>>;
   turnDiffIdsByThreadId: Record<ThreadId, TurnId[]>;
@@ -341,6 +344,7 @@ function mapThread(thread: OrchestrationThread, environmentId: EnvironmentId): T
     createdAt: thread.createdAt,
     archivedAt: thread.archivedAt,
     updatedAt: thread.updatedAt,
+    ...(thread.lastReadAt !== undefined ? { lastReadAt: thread.lastReadAt } : {}),
     latestTurn: thread.latestTurn,
     pendingSourceProposedPlan: thread.latestTurn?.sourceProposedPlan,
     branch: thread.projectId === null ? null : thread.branch,
@@ -388,6 +392,7 @@ function mapThreadShell(
     createdAt: thread.createdAt,
     archivedAt: thread.archivedAt,
     updatedAt: thread.updatedAt,
+    ...(thread.lastReadAt !== undefined ? { lastReadAt: thread.lastReadAt } : {}),
     branch: thread.projectId === null ? null : thread.branch,
     worktreePath: thread.projectId === null ? null : thread.worktreePath,
   };
@@ -406,6 +411,7 @@ function mapThreadShell(
     createdAt: thread.createdAt,
     archivedAt: thread.archivedAt,
     updatedAt: thread.updatedAt,
+    ...(thread.lastReadAt !== undefined ? { lastReadAt: thread.lastReadAt } : {}),
     latestTurn: thread.latestTurn,
     branch: thread.projectId === null ? null : thread.branch,
     worktreePath: thread.projectId === null ? null : thread.worktreePath,
@@ -445,6 +451,7 @@ function toThreadShell(thread: Thread): ThreadShell {
     createdAt: thread.createdAt,
     archivedAt: thread.archivedAt,
     updatedAt: thread.updatedAt,
+    ...(thread.lastReadAt !== undefined ? { lastReadAt: thread.lastReadAt } : {}),
     branch: thread.projectId === null ? null : thread.branch,
     worktreePath: thread.projectId === null ? null : thread.worktreePath,
   };
@@ -3244,6 +3251,20 @@ function applyEnvironmentOrchestrationEvent(
     case "thread.approval-response-requested":
     case "thread.user-input-response-requested":
       return state;
+
+    case "thread.user-input-snooze-requested": {
+      const existing = state.snoozedUserInputRequestIdsByThreadId?.[event.payload.threadId] ?? [];
+      if (existing.includes(event.payload.requestId)) {
+        return state;
+      }
+      return {
+        ...state,
+        snoozedUserInputRequestIdsByThreadId: {
+          ...state.snoozedUserInputRequestIdsByThreadId,
+          [event.payload.threadId]: [...existing, event.payload.requestId],
+        },
+      };
+    }
   }
 
   return state;
@@ -3316,6 +3337,47 @@ function applyEnvironmentShellEvent(
       ) > event.sequence
         ? state
         : removeThreadState(state, event.threadId);
+    case "thread-read-updated": {
+      const existingSummary = state.sidebarThreadSummaryById[event.threadId];
+      const existingShell = state.threadShellById[event.threadId];
+      if (!existingSummary && !existingShell) {
+        return state;
+      }
+      const nextReadAt = (prev: string | null | undefined) => {
+        if (!prev) return event.lastReadAt;
+        const prevMs = Date.parse(prev);
+        const nextMs = Date.parse(event.lastReadAt);
+        if (!Number.isNaN(prevMs) && !Number.isNaN(nextMs)) {
+          return nextMs >= prevMs ? event.lastReadAt : prev;
+        }
+        return event.lastReadAt >= prev ? event.lastReadAt : prev;
+      };
+      return {
+        ...state,
+        ...(existingSummary
+          ? {
+              sidebarThreadSummaryById: {
+                ...state.sidebarThreadSummaryById,
+                [event.threadId]: {
+                  ...existingSummary,
+                  lastReadAt: nextReadAt(existingSummary.lastReadAt),
+                },
+              },
+            }
+          : {}),
+        ...(existingShell
+          ? {
+              threadShellById: {
+                ...state.threadShellById,
+                [event.threadId]: {
+                  ...existingShell,
+                  lastReadAt: nextReadAt(existingShell.lastReadAt),
+                },
+              },
+            }
+          : {}),
+      };
+    }
   }
 }
 
@@ -3510,6 +3572,20 @@ export function selectThreadExistsByRef(
   return ref
     ? selectEnvironmentState(state, ref.environmentId).threadShellById[ref.threadId] !== undefined
     : false;
+}
+
+const EMPTY_SNOOZED_USER_INPUT_REQUEST_IDS: readonly ApprovalRequestId[] = [];
+
+export function selectSnoozedUserInputRequestIds(
+  state: AppState,
+  ref: ScopedThreadRef | null | undefined,
+): readonly ApprovalRequestId[] {
+  if (!ref) return EMPTY_SNOOZED_USER_INPUT_REQUEST_IDS;
+  return (
+    selectEnvironmentState(state, ref.environmentId).snoozedUserInputRequestIdsByThreadId?.[
+      ref.threadId
+    ] ?? EMPTY_SNOOZED_USER_INPUT_REQUEST_IDS
+  );
 }
 
 /**

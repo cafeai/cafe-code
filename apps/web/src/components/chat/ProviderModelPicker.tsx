@@ -6,7 +6,18 @@ import {
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { VariantProps } from "class-variance-authority";
 import { ChevronDownIcon } from "lucide-react";
+import { uiText } from "@cafecode/shared/i18n";
+import { useUiLocale } from "~/i18n";
+import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
 import { Button, buttonVariants } from "../ui/button";
+import {
+  Drawer,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerPopup,
+  DrawerTitle,
+  DrawerTrigger,
+} from "../ui/drawer";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
@@ -44,6 +55,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   onRequestModelsRefresh?: (instanceId: ProviderInstanceId) => void | Promise<unknown>;
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
 }) {
+  const uiLocale = useUiLocale();
+  const useBottomDrawer = useHasOnScreenKeyboard();
   const [uncontrolledIsMenuOpen, setUncontrolledIsMenuOpen] = useState(false);
   const [refreshingRequest, setRefreshingRequest] = useState<number | null>(null);
   const refreshRequestRef = useRef(0);
@@ -119,6 +132,111 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     setIsMenuOpen(false);
   };
 
+  const triggerButton = (
+    <Button
+      size="sm"
+      variant={props.triggerVariant ?? "ghost"}
+      data-chat-provider-model-picker="true"
+      className={cn(
+        "min-w-0 justify-start overflow-hidden whitespace-nowrap px-2 text-muted-foreground hover:text-foreground [&_svg]:mx-0",
+        props.compact ? "max-w-64 shrink" : "max-w-48 shrink sm:max-w-56 sm:px-3",
+        props.triggerClassName,
+      )}
+      disabled={props.disabled}
+    >
+      <span
+        className={cn(
+          "flex min-w-0 w-full box-border items-center gap-2 overflow-hidden",
+          props.compact ? "sm:pl-1" : undefined,
+        )}
+      >
+        {activeEntry ? (
+          <ProviderInstanceIcon
+            driverKind={activeEntry.driverKind}
+            displayName={activeEntry.displayName}
+            accentColor={activeEntry.accentColor}
+            showBadge={showInstanceBadge}
+            className={showInstanceBadge ? "size-5" : "size-4"}
+            iconClassName={cn("size-4", props.activeProviderIconClassName)}
+            badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 text-[7px]"
+          />
+        ) : null}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span
+                data-provider-model-trigger-title="true"
+                className={cn(
+                  "min-w-0 flex-1 overflow-hidden",
+                  triggerSubtitle
+                    ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1"
+                    : "truncate",
+                )}
+              />
+            }
+          >
+            {triggerSubtitle ? (
+              <>
+                <span className="min-w-0 truncate">{triggerSubtitle}</span>
+                <span aria-hidden="true" className="shrink-0 opacity-60">
+                  ·
+                </span>
+                <span className="min-w-0 truncate">{triggerTitle}</span>
+              </>
+            ) : (
+              triggerTitle
+            )}
+          </TooltipTrigger>
+          <TooltipPopup side="top">{triggerLabel}</TooltipPopup>
+        </Tooltip>
+        <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-60" />
+      </span>
+    </Button>
+  );
+
+  const pickerContent = (layout: "popover" | "sheet") => (
+    <ModelPickerContent
+      activeInstanceId={activeInstanceId}
+      model={props.model}
+      lockedProvider={props.lockedProvider}
+      lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
+      instanceEntries={props.instanceEntries}
+      {...(props.keybindings ? { keybindings: props.keybindings } : {})}
+      modelOptionsByInstance={props.modelOptionsByInstance}
+      refreshing={refreshingRequest !== null}
+      layout={layout}
+      onRequestClose={() => setIsMenuOpen(false)}
+      onInstanceModelChange={handleInstanceModelChange}
+    />
+  );
+
+  if (useBottomDrawer) {
+    return (
+      <Drawer
+        side="bottom"
+        open={isMenuOpen}
+        onOpenChange={(open) => {
+          if (props.disabled) {
+            setIsMenuOpen(false);
+            return;
+          }
+          setIsMenuOpen(open);
+        }}
+      >
+        <DrawerTrigger render={triggerButton} />
+        <DrawerPopup side="bottom" showCloseButton={false} className="max-h-[85dvh] p-0 pb-safe">
+          <DrawerHeader className="sr-only">
+            <DrawerTitle>{uiText("Model picker", undefined, undefined, uiLocale)}</DrawerTitle>
+            <DrawerDescription>
+              {uiText("Select a provider and model.", undefined, undefined, uiLocale)}
+            </DrawerDescription>
+          </DrawerHeader>
+          {pickerContent("sheet")}
+        </DrawerPopup>
+      </Drawer>
+    );
+  }
+
   return (
     <Popover
       open={isMenuOpen}
@@ -130,85 +248,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         setIsMenuOpen(open);
       }}
     >
-      <PopoverTrigger
-        render={
-          <Button
-            size="sm"
-            variant={props.triggerVariant ?? "ghost"}
-            data-chat-provider-model-picker="true"
-            className={cn(
-              "min-w-0 justify-start overflow-hidden whitespace-nowrap px-2 text-muted-foreground hover:text-foreground [&_svg]:mx-0",
-              props.compact ? "max-w-64 flex-1 shrink" : "max-w-48 shrink sm:max-w-56 sm:px-3",
-              props.triggerClassName,
-            )}
-            disabled={props.disabled}
-          />
-        }
-      >
-        <span
-          className={cn(
-            "flex min-w-0 w-full box-border items-center gap-2 overflow-hidden",
-            props.compact ? "sm:pl-1" : undefined,
-          )}
-        >
-          {activeEntry ? (
-            <ProviderInstanceIcon
-              driverKind={activeEntry.driverKind}
-              displayName={activeEntry.displayName}
-              accentColor={activeEntry.accentColor}
-              showBadge={showInstanceBadge}
-              className={showInstanceBadge ? "size-5" : "size-4"}
-              iconClassName={cn("size-4", props.activeProviderIconClassName)}
-              badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 text-[7px]"
-            />
-          ) : null}
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <span
-                  data-provider-model-trigger-title="true"
-                  className={cn(
-                    "min-w-0 flex-1 overflow-hidden",
-                    triggerSubtitle
-                      ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1"
-                      : "truncate",
-                  )}
-                />
-              }
-            >
-              {triggerSubtitle ? (
-                <>
-                  <span className="min-w-0 truncate">{triggerSubtitle}</span>
-                  <span aria-hidden="true" className="shrink-0 opacity-60">
-                    ·
-                  </span>
-                  <span className="min-w-0 truncate">{triggerTitle}</span>
-                </>
-              ) : (
-                triggerTitle
-              )}
-            </TooltipTrigger>
-            <TooltipPopup side="top">{triggerLabel}</TooltipPopup>
-          </Tooltip>
-          <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-60" />
-        </span>
-      </PopoverTrigger>
+      <PopoverTrigger render={triggerButton} />
       <PopoverPopup
         align="start"
         className="border-0 bg-transparent p-0 shadow-none before:hidden [--viewport-inline-padding:0] *:data-[slot=popover-viewport]:p-0"
       >
-        <ModelPickerContent
-          activeInstanceId={activeInstanceId}
-          model={props.model}
-          lockedProvider={props.lockedProvider}
-          lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
-          instanceEntries={props.instanceEntries}
-          {...(props.keybindings ? { keybindings: props.keybindings } : {})}
-          modelOptionsByInstance={props.modelOptionsByInstance}
-          refreshing={refreshingRequest !== null}
-          onRequestClose={() => setIsMenuOpen(false)}
-          onInstanceModelChange={handleInstanceModelChange}
-        />
+        {pickerContent("popover")}
       </PopoverPopup>
     </Popover>
   );

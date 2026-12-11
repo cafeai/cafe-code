@@ -259,6 +259,349 @@ describe("MessagesTimeline file open helpers", () => {
   );
 
   it(
+    "detects when the current message is offscreen below without popping up on tall active reads",
+    async () => {
+      const { findCurrentTimelineMessageIndex, isTimelineCurrentMessageOffscreenBelow } =
+        await import("./MessagesTimeline.helpers");
+
+      const trailingWorkingRows = [
+        { kind: "message", id: "m1" },
+        { kind: "message", id: "m2" },
+        { kind: "completion-divider", id: "divider" },
+        { kind: "working", id: "working-indicator-row" },
+      ] as const;
+
+      expect(findCurrentTimelineMessageIndex([])).toBe(-1);
+      expect(findCurrentTimelineMessageIndex(trailingWorkingRows)).toBe(1);
+      expect(
+        findCurrentTimelineMessageIndex([
+          { kind: "message", id: "m1" },
+          { kind: "proposed-plan", id: "plan-1" },
+          { kind: "working", id: "working-indicator-row" },
+        ]),
+      ).toBe(1);
+      expect(
+        findCurrentTimelineMessageIndex([
+          { kind: "work", id: "w1" },
+          { kind: "working", id: "working-indicator-row" },
+        ]),
+      ).toBe(0);
+
+      const tallCurrentData = [
+        { kind: "message", id: "older" },
+        { kind: "message", id: "current" },
+      ];
+      // Reading the top of a tall latest message (> 1 page above the bottom): still onscreen.
+      expect(
+        isTimelineCurrentMessageOffscreenBelow({
+          isAtEnd: false,
+          data: tallCurrentData,
+          contentLength: 3_000,
+          scroll: 400,
+          scrollLength: 500,
+          positionAtIndex: (index) => (index === 1 ? 100 : 0),
+        }),
+      ).toBe(false);
+
+      // Scrolled above the current message (ignoring trailing completion/working rows): offscreen below.
+      expect(
+        isTimelineCurrentMessageOffscreenBelow(
+          {
+            isAtEnd: false,
+            data: trailingWorkingRows,
+            contentLength: 2_400,
+            scroll: 100,
+            scrollLength: 500,
+            positionAtIndex: (index) => (index === 1 ? 1_200 : 0),
+          },
+          { headerOffset: 16 },
+        ),
+      ).toBe(true);
+
+      // Header offset can keep the target below viewportBottom when position sits right at the edge.
+      expect(
+        isTimelineCurrentMessageOffscreenBelow(
+          {
+            isAtEnd: false,
+            data: tallCurrentData,
+            contentLength: 2_000,
+            scroll: 100,
+            scrollLength: 500,
+            positionAtIndex: () => 590,
+          },
+          { headerOffset: 16 },
+        ),
+      ).toBe(true);
+
+      // Physical/logical end stays false.
+      expect(
+        isTimelineCurrentMessageOffscreenBelow({
+          isAtEnd: true,
+          data: tallCurrentData,
+          contentLength: 2_000,
+          scroll: 1_500,
+          scrollLength: 500,
+          positionAtIndex: () => 1_900,
+        }),
+      ).toBe(false);
+
+      // Fallback when unmeasured index falls beyond LegendList's end window.
+      expect(
+        isTimelineCurrentMessageOffscreenBelow({
+          isAtEnd: false,
+          data: tallCurrentData,
+          contentLength: 5_000,
+          scroll: 100,
+          scrollLength: 500,
+          end: 0,
+          positionAtIndex: () => undefined as unknown as number,
+        }),
+      ).toBe(true);
+
+      // DOM fast path measures scroller bottom against connected target element top.
+      const scroller = {
+        getBoundingClientRect: () => ({ top: 0, bottom: 500, height: 500 }) as DOMRect,
+      };
+      const mountedOnscreen = {
+        isConnected: true,
+        style: { top: "450px" },
+        getBoundingClientRect: () => ({ top: 450, width: 300, height: 800 }) as DOMRect,
+      } as unknown as HTMLElement;
+      const mountedOffscreen = {
+        isConnected: true,
+        style: { top: "510px" },
+        getBoundingClientRect: () => ({ top: 510, width: 300, height: 120 }) as DOMRect,
+      } as unknown as HTMLElement;
+      const parkedContainer = {
+        isConnected: true,
+        style: { top: "-10000000px" },
+        getBoundingClientRect: () => ({ top: -10_000_000, width: 300, height: 120 }) as DOMRect,
+      } as unknown as HTMLElement;
+
+      expect(
+        isTimelineCurrentMessageOffscreenBelow(
+          {
+            isAtEnd: false,
+            data: tallCurrentData,
+            contentLength: 3_000,
+            scroll: 200,
+            scrollLength: 500,
+            elementAtIndex: () => mountedOnscreen,
+            positionAtIndex: () => 1_200,
+          },
+          { scroller },
+        ),
+      ).toBe(false);
+      expect(
+        isTimelineCurrentMessageOffscreenBelow(
+          {
+            isAtEnd: false,
+            data: tallCurrentData,
+            contentLength: 3_000,
+            scroll: 100,
+            scrollLength: 500,
+            elementAtIndex: () => mountedOffscreen,
+            positionAtIndex: () => 100,
+          },
+          { scroller },
+        ),
+      ).toBe(true);
+      // LegendList POSITION_OUT_OF_VIEW (-1e7) container must fall back to virtualized state.
+      expect(
+        isTimelineCurrentMessageOffscreenBelow(
+          {
+            isAtEnd: false,
+            data: tallCurrentData,
+            contentLength: 5_000,
+            scroll: 100,
+            scrollLength: 500,
+            end: 0,
+            elementAtIndex: () => parkedContainer,
+            positionAtIndex: () => 1_200,
+          },
+          { scroller },
+        ),
+      ).toBe(true);
+
+      expect(isTimelineCurrentMessageOffscreenBelow({})).toBe(false);
+    },
+    DYNAMIC_IMPORT_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "anchors multi-row turns on their first generated row, ignores stale recycled containers, and reads header offset",
+    async () => {
+      const { findCurrentTimelineMessageIndex, isTimelineCurrentMessageOffscreenBelow } =
+        await import("./MessagesTimeline.helpers");
+
+      const multiRowStreamingTurn = [
+        { kind: "message", id: "u1", message: { role: "user", turnId: null } },
+        {
+          kind: "message",
+          id: "a1",
+          message: { role: "assistant", turnId: "t1", streaming: false, text: "Step 1" },
+        },
+        { kind: "work", id: "w1", groupedEntries: [{ turnId: "t1" }] },
+        {
+          kind: "message",
+          id: "a2",
+          message: { role: "assistant", turnId: "t1", streaming: true, text: "Step 2" },
+        },
+        { kind: "working", id: "working-indicator-row" },
+      ] as const;
+
+      // Multi-row active turn anchors at a1 (index 1), not trailing fragment a2 (index 3).
+      expect(findCurrentTimelineMessageIndex(multiRowStreamingTurn)).toBe(1);
+      // Reading a1/w1 while a2 is offscreen below stays false.
+      expect(
+        isTimelineCurrentMessageOffscreenBelow({
+          isAtEnd: false,
+          data: multiRowStreamingTurn,
+          contentLength: 3_000,
+          scroll: 500,
+          scrollLength: 500,
+          positionAtIndex: (index) => [0, 300, 900, 1_400, 2_000][index]!,
+        }),
+      ).toBe(false);
+      // Scrolling above a1 flips to true.
+      expect(
+        isTimelineCurrentMessageOffscreenBelow({
+          isAtEnd: false,
+          data: multiRowStreamingTurn,
+          contentLength: 3_000,
+          scroll: 50,
+          scrollLength: 250,
+          positionAtIndex: (index) => [0, 300, 900, 1_400, 2_000][index]!,
+        }),
+      ).toBe(true);
+
+      // Empty trailing streaming message still anchors at the start of the same turn.
+      expect(
+        findCurrentTimelineMessageIndex([
+          { kind: "message", id: "u1", message: { role: "user", turnId: null } },
+          {
+            kind: "message",
+            id: "a1",
+            message: { role: "assistant", turnId: "t1", streaming: false, text: "Commentary" },
+          },
+          { kind: "work", id: "w1", groupedEntries: [{ turnId: "t1" }] },
+          {
+            kind: "message",
+            id: "a2",
+            message: { role: "assistant", turnId: "t1", streaming: true, text: "" },
+          },
+          { kind: "working", id: "working-indicator-row" },
+        ]),
+      ).toBe(1);
+
+      // Turns starting with work / provider-summary / visualization / proposed-plan / historical-work
+      // anchor on their first generated row rather than jumping back to the user row.
+      expect(
+        findCurrentTimelineMessageIndex([
+          { kind: "message", id: "u1", message: { role: "user", turnId: null } },
+          { kind: "provider-summary", id: "sum1", turnId: "t2" },
+          { kind: "work", id: "w2", groupedEntries: [{ turnId: "t2" }] },
+          { kind: "visualization", id: "viz1", visualization: { turnId: "t2" } },
+          { kind: "proposed-plan", id: "plan2", proposedPlan: { turnId: "t2" } },
+        ]),
+      ).toBe(1);
+      expect(
+        findCurrentTimelineMessageIndex([
+          { kind: "message", id: "u1", message: { role: "user", turnId: null } },
+          { kind: "historical-work", id: "hw1", turnId: "t2" },
+          { kind: "message", id: "a2", message: { role: "assistant", turnId: "t2" } },
+        ]),
+      ).toBe(1);
+
+      // Two assistant turns without an intervening user message stop at the boundary.
+      expect(
+        findCurrentTimelineMessageIndex([
+          { kind: "message", id: "u1", message: { role: "user", turnId: null } },
+          { kind: "message", id: "a1", message: { role: "assistant", turnId: "t1" } },
+          { kind: "work", id: "w1", groupedEntries: [{ turnId: "t1" }] },
+          { kind: "message", id: "a2", message: { role: "assistant", turnId: "t2" } },
+          { kind: "work", id: "w2", groupedEntries: [{ turnId: "t2" }] },
+        ]),
+      ).toBe(3);
+
+      // Metadata notices neither split a turn nor become the anchor when no assistant rows exist.
+      expect(
+        findCurrentTimelineMessageIndex([
+          { kind: "message", id: "u1", message: { role: "user", turnId: null } },
+          { kind: "message", id: "a1", message: { role: "assistant", turnId: "t1" } },
+          { kind: "question-resolution", id: "qr1", turnId: "t1" },
+          { kind: "subagent-limit-warning", id: "slw1", turnId: "t1" },
+          { kind: "message", id: "a2", message: { role: "assistant", turnId: "t1" } },
+        ]),
+      ).toBe(1);
+      expect(
+        findCurrentTimelineMessageIndex([
+          { kind: "message", id: "u1", message: { role: "user", turnId: null } },
+          { kind: "subagent-limit-warning", id: "slw1", turnId: "t1" },
+          { kind: "working", id: "working-indicator-row" },
+        ]),
+      ).toBe(0);
+
+      // Recycled container with mismatched row id or data-index is ignored in favor of positionAtIndex.
+      const headerNode = {
+        getBoundingClientRect: () => ({ height: 16 }) as DOMRect,
+      } as HTMLElement;
+      const scrollerWithHeader = {
+        getBoundingClientRect: () => ({ top: 0, bottom: 500, height: 500 }) as DOMRect,
+        querySelector: ((selector: string) =>
+          selector === '[data-timeline-list-header="true"]'
+            ? headerNode
+            : null) as HTMLElement["querySelector"],
+      };
+      const staleRowIdContainer = {
+        isConnected: true,
+        style: { top: "600px" },
+        getAttribute: (name: string) => (name === "data-index" ? "1" : null),
+        querySelector: () =>
+          ({ dataset: { timelineRowId: "stale-other-row" } }) as unknown as HTMLElement,
+        getBoundingClientRect: () => ({ top: 600, width: 300, height: 100 }) as DOMRect,
+      } as unknown as HTMLElement;
+      const staleIndexContainer = {
+        isConnected: true,
+        style: { top: "100px" },
+        getAttribute: (name: string) => (name === "data-index" ? "99" : null),
+        querySelector: () => ({ dataset: { timelineRowId: "a1" } }) as unknown as HTMLElement,
+        getBoundingClientRect: () => ({ top: 100, width: 300, height: 100 }) as DOMRect,
+      } as unknown as HTMLElement;
+
+      expect(
+        isTimelineCurrentMessageOffscreenBelow(
+          {
+            isAtEnd: false,
+            data: multiRowStreamingTurn,
+            contentLength: 3_000,
+            scroll: 200,
+            scrollLength: 500,
+            elementAtIndex: () => staleRowIdContainer,
+            positionAtIndex: (index) => [0, 300, 900, 1_400, 2_000][index]!,
+          },
+          { scroller: scrollerWithHeader },
+        ),
+      ).toBe(false);
+      expect(
+        isTimelineCurrentMessageOffscreenBelow(
+          {
+            isAtEnd: false,
+            data: multiRowStreamingTurn,
+            contentLength: 3_000,
+            scroll: 100,
+            scrollLength: 500,
+            elementAtIndex: () => staleIndexContainer,
+            positionAtIndex: (index) => [0, 590, 900, 1_400, 2_000][index]!,
+          },
+          { scroller: scrollerWithHeader },
+        ),
+      ).toBe(true);
+    },
+    DYNAMIC_IMPORT_TEST_TIMEOUT_MS,
+  );
+
+  it(
     "requires finite physical bottom geometry rather than optimistic list state",
     async () => {
       const { isTimelinePhysicallyAtEnd } = await import("./MessagesTimeline.helpers");

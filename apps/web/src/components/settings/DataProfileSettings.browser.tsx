@@ -63,7 +63,11 @@ describe("data profile settings", () => {
       .toBeVisible();
     await expect.element(page.getByText("Local Debug", { exact: true })).toBeVisible();
     expect(state.reads.every((id) => id === "local")).toBe(true);
-    await expect.element(page.getByRole("button")).not.toBeInTheDocument();
+    // The only button is the information tip: no edit or migration action.
+    const buttons = [...document.querySelectorAll("button")];
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "More information",
+    ]);
   });
 
   it("uses the selected remote server instead of borrowing the local Debug profile", async () => {

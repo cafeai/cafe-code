@@ -3,18 +3,17 @@
 Status: Implemented under the user's request for compact delivery controls; minimized tabs now form a shallow lip with a lowered caret.
 
 One generic **Composer tools** tab above the composer contains controls belonging
-to the selected provider, currently Codex Code review. Claude message delivery
+to the selected provider. Axiom uses it for verification and MCP controls. Claude message delivery
 lives only in the existing extra-options menu.
 Keep the tab visible whenever that provider has controls, including when their
-actions are temporarily unavailable; providers without tab controls, such as Claude and Grok,
+actions are temporarily unavailable. Providers without tab controls, including Codex, Claude and Grok,
 have no tab. Dim unavailable controls, keep their hover/focus explanation available,
 and guard mouse and keyboard activation without relaxing action admission.
 Each feature supplies
 only its own control; neither owns a separate tab or collapse state. Render these
 controls as independent children so future features can appear together in the
 same container. The tab adapts to its contents, and the shared collapse preference
-survives provider changes even when the selected provider has no tab. The Code
-review options-menu shortcut shares the same controlled review dialog.
+survives provider changes even when the selected provider has no tab.
 
 The extra-options menu lists Automatic,
 Now, Next and Later, with explanations in hover/focus tooltips rather than inline
@@ -50,17 +49,13 @@ The tab anchors above the combined frame's upper-right edge, keeping its control
 clear of queue rows without reducing their width. An empty queue restores the
 typing area's rounded top corners.
 
-Review activation still requires the exact selected Codex account and saved ready
-session. Busy work dims its trigger without discarding a submitting dialog.
 Claude delivery choices require their advertised runtime capability and remain
-disabled while sending or disconnected.
-Provider/account/runtime changes invalidate the dialog, and the same native
-permission disclosure, structured target validation and no-replay behavior apply.
-No provider protocol, queue, permission or lifecycle changes are introduced.
+disabled while sending or disconnected. Cafe no longer offers
+[native Codex review](../codex-native-review.md).
 
 Credential-free browser fixtures exercise the actual composer at narrow/wide
 widths and both scale bounds, measure the stable hit area and frame throughout
 repeated toggles, verify the minimized lip and lowered caret, require intermediate animated widths, capture both tab states
 for visual inspection, verify tooltip access and explicit option selection, and retain
-provider/account ownership and dialog regressions. The full default suite and
+provider/account ownership. The full default suite and
 forced desktop build remain required.

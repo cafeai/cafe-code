@@ -48,6 +48,9 @@ import {
   webPushSubscribeRouteLayer,
   webPushLocaleRouteLayer,
   webPushUnsubscribeRouteLayer,
+  nativePushStatusRouteLayer,
+  nativePushRegisterRouteLayer,
+  nativePushUnregisterRouteLayer,
   projectFaviconRouteLayer,
   serverEnvironmentRouteLayer,
   staticAndDevRouteLayer,
@@ -89,6 +92,11 @@ import { ProviderRuntimeIngestionLive } from "./orchestration/Layers/ProviderRun
 import { ProviderCommandReactorLive } from "./orchestration/Layers/ProviderCommandReactor.ts";
 import { CheckpointReactorLive } from "./orchestration/Layers/CheckpointReactor.ts";
 import { WebPushNotificationsLive } from "./notifications/WebPushNotifications.ts";
+import { ThreadReadStateLive } from "./notifications/ThreadReadState.ts";
+import { ClientPresenceRegistryLive } from "./notifications/ClientPresenceRegistry.ts";
+import { FcmPushTransportLive } from "./notifications/FcmPushTransport.ts";
+import { NativePushRegistryLive } from "./notifications/NativePushRegistry.ts";
+import { NotificationCoordinatorLive } from "./notifications/NotificationCoordinator.ts";
 import { ThreadDeletionReactorLive } from "./orchestration/Layers/ThreadDeletionReactor.ts";
 import { FollowUpQueueReactorLive } from "./orchestration/Layers/FollowUpQueueReactor.ts";
 import { UsageStatsRepositoryLive } from "./persistence/Layers/UsageStats.ts";
@@ -97,6 +105,7 @@ import { AuxiliaryUsageLive } from "./usageStats/Services/AuxiliaryUsage.ts";
 import { ProviderRegistryLive } from "./provider/Layers/ProviderRegistry.ts";
 import { ServerSettingsLive } from "./serverSettings.ts";
 import { ServerClientSettingsLive } from "./serverClientSettings.ts";
+import { WorkspaceStateLive } from "./workspaceState.ts";
 import { BrandingImageStoreLive } from "./branding/BrandingImageStore.ts";
 import { ProjectFaviconResolverLive } from "./project/Layers/ProjectFaviconResolver.ts";
 import { RepositoryIdentityResolverLive } from "./project/Layers/RepositoryIdentityResolver.ts";
@@ -180,6 +189,11 @@ const ReactorLayerLive = Layer.empty.pipe(
   Layer.provideMerge(ProviderCommandReactorLive),
   Layer.provideMerge(ThreadDeletionReactorLive),
   Layer.provideMerge(FollowUpQueueReactorLive),
+  Layer.provideMerge(NotificationCoordinatorLive),
+  Layer.provideMerge(NativePushRegistryLive),
+  Layer.provideMerge(FcmPushTransportLive),
+  Layer.provideMerge(ClientPresenceRegistryLive),
+  Layer.provideMerge(ThreadReadStateLive),
   Layer.provideMerge(WebPushNotificationsLive),
   Layer.provideMerge(ScheduledFollowupsLive),
   Layer.provideMerge(RuntimeReceiptBusLive),
@@ -348,11 +362,12 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(ServerSettingsLive),
   Layer.provideMerge(BrandingImageStoreLive),
   Layer.provideMerge(ServerClientSettingsLayerLive),
+).pipe(
+  Layer.provideMerge(WorkspaceStateLive),
   Layer.provideMerge(WorkspaceLayerLive),
   Layer.provideMerge(ProjectFaviconResolverLive),
   Layer.provideMerge(RepositoryIdentityResolverLive),
   Layer.provideMerge(VisualizationArtifactsLive.pipe(Layer.provideMerge(ServerEnvironmentLive))),
-).pipe(
   Layer.provideMerge(AuthLayerLive),
   // One scoped bridge is visible both while provider factories are built and
   // when the usage accumulator later installs its hydrated ledger callback.
@@ -423,6 +438,9 @@ export const makeRoutesLayer = Layer.mergeAll(
   webPushSubscribeRouteLayer,
   webPushLocaleRouteLayer,
   webPushUnsubscribeRouteLayer,
+  nativePushStatusRouteLayer,
+  nativePushRegisterRouteLayer,
+  nativePushUnregisterRouteLayer,
   websocketRpcRouteLayer.pipe(Layer.provide(DictationLayerLive)),
 ).pipe(Layer.provide(httpSecurityLayer), Layer.provide(browserApiCorsLayer));
 

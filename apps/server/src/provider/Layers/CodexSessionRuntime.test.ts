@@ -7713,12 +7713,12 @@ describe("Codex native root completion and aggregate input admission", () => {
       }),
   );
 
-  effectIt.effect("keeps idle-only native reviews behind the active-child aggregate fence", () =>
+  effectIt.effect("keeps an idle-only turn start behind the active-child aggregate fence", () =>
     Effect.gen(function* () {
       const boundary = yield* makeBoundary();
       // makeBoundary owns a completed native root whose aggregate is still
-      // running for children. A review must not borrow the specialized saved
-      // follow-up proof that can deliberately supersede that aggregate.
+      // running for children. Only the specialized saved follow-up proof
+      // can deliberately supersede that aggregate.
       const before = yield* Ref.get(boundary.sessionRef);
       assert.equal(before.status, "running");
       const outcome = yield* admitCodexTurnStartLifecycleBoundary({

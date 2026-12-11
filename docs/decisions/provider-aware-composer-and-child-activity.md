@@ -8,6 +8,10 @@ Last updated: 2026-10-07 04:51:30 JST (UTC+0900)
 Decision authority: the user requested menu-only provider controls, exact selected-provider behavior, and useful activity when opening subagents
 Supersedes: the separate review-tab presentation in [native Codex review](codex-native-review.md); supplements [Claude controls](provider-task-controls.md) with priority-recipient binding and [public subagent history](subagent-public-history.md) with content-free tool categories
 
+The Codex review UI in this historical decision was later superseded by the
+[anchored composer tab](anchored-composer-tabs.md) and then
+[retired](../codex-native-review.md).
+
 ## Context and alternatives
 
 The persistent review tab and Claude delivery strip cluttered the composer. Review

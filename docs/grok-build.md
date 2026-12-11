@@ -6,7 +6,7 @@ Grok Build is a first-party provider in Cafe Code connected over the Agent Clien
 
 1. Install Grok Build by following the [official xAI installation guide](https://docs.x.ai/build/overview).
 2. Confirm `grok --version` reports `1.0.4` or newer (`1.0.92+` recommended for live model/reasoning switching, `session/resume`, `_x.ai/billing`, and `_x.ai/interject`).
-3. Open Settings → Providers → Grok Build and click **Log in** to complete device-code sign-in in your browser (or run `grok login` in a terminal). Set a binary path only if `grok` is not on the backend process `PATH`.
+3. Open Settings → Agents → Grok Build and click **Log in** to complete device-code sign-in in your browser (or run `grok login` in a terminal). Set a binary path only if `grok` is not on the backend process `PATH`.
 
 New Grok instances use a private provider home by default. Click **Log in** on that provider instance in Settings (or run `grok login` with `GROK_HOME` set to the instance's private directory on the backend host). To use an existing login or specify a custom Grok home, turn off **Create a private provider home** while adding the instance. The normal Grok home is used when that custom field is blank. Different homes keep their native sign-in and Cafe resume state separate. [Grok settings](https://docs.x.ai/build/settings)
 
@@ -72,7 +72,7 @@ Cafe does not delete or modify Docker's socket, login state, or configuration.
 
 ### Explicit Full access connection checks
 
-If you want to use Grok without changing Docker, open **Settings → Providers →
+If you want to use Grok without changing Docker, open **Settings → Agents →
 Grok Build → Use without sandbox** and read the confirmation. This saves consent
 for that specific provider instance to run its connection checks outside the OS
 sandbox. Checks still use Grok's native default/ask approval policy, do not send

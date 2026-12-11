@@ -43,6 +43,7 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     navigationSidebarOpen: true,
     sessionRailDocked: false,
     chatRightPanelWidth: null,
+    contextWindowCollapsed: false,
     collapsedQuotaBucketIds: [],
     ...overrides,
   };

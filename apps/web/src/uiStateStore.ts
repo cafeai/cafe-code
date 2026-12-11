@@ -20,6 +20,9 @@ const LEGACY_PERSISTED_STATE_KEYS = [
 ] as const;
 
 export interface PersistedUiState {
+  collapsedProjectKeys?: string[];
+  expandedProjectKeys?: string[];
+  projectOrderKeys?: string[];
   collapsedProjectCwds?: string[];
   expandedProjectCwds?: string[];
   projectOrderCwds?: string[];
@@ -35,6 +38,7 @@ export interface PersistedUiState {
   threadCodeReviewCollapsedById?: Record<string, boolean>;
   sessionRailDocked?: boolean;
   chatRightPanelWidth?: number | null;
+  contextWindowCollapsed?: boolean;
   standaloneChatsExpanded?: boolean;
   projectsSectionExpanded?: boolean;
   expandedThreadGroupKeys?: string[];
@@ -100,6 +104,8 @@ export interface UiSessionRailState {
   sessionRailDocked: boolean;
   /** Client-local preferred width shared by the docked Tasks and authored-plan column. */
   chatRightPanelWidth: number | null;
+  /** Shared by the docked, popover, and mobile context usage section. */
+  contextWindowCollapsed: boolean;
   /** Multi-bucket quota group IDs minimized by the user across sessions. */
   collapsedQuotaBucketIds: readonly string[];
 }
@@ -119,6 +125,8 @@ export interface SyncProjectInput {
   /** Logical group key. Used for expand/collapse state. */
   logicalKey: string;
   cwd: string;
+  /** Owning environment ID, used to avoid pruning offline/unhydrated remote projects. */
+  environmentId?: EnvironmentId | undefined;
 }
 
 export interface SyncThreadInput {
@@ -139,21 +147,58 @@ const initialState: UiState = {
   navigationSidebarOpen: true,
   sessionRailDocked: false,
   chatRightPanelWidth: null,
+  contextWindowCollapsed: false,
   collapsedQuotaBucketIds: [],
 };
 
+const persistedCollapsedProjectKeys = new Set<string>();
+const persistedExpandedProjectKeys = new Set<string>();
+const persistedProjectOrderKeys: string[] = [];
 const persistedCollapsedProjectCwds = new Set<string>();
 const persistedExpandedProjectCwds = new Set<string>();
 const persistedProjectOrderCwds: string[] = [];
 // Pre-fix persisted shape only listed expanded cwds, so anything not listed
 // was treated as collapsed. Track whether the loaded blob carried the new
-// `collapsedProjectCwds` field so we can preserve that legacy semantic for
-// one session after upgrade, until persistState rewrites in the new shape.
+// `collapsedProjectCwds` / `collapsedProjectKeys` field so we can preserve that
+// legacy semantic for one session after upgrade, until persistState rewrites in
+// the new shape.
 let persistedProjectStateUsesLegacyShape = false;
 const currentProjectCwdById = new Map<string, string>();
+const currentProjectEnvById = new Map<string, EnvironmentId>();
 const currentProjectCwdsByLogicalKey = new Map<string, string[]>();
+const currentProjectKeysByLogicalKey = new Map<string, string[]>();
 const currentLogicalKeyByPhysicalKey = new Map<string, string>();
+const currentEnvsByLogicalKey = new Map<string, Set<EnvironmentId>>();
 let legacyKeysCleanedUp = false;
+let applyingCrossTabStorageSync = false;
+
+function extractEnvironmentIdFromPhysicalKey(key: string): string | null {
+  const separatorIndex = key.indexOf(":");
+  if (separatorIndex <= 0) return null;
+  const candidate = key.slice(0, separatorIndex);
+  // Guard against Windows drive letters like `C:\foo` in legacy unscoped keys.
+  return candidate.length > 1 ? candidate : null;
+}
+
+function mergeMonotonicThreadVisits(
+  current: Record<string, string>,
+  incoming: Record<string, string>,
+): Record<string, string> {
+  const merged: Record<string, string> = { ...current };
+  for (const [key, value] of Object.entries(incoming)) {
+    const existing = merged[key];
+    if (!existing) {
+      merged[key] = value;
+      continue;
+    }
+    const existingMs = Date.parse(existing);
+    const incomingMs = Date.parse(value);
+    if (Number.isFinite(incomingMs) && (!Number.isFinite(existingMs) || incomingMs > existingMs)) {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
 
 // Renderer storage is user-controlled input. Keep the persisted read-cursor
 // map bounded so a corrupt profile cannot turn startup hydration into
@@ -311,6 +356,7 @@ export function hydratePersistedUiState(parsed: PersistedUiState): UiState {
             hasLegacyCodeReviewCollapsed(parsed.threadCodeReviewCollapsedById)),
     sessionRailDocked: parsed.sessionRailDocked === true,
     chatRightPanelWidth: normalizeChatRightPanelWidth(parsed.chatRightPanelWidth),
+    contextWindowCollapsed: parsed.contextWindowCollapsed === true,
     standaloneChatsExpanded: parsed.standaloneChatsExpanded !== false,
     projectsSectionExpanded: parsed.projectsSectionExpanded !== false,
     expandedThreadGroupKeys: sanitizeBoundedKeys(
@@ -328,10 +374,29 @@ export function hydratePersistedUiState(parsed: PersistedUiState): UiState {
 }
 
 export function hydratePersistedProjectState(parsed: PersistedUiState): void {
+  persistedCollapsedProjectKeys.clear();
+  persistedExpandedProjectKeys.clear();
+  persistedProjectOrderKeys.length = 0;
   persistedCollapsedProjectCwds.clear();
   persistedExpandedProjectCwds.clear();
   persistedProjectOrderCwds.length = 0;
-  persistedProjectStateUsesLegacyShape = !Array.isArray(parsed.collapsedProjectCwds);
+  persistedProjectStateUsesLegacyShape =
+    !Array.isArray(parsed.collapsedProjectKeys) && !Array.isArray(parsed.collapsedProjectCwds);
+  for (const key of parsed.collapsedProjectKeys ?? []) {
+    if (typeof key === "string" && key.length > 0) {
+      persistedCollapsedProjectKeys.add(key);
+    }
+  }
+  for (const key of parsed.expandedProjectKeys ?? []) {
+    if (typeof key === "string" && key.length > 0) {
+      persistedExpandedProjectKeys.add(key);
+    }
+  }
+  for (const key of parsed.projectOrderKeys ?? []) {
+    if (typeof key === "string" && key.length > 0 && !persistedProjectOrderKeys.includes(key)) {
+      persistedProjectOrderKeys.push(key);
+    }
+  }
   for (const cwd of parsed.collapsedProjectCwds ?? []) {
     if (typeof cwd === "string" && cwd.length > 0) {
       persistedCollapsedProjectCwds.add(cwd);
@@ -354,9 +419,32 @@ export function persistState(state: UiState): void {
     return;
   }
   try {
-    // Persist collapsed cwds explicitly so an empty/missing field unambiguously
-    // means "first install" rather than "user collapsed everything"; without
-    // this, the syncProjects fallback would re-expand all rows on next launch.
+    // Persist collapsed keys + legacy cwds explicitly so an empty/missing field
+    // unambiguously means "first install" rather than "user collapsed everything";
+    // without this, the syncProjects fallback would re-expand all rows on next launch.
+    const activePhysicalKeys = new Set(currentProjectCwdById.keys());
+    const collapsedProjectKeys = [
+      ...new Set([
+        ...Object.entries(state.projectExpandedById)
+          .filter(([, expanded]) => !expanded)
+          .flatMap(([logicalKey]) => currentProjectKeysByLogicalKey.get(logicalKey) ?? []),
+        ...[...persistedCollapsedProjectKeys].filter((key) => !activePhysicalKeys.has(key)),
+      ]),
+    ];
+    const expandedProjectKeys = [
+      ...new Set([
+        ...Object.entries(state.projectExpandedById)
+          .filter(([, expanded]) => expanded)
+          .flatMap(([logicalKey]) => currentProjectKeysByLogicalKey.get(logicalKey) ?? []),
+        ...[...persistedExpandedProjectKeys].filter((key) => !activePhysicalKeys.has(key)),
+      ]),
+    ];
+    const activeOrderedKeys = state.projectOrder.filter((key) => activePhysicalKeys.has(key));
+    const retainedOrderKeys = persistedProjectOrderKeys.filter(
+      (key) => !activePhysicalKeys.has(key) && !activeOrderedKeys.includes(key),
+    );
+    const projectOrderKeys = [...activeOrderedKeys, ...retainedOrderKeys];
+
     const collapsedProjectCwds = Object.entries(state.projectExpandedById)
       .filter(([, expanded]) => !expanded)
       .flatMap(([logicalKey]) => currentProjectCwdsByLogicalKey.get(logicalKey) ?? []);
@@ -370,6 +458,9 @@ export function persistState(state: UiState): void {
     window.localStorage.setItem(
       PERSISTED_STATE_KEY,
       JSON.stringify({
+        collapsedProjectKeys,
+        expandedProjectKeys,
+        projectOrderKeys,
         collapsedProjectCwds,
         expandedProjectCwds,
         projectOrderCwds,
@@ -380,6 +471,7 @@ export function persistState(state: UiState): void {
         composerTabCollapsed: state.composerTabCollapsed,
         sessionRailDocked: state.sessionRailDocked,
         chatRightPanelWidth: state.chatRightPanelWidth,
+        contextWindowCollapsed: state.contextWindowCollapsed,
         standaloneChatsExpanded: state.standaloneChatsExpanded,
         projectsSectionExpanded: state.projectsSectionExpanded,
         expandedThreadGroupKeys: [...state.expandedThreadGroupKeys],
@@ -419,14 +511,36 @@ function projectOrdersEqual(left: readonly string[], right: readonly string[]): 
   );
 }
 
-export function syncProjects(state: UiState, projects: readonly SyncProjectInput[]): UiState {
+export function syncProjects(
+  state: UiState,
+  projects: readonly SyncProjectInput[],
+  hydratedEnvironmentIds?: ReadonlySet<EnvironmentId>,
+): UiState {
   const previousProjectCwdById = new Map(currentProjectCwdById);
   const previousLogicalKeyByPhysicalKey = new Map(currentLogicalKeyByPhysicalKey);
+  const previousEnvsByLogicalKey = new Map(currentEnvsByLogicalKey);
   currentProjectCwdById.clear();
+  currentProjectEnvById.clear();
   currentLogicalKeyByPhysicalKey.clear();
+  currentProjectKeysByLogicalKey.clear();
+  currentEnvsByLogicalKey.clear();
   for (const project of projects) {
     currentProjectCwdById.set(project.key, project.cwd);
+    if (project.environmentId) {
+      currentProjectEnvById.set(project.key, project.environmentId);
+      const envSet = currentEnvsByLogicalKey.get(project.logicalKey) ?? new Set<EnvironmentId>();
+      envSet.add(project.environmentId);
+      currentEnvsByLogicalKey.set(project.logicalKey, envSet);
+    }
     currentLogicalKeyByPhysicalKey.set(project.key, project.logicalKey);
+    const keys = currentProjectKeysByLogicalKey.get(project.logicalKey);
+    if (keys) {
+      if (!keys.includes(project.key)) {
+        keys.push(project.key);
+      }
+    } else {
+      currentProjectKeysByLogicalKey.set(project.logicalKey, [project.key]);
+    }
   }
   currentProjectCwdsByLogicalKey.clear();
   for (const project of projects) {
@@ -462,11 +576,30 @@ export function syncProjects(state: UiState, projects: readonly SyncProjectInput
 
   const nextExpandedById: Record<string, boolean> = {};
   const previousExpandedById = state.projectExpandedById;
+  // Retain expansion state for offline/unhydrated remote environments so
+  // primary startup never wipes remote folder state before reconnect.
+  if (hydratedEnvironmentIds) {
+    for (const [logicalKey, expanded] of Object.entries(previousExpandedById)) {
+      const prevEnvs = previousEnvsByLogicalKey.get(logicalKey);
+      const inferredEnv = extractEnvironmentIdFromPhysicalKey(logicalKey);
+      const belongsOnlyToUnhydrated =
+        prevEnvs && prevEnvs.size > 0
+          ? [...prevEnvs].every((envId) => !hydratedEnvironmentIds.has(envId))
+          : inferredEnv !== null && !hydratedEnvironmentIds.has(inferredEnv as EnvironmentId);
+      if (belongsOnlyToUnhydrated) {
+        nextExpandedById[logicalKey] = expanded;
+      }
+    }
+  }
+  const persistedOrderByKey = new Map(
+    persistedProjectOrderKeys.map((key, index) => [key, index] as const),
+  );
   const persistedOrderByCwd = new Map(
     persistedProjectOrderCwds.map((cwd, index) => [cwd, index] as const),
   );
   const mappedProjects = projects.map((project, index) => {
     if (!(project.logicalKey in nextExpandedById)) {
+      const groupKeys = currentProjectKeysByLogicalKey.get(project.logicalKey) ?? [project.key];
       const groupCwds = currentProjectCwdsByLogicalKey.get(project.logicalKey) ?? [project.cwd];
       const fallbackFromPreviousLogicalKey = (() => {
         const previousKeys = previousLogicalKeysByNewLogicalKey.get(project.logicalKey);
@@ -481,6 +614,12 @@ export function syncProjects(state: UiState, projects: readonly SyncProjectInput
         return undefined;
       })();
       const fallbackFromPersistedShape = (() => {
+        if (groupKeys.some((key) => persistedExpandedProjectKeys.has(key))) {
+          return true;
+        }
+        if (groupKeys.some((key) => persistedCollapsedProjectKeys.has(key))) {
+          return false;
+        }
         if (groupCwds.some((cwd) => persistedExpandedProjectCwds.has(cwd))) {
           return true;
         }
@@ -519,6 +658,12 @@ export function syncProjects(state: UiState, projects: readonly SyncProjectInput
             const matchedProjectId =
               (currentProjectIds.has(projectId) ? projectId : undefined) ??
               (() => {
+                if (hydratedEnvironmentIds) {
+                  const inferredEnv = extractEnvironmentIdFromPhysicalKey(projectId);
+                  if (inferredEnv && !hydratedEnvironmentIds.has(inferredEnv as EnvironmentId)) {
+                    return projectId;
+                  }
+                }
                 const previousCwd = previousProjectCwdById.get(projectId);
                 return previousCwd ? nextProjectIdByCwd.get(previousCwd) : undefined;
               })();
@@ -543,8 +688,10 @@ export function syncProjects(state: UiState, projects: readonly SyncProjectInput
             id: project.id,
             incomingIndex: project.incomingIndex,
             orderIndex:
+              persistedOrderByKey.get(project.id) ??
               persistedOrderByCwd.get(project.cwd) ??
-              persistedProjectOrderCwds.length + project.incomingIndex,
+              Math.max(persistedProjectOrderKeys.length, persistedProjectOrderCwds.length) +
+                project.incomingIndex,
           }))
           .toSorted((left, right) => {
             const byOrder = left.orderIndex - right.orderIndex;
@@ -570,16 +717,32 @@ export function syncProjects(state: UiState, projects: readonly SyncProjectInput
   };
 }
 
-export function syncThreads(state: UiState, threads: readonly SyncThreadInput[]): UiState {
+export function syncThreads(
+  state: UiState,
+  threads: readonly SyncThreadInput[],
+  hydratedEnvironmentIds?: ReadonlySet<EnvironmentId>,
+): UiState {
   const retainedThreadIds = new Set(threads.map((thread) => thread.key));
+  const shouldKeepThreadKey = (threadKey: string): boolean => {
+    if (retainedThreadIds.has(threadKey)) {
+      return true;
+    }
+    if (!hydratedEnvironmentIds) {
+      return false;
+    }
+    const parsed = parseScopedThreadKey(threadKey);
+    // Keep persisted UI state for remote environments whose shell snapshot has
+    // not hydrated yet (e.g. offline/reconnecting at startup).
+    return parsed !== null && !hydratedEnvironmentIds.has(parsed.environmentId);
+  };
   const nextThreadLastVisitedAtById = Object.fromEntries(
     Object.entries(state.threadLastVisitedAtById).filter(([threadId]) =>
-      retainedThreadIds.has(threadId),
+      shouldKeepThreadKey(threadId),
     ),
   );
   const nextThreadPlanSidebarOpenById = Object.fromEntries(
     Object.entries(state.threadPlanSidebarOpenById).filter(([threadId]) =>
-      retainedThreadIds.has(threadId),
+      shouldKeepThreadKey(threadId),
     ),
   );
   for (const thread of threads) {
@@ -861,8 +1024,14 @@ export function reorderProjects(
 }
 
 interface UiStateStore extends UiState {
-  syncProjects: (projects: readonly SyncProjectInput[]) => void;
-  syncThreads: (threads: readonly SyncThreadInput[]) => void;
+  syncProjects: (
+    projects: readonly SyncProjectInput[],
+    hydratedEnvironmentIds?: ReadonlySet<EnvironmentId>,
+  ) => void;
+  syncThreads: (
+    threads: readonly SyncThreadInput[],
+    hydratedEnvironmentIds?: ReadonlySet<EnvironmentId>,
+  ) => void;
   removeThreadUiForNonPrimaryEnvironment: (primaryEnvironmentId: EnvironmentId) => void;
   markThreadVisited: (threadId: string, visitedAt?: string) => void;
   clearThreadUi: (threadId: string) => void;
@@ -872,6 +1041,7 @@ interface UiStateStore extends UiState {
   setNavigationSidebarOpen: (open: boolean) => void;
   setSessionRailDocked: (docked: boolean) => void;
   setChatRightPanelWidth: (width: number | null) => void;
+  setContextWindowCollapsed: (collapsed: boolean) => void;
   setStandaloneChatsExpanded: (expanded: boolean) => void;
   setProjectsSectionExpanded: (expanded: boolean) => void;
   setThreadGroupExpanded: (key: string, expanded: boolean) => void;
@@ -886,8 +1056,10 @@ interface UiStateStore extends UiState {
 
 export const useUiStateStore = create<UiStateStore>((set) => ({
   ...readPersistedState(),
-  syncProjects: (projects) => set((state) => syncProjects(state, projects)),
-  syncThreads: (threads) => set((state) => syncThreads(state, threads)),
+  syncProjects: (projects, hydratedEnvironmentIds) =>
+    set((state) => syncProjects(state, projects, hydratedEnvironmentIds)),
+  syncThreads: (threads, hydratedEnvironmentIds) =>
+    set((state) => syncThreads(state, threads, hydratedEnvironmentIds)),
   removeThreadUiForNonPrimaryEnvironment: (primaryEnvironmentId) =>
     set((state) => removeThreadUiForNonPrimaryEnvironment(state, primaryEnvironmentId)),
   markThreadVisited: (threadId, visitedAt) =>
@@ -901,6 +1073,7 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
   setNavigationSidebarOpen: (open) => set((state) => setNavigationSidebarOpen(state, open)),
   setSessionRailDocked: (docked) => set((state) => setSessionRailDocked(state, docked)),
   setChatRightPanelWidth: (width) => set((state) => setChatRightPanelWidth(state, width)),
+  setContextWindowCollapsed: (collapsed) => set({ contextWindowCollapsed: collapsed }),
   setStandaloneChatsExpanded: (expanded) =>
     set((state) => setStandaloneChatsExpanded(state, expanded)),
   setProjectsSectionExpanded: (expanded) =>
@@ -916,10 +1089,50 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
     set((state) => reorderProjects(state, draggedProjectIds, targetProjectIds)),
 }));
 
-useUiStateStore.subscribe((state) => debouncedPersistState.maybeExecute(state));
+useUiStateStore.subscribe((state) => {
+  if (applyingCrossTabStorageSync) {
+    return;
+  }
+  debouncedPersistState.maybeExecute(state);
+});
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("beforeunload", () => {
     debouncedPersistState.flush();
+  });
+  window.addEventListener("storage", (event) => {
+    if (event.key !== PERSISTED_STATE_KEY || !event.newValue) {
+      return;
+    }
+    try {
+      const parsed = JSON.parse(event.newValue) as PersistedUiState;
+      const incoming = hydratePersistedUiState(parsed);
+      applyingCrossTabStorageSync = true;
+      useUiStateStore.setState((current) => ({
+        ...current,
+        threadLastVisitedAtById: mergeMonotonicThreadVisits(
+          current.threadLastVisitedAtById,
+          incoming.threadLastVisitedAtById,
+        ),
+        threadPlanSidebarOpenById: {
+          ...current.threadPlanSidebarOpenById,
+          ...incoming.threadPlanSidebarOpenById,
+        },
+        composerTabCollapsed: incoming.composerTabCollapsed,
+        defaultAdvertisedEndpointKey: incoming.defaultAdvertisedEndpointKey,
+        navigationSidebarOpen: incoming.navigationSidebarOpen,
+        sessionRailDocked: incoming.sessionRailDocked,
+        chatRightPanelWidth: incoming.chatRightPanelWidth,
+        contextWindowCollapsed: incoming.contextWindowCollapsed,
+        standaloneChatsExpanded: incoming.standaloneChatsExpanded,
+        projectsSectionExpanded: incoming.projectsSectionExpanded,
+        expandedThreadGroupKeys: incoming.expandedThreadGroupKeys,
+        collapsedQuotaBucketIds: incoming.collapsedQuotaBucketIds,
+      }));
+    } catch {
+      // Ignore malformed storage frames from external writers.
+    } finally {
+      applyingCrossTabStorageSync = false;
+    }
   });
 }

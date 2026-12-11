@@ -127,8 +127,9 @@ export const DEFAULT_SIDEBAR_IMAGE_SOURCE: SidebarImageSource = "auto";
  * - `plugged-in`: only while this device reports external power. A device that
  *   cannot report its power source counts as plugged in.
  * - `still`: never. A still star field lets an idle window stop drawing.
+ * - `off`: no star field at all.
  */
-export const SidebarStarMotion = Schema.Literals(["drift", "plugged-in", "still"]);
+export const SidebarStarMotion = Schema.Literals(["drift", "plugged-in", "still", "off"]);
 export type SidebarStarMotion = typeof SidebarStarMotion.Type;
 export const DEFAULT_SIDEBAR_STAR_MOTION: SidebarStarMotion = "plugged-in";
 export const SidebarStarSpeed = Schema.Number.check(
@@ -1101,6 +1102,7 @@ export const ServerSettings = Schema.Struct({
   relayEnabled: Schema.NullOr(Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  relayP2pEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   relayNetworks: Schema.Array(RelayNetworkSettings)
     .check(Schema.isMaxLength(4))
     .pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -1238,6 +1240,7 @@ const OpenCodeSettingsPatch = Schema.Struct({
 
 export const ServerSettingsPatch = Schema.Struct({
   relayEnabled: Schema.optionalKey(Schema.Boolean),
+  relayP2pEnabled: Schema.optionalKey(Schema.Boolean),
   relayNetworks: Schema.optionalKey(
     Schema.Array(RelayNetworkSettings).check(Schema.isMaxLength(4)),
   ),
@@ -1286,6 +1289,7 @@ export const ClientSettingsPatch = Schema.Struct({
   userInputNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
   confirmThreadArchive: Schema.optionalKey(Schema.Boolean),
   confirmThreadDelete: Schema.optionalKey(Schema.Boolean),
+  dismissedProviderUpdateNotificationKeys: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   interfaceScalePercent: Schema.optionalKey(InterfaceScalePercent),
   continueBackgroundAnimations: Schema.optionalKey(Schema.Boolean),
   showSidebarSearch: Schema.optionalKey(Schema.Boolean),

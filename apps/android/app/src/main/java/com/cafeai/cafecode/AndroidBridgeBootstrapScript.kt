@@ -67,7 +67,13 @@ object AndroidBridgeBootstrapScript {
             readClipboardText: () => call("readClipboardText"),
             openExternal: (url) => call("openExternal", { url }),
             showNotification: (input) => call("showNotification", input),
+            cancelNotification: (tag) => call("cancelNotification", { tag }),
+            reconcileActiveNotifications: (activeTags) =>
+              call("reconcileActiveNotifications", { activeTags }),
             consumePendingNotificationTag: () => call("consumePendingNotificationTag"),
+            getNativePushToken: () => call("getNativePushToken"),
+            setSystemBarAppearance: (input) => call("setSystemBarAppearance", input),
+            haptic: (kind) => call("haptic", { kind }),
             onNativeEvent: (listener) => {
               if (typeof listener !== "function") return () => {};
               listeners.add(listener);

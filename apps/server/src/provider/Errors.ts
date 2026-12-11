@@ -1,4 +1,7 @@
-import { ProviderDaemonFailedRootRetirementRefusal } from "@cafecode/contracts";
+import {
+  ProviderDaemonFailedRootRetirementRefusal,
+  ProviderDaemonStartupFailureCategory,
+} from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
 
 import type { CheckpointServiceError } from "../checkpointing/Errors.ts";
@@ -73,6 +76,8 @@ export class ProviderAdapterRequestError extends Schema.TaggedErrorClass<Provide
      * This is separate from prose/tags: only its exact authenticated cold-send
      * transport may preserve the witness for another guarded preparation. */
     failedRootRetirementRefusal: Schema.optional(ProviderDaemonFailedRootRetirementRefusal),
+    /** Closed server-authored startup failure category for fixed UI guidance. */
+    startupFailureCategory: Schema.optional(ProviderDaemonStartupFailureCategory),
     cause: Schema.optional(Schema.Defect),
   },
 ) {
@@ -117,6 +122,8 @@ export class ProviderAdapterProcessError extends Schema.TaggedErrorClass<Provide
     provider: Schema.String,
     threadId: Schema.String,
     detail: Schema.String,
+    /** Closed server-authored startup failure category for fixed UI guidance. */
+    startupFailureCategory: Schema.optional(ProviderDaemonStartupFailureCategory),
     cause: Schema.optional(Schema.Defect),
   },
 ) {

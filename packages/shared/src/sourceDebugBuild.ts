@@ -311,6 +311,8 @@ const PORTABLE_OMITTED_FILES = new Set<string>([
   "cafe-mcp-bridge",
   "cafe-process-monitor",
   "cafe-process-monitor.exe",
+  "cafe-webrtc-helper",
+  "cafe-webrtc-helper.exe",
 ]);
 
 /** A published npm source launcher uses consumer-installed dependencies. Copy

@@ -509,12 +509,21 @@ function displayedRawCount(id: string): number {
   return Number(numeric!.replaceAll(",", ""));
 }
 
-function overviewValue(label: string): string | null {
-  // The model table shares the global duration heading. The overview precedes
-  // that table and owns the first label/value pair in the dashboard.
-  return (
-    page.getByText(label, { exact: true }).first().element().nextElementSibling?.textContent ?? null
-  );
+/** The page-owned "Time generating" card and its chats-sent line. */
+function overviewValue(label: "Time generating" | "Chats sent"): string | null {
+  if (label === "Chats sent") {
+    const text = document.querySelector('[data-usage-overview="chats"]')?.textContent ?? "";
+    return text.match(/^[\d,]+/)?.[0] ?? null;
+  }
+  return document.querySelector('[data-usage-overview="time"]')?.textContent ?? null;
+}
+
+/**
+ * Generated (output) tokens are shown once, in the token mix beneath the
+ * chart; the processed total is the Tokens card above it.
+ */
+function generatedTokens(): string {
+  return displayedRawCount("output").toLocaleString("en-US");
 }
 
 function costQualityValue(label: string): string | null {
@@ -546,7 +555,7 @@ function modelCostRows() {
     (cost) => {
       const row = cost.closest("tr")!;
       return {
-        model: row.firstElementChild!.textContent,
+        model: row.querySelector("[data-usage-model-label]")!.textContent,
         cost: cost.textContent,
         tokens: row.querySelector("[data-usage-token-full='model']")!.textContent,
       };
@@ -743,9 +752,7 @@ function expectCostRange(label: keyof typeof rangeExpectations): void {
   expect(requiredElement("[data-usage-token-full='reasoning']").textContent).toBe(
     expected.reasoning,
   );
-  expect(requiredElement("[data-usage-composition-tile='cached']").textContent).toContain(
-    expected.cachePercent,
-  );
+  expect(requiredElement("[data-usage-cached-share]").textContent).toContain(expected.cachePercent);
   expect(requiredElement("[data-usage-composition-value='cache-savings']").textContent).toBe(
     expected.cacheSavings,
   );
@@ -761,9 +768,9 @@ function expectCostRange(label: keyof typeof rangeExpectations): void {
 function expectPanelRange(label: keyof typeof rangeExpectations): void {
   const expected = rangeExpectations[label];
   expectCostRange(label);
-  expect(overviewValue("Tokens generated")).toBe(expected.output.toLocaleString("en-US"));
+  expect(generatedTokens()).toBe(expected.output.toLocaleString("en-US"));
   expect(overviewValue("Chats sent")).toBe(expected.chats);
-  expect(overviewValue("Time spent generating")).toBe(expected.time);
+  expect(overviewValue("Time generating")).toBe(expected.time);
   expect(activeActivityCellCount()).toBe(expected.activityDays);
 }
 
@@ -820,6 +827,15 @@ function expectOverviewStacked(): void {
   const chart = overview.children[1]!.getBoundingClientRect();
   expect(chart.top).toBeGreaterThanOrEqual(hero.bottom);
   expect(Math.abs(chart.left - hero.left)).toBeLessThanOrEqual(1);
+}
+
+/** Wide pages lay these blocks out side by side on one row. */
+function expectSingleRow(elements: ReadonlyArray<Element>, count: number): void {
+  expect(elements).toHaveLength(count);
+  const top = elements[0]!.getBoundingClientRect().top;
+  for (const element of elements) {
+    expect(Math.abs(element.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
+  }
 }
 
 function settleLayoutCountersImmediately(): void {
@@ -1400,12 +1416,15 @@ describe("UsageStatsPanel", () => {
     usageHarness.reset(usage, usage);
     mounted = await render(<UsageStatsPanel />);
 
-    await vi.waitFor(() => expect(displayedRawCount("processed")).toBe(6_050_000), {
-      timeout: 5_000,
-    });
-    expect(overviewValue("Tokens generated")).toBe("550,000");
+    await vi.waitFor(
+      () => {
+        expect(displayedRawCount("processed")).toBe(6_050_000);
+        expect(generatedTokens()).toBe("550,000");
+      },
+      { timeout: 5_000 },
+    );
     expect(overviewValue("Chats sent")).toBe("11");
-    expect(overviewValue("Time spent generating")).toBe("10m 30s");
+    expect(overviewValue("Time generating")).toBe("10m 30s");
     expect(requiredElement("[data-usage-cost-hero-value]").textContent).toBe("$0.00");
     expect(providerCostRows()).toEqual([]);
     expect(modelCostRows()).toEqual([]);
@@ -1435,7 +1454,7 @@ describe("UsageStatsPanel", () => {
       asOfMs: Date.now(),
     });
     await expect.element(page.getByText("Generating", { exact: true })).toBeVisible();
-    expect(overviewValue("Tokens generated")).toBe("550,000");
+    expect(generatedTokens()).toBe("550,000");
     expect(overviewValue("Chats sent")).toBe("11");
     expectCostRange("30 days");
 
@@ -1479,7 +1498,7 @@ describe("UsageStatsPanel", () => {
     await vi.waitFor(() => expect(usageHarness.getUsageStats).toHaveBeenCalledTimes(2));
     await vi.waitFor(
       () => {
-        expect(overviewValue("Tokens generated")).toBe("550,100");
+        expect(generatedTokens()).toBe("550,100");
         expect(overviewValue("Chats sent")).toBe("12");
         expect(displayedRawCount("processed")).toBe(6_051_100);
         expect(displayedRawCount("output")).toBe(550_100);
@@ -1512,7 +1531,7 @@ describe("UsageStatsPanel", () => {
     usageHarness.emitSnapshot(active);
     await expect.element(page.getByText("2 chats generating", { exact: true })).toBeVisible();
     expect((await hoverActivityCell("2026-07-21")).textContent).toContain("1m 10s generating");
-    expect(overviewValue("Time spent generating")).toBe("10m 40s");
+    expect(overviewValue("Time generating")).toBe("10m 40s");
 
     // The next server observation already includes both sessions' elapsed time.
     usageHarness.emitSnapshot({
@@ -1521,7 +1540,7 @@ describe("UsageStatsPanel", () => {
       today: { ...active.today, generatingMs: active.today.generatingMs + 2_000 },
       asOfMs: baseMs + 11_000,
     });
-    await vi.waitFor(() => expect(overviewValue("Time spent generating")).toBe("10m 42s"));
+    await vi.waitFor(() => expect(overviewValue("Time generating")).toBe("10m 42s"));
     expect((await hoverActivityCell("2026-07-21")).textContent).toContain("1m 12s generating");
     expectCostRange("30 days");
 
@@ -1537,7 +1556,7 @@ describe("UsageStatsPanel", () => {
     await expect
       .element(page.getByText("2 chats generating", { exact: true }))
       .not.toBeInTheDocument();
-    expect(overviewValue("Time spent generating")).toBe("10m 42s");
+    expect(overviewValue("Time generating")).toBe("10m 42s");
     expect((await hoverActivityCell("2026-07-21")).textContent).toContain("1m 12s generating");
     usageHarness.emitSnapshot({
       ...usage,
@@ -1546,8 +1565,8 @@ describe("UsageStatsPanel", () => {
       asOfMs: baseMs + 9_000,
     });
     await page.getByRole("button", { name: "7 days", exact: true }).click();
-    expect(overviewValue("Time spent generating")).toBe("3m 31s");
-    expect(overviewValue("Tokens generated")).toBe("250,000");
+    expect(overviewValue("Time generating")).toBe("3m 31s");
+    expect(generatedTokens()).toBe("250,000");
     expectCostRange("7 days");
     expect(document.body.textContent).not.toContain("chats generating");
     expect((await hoverActivityCell("2026-07-21")).textContent).toContain("1m 12s generating");
@@ -1565,16 +1584,16 @@ describe("UsageStatsPanel", () => {
     const usage = { ...createRangeUsageDetail(), activeSessionCount: 1, asOfMs: baseMs };
     usageHarness.reset(usage, usage);
     mounted = await render(<UsageStatsPanel />);
-    await vi.waitFor(() => expect(overviewValue("Time spent generating")).toBe("10m 30s"));
+    await vi.waitFor(() => expect(overviewValue("Time generating")).toBe("10m 30s"));
     await page.getByRole("button", { name: "7 days", exact: true }).click();
-    expect(overviewValue("Time spent generating")).toBe("3m 30s");
+    expect(overviewValue("Time generating")).toBe("3m 30s");
     usageHarness.emitSnapshot({
       ...usage,
       totals: { ...usage.totals, generatingMs: usage.totals.generatingMs + 1_000 },
       today: { ...usage.today, generatingMs: usage.today.generatingMs + 1_000 },
       asOfMs: baseMs + 1_000,
     });
-    await vi.waitFor(() => expect(overviewValue("Time spent generating")).toBe("3m 31s"));
+    await vi.waitFor(() => expect(overviewValue("Time generating")).toBe("3m 31s"));
 
     usageHarness.emitSnapshot({
       ...usage,
@@ -1583,9 +1602,9 @@ describe("UsageStatsPanel", () => {
       asOfMs: baseMs + 2_000,
     });
     await expect.element(page.getByText("2 chats generating", { exact: true })).toBeVisible();
-    expect(overviewValue("Time spent generating")).toBe("3m 31s");
+    expect(overviewValue("Time generating")).toBe("3m 31s");
     expectCostRange("7 days");
-    expect(overviewValue("Tokens generated")).toBe("250,000");
+    expect(generatedTokens()).toBe("250,000");
     expect(
       document.querySelector('[data-activity-day="2026-07-22"][data-activity-in-range="true"]'),
     ).toBeNull();
@@ -1633,8 +1652,8 @@ describe("UsageStatsPanel", () => {
     };
     usageHarness.refreshDetail(freshUsage);
     await vi.waitFor(() => {
-      expect(overviewValue("Time spent generating")).toBe("1m 32s");
-      expect(overviewValue("Tokens generated")).toBe("150,010");
+      expect(overviewValue("Time generating")).toBe("1m 32s");
+      expect(generatedTokens()).toBe("150,010");
       expect(overviewValue("Chats sent")).toBe("3");
       expect(displayedRawCount("processed")).toBe(1_650_110);
       expect(displayedRawCount("output")).toBe(150_010);
@@ -1738,7 +1757,7 @@ describe("UsageStatsPanel", () => {
     usageHarness.reset(usage, usage);
     mounted = await render(<UsageStatsPanel />);
     await vi.waitFor(() => {
-      expect(overviewValue("Tokens generated")).toBe("10,012,680");
+      expect(generatedTokens()).toBe("10,012,680");
       expect(displayedRawCount("processed")).toBe(2_640_840_195);
     });
     for (const range of ["7 days", "90 days", "All", "30 days"] as const) {
@@ -1751,7 +1770,7 @@ describe("UsageStatsPanel", () => {
       );
       expect(displayedRawCount("output")).toBe(10_012_680);
       expect(unattributedTokens()).toBeNull();
-      expect(overviewValue("Tokens generated")).toBe("10,012,680");
+      expect(generatedTokens()).toBe("10,012,680");
     }
     expect(usageHarness.getUsageStats).toHaveBeenCalledTimes(1);
 
@@ -1773,7 +1792,7 @@ describe("UsageStatsPanel", () => {
     await vi.waitFor(
       () => {
         expect(displayedRawCount("output")).toBe(10_012_880);
-        expect(overviewValue("Tokens generated")).toBe("10,012,880");
+        expect(generatedTokens()).toBe("10,012,880");
         expect(modelCostRows().find((row) => row.model === "claude-fable-5-1")?.tokens).toBe(
           "2,853,496",
         );
@@ -1815,7 +1834,7 @@ describe("UsageStatsPanel", () => {
     mounted = await render(<UsageStatsPanel />);
     await vi.waitFor(
       () => {
-        expect(overviewValue("Tokens generated")).toBe("16");
+        expect(generatedTokens()).toBe("16");
         expect(displayedRawCount("processed")).toBe(20_527);
         expect(displayedRawCount("cached")).toBe(9_984);
         expect(displayedRawCount("uncached")).toBe(10_527);
@@ -1826,9 +1845,9 @@ describe("UsageStatsPanel", () => {
 
     const explanation =
       "The provider didn't report which model served these tokens. They're counted but not priced.";
-    expect(requiredModelRow("unknown", "codex").firstElementChild!.textContent).toBe(
-      "Model not reported",
-    );
+    expect(
+      requiredModelRow("unknown", "codex").querySelector("[data-usage-model-label]")!.textContent,
+    ).toBe("Model not reported");
     // The explanation is reachable by hover and keyboard focus, not a title.
     expect(await tooltipTextFor(infoTipTrigger("About Model not reported"))).toBe(explanation);
     // A missing model must not turn a known provider into unattributed usage
@@ -1838,7 +1857,7 @@ describe("UsageStatsPanel", () => {
 
     for (const label of ["7 days", "90 days", "All", "30 days"] as const) {
       await page.getByRole("button", { name: label, exact: true }).click();
-      expect(overviewValue("Tokens generated")).toBe("16");
+      expect(generatedTokens()).toBe("16");
       expect(displayedRawCount("processed")).toBe(20_527);
       expect(displayedRawCount("output")).toBe(16);
       expect(requiredElement("[data-usage-cost-hero-value]").textContent).toBe("$0.00");
@@ -1869,12 +1888,12 @@ describe("UsageStatsPanel", () => {
 
     mounted = await render(<UsageStatsPanel />);
 
-    await expect
-      .element(page.getByText("No usage by model in this period.", { exact: true }))
-      .toBeVisible();
+    // One quiet line in the model list; the provider strip is omitted rather
+    // than repeating the same empty state above it.
     await expect
       .element(page.getByText("Nothing recorded in this period.", { exact: true }))
       .toBeVisible();
+    expect(document.querySelector("[data-usage-provider-strip]")).toBeNull();
     expect(document.querySelector("[data-usage-cost-skeleton]")).toBeNull();
   });
 
@@ -2302,16 +2321,21 @@ describe("UsageStatsPanel", () => {
     expect(bounds.width).toBeGreaterThan(60 * rootFontSize);
     expect(bounds.width).toBeLessThanOrEqual(64 * rootFontSize);
     expect(bounds.left).toBeGreaterThan(sidebar.right);
-    const chart = requiredElement('[data-usage-cost-overview] svg[role="img"]');
+    // The chart card spans the page width beneath the headline cards.
+    const chart = requiredElement('[data-usage-cost-chart] svg[role="img"]');
     expect(chart.getBoundingClientRect().width).toBeGreaterThan(560);
     expect(chart.getBoundingClientRect().height).toBeGreaterThanOrEqual(12 * rootFontSize - 1);
+    // Every composition figure is present exactly once: processed tokens and
+    // cache savings as headline cards, the token mix beneath the chart.
     const tiles = Array.from(document.querySelectorAll("[data-usage-composition-tile]"));
     expect(tiles).toHaveLength(5);
-    for (const tile of tiles) {
-      expect(
-        Math.abs(tile.getBoundingClientRect().top - tiles[0]!.getBoundingClientRect().top),
-      ).toBeLessThanOrEqual(1);
-    }
+    expectSingleRow(Array.from(document.querySelectorAll("[data-usage-kpi]")), 4);
+    expectSingleRow(
+      ["cached", "uncached", "output"].map((id) =>
+        requiredElement(`[data-usage-composition-tile="${id}"]`),
+      ),
+      3,
+    );
     expectCompositionNumbersOnOneLine();
     expectNoHorizontalOverflow(layout);
     expectNoHorizontalOverflow(document.documentElement);
@@ -2371,7 +2395,14 @@ describe("UsageStatsPanel", () => {
         </div>,
       );
       await vi.waitFor(() => expect(displayedRawCount("processed")).toBe(3_000_000_000));
-      expectOverviewStacked();
+      // A 320px panel stacks the headline cards in one column.
+      const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-usage-kpi]"));
+      expect(cards).toHaveLength(4);
+      for (const card of cards) {
+        expect(
+          Math.abs(card.getBoundingClientRect().left - cards[0]!.getBoundingClientRect().left),
+        ).toBeLessThanOrEqual(1);
+      }
       const layout = requiredElement("[data-usage-cost-layout]");
       expectNoHorizontalOverflow(layout);
       expectNoHorizontalOverflow(document.documentElement);

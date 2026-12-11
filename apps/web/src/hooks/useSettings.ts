@@ -1,27 +1,45 @@
 import { uiText } from "@cafecode/shared/i18n";
 import { toastManager } from "../components/ui/toast";
 /**
- * Unified settings hook.
+ * Unified settings hook with strict 3-tier persistence boundaries:
  *
- * Abstracts the split between server-authoritative settings (persisted in
- * `settings.json` on the server, fetched via `server.getConfig`) and
- * client-only settings (persisted in localStorage).
- *
- * Consumers use `useSettings(selector)` to read, and `useUpdateSettings()` to
- * write. The hook transparently routes reads/writes to the correct backing
- * store.
+ * - Tier 1 (Machine-local Desktop): `defaultEditor`, `powerSaveBlockerMode`,
+ *   `keepAwakeWithLidClosed` -> `machineSettingsState` (never remote servers).
+ * - Tier 2 (Device-local preferences): language, scale, notifications, ambiance,
+ *   confirmations, click/copy behavior, desk toggle -> `devicePreferencesState`
+ *   (never sent to any server).
+ * - Tier 3A (Server owner-only branding/onboarding) & ServerSettings ->
+ *   target server's `server.updateSettings` / `server.updateClientSettings`.
+ * - Tier 3B (Server-synced workspace state): project hiding/grouping, model
+ *   favorites/hidden/pinned/pricing, dismissed errors/provider updates ->
+ *   atomic `workspace.*` RPCs on capable servers (legacy `updateClientSettings`
+ *   fallback on older servers).
  */
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
-import { ServerSettings, type ServerSettingsPatch, type EnvironmentId } from "@cafecode/contracts";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
-  type ClientSettingsPatch,
+  isDevicePreferencesKey,
+  isMachineSettingsKey,
+  isServerBrandingSettingKey,
+  isWorkspaceStateSettingKey,
+  ServerSettings,
+  type DevicePreferencesPatch,
+  type EnvironmentId,
+  type MachineSettingsPatch,
+  type ServerSettingsPatch,
+} from "@cafecode/contracts";
+import {
   type ClientSettings,
+  type ClientSettingsPatch,
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_UNIFIED_SETTINGS,
   UnifiedSettings,
 } from "@cafecode/contracts/settings";
-import { ensureLocalApi } from "~/localApi";
-import { writeBrowserClientSettings } from "../clientPersistenceStorage";
+import * as Struct from "effect/Struct";
+import { applyServerSettingsPatch } from "@cafecode/shared/serverSettings";
+import { applyClientSettingsPatch } from "@cafecode/shared/clientSettings";
+
+import { ensureLocalApi, readLocalApi } from "~/localApi";
+import { writeBrowserClientSettings } from "~/clientPersistenceStorage";
 import {
   ensureWorkspaceApi,
   getWorkspaceServerConfig,
@@ -29,10 +47,7 @@ import {
 } from "~/environments/workspaceApi";
 import { useWorkspaceEnvironmentId } from "~/environments/workspace";
 import { readPrimaryEnvironmentDescriptor } from "~/environments/primary";
-import * as Struct from "effect/Struct";
-import * as Equal from "effect/Equal";
-import { applyServerSettingsPatch } from "@cafecode/shared/serverSettings";
-import { applyClientSettingsPatch } from "@cafecode/shared/clientSettings";
+import { useSavedEnvironmentRegistryStore } from "~/environments/runtime/catalog";
 import {
   applyClientSettingsUpdated,
   applySettingsUpdated,
@@ -42,91 +57,33 @@ import {
 } from "~/rpc/serverState";
 import {
   __resetClientSettingsPersistenceForTests as resetClientSettingsPersistenceStateForTests,
-  clearClientSettingsHydrationPromise,
   getClientSettingsHydratedSnapshot,
   getClientSettingsSnapshot,
-  readClientSettingsHydrationPromise,
   replaceClientSettingsSnapshot,
-  setClientSettingsHydrated,
   subscribeClientSettingsHydrationSnapshot,
   subscribeClientSettingsSnapshot,
-  writeClientSettingsHydrationPromise,
 } from "./clientSettingsState";
+import {
+  __resetMachineSettingsForTests,
+  getMachineSettingsSnapshot,
+  hasAuthoritativeMachineSettings,
+  updateMachineSettings,
+  useMachineSettings,
+} from "./machineSettingsState";
+import {
+  __resetDevicePreferencesForTests,
+  getDevicePreferencesSnapshot,
+  hasPersistedDevicePreferences,
+  updateDevicePreferences,
+  useDevicePreferences,
+  useDevicePreferencesHydrated,
+} from "./devicePreferencesState";
+import {
+  dispatchAtomicWorkspacePatch,
+  projectWorkspaceStateIntoClientSettings,
+} from "./useWorkspaceState";
 
 const CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE = "[CLIENT_SETTINGS]";
-let clientSettingsImportAttempted = false;
-
-function subscribeClientSettings(listener: () => void): () => void {
-  const unsubscribe = subscribeClientSettingsSnapshot(listener);
-  void hydrateClientSettings();
-  return unsubscribe;
-}
-
-function subscribeClientSettingsHydration(listener: () => void): () => void {
-  const unsubscribe = subscribeClientSettingsHydrationSnapshot(listener);
-  void hydrateClientSettings();
-  return unsubscribe;
-}
-
-async function hydrateClientSettings(): Promise<void> {
-  if (getClientSettingsHydratedSnapshot()) {
-    return;
-  }
-  const existingHydrationPromise = readClientSettingsHydrationPromise();
-  if (existingHydrationPromise) {
-    return existingHydrationPromise;
-  }
-
-  const nextHydration = (async () => {
-    try {
-      const persistedSettings = await ensureLocalApi().persistence.getClientSettings();
-      if (persistedSettings) {
-        replaceClientSettingsSnapshot({ ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings });
-      }
-    } catch (error) {
-      console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} hydrate failed`, error);
-    } finally {
-      setClientSettingsHydrated(true);
-    }
-  })();
-
-  const hydrationPromise = nextHydration.finally(() => {
-    clearClientSettingsHydrationPromise(hydrationPromise);
-  });
-  writeClientSettingsHydrationPromise(hydrationPromise);
-
-  return hydrationPromise;
-}
-
-async function maybeImportLocalClientSettingsToServer(): Promise<void> {
-  if (clientSettingsImportAttempted) {
-    return;
-  }
-  const currentServerConfig = getServerConfig();
-  if (!currentServerConfig) {
-    return;
-  }
-  clientSettingsImportAttempted = true;
-
-  await hydrateClientSettings();
-  const localSettings = getClientSettingsSnapshot();
-  if (
-    Equal.equals(currentServerConfig.clientSettings, DEFAULT_CLIENT_SETTINGS) &&
-    !Equal.equals(localSettings, DEFAULT_CLIENT_SETTINGS)
-  ) {
-    applyClientSettingsUpdated(localSettings);
-    await ensureLocalApi().server.updateClientSettings(localSettings);
-  }
-}
-
-function persistClientSettings(settings: ClientSettings): void {
-  replaceClientSettingsSnapshot(settings);
-  void ensureLocalApi()
-    .persistence.setClientSettings(settings)
-    .catch((error) => {
-      console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} persist failed`, error);
-    });
-}
 
 function reportSettingsWriteFailure(scope: "server" | "client", error: unknown): void {
   console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} ${scope} update failed`, error);
@@ -149,64 +106,112 @@ const SERVER_SETTINGS_KEYS = new Set<string>(Struct.keys(ServerSettings.fields))
 
 function splitPatch(patch: Partial<UnifiedSettings>): {
   serverPatch: ServerSettingsPatch;
-  clientPatch: ClientSettingsPatch;
+  machinePatch: MachineSettingsPatch;
+  devicePatch: DevicePreferencesPatch;
+  workspacePatch: ClientSettingsPatch;
+  brandingPatch: ClientSettingsPatch;
 } {
   const serverPatch: Record<string, unknown> = {};
-  const clientPatch: Record<string, unknown> = {};
+  const machinePatch: Record<string, unknown> = {};
+  const devicePatch: Record<string, unknown> = {};
+  const workspacePatch: Record<string, unknown> = {};
+  const brandingPatch: Record<string, unknown> = {};
+
   for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
     if (SERVER_SETTINGS_KEYS.has(key)) {
       serverPatch[key] = value;
+    } else if (isMachineSettingsKey(key)) {
+      machinePatch[key] = value;
+    } else if (isDevicePreferencesKey(key)) {
+      devicePatch[key] = value;
+    } else if (isWorkspaceStateSettingKey(key)) {
+      workspacePatch[key] = value;
+    } else if (isServerBrandingSettingKey(key)) {
+      brandingPatch[key] = value;
     } else {
-      clientPatch[key] = value;
+      brandingPatch[key] = value;
     }
   }
+
   return {
     serverPatch: serverPatch as ServerSettingsPatch,
-    clientPatch: clientPatch as ClientSettingsPatch,
+    machinePatch: machinePatch as MachineSettingsPatch,
+    devicePatch: devicePatch as DevicePreferencesPatch,
+    workspacePatch: workspacePatch as ClientSettingsPatch,
+    brandingPatch: brandingPatch as ClientSettingsPatch,
   };
+}
+
+function hasKeys(record: object): boolean {
+  return Object.keys(record).length > 0;
+}
+
+function isLegacyDesktopStubWithoutMachineBridge(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.desktopBridge !== undefined &&
+    typeof window.desktopBridge.getMachineSettings !== "function"
+  );
 }
 
 // ── Hooks ────────────────────────────────────────────────────────────
 
 /**
- * Read merged settings. Selector narrows the subscription so components
- * only re-render when the slice they care about changes.
- */
-
-/**
  * Non-hook accessor for the current merged client settings snapshot.
- * Used by non-React code paths (e.g. runtime services) that need the latest
- * settings without subscribing.
+ * Combines target primary server's workspace/branding settings with this
+ * device's local Tier-1 machine settings and Tier-2 device preferences.
  */
 export function getClientSettings(): ClientSettings {
-  return getServerConfig()?.clientSettings ?? getClientSettingsSnapshot();
+  const serverConfig = getServerConfig();
+  const baseClientSettings = serverConfig
+    ? projectWorkspaceStateIntoClientSettings(
+        serverConfig.clientSettings,
+        serverConfig.workspaceState,
+      )
+    : getClientSettingsSnapshot();
+  const machine =
+    isLegacyDesktopStubWithoutMachineBridge() &&
+    !hasAuthoritativeMachineSettings() &&
+    serverConfig !== null
+      ? {
+          defaultEditor: serverConfig.clientSettings.defaultEditor,
+          powerSaveBlockerMode: serverConfig.clientSettings.powerSaveBlockerMode,
+          keepAwakeWithLidClosed: serverConfig.clientSettings.keepAwakeWithLidClosed,
+        }
+      : getMachineSettingsSnapshot();
+  const devicePrefs = getDevicePreferencesSnapshot();
+  const effectiveDevicePrefs =
+    serverConfig !== null && !hasPersistedDevicePreferences()
+      ? {
+          notificationsEnabled: devicePrefs.notificationsEnabled,
+          userInputNotificationsEnabled: devicePrefs.userInputNotificationsEnabled,
+        }
+      : devicePrefs;
+  return {
+    ...baseClientSettings,
+    ...machine,
+    ...effectiveDevicePrefs,
+  };
 }
 
 type SettingsEnvironment = { environmentId: EnvironmentId | null };
 
 // Explicit null selects this client's primary environment rather than a
-// remote workspace. Interface language is a client preference, not a setting
-// inherited from whichever remote pane happens to be selected.
+// remote workspace.
 export function useClientSettingsHydrated(options?: SettingsEnvironment): boolean {
   const workspaceEnvironmentId = useWorkspaceEnvironmentId();
   const environmentId = options ? options.environmentId : workspaceEnvironmentId;
   const serverConfig = useServerConfig(options?.environmentId);
   const remote =
     environmentId && environmentId !== readPrimaryEnvironmentDescriptor()?.environmentId;
-  const localHydrated = useSyncExternalStore(
-    subscribeClientSettingsHydration,
+  const deviceHydrated = useDevicePreferencesHydrated();
+  const legacyHydrated = useSyncExternalStore(
+    subscribeClientSettingsHydrationSnapshot,
     getClientSettingsHydratedSnapshot,
     () => false,
   );
-  return serverConfig !== null || (!remote && localHydrated);
-}
-
-function useLocalClientSettings(): ClientSettings {
-  return useSyncExternalStore(
-    subscribeClientSettings,
-    getClientSettingsSnapshot,
-    () => DEFAULT_CLIENT_SETTINGS,
-  );
+  return serverConfig !== null || (!remote && (deviceHydrated || legacyHydrated));
 }
 
 export function useSettings<T = UnifiedSettings>(
@@ -215,63 +220,151 @@ export function useSettings<T = UnifiedSettings>(
 ): T {
   const workspaceEnvironmentId = useWorkspaceEnvironmentId();
   const environmentId = options ? options.environmentId : workspaceEnvironmentId;
-  const remote =
-    environmentId && environmentId !== readPrimaryEnvironmentDescriptor()?.environmentId;
+  const primaryEnvId =
+    readPrimaryEnvironmentDescriptor()?.environmentId ??
+    getServerConfig()?.environment.environmentId ??
+    null;
+  const isSavedRemote = Boolean(
+    environmentId && useSavedEnvironmentRegistryStore.getState().byId[environmentId],
+  );
+  const remote = Boolean(
+    environmentId && (isSavedRemote || (primaryEnvId !== null && environmentId !== primaryEnvId)),
+  );
   const serverConfig = useServerConfig(options?.environmentId);
   const serverSettings = useServerSettings(options?.environmentId);
-  const localClientSettings = useLocalClientSettings();
-
-  useEffect(() => {
-    if (serverConfig === null) {
-      return;
-    }
-    if (
-      serverConfig.environment.environmentId !== readPrimaryEnvironmentDescriptor()?.environmentId
-    )
-      return;
-    void maybeImportLocalClientSettingsToServer().catch((error) => {
-      console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} import failed`, error);
-    });
-  }, [serverConfig]);
-
-  const merged = useMemo<UnifiedSettings>(
-    () => ({
-      ...serverSettings,
-      ...(serverConfig?.clientSettings ?? (remote ? DEFAULT_CLIENT_SETTINGS : localClientSettings)),
-    }),
-    [localClientSettings, remote, serverConfig?.clientSettings, serverSettings],
+  const localClientSettingsFallback = useSyncExternalStore(
+    subscribeClientSettingsSnapshot,
+    getClientSettingsSnapshot,
+    () => DEFAULT_CLIENT_SETTINGS,
   );
+  const machineSettings = useMachineSettings();
+  const devicePreferences = useDevicePreferences();
+
+  const merged = useMemo<UnifiedSettings>(() => {
+    const serverClientBase = serverConfig
+      ? projectWorkspaceStateIntoClientSettings(
+          serverConfig.clientSettings,
+          serverConfig.workspaceState,
+        )
+      : !remote
+        ? localClientSettingsFallback
+        : DEFAULT_CLIENT_SETTINGS;
+    const effectiveMachine =
+      !remote &&
+      isLegacyDesktopStubWithoutMachineBridge() &&
+      !hasAuthoritativeMachineSettings() &&
+      serverConfig !== null
+        ? {
+            defaultEditor: serverConfig.clientSettings.defaultEditor,
+            powerSaveBlockerMode: serverConfig.clientSettings.powerSaveBlockerMode,
+            keepAwakeWithLidClosed: serverConfig.clientSettings.keepAwakeWithLidClosed,
+          }
+        : machineSettings;
+    const effectiveDevicePrefs =
+      !remote && serverConfig !== null && !hasPersistedDevicePreferences()
+        ? {
+            notificationsEnabled: devicePreferences.notificationsEnabled,
+            userInputNotificationsEnabled: devicePreferences.userInputNotificationsEnabled,
+          }
+        : devicePreferences;
+    return {
+      ...serverSettings,
+      ...serverClientBase,
+      ...effectiveMachine,
+      ...effectiveDevicePrefs,
+    };
+  }, [
+    devicePreferences,
+    localClientSettingsFallback,
+    machineSettings,
+    remote,
+    serverConfig,
+    serverSettings,
+  ]);
 
   return useMemo(() => (selector ? selector(merged) : (merged as T)), [merged, selector]);
 }
 
 /**
- * Returns an updater that routes each key to the correct backing store.
- *
- * Server keys are optimistically patched in atom-backed server state, then
- * persisted via RPC. Client keys go through client persistence.
+ * Returns an updater that routes each key strictly to its authoritative tier:
+ * - Tier 1 -> local Desktop machine settings (never remote servers)
+ * - Tier 2 -> local Device preferences (never any server)
+ * - Tier 3B -> atomic `workspace.*` RPCs on capable servers (legacy fallback otherwise)
+ * - Tier 3A & ServerSettings -> target server owner RPCs
  */
 export function useUpdateSettings(options?: SettingsEnvironment) {
   const workspaceEnvironmentId = useWorkspaceEnvironmentId();
   const environmentId = options ? options.environmentId : workspaceEnvironmentId;
   const updateSettings = useCallback(
     (patch: Partial<UnifiedSettings>) => {
-      const { serverPatch, clientPatch } = splitPatch(patch);
-      if (
+      const { serverPatch, machinePatch, devicePatch, workspacePatch, brandingPatch } =
+        splitPatch(patch);
+
+      // Tier 1: Machine-local Desktop settings (strictly this computer).
+      if (hasKeys(machinePatch)) {
+        void updateMachineSettings(machinePatch, {
+          onPrimaryBackendError: (error) => {
+            reportSettingsWriteFailure("client", error);
+          },
+        });
+      }
+
+      // Tier 2: Device-local preferences (strictly this device, never any server).
+      if (hasKeys(devicePatch)) {
+        updateDevicePreferences(devicePatch);
+      }
+
+      const primaryEnvId =
+        readPrimaryEnvironmentDescriptor()?.environmentId ??
+        getServerConfig()?.environment.environmentId ??
+        null;
+      const isSavedRemote = Boolean(
+        environmentId && useSavedEnvironmentRegistryStore.getState().byId[environmentId],
+      );
+      const isPrimary =
         !environmentId ||
-        environmentId === readPrimaryEnvironmentDescriptor()?.environmentId ||
-        environmentId === getServerConfig()?.environment.environmentId
-      ) {
-        // Preserve the primary server's existing optimistic updates, persistence
-        // fallback and failure feedback. Remote behavior is an explicit branch.
-        if (Object.keys(serverPatch).length > 0) {
+        (!isSavedRemote && (primaryEnvId === null || environmentId === primaryEnvId));
+
+      const targetConfig = isPrimary ? getServerConfig() : getWorkspaceServerConfig(environmentId);
+
+      // Tier 3B: Workspace state (atomic RPCs when server supports workspaceState).
+      let legacyClientPatch: ClientSettingsPatch = brandingPatch;
+      if (hasKeys(workspacePatch)) {
+        const currentProjected = targetConfig
+          ? projectWorkspaceStateIntoClientSettings(
+              targetConfig.clientSettings,
+              targetConfig.workspaceState,
+            )
+          : DEFAULT_CLIENT_SETTINGS;
+        const dispatchedAtomically = dispatchAtomicWorkspacePatch({
+          environmentId: isPrimary ? null : environmentId,
+          current: currentProjected,
+          patch: workspacePatch,
+          onError: (error) => {
+            if (isPrimary) {
+              reportSettingsWriteFailure("client", error);
+            } else {
+              reportRemoteSettingsWriteFailure("client");
+            }
+          },
+        });
+        if (!dispatchedAtomically) {
+          legacyClientPatch = { ...brandingPatch, ...workspacePatch };
+        }
+      }
+
+      if (!hasKeys(serverPatch) && !hasKeys(legacyClientPatch)) {
+        return;
+      }
+
+      if (isPrimary) {
+        if (hasKeys(serverPatch)) {
           const currentServerConfig = getServerConfig();
           if (currentServerConfig) {
             applySettingsUpdated(
               applyServerSettingsPatch(currentServerConfig.settings, serverPatch),
             );
           }
-          // Fire-and-forget RPC — push will reconcile on success
           try {
             void ensureLocalApi()
               .server.updateSettings(serverPatch)
@@ -283,28 +376,17 @@ export function useUpdateSettings(options?: SettingsEnvironment) {
           }
         }
 
-        if (Object.keys(clientPatch).length > 0) {
+        if (hasKeys(legacyClientPatch)) {
           const currentServerConfig = getServerConfig();
           if (currentServerConfig) {
             const nextClientSettings = applyClientSettingsPatch(
               currentServerConfig.clientSettings,
-              clientPatch,
+              legacyClientPatch,
             );
             applyClientSettingsUpdated(nextClientSettings);
-            // Browser restart has no native settings reader before pairing.
-            // Mirror only its public preference using the existing browser
-            // store; never race a second desktop writer against the backend's
-            // authoritative client-settings document.
-            if (clientPatch.languagePreference !== undefined && !window.desktopBridge) {
-              const local = applyClientSettingsPatch(getClientSettingsSnapshot(), {
-                languagePreference: clientPatch.languagePreference,
-              });
-              replaceClientSettingsSnapshot(local);
-              writeBrowserClientSettings(local);
-            }
             try {
               void ensureLocalApi()
-                .server.updateClientSettings(clientPatch)
+                .server.updateClientSettings(legacyClientPatch)
                 .catch((error) => {
                   reportSettingsWriteFailure("client", error);
                 });
@@ -312,43 +394,63 @@ export function useUpdateSettings(options?: SettingsEnvironment) {
               reportSettingsWriteFailure("client", error);
             }
           } else {
-            persistClientSettings(
-              applyClientSettingsPatch(getClientSettingsSnapshot(), clientPatch),
+            // Offline / pre-config / isolated component fallback: keep local
+            // clientSettings snapshot optimistic and forward if a local API exists.
+            const nextClientSettings = applyClientSettingsPatch(
+              getClientSettingsSnapshot(),
+              legacyClientPatch,
             );
+            replaceClientSettingsSnapshot(nextClientSettings);
+            if (typeof window !== "undefined" && !window.desktopBridge) {
+              writeBrowserClientSettings(nextClientSettings);
+            }
+            const api = readLocalApi();
+            if (api) {
+              void api.server.updateClientSettings(legacyClientPatch).catch((error) => {
+                reportSettingsWriteFailure("client", error);
+              });
+            }
           }
         }
         return;
       }
+
       try {
         // Capture and validate the saved connection before any optimistic change.
         const api = ensureWorkspaceApi(environmentId);
         const current = getWorkspaceServerConfig(environmentId);
-        if (Object.keys(serverPatch).length) {
+        if (hasKeys(serverPatch)) {
           const settings = current ? applyServerSettingsPatch(current.settings, serverPatch) : null;
-          if (settings)
+          if (settings) {
             patchWorkspaceServerConfig(environmentId, {
               settings,
               providerDataProfiles: undefined,
             });
+          }
           void api.server.updateSettings(serverPatch).catch(() => {
             if (
               current &&
               settings &&
               getWorkspaceServerConfig(environmentId)?.settings === settings
-            )
+            ) {
               patchWorkspaceServerConfig(environmentId, {
                 settings: current.settings,
                 providerDataProfiles: current.providerDataProfiles,
               });
+            }
             reportRemoteSettingsWriteFailure("server");
           });
         }
-        if (current && Object.keys(clientPatch).length) {
-          const clientSettings = applyClientSettingsPatch(current.clientSettings, clientPatch);
+        if (current && hasKeys(legacyClientPatch)) {
+          const clientSettings = applyClientSettingsPatch(
+            current.clientSettings,
+            legacyClientPatch,
+          );
           patchWorkspaceServerConfig(environmentId, { clientSettings });
-          void api.server.updateClientSettings(clientPatch).catch(() => {
-            if (getWorkspaceServerConfig(environmentId)?.clientSettings === clientSettings)
+          void api.server.updateClientSettings(legacyClientPatch).catch(() => {
+            if (getWorkspaceServerConfig(environmentId)?.clientSettings === clientSettings) {
               patchWorkspaceServerConfig(environmentId, { clientSettings: current.clientSettings });
+            }
             reportRemoteSettingsWriteFailure("client");
           });
         }
@@ -370,8 +472,9 @@ export function useUpdateSettings(options?: SettingsEnvironment) {
 }
 
 export function __resetClientSettingsPersistenceForTests(): void {
-  clientSettingsImportAttempted = false;
   resetClientSettingsPersistenceStateForTests();
+  __resetMachineSettingsForTests();
+  __resetDevicePreferencesForTests();
 }
 
 // Finite source-owned labels/helpers only; no received or user data.

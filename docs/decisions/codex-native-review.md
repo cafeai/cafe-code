@@ -7,6 +7,8 @@ Last updated: 2026-10-07 04:24:34 JST (UTC+0900)
 Supersedes: None
 Partially superseded by: [provider-aware composer menus](provider-aware-composer-and-child-activity.md), replacing only the separate tab presentation and adding exact effective-selection checks.
 
+Native review initiation was removed. This decision records the historical implementation and qualification. See the [retirement note](../codex-native-review.md) for current behavior.
+
 ## Released qualification
 
 The integrated release at `36c64874fce05cb037d69737b4833ccf7c37f52d` passed

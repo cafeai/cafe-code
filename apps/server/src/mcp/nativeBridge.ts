@@ -18,6 +18,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BridgeTarget } from "./localBridge.ts";
 import {
+  isSessionMcpTempStorageFullError,
   makeSessionMcpConnectionFile,
   makeSessionMcpNativeFiles,
   type SessionMcpConnectionFile,
@@ -275,7 +276,10 @@ export async function prepareNativeMcpBridgeLaunch(input: {
         token: input.token,
         audience: input.audience,
       });
-    } catch {
+    } catch (error) {
+      if (isSessionMcpTempStorageFullError(error)) {
+        throw error;
+      }
       return undefined;
     }
     if (!isVerifiedNativeMcpBridgeBinary(copied.bridgePath)) {

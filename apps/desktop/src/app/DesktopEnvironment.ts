@@ -53,6 +53,9 @@ export interface DesktopEnvironmentShape {
   readonly stateDir: string;
   readonly desktopSettingsPath: string;
   readonly clientSettingsPath: string;
+  readonly devicePreferencesPath: string;
+  readonly deviceKeybindingsPath: string;
+  readonly legacyKeybindingsPath: string;
   readonly savedEnvironmentRegistryPath: string;
   readonly providerDaemonMarkerPath: string;
   readonly providerDaemonCredentialPath: string;
@@ -221,6 +224,9 @@ const makeDesktopEnvironment = Effect.fn("desktop.environment.make")(function* (
     stateDir,
     desktopSettingsPath: path.join(stateDir, "desktop-settings.json"),
     clientSettingsPath: path.join(stateDir, "client-settings.json"),
+    devicePreferencesPath: path.join(stateDir, "device-preferences.json"),
+    deviceKeybindingsPath: path.join(stateDir, "device-keybindings.json"),
+    legacyKeybindingsPath: path.join(stateDir, "keybindings.json"),
     savedEnvironmentRegistryPath: path.join(stateDir, "saved-environments.json"),
     providerDaemonMarkerPath: path.join(stateDir, "provider-daemon.json"),
     providerDaemonCredentialPath: path.join(stateDir, "provider-daemon-token.bin"),

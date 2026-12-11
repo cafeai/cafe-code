@@ -4284,6 +4284,11 @@ describe("unstarted message failure visibility", () => {
   });
 
   it.each([
+    [
+      "temp-storage-full",
+      "Server temporary storage (/tmp) is full or over quota. Free space and retry.",
+    ],
+    ["management-tools-attach", "Cafe management tools could not be attached for this session."],
     ["glide-attach", "Glide desktop tools could not be attached."],
     ["glide-activate", "Glide desktop tools could not be activated."],
     ["glide-capacity", "Glide reached its computer use connection limit."],

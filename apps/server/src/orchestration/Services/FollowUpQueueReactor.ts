@@ -45,6 +45,16 @@ export interface FollowUpQueueReactorShape {
    * Drop any active edit holds for a permanently retired or deleted thread.
    */
   readonly clearThreadEditHolds: (threadId: ThreadId) => Effect.Effect<void>;
+
+  /**
+   * Check whether a different WebSocket connection currently holds a non-expired
+   * edit lease on the given queued follow-up item.
+   */
+  readonly hasForeignEditHold?: (
+    connectionId: string,
+    threadId: ThreadId,
+    itemId: FollowUpQueueItemId,
+  ) => Effect.Effect<boolean>;
 }
 
 export class FollowUpQueueReactor extends Context.Service<

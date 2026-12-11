@@ -1,8 +1,9 @@
 import { uiText } from "@cafecode/shared/i18n";
-import { ChevronDownIcon, EllipsisIcon, EyeOffIcon } from "lucide-react";
-import { useId, useRef, useState, type ComponentProps, type FocusEvent } from "react";
+import { ChevronDownIcon, EyeOffIcon } from "lucide-react";
+import { useRef, useState, type ComponentProps } from "react";
 
 import { useUiLocale } from "~/i18n";
+import { triggerHaptic } from "~/lib/haptics";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 
@@ -11,10 +12,10 @@ type PopoverChangeDetails = Parameters<
 >[1];
 
 /**
- * Presentational review controls only. Hiding this pill must not mean following
+ * Presentational review control only. Hiding this pill must not mean following
  * the live tail: the caller owns dismissal and the actual physical-bottom edge.
- * Two sibling native buttons keep the scroll action independent from the
- * optional disclosure, including on devices that cannot hover.
+ * Hovering or focusing the pill reveals the optional hide action without a
+ * separate trailing menu trigger.
  */
 export function ScrollToBottomControl({
   onScrollToBottom,
@@ -24,85 +25,159 @@ export function ScrollToBottomControl({
   readonly onHideUntilBottom: () => void;
 }) {
   const uiLocale = useUiLocale();
-  const primaryId = useId();
-  const optionsId = useId();
   const [open, setOpen] = useState(false);
-  const [triggerId, setTriggerId] = useState<string | null>(null);
-  const openModeRef = useRef<"hover" | "focus" | "press" | null>(null);
   const suppressRestoredFocusRef = useRef(false);
   const popupRef = useRef<HTMLDivElement | null>(null);
   const primaryRef = useRef<HTMLButtonElement | null>(null);
-  const optionsRef = useRef<HTMLButtonElement | null>(null);
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number } | null>(null);
+  const swipeStateRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    locked: boolean;
+    thresholdHapticFired: boolean;
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
   const optionsLabel = uiText("Scroll to bottom options", undefined, undefined, uiLocale);
 
   const close = () => {
-    openModeRef.current = null;
     // The caller may keep the pill mounted after the action. Returning focus
     // during the popup exit must not recreate that just-dismissed disclosure.
     suppressRestoredFocusRef.current = true;
     setOpen(false);
   };
-  const revealOnFocus = (event: FocusEvent<HTMLButtonElement>) => {
-    // Escape returns keyboard focus to the exact trigger. That restoration is
-    // not a new inspection request; opening again would make Escape ineffective.
-    // A subsequent blur or genuine hover entry permits another disclosure.
+  const revealOnFocus = () => {
+    // Escape returns keyboard focus to the pill. That restoration is not a new
+    // inspection request; opening again would make Escape ineffective. A
+    // subsequent blur or genuine hover entry permits another disclosure.
     if (suppressRestoredFocusRef.current) return;
-    if (openModeRef.current !== "press") openModeRef.current = "focus";
-    setTriggerId(event.currentTarget.id);
     setOpen(true);
   };
   const handleOpenChange = (nextOpen: boolean, details: PopoverChangeDetails) => {
     if (details.reason === "trigger-press") {
-      if (details.trigger?.id === primaryId) {
-        // Cancel only Base UI's popup toggle, never the browser click. The main
-        // button's own onClick still invokes the existing scroll action once.
-        details.cancel();
-        close();
-        return;
-      }
-      // A press may follow the hover/focus preview. Its first activation pins
-      // that preview for touch/keyboard inspection instead of closing it.
-      if (!nextOpen && openModeRef.current !== "press") {
-        openModeRef.current = "press";
-        setOpen(true);
-        return;
-      }
-      openModeRef.current = nextOpen ? "press" : null;
-    } else if (details.reason === "trigger-hover" || details.reason === "trigger-focus") {
+      // Cancel only Base UI's popup toggle, never the browser click. The main
+      // button's own onClick still invokes the existing scroll action once.
+      details.cancel();
+      close();
+      return;
+    }
+    if (details.reason === "trigger-hover" || details.reason === "trigger-focus") {
       if (!nextOpen) {
         const focused = document.activeElement;
         if (
-          openModeRef.current === "press" ||
           focused === primaryRef.current ||
-          focused === optionsRef.current ||
           (focused !== null && popupRef.current?.contains(focused))
         ) {
           details.cancel();
           return;
         }
-        openModeRef.current = null;
-      } else if (openModeRef.current !== "press" && openModeRef.current !== "focus") {
-        openModeRef.current = "hover";
       }
     } else if (!nextOpen) {
-      openModeRef.current = null;
       suppressRestoredFocusRef.current = details.reason === "escape-key";
     }
     if (nextOpen) {
       suppressRestoredFocusRef.current = false;
-      if (details.trigger) setTriggerId(details.trigger.id);
     }
     setOpen(nextOpen);
   };
 
+  const swipeDistance = dragOffset
+    ? Math.max(Math.abs(dragOffset.x), Math.max(0, dragOffset.y))
+    : 0;
+
   return (
-    <Popover open={open} onOpenChange={handleOpenChange} triggerId={triggerId} modal={false}>
+    <Popover open={open} onOpenChange={handleOpenChange} modal={false}>
       <div
         data-scroll-to-bottom-control="true"
-        className="pointer-events-auto flex max-w-full items-center rounded-full border border-border bg-raised text-muted-foreground shadow-sm animate-enter-rise"
+        className="pointer-events-auto flex max-w-full items-center rounded-full border border-border bg-raised text-muted-foreground shadow-sm animate-enter-rise touch-none"
+        style={
+          dragOffset
+            ? {
+                transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
+                opacity: Math.max(0.25, 1 - swipeDistance / 88),
+                transition: "none",
+              }
+            : undefined
+        }
+        onTouchStart={(event) => {
+          suppressNextClickRef.current = false;
+          if (event.touches.length !== 1) {
+            swipeStateRef.current = null;
+            return;
+          }
+          const touch = event.touches.item(0);
+          if (!touch) return;
+          swipeStateRef.current = {
+            startX: touch.clientX,
+            startY: touch.clientY,
+            startTime: Date.now(),
+            locked: false,
+            thresholdHapticFired: false,
+          };
+        }}
+        onTouchMove={(event) => {
+          const swipe = swipeStateRef.current;
+          if (!swipe || event.touches.length !== 1) {
+            swipeStateRef.current = null;
+            setDragOffset(null);
+            return;
+          }
+          const touch = event.touches.item(0);
+          if (!touch) return;
+          const dx = touch.clientX - swipe.startX;
+          const dy = touch.clientY - swipe.startY;
+          if (!swipe.locked) {
+            if (
+              (dy > 8 && dy > Math.abs(dx) * 1.1) ||
+              (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.1)
+            ) {
+              swipe.locked = true;
+              suppressNextClickRef.current = true;
+            } else {
+              return;
+            }
+          }
+          const clampedY = Math.max(-12, dy);
+          setDragOffset({ x: dx, y: clampedY });
+          const armed = clampedY >= 32 || Math.abs(dx) >= 48;
+          if (armed && !swipe.thresholdHapticFired) {
+            swipe.thresholdHapticFired = true;
+            triggerHaptic("tick");
+          }
+        }}
+        onTouchEnd={(event) => {
+          const swipe = swipeStateRef.current;
+          swipeStateRef.current = null;
+          setDragOffset(null);
+          if (!swipe || !swipe.locked) return;
+          const touch = event.changedTouches.item(0);
+          const dx = touch ? touch.clientX - swipe.startX : 0;
+          const dy = touch ? touch.clientY - swipe.startY : 0;
+          const duration = Math.max(1, Date.now() - swipe.startTime);
+          const speed = Math.hypot(dx, Math.max(0, dy)) / duration;
+          if (
+            dy >= 32 ||
+            Math.abs(dx) >= 48 ||
+            (Math.hypot(dx, Math.max(0, dy)) >= 20 && speed >= 0.4)
+          ) {
+            if (!swipe.thresholdHapticFired) triggerHaptic("tick");
+            close();
+            onHideUntilBottom();
+          }
+        }}
+        onTouchCancel={() => {
+          swipeStateRef.current = null;
+          setDragOffset(null);
+        }}
+        onClickCapture={(event) => {
+          if (suppressNextClickRef.current) {
+            suppressNextClickRef.current = false;
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
       >
         <PopoverTrigger
-          id={primaryId}
           ref={primaryRef}
           openOnHover
           delay={0}
@@ -126,28 +201,6 @@ export function ScrollToBottomControl({
         >
           <ChevronDownIcon className="size-3.5" aria-hidden="true" />
           {uiText("Scroll to bottom", undefined, undefined, uiLocale)}
-        </PopoverTrigger>
-        <PopoverTrigger
-          id={optionsId}
-          ref={optionsRef}
-          aria-label={optionsLabel}
-          data-scroll-to-bottom-options="true"
-          openOnHover
-          delay={0}
-          closeDelay={100}
-          onFocus={revealOnFocus}
-          onBlur={() => {
-            suppressRestoredFocusRef.current = false;
-          }}
-          render={
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className="mr-0.5 rounded-full text-muted-foreground hover:text-foreground"
-            />
-          }
-        >
-          <EllipsisIcon className="size-3.5" aria-hidden="true" />
         </PopoverTrigger>
       </div>
       <PopoverPopup

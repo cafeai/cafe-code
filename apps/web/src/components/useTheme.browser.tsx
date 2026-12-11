@@ -1,8 +1,10 @@
 import type { DesktopBridge } from "@cafecode/contracts";
+import type { CafeAndroidBridge } from "../environments/android/bridge";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
 const originalDesktopBridge = window.desktopBridge;
+const originalAndroidBridge = window.cafeAndroidBridge;
 const originalTheme = localStorage.getItem("cafe-code:theme");
 const originalDocumentClass = document.documentElement.className;
 const originalDocumentStyle = document.documentElement.getAttribute("style");
@@ -24,6 +26,11 @@ afterEach(() => {
     Reflect.deleteProperty(window, "desktopBridge");
   } else {
     window.desktopBridge = originalDesktopBridge;
+  }
+  if (originalAndroidBridge === undefined) {
+    Reflect.deleteProperty(window, "cafeAndroidBridge");
+  } else {
+    window.cafeAndroidBridge = originalAndroidBridge;
   }
   if (originalTheme === null) {
     localStorage.removeItem("cafe-code:theme");
@@ -86,6 +93,37 @@ describe("theme initialization in desktop renderers", () => {
     try {
       expect(document.documentElement.classList.contains("dark")).toBe(true);
       expect(setTheme).toHaveBeenCalledExactlyOnceWith("dark");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("resolves CSS surface colors to hex and forwards system bar updates to Android", async () => {
+    const setSystemBarAppearance = vi.fn(async () => undefined);
+    window.cafeAndroidBridge = {
+      platform: "android",
+      setSystemBarAppearance,
+    } as unknown as CafeAndroidBridge;
+
+    const { syncBrowserChromeTheme } = await import("../hooks/useTheme");
+    const screen = await render(
+      <main data-slot="sidebar-inset" style={{ backgroundColor: "rgb(16, 22, 19)" }} />,
+    );
+    try {
+      document.documentElement.classList.add("dark");
+      syncBrowserChromeTheme();
+      expect(setSystemBarAppearance).toHaveBeenLastCalledWith({
+        backgroundColor: "#101613",
+        isDark: true,
+      });
+
+      const surface = document.querySelector<HTMLElement>("main[data-slot='sidebar-inset']")!;
+      surface.style.backgroundColor = "oklab(0.2 0.01 -0.01)";
+      syncBrowserChromeTheme();
+      expect(setSystemBarAppearance).toHaveBeenLastCalledWith({
+        backgroundColor: expect.stringMatching(/^#[0-9a-f]{6}$/),
+        isDark: true,
+      });
     } finally {
       await screen.unmount();
     }

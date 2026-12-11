@@ -26,7 +26,7 @@ import { useThreadMoveDialogStore } from "../threadMoveDialogStore";
 const mocks = vi.hoisted(() => ({
   archive: vi.fn(),
   delete: vi.fn(),
-  confirmDelete: vi.fn(),
+  trash: vi.fn(),
   rename: vi.fn(),
   gitStatus: vi.fn(),
   duplicate: vi.fn(),
@@ -37,9 +37,9 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("../hooks/useThreadActions", () => ({
   useThreadActions: () => ({
-    archiveThread: mocks.archive,
-    deleteThread: mocks.delete,
-    confirmAndDeleteThread: mocks.confirmDelete,
+    archiveThreadWithUndo: mocks.archive,
+    moveThreadsToTrash: mocks.delete,
+    moveThreadToTrash: mocks.trash,
     duplicateThread: mocks.duplicate,
     deleteThreadGroup: mocks.deleteGroup,
   }),
@@ -61,7 +61,7 @@ vi.mock("../threadRename", () => ({ renameThread: mocks.rename }));
 vi.mock("../lib/copyToClipboard", () => ({ copyTextToClipboard: mocks.copyText }));
 vi.mock("../hooks/useSettings", async () => {
   const { DEFAULT_UNIFIED_SETTINGS } = await import("@cafecode/contracts/settings");
-  const settings = { ...DEFAULT_UNIFIED_SETTINGS, confirmThreadArchive: false };
+  const settings = { ...DEFAULT_UNIFIED_SETTINGS };
   return {
     getClientSettings: () => settings,
     useClientSettingsHydrated: () => true,
@@ -111,8 +111,8 @@ beforeEach(async () => {
   mocks.archive.mockResolvedValue(undefined);
   mocks.delete.mockReset();
   mocks.delete.mockResolvedValue(undefined);
-  mocks.confirmDelete.mockReset();
-  mocks.confirmDelete.mockResolvedValue(undefined);
+  mocks.trash.mockReset();
+  mocks.trash.mockResolvedValue(undefined);
   mocks.rename.mockReset();
   mocks.rename.mockResolvedValue(undefined);
   mocks.gitStatus.mockReset();
@@ -419,7 +419,7 @@ describe("standalone Chats catalog", () => {
         expect(onNewChat).not.toHaveBeenCalled();
         expect(mocks.archive).not.toHaveBeenCalled();
         expect(mocks.delete).not.toHaveBeenCalled();
-        expect(mocks.confirmDelete).not.toHaveBeenCalled();
+        expect(mocks.trash).not.toHaveBeenCalled();
       } finally {
         answer(undefined);
         await menu;
@@ -494,7 +494,7 @@ describe("standalone Chats catalog", () => {
         scopeThreadRef(environmentId, saved.id),
       );
       expect(mocks.delete).not.toHaveBeenCalled();
-      expect(mocks.confirmDelete).not.toHaveBeenCalled();
+      expect(mocks.trash).not.toHaveBeenCalled();
       expect(onOpen).not.toHaveBeenCalled();
     } finally {
       await screen.unmount();
@@ -683,15 +683,55 @@ describe("standalone Chats catalog", () => {
       await screen.unmount();
     }
   });
-  it("retains the existing two-step mobile archive confirmation for saved standalone chats", async () => {
+  it("moves one chat or a whole selection to Trash at once, without a confirmation dialog", async () => {
+    const other = standaloneFixture("other-chat", "Other standalone chat", "2026-09-03T00:00:00Z");
+    const { screen, onOpen } = await setup([saved, other]);
+    try {
+      mocks.showMenu.mockResolvedValueOnce("delete");
+      await screen.getByTestId(`thread-row-${saved.id}`).click({ button: "right" });
+      await expect.poll(() => mocks.trash.mock.calls.length).toBe(1);
+      expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual({
+        id: "delete",
+        label: "Move to Trash",
+        destructive: true,
+      });
+      expect(mocks.trash).toHaveBeenCalledExactlyOnceWith(scopeThreadRef(environmentId, saved.id));
+
+      // Both rows selected: one batch (and so one Undo toast) for both chats.
+      const selection = useThreadSelectionStore.getState();
+      for (const thread of [saved, other])
+        selection.toggleThread(scopedThreadKey(scopeThreadRef(environmentId, thread.id)));
+      mocks.showMenu.mockResolvedValueOnce("delete");
+      await screen.getByTestId(`thread-row-${other.id}`).click({ button: "right" });
+      await expect.poll(() => mocks.delete.mock.calls.length).toBe(1);
+      expect(mocks.showMenu.mock.calls[1]?.[0]).toEqual([
+        { id: "delete", label: "Move to Trash (2)", destructive: true },
+      ]);
+      expect(mocks.delete.mock.calls[0]?.[0]).toEqual(
+        expect.arrayContaining([
+          scopeThreadRef(environmentId, saved.id),
+          scopeThreadRef(environmentId, other.id),
+        ]),
+      );
+      expect(mocks.delete.mock.calls[0]?.[0]).toHaveLength(2);
+      expect(mocks.confirm).not.toHaveBeenCalled();
+      expect(mocks.trash).toHaveBeenCalledOnce();
+      expect(onOpen).not.toHaveBeenCalled();
+      await vi.waitFor(() =>
+        expect(useThreadSelectionStore.getState().selectedThreadKeys.size).toBe(0),
+      );
+    } finally {
+      await screen.unmount();
+    }
+  });
+  it("archives a saved standalone chat on the first tap on mobile", async () => {
     await page.viewport(390, 800);
     const { screen } = await setup();
     try {
       const archive = screen.getByTestId(`thread-archive-${saved.id}`);
       await expect.element(archive).toBeVisible();
       await archive.click();
-      expect(mocks.archive).not.toHaveBeenCalled();
-      await screen.getByTestId(`thread-archive-confirm-${saved.id}`).click();
+      await vi.waitFor(() => expect(mocks.archive).toHaveBeenCalledOnce());
       expect(mocks.archive).toHaveBeenCalledExactlyOnceWith(
         scopeThreadRef(environmentId, saved.id),
       );

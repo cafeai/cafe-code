@@ -43,6 +43,7 @@ describe("DesktopArtifactAudit", () => {
       );
       await writeFile(join(root, "mac-dictation-target"), "synthetic native helper");
       await writeFile(join(root, "mac-keep-awake"), "synthetic keep-awake helper");
+      await writeFile(join(root, "mac-notifications.node"), "synthetic notifications addon");
       await writeFile(
         join(root, "mac-provider-daemon-control"),
         "synthetic provider daemon control helper",

@@ -1,0 +1,253 @@
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  EnvironmentId,
+  IsoDateTime,
+  ThreadId,
+  type WorkspaceDeskState,
+} from "@cafecode/contracts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { CLIENT_SETTINGS_STORAGE_KEY } from "../clientPersistenceStorage";
+import type { DraftId } from "../composerDraftStore";
+import { hasUnseenCompletion } from "../components/Sidebar.logic";
+import { shortcutConflictKey } from "../components/settings/KeybindingsSettings.logic";
+import {
+  areWorkspaceDeskStructuresEqual,
+  createDeskState,
+  deskTabKey,
+  mergeWorkspaceDeskState,
+  reduceDesk,
+  toWorkspaceDeskState,
+} from "../deskModel";
+import {
+  __resetDeviceKeybindingsForTests,
+  DEVICE_KEYBINDINGS_STORAGE_KEY,
+  getDeviceKeybindings,
+  hydrateDeviceKeybindings,
+  removeDeviceKeybinding,
+  upsertDeviceKeybinding,
+} from "./deviceKeybindingsState";
+import {
+  __resetDevicePreferencesForTests,
+  DEVICE_PREFERENCES_STORAGE_KEY,
+  getDevicePreferencesSnapshot,
+  hydrateDevicePreferences,
+  updateDevicePreferences,
+} from "./devicePreferencesState";
+
+function createMemoryStorage(): Storage {
+  const backing = new Map<string, string>();
+  return {
+    get length() {
+      return backing.size;
+    },
+    clear() {
+      backing.clear();
+    },
+    getItem(key: string) {
+      return backing.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(backing.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      backing.delete(key);
+    },
+    setItem(key: string, value: string) {
+      backing.set(key, String(value));
+    },
+  };
+}
+
+beforeEach(() => {
+  const localStorage = createMemoryStorage();
+  vi.stubGlobal("window", {
+    localStorage,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+  vi.stubGlobal("localStorage", localStorage);
+});
+
+afterEach(() => {
+  __resetDevicePreferencesForTests();
+  __resetDeviceKeybindingsForTests();
+  vi.unstubAllGlobals();
+});
+
+describe("Device preferences, device keybindings, Desk sync, and read cursors", () => {
+  it("seeds browser device preferences without inheriting legacy notification toggles", async () => {
+    window.localStorage.setItem(
+      CLIENT_SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_CLIENT_SETTINGS,
+        languagePreference: "ja",
+        interfaceScalePercent: 115,
+        notificationsEnabled: true,
+        userInputNotificationsEnabled: true,
+      }),
+    );
+
+    await hydrateDevicePreferences();
+    const prefs = getDevicePreferencesSnapshot();
+    expect(prefs.languagePreference).toBe("ja");
+    expect(prefs.interfaceScalePercent).toBe(115);
+    expect(prefs.notificationsEnabled).toBe(false);
+    expect(prefs.userInputNotificationsEnabled).toBe(false);
+
+    updateDevicePreferences({ notificationsEnabled: true });
+    expect(getDevicePreferencesSnapshot().notificationsEnabled).toBe(true);
+    expect(JSON.parse(window.localStorage.getItem(DEVICE_PREFERENCES_STORAGE_KEY)!)).toMatchObject({
+      languagePreference: "ja",
+      notificationsEnabled: true,
+    });
+  });
+
+  it("persists browser device-local keybindings and normalizes mod conflicts by platform", async () => {
+    await hydrateDeviceKeybindings();
+    await upsertDeviceKeybinding({ command: "commandPalette.toggle", key: "mod+shift+p" });
+
+    expect(
+      getDeviceKeybindings().some(
+        (rule) =>
+          rule.command === "commandPalette.toggle" &&
+          rule.shortcut.modKey &&
+          rule.shortcut.shiftKey &&
+          rule.shortcut.key === "p",
+      ),
+    ).toBe(true);
+    expect(window.localStorage.getItem(DEVICE_KEYBINDINGS_STORAGE_KEY)).toContain("mod+shift+p");
+
+    await removeDeviceKeybinding({ command: "commandPalette.toggle", key: "mod+shift+p" });
+    expect(
+      getDeviceKeybindings().some(
+        (rule) =>
+          rule.command === "commandPalette.toggle" &&
+          rule.shortcut.modKey &&
+          rule.shortcut.shiftKey &&
+          rule.shortcut.key === "p",
+      ),
+    ).toBe(false);
+
+    // `mod+k` must match `meta+k` on macOS and `ctrl+k` on Windows/Linux.
+    expect(shortcutConflictKey("mod+k", "MacIntel")).toBe("meta+k");
+    expect(shortcutConflictKey("meta+k", "MacIntel")).toBe("meta+k");
+    expect(shortcutConflictKey("mod+k", "Win32")).toBe("ctrl+k");
+    expect(shortcutConflictKey("ctrl+k", "Linux x86_64")).toBe("ctrl+k");
+    expect(shortcutConflictKey("mod+k", "MacIntel")).not.toBe(
+      shortcutConflictKey("ctrl+k", "MacIntel"),
+    );
+  });
+
+  it("merges server-synced Desk layout while keeping viewport focus, previews, drafts, and docking device-local", () => {
+    const envId = EnvironmentId.make("env-desk");
+    const t1 = ThreadId.make("t1");
+    const t2 = ThreadId.make("t2");
+    const t3 = ThreadId.make("t3");
+    const draftId = "draft-local-1" as DraftId;
+
+    let local = createDeskState(envId);
+    local = reduceDesk(local, {
+      type: "open",
+      target: { kind: "server", threadRef: { environmentId: envId, threadId: t1 } },
+    });
+    local = reduceDesk(local, {
+      type: "open",
+      target: { kind: "draft", draftId },
+    });
+    local = reduceDesk(local, {
+      type: "open",
+      target: { kind: "server", threadRef: { environmentId: envId, threadId: t2 } },
+      preview: true,
+    });
+    local = reduceDesk(local, { type: "sidebarMode", mode: "desk" });
+    local = reduceDesk(local, { type: "sessionRail", groupId: "g1", docked: true });
+
+    // Server projection strips draft and preview tabs cleanly.
+    const projected = toWorkspaceDeskState(local, 1);
+    expect(projected.groups.g1?.threadIds).toEqual([t1]);
+
+    // Remote device opens t3 in a split pane.
+    const remote: WorkspaceDeskState = {
+      revision: 2,
+      nextId: 3,
+      groups: {
+        g1: { id: "g1", name: "Main", threadIds: [t1] },
+        g2: { id: "g2", name: "Review", threadIds: [t3] },
+      },
+      layout: {
+        kind: "split",
+        id: "s1",
+        axis: "x",
+        ratio: 0.5,
+        children: [
+          { kind: "leaf", groupId: "g1" },
+          { kind: "leaf", groupId: "g2" },
+        ],
+      },
+    };
+    expect(areWorkspaceDeskStructuresEqual(projected, remote)).toBe(false);
+
+    const merged = mergeWorkspaceDeskState(local, remote);
+    const t1Key = deskTabKey({ kind: "server", threadRef: { environmentId: envId, threadId: t1 } });
+    const t2Key = deskTabKey({ kind: "server", threadRef: { environmentId: envId, threadId: t2 } });
+    const t3Key = deskTabKey({ kind: "server", threadRef: { environmentId: envId, threadId: t3 } });
+    const draftKey = deskTabKey({ kind: "draft", draftId });
+
+    // Synced structure adopted:
+    expect(merged.layout.kind).toBe("split");
+    expect(merged.groups.g2?.name).toBe("Review");
+    expect(merged.groups.g2?.tabs).toEqual([t3Key]);
+
+    // Device-local overlays preserved:
+    expect(merged.groups.g1?.tabs).toContain(t1Key);
+    expect(merged.groups.g1?.tabs).toContain(draftKey);
+    expect(merged.groups.g1?.previewTabKey).toBe(t2Key);
+    expect(merged.groups.g1?.sessionRailDocked).toBe(true);
+    expect(merged.sidebarMode).toBe("desk");
+  });
+
+  it("prefers server lastReadAt over stale local lastVisitedAt for unread calculation", () => {
+    const base = {
+      hasActionableProposedPlan: false,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      interactionMode: "default" as const,
+      session: null,
+      latestTurn: {
+        turnId: "turn-1" as never,
+        state: "completed" as const,
+        requestedAt: IsoDateTime.make("2026-01-01T10:00:00.000Z"),
+        startedAt: IsoDateTime.make("2026-01-01T10:00:01.000Z"),
+        completedAt: IsoDateTime.make("2026-01-01T10:05:00.000Z"),
+        assistantMessageId: null,
+      },
+    };
+
+    // Another device read the thread at 10:06, even though this device's local lastVisitedAt is old.
+    expect(
+      hasUnseenCompletion({
+        ...base,
+        lastReadAt: "2026-01-01T10:06:00.000Z",
+        lastVisitedAt: "2026-01-01T09:00:00.000Z",
+      }),
+    ).toBe(false);
+
+    // Server says thread has never been read (null), even if stale localStorage says 10:10.
+    expect(
+      hasUnseenCompletion({
+        ...base,
+        lastReadAt: null,
+        lastVisitedAt: "2026-01-01T10:10:00.000Z",
+      }),
+    ).toBe(true);
+
+    // Older server omits lastReadAt (undefined) -> falls back to local lastVisitedAt.
+    expect(
+      hasUnseenCompletion({
+        ...base,
+        lastVisitedAt: "2026-01-01T10:06:00.000Z",
+      }),
+    ).toBe(false);
+  });
+});

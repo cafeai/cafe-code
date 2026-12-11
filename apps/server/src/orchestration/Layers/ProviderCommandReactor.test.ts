@@ -8427,6 +8427,77 @@ describe("ProviderCommandReactor", () => {
     },
   );
 
+  it.each(["local", "daemon"] as const)(
+    "propagates typed temp-storage-full startupFailureCategory over %s transport",
+    async (transport) => {
+      const harness = await createHarness();
+      const threadId = ThreadId.make("thread-1");
+      const processError = new ProviderAdapterProcessError({
+        provider: "codex",
+        threadId,
+        detail: "The server temporary directory is full or over its disk quota.",
+        startupFailureCategory: "temp-storage-full",
+      });
+      const error =
+        transport === "local"
+          ? processError
+          : toRemoteRequestError(
+              "startSession",
+              new ProviderDaemonRpcResponseError(
+                "ProviderAdapterProcessError",
+                `${processError.message}\n    at /private/synthetic-daemon-stack:1:1`,
+                undefined,
+                undefined,
+                "temp-storage-full",
+              ),
+            );
+      const failedOpening = Effect.runSync(Deferred.make<boolean>());
+      harness.startSession.mockImplementationOnce(() =>
+        Effect.fail(error).pipe(
+          Effect.onExit((exit) => Deferred.succeed(failedOpening, Exit.isFailure(exit))),
+        ),
+      );
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make("startup-temp-storage-full"),
+          threadId,
+          message: {
+            messageId: asMessageId("startup-temp-storage-full-message"),
+            role: "user",
+            text: "Synthetic startup request",
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          createdAt: "2026-01-01T00:00:00.000Z",
+        }),
+      );
+      expect(await harness.awaitOwnedObserver(Deferred.await(failedOpening))).toBe(true);
+      await waitFor(async () =>
+        Boolean(
+          (await harness.readThreadDetail(threadId))?.activities.some(
+            (activity) => activity.kind === "provider.turn.start.failed",
+          ),
+        ),
+      );
+      await harness.drain();
+      const thread = await harness.readThreadDetail(threadId);
+      const expectedDetail =
+        "Server temporary storage (/tmp) is full or over quota. Free space and retry.";
+      const payload = thread?.activities.find(
+        (activity) => activity.kind === "provider.turn.start.failed",
+      )?.payload;
+      expect(payload).toMatchObject({
+        detail: expectedDetail,
+        messageId: "startup-temp-storage-full-message",
+        startupFailureCategory: "temp-storage-full",
+      });
+      expect(encodeJsonString(payload)).not.toContain("/private/");
+      expect(thread?.session?.lastError).toBe(expectedDetail);
+    },
+  );
+
   it.each(["codex", "claudeAgent", "grok"] as const)(
     "uses native instructions for Codex/Claude and preserves %s input policy",
     async (provider) => {
@@ -8602,182 +8673,6 @@ describe("ProviderCommandReactor", () => {
     expect(harness.sendTurn.mock.calls[1]?.[0]).toMatchObject({
       input: "second message",
     });
-  });
-
-  it.each([
-    { type: "uncommittedChanges" as const },
-    { type: "baseBranch" as const, branch: "origin/main" },
-    { type: "commit" as const, sha: "a956835d020762cb2b570053af06f643a11c0ecc" },
-    { type: "custom" as const, instructions: "Inspect race conditions.\nDo not edit." },
-  ])(
-    "dispatches an explicit native $type review without steer or fabricated configuration",
-    async (codexReview) => {
-      const harness = await createHarness({ liveSteer: "supported" });
-      const threadId = ThreadId.make("thread-1");
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make("native-review-start"),
-          threadId,
-          message: {
-            messageId: asMessageId("native-review-message"),
-            role: "user",
-            text: "Native review",
-            attachments: [],
-          },
-          codexReview,
-          runtimeMode: "full-access",
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          createdAt: "2026-01-01T00:00:01.000Z",
-        }),
-      );
-      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
-      expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({
-        threadId,
-        codexReview,
-        allowActiveTurnSteerFallback: false,
-      });
-      expect(harness.steerTurn).not.toHaveBeenCalled();
-      expect(harness.interruptTurn).not.toHaveBeenCalled();
-      await waitFor(
-        async () => (await harness.readModel()).threads[0]?.latestTurn?.state === "running",
-      );
-      const thread = (await harness.readModel()).threads[0]!;
-      expect(
-        thread.activities.some((activity) => activity.kind === "provider.turn.configuration"),
-      ).toBe(false);
-      expect(thread.messages.find((message) => message.id === "native-review-message")?.text).toBe(
-        "Native review",
-      );
-    },
-  );
-
-  it("rejects a review when the native runtime is busy behind an idle projection without steering or stopping it", async () => {
-    const harness = await createHarness({ liveSteer: "supported" });
-    const threadId = ThreadId.make("thread-1");
-    harness.runtimeSessions.push({
-      provider: ProviderDriverKind.make("codex"),
-      providerInstanceId: ProviderInstanceId.make("codex"),
-      status: "running",
-      runtimeMode: "full-access",
-      threadId,
-      activeTurnId: asTurnId("existing-native-turn"),
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    });
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.turn.start",
-        commandId: CommandId.make("busy-review-start"),
-        threadId,
-        message: {
-          messageId: asMessageId("busy-review-message"),
-          role: "user",
-          text: "Native review",
-          attachments: [],
-        },
-        codexReview: { type: "uncommittedChanges" },
-        runtimeMode: "full-access",
-        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-        createdAt: "2026-01-01T00:00:01.000Z",
-      }),
-    );
-    await waitFor(
-      async () =>
-        (await harness.readModel()).threads[0]?.activities.some(
-          (activity) => activity.kind === "provider.turn.start.failed",
-        ) === true,
-    );
-    expect(harness.sendTurn).not.toHaveBeenCalled();
-    expect(harness.steerTurn).not.toHaveBeenCalled();
-    expect(harness.interruptTurn).not.toHaveBeenCalled();
-    expect(harness.stopSession).not.toHaveBeenCalled();
-  });
-
-  it("never retries or steers a native review that loses idle admission at the adapter boundary", async () => {
-    const harness = await createHarness({ liveSteer: "supported" });
-    harness.sendTurn.mockImplementationOnce(() =>
-      Effect.fail(
-        new ProviderAdapterRequestError({
-          provider: "codex",
-          method: "sendTurn",
-          detail: "Cannot start a new Codex turn while active turn 'new-native-owner' is running.",
-        }),
-      ),
-    );
-    const receipt = await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.turn.start",
-        commandId: CommandId.make("raced-native-review"),
-        threadId: ThreadId.make("thread-1"),
-        message: {
-          messageId: asMessageId("raced-native-review-message"),
-          role: "user",
-          text: "Native review",
-          attachments: [],
-        },
-        codexReview: { type: "uncommittedChanges" },
-        runtimeMode: "full-access",
-        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-        createdAt: "2026-01-01T00:00:01.000Z",
-      }),
-    );
-    await waitFor(
-      async () =>
-        (await harness.readModel()).threads[0]?.activities.some(
-          (activity) => activity.kind === "provider.turn.start.failed",
-        ) === true,
-    );
-    // The accepted input has no native turn, but its failure still belongs to
-    // this exact durable message/intent rather than the previous turn's log.
-    const failedStart = (
-      await harness.readThreadDetail(ThreadId.make("thread-1"))
-    )?.activities.find((activity) => activity.kind === "provider.turn.start.failed");
-    expect(failedStart).toMatchObject({
-      turnId: null,
-      payload: {
-        messageId: asMessageId("raced-native-review-message"),
-        intentSequence: receipt.sequence,
-      },
-    });
-    expect(harness.sendTurn).toHaveBeenCalledTimes(1);
-    expect(harness.steerTurn).not.toHaveBeenCalled();
-    expect(harness.interruptTurn).not.toHaveBeenCalled();
-  });
-
-  it("rejects a forged native review for another provider without launching it", async () => {
-    const harness = await createHarness({
-      threadModelSelection: {
-        instanceId: ProviderInstanceId.make("claudeAgent"),
-        model: "claude-sonnet-4-6",
-      },
-    });
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.turn.start",
-        commandId: CommandId.make("foreign-native-review"),
-        threadId: ThreadId.make("thread-1"),
-        message: {
-          messageId: asMessageId("foreign-native-review-message"),
-          role: "user",
-          text: "Native review",
-          attachments: [],
-        },
-        codexReview: { type: "uncommittedChanges" },
-        runtimeMode: "full-access",
-        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-        createdAt: "2026-01-01T00:00:01.000Z",
-      }),
-    );
-    await waitFor(
-      async () =>
-        (await harness.readModel()).threads[0]?.activities.some(
-          (activity) => activity.kind === "provider.turn.start.failed",
-        ) === true,
-    );
-    expect(harness.startSession).not.toHaveBeenCalled();
-    expect(harness.sendTurn).not.toHaveBeenCalled();
-    expect(harness.steerTurn).not.toHaveBeenCalled();
   });
 
   it("routes turn starts through live steer when the Codex runtime still owns an active turn", async () => {
@@ -9156,7 +9051,7 @@ describe("ProviderCommandReactor", () => {
       ).toEqual([{ thread_id: source, pending: 0 }]);
     });
 
-    it("refuses native review, goal and compaction until visible context has been delivered", async () => {
+    it("refuses goal and compaction until visible context has been delivered", async () => {
       const harness = await createHarness({
         manualCompaction: "supported",
         threadGoals: "supported",
@@ -9201,32 +9096,7 @@ describe("ProviderCommandReactor", () => {
         }),
       );
       await harness.drain();
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make("copy-native-review"),
-          threadId: target,
-          message: {
-            messageId: asMessageId("copy-review-message"),
-            role: "user",
-            text: "Native review",
-            attachments: [],
-          },
-          codexReview: { type: "uncommittedChanges" },
-          runtimeMode: "full-access",
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          createdAt: "2026-01-01T00:00:06.000Z",
-        }),
-      );
-      await waitFor(
-        async () =>
-          (await harness.readThreadDetail(target))?.activities.some(
-            (entry) => entry.kind === "provider.turn.start.failed",
-          ) === true,
-      );
-      await harness.drain();
       const thread = await harness.readThreadDetail(target);
-      expect(thread?.session?.lastError).toContain("Send a message in this copied chat");
       expect(thread?.activities.some((entry) => entry.kind === "provider.compaction.failed")).toBe(
         true,
       );
@@ -15453,5 +15323,659 @@ describe("ProviderCommandReactor", () => {
       `,
     );
     expect(rows).toEqual([{ pendingMessageId: steerMessageId }]);
+  });
+
+  it("restarts a moved Gemini thread with a fresh session and visible context after an in-flight self-move", async () => {
+    const geminiSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("gemini"),
+      model: "gemini-pro-orchestrator-neon",
+    };
+    const harness = await createHarness({
+      distinctNativeTurns: true,
+      threadModelSelection: geminiSelection,
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+    fs.mkdirSync(path.dirname(harness.systemPromptPath), { recursive: true });
+    fs.writeFileSync(harness.systemPromptPath, "Keep persona across workspace moves.", "utf8");
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-gemini-move-project-2"),
+        projectId: asProjectId("project-2"),
+        title: "torch-vtuber",
+        workspaceRoot: "/tmp/provider-project-2",
+        defaultModelSelection: geminiSelection,
+        createdAt: now,
+      }),
+    );
+
+    const firstTurn = harness.observeNextProviderTurn(asMessageId("msg-gemini-move-1"), {
+      opening: true,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-gemini-move-turn-1"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-gemini-move-1"),
+          role: "user",
+          text: "Create torch-vtuber and move this thread into it",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: now,
+      }),
+    );
+
+    await waitFor(() => harness.startSession.mock.calls.length === 1);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await firstTurn.waitForRunning();
+    expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({
+      cwd: "/tmp/provider-project",
+    });
+
+    // Thread moves itself while turn 1 is still running; turn 1 finishes in old workspace.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-gemini-self-move"),
+        threadId,
+        projectId: asProjectId("project-2"),
+      }),
+    );
+    await harness.markThreadReady(threadId, "2026-01-01T00:01:00.000Z", firstTurn);
+
+    // Next user turn must open a fresh Gemini session in project-2 (resumeCursor: null)
+    // and transfer the visible conversation context + custom system prompt.
+    const secondTurn = harness.observeNextProviderTurn(asMessageId("msg-gemini-move-2"), {
+      opening: true,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-gemini-move-turn-2"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-gemini-move-2"),
+          role: "user",
+          text: "Now remove her halo in the new project",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:02:00.000Z",
+      }),
+    );
+
+    await waitFor(() => harness.startSession.mock.calls.length === 2);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    await secondTurn.waitForRunning();
+    expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
+      threadId,
+      cwd: "/tmp/provider-project-2",
+      resumeCursor: null,
+      runtimeMode: "full-access",
+      interactionMode: "gemini-bypass",
+    });
+    const secondInput = harness.sendTurn.mock.calls[1]?.[0]?.input ?? "";
+    expect(secondInput).toContain("System prompt:\nKeep persona across workspace moves.");
+    expect(secondInput).toContain("You are taking over an existing Cafe Code chat");
+    expect(secondInput).toContain("User:\nCreate torch-vtuber and move this thread into it");
+    expect(secondInput).toContain("Current user request:\nNow remove her halo in the new project");
+
+    // Subsequent turns in project-2 reuse the new session natively without re-bootstrapping.
+    await harness.markThreadReady(threadId, "2026-01-01T00:03:00.000Z", secondTurn);
+    const thirdTurn = harness.observeNextProviderTurn(asMessageId("msg-gemini-move-3"));
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-gemini-move-turn-3"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-gemini-move-3"),
+          role: "user",
+          text: "Looks good, export PNG",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:04:00.000Z",
+      }),
+    );
+
+    await waitFor(() => harness.sendTurn.mock.calls.length === 3);
+    await thirdTurn.waitForRunning();
+    expect(harness.startSession).toHaveBeenCalledTimes(2);
+    expect(harness.sendTurn.mock.calls[2]?.[0]?.input).toBe("Looks good, export PNG");
+  });
+
+  it("clears stale persisted cursor and bootstraps context for a moved Gemini thread with no live session", async () => {
+    const geminiSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("gemini"),
+      model: "gemini-pro-orchestrator-neon",
+    };
+    const harness = await createHarness({
+      distinctNativeTurns: true,
+      threadModelSelection: geminiSelection,
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-gemini-stopped-move-project-2"),
+        projectId: asProjectId("project-2"),
+        title: "Destination",
+        workspaceRoot: "/tmp/provider-project-2",
+        defaultModelSelection: geminiSelection,
+        createdAt: now,
+      }),
+    );
+
+    const firstTurn = harness.observeNextProviderTurn(asMessageId("msg-gemini-stopped-1"), {
+      opening: true,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-gemini-stopped-turn-1"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-gemini-stopped-1"),
+          role: "user",
+          text: "Remember this before stopping",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: now,
+      }),
+    );
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await firstTurn.waitForRunning();
+    await harness.markThreadReady(threadId, "2026-01-01T00:01:00.000Z", firstTurn);
+
+    // Simulate a stopped/reaped/restarted runtime where only the persisted binding remains.
+    harness.runtimeSessions.splice(0, harness.runtimeSessions.length);
+    harness.durableProviderBindings.push({
+      threadId,
+      provider: ProviderDriverKind.make("gemini"),
+      providerInstanceId: ProviderInstanceId.make("gemini"),
+      adapterKey: "gemini",
+      runtimeMode: "full-access",
+      status: "stopped",
+      lastSeenAt: "2026-01-01T00:01:00.000Z",
+      resumeCursor: {
+        version: 1,
+        instanceId: ProviderInstanceId.make("gemini"),
+        threadId,
+        cwd: "/tmp/provider-project",
+        sessionId: "stale-old-cwd-session",
+      },
+      runtimePayload: { cwd: "/tmp/provider-project" },
+    });
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-gemini-stopped-move"),
+        threadId,
+        projectId: asProjectId("project-2"),
+      }),
+    );
+
+    const secondTurn = harness.observeNextProviderTurn(asMessageId("msg-gemini-stopped-2"), {
+      opening: true,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-gemini-stopped-turn-2"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-gemini-stopped-2"),
+          role: "user",
+          text: "Continue after restart in new project",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:02:00.000Z",
+      }),
+    );
+
+    await waitFor(() => harness.startSession.mock.calls.length === 2);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    await secondTurn.waitForRunning();
+    expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
+      threadId,
+      cwd: "/tmp/provider-project-2",
+      resumeCursor: null,
+    });
+    const secondInput = harness.sendTurn.mock.calls[1]?.[0]?.input ?? "";
+    expect(secondInput).toContain("You are taking over an existing Cafe Code chat");
+    expect(secondInput).toContain("User:\nRemember this before stopping");
+    expect(secondInput).toContain("Current user request:\nContinue after restart in new project");
+  });
+
+  it("retains pending workspace context bootstrap across a failed sendTurn retry", async () => {
+    const geminiSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("gemini"),
+      model: "gemini-pro-orchestrator-neon",
+    };
+    const harness = await createHarness({
+      distinctNativeTurns: true,
+      threadModelSelection: geminiSelection,
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-gemini-retry-project-2"),
+        projectId: asProjectId("project-2"),
+        title: "Destination",
+        workspaceRoot: "/tmp/provider-project-2",
+        defaultModelSelection: geminiSelection,
+        createdAt: now,
+      }),
+    );
+
+    const firstTurn = harness.observeNextProviderTurn(asMessageId("msg-gemini-retry-1"), {
+      opening: true,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-gemini-retry-turn-1"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-gemini-retry-1"),
+          role: "user",
+          text: "Prior context that must survive a send retry",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: now,
+      }),
+    );
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await firstTurn.waitForRunning();
+    await harness.markThreadReady(threadId, "2026-01-01T00:01:00.000Z", firstTurn);
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-gemini-retry-move"),
+        threadId,
+        projectId: asProjectId("project-2"),
+      }),
+    );
+
+    // Fresh session opens in project-2, then sendTurn transiently fails.
+    harness.sendTurn.mockImplementationOnce(() =>
+      Effect.fail(
+        new ProviderAdapterRequestError({
+          provider: "gemini",
+          method: "session/prompt",
+          detail: "transient failure",
+        }),
+      ),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-gemini-retry-turn-2a"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-gemini-retry-2a"),
+          role: "user",
+          text: "First attempt in project 2",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:02:00.000Z",
+      }),
+    );
+    await waitFor(
+      async () =>
+        (await harness.readThreadDetail(threadId))?.activities.some(
+          (activity) => activity.kind === "provider.turn.start.failed",
+        ) === true,
+    );
+    await harness.drain();
+    expect(harness.startSession).toHaveBeenCalledTimes(2);
+    expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
+      cwd: "/tmp/provider-project-2",
+      resumeCursor: null,
+    });
+
+    // Retry reuses the already-opened fresh session in project-2 AND still delivers prior context.
+    const retryTurn = harness.observeNextProviderTurn(asMessageId("msg-gemini-retry-2b"));
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-gemini-retry-turn-2b"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-gemini-retry-2b"),
+          role: "user",
+          text: "Retry attempt in project 2",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:03:00.000Z",
+      }),
+    );
+    await waitFor(() => harness.sendTurn.mock.calls.length === 3);
+    await retryTurn.waitForRunning();
+    expect(harness.startSession).toHaveBeenCalledTimes(2);
+    const retryInput = harness.sendTurn.mock.calls[2]?.[0]?.input ?? "";
+    expect(retryInput).toContain("You are taking over an existing Cafe Code chat");
+    expect(retryInput).toContain("User:\nPrior context that must survive a send retry");
+    expect(retryInput).toContain("Current user request:\nRetry attempt in project 2");
+  });
+
+  it("handles OpenCode and Axiom workspace moves with fresh sessions and gates Axiom slash commands until context delivers", async () => {
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+
+    for (const driver of ["opencode", "axiom"] as const) {
+      const selection: ModelSelection = {
+        instanceId: ProviderInstanceId.make(driver),
+        model: driver === "opencode" ? "openai/gpt-5" : "native-model",
+      };
+      const harness = await createHarness({
+        distinctNativeTurns: true,
+        threadModelSelection: selection,
+      });
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.make(`cmd-${driver}-move-project-2`),
+          projectId: asProjectId("project-2"),
+          title: "Destination",
+          workspaceRoot: "/tmp/provider-project-2",
+          defaultModelSelection: selection,
+          createdAt: now,
+        }),
+      );
+
+      const firstTurn = harness.observeNextProviderTurn(asMessageId(`msg-${driver}-move-1`), {
+        opening: true,
+      });
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-${driver}-move-turn-1`),
+          threadId,
+          message: {
+            messageId: asMessageId(`msg-${driver}-move-1`),
+            role: "user",
+            text: `Initial ${driver} message`,
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          createdAt: now,
+        }),
+      );
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      await firstTurn.waitForRunning();
+      await harness.markThreadReady(threadId, "2026-01-01T00:01:00.000Z", firstTurn);
+
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.make(`cmd-${driver}-move`),
+          threadId,
+          projectId: asProjectId("project-2"),
+        }),
+      );
+
+      if (driver === "axiom") {
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make("cmd-axiom-move-command-blocked"),
+            threadId,
+            message: {
+              messageId: asMessageId("msg-axiom-move-help"),
+              role: "user",
+              text: "/help",
+              attachments: [],
+            },
+            axiomCommand: { name: "help" },
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            runtimeMode: "full-access",
+            createdAt: "2026-01-01T00:01:30.000Z",
+          }),
+        );
+        await waitFor(
+          async () =>
+            (await harness.readThreadDetail(threadId))?.activities.some(
+              (activity) => activity.kind === "provider.turn.start.failed",
+            ) === true,
+        );
+        await harness.drain();
+        // Blocking the command must not destroy the old session or start a blank replacement.
+        expect(harness.startSession).toHaveBeenCalledTimes(1);
+        expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+      }
+
+      const secondTurn = harness.observeNextProviderTurn(asMessageId(`msg-${driver}-move-2`), {
+        opening: true,
+      });
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-${driver}-move-turn-2`),
+          threadId,
+          message: {
+            messageId: asMessageId(`msg-${driver}-move-2`),
+            role: "user",
+            text: `Continue ${driver} in project 2`,
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          createdAt: "2026-01-01T00:02:00.000Z",
+        }),
+      );
+      await waitFor(() => harness.startSession.mock.calls.length === 2);
+      await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+      await secondTurn.waitForRunning();
+      expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
+        cwd: "/tmp/provider-project-2",
+        resumeCursor: null,
+      });
+      const secondInput = harness.sendTurn.mock.calls[1]?.[0]?.input ?? "";
+      expect(secondInput).toContain("You are taking over an existing Cafe Code chat");
+      expect(secondInput).toContain(`User:\nInitial ${driver} message`);
+      expect(secondInput).toContain(`Current user request:\nContinue ${driver} in project 2`);
+    }
+  });
+
+  it("keeps the original Gemini session intact when moved away and back before the next turn", async () => {
+    const geminiSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("gemini"),
+      model: "gemini-pro-orchestrator-neon",
+    };
+    const harness = await createHarness({
+      distinctNativeTurns: true,
+      threadModelSelection: geminiSelection,
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-gemini-roundtrip-project-2"),
+        projectId: asProjectId("project-2"),
+        title: "Temporary Project",
+        workspaceRoot: "/tmp/provider-project-2",
+        defaultModelSelection: geminiSelection,
+        createdAt: now,
+      }),
+    );
+
+    const firstTurn = harness.observeNextProviderTurn(asMessageId("msg-gemini-roundtrip-1"), {
+      opening: true,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-gemini-roundtrip-turn-1"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-gemini-roundtrip-1"),
+          role: "user",
+          text: "First message in original project",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: now,
+      }),
+    );
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await firstTurn.waitForRunning();
+    await harness.markThreadReady(threadId, "2026-01-01T00:01:00.000Z", firstTurn);
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-gemini-roundtrip-away"),
+        threadId,
+        projectId: asProjectId("project-2"),
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-gemini-roundtrip-back"),
+        threadId,
+        projectId: asProjectId("project-1"),
+      }),
+    );
+
+    const secondTurn = harness.observeNextProviderTurn(asMessageId("msg-gemini-roundtrip-2"));
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-gemini-roundtrip-turn-2"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-gemini-roundtrip-2"),
+          role: "user",
+          text: "Back in original project",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:02:00.000Z",
+      }),
+    );
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    await secondTurn.waitForRunning();
+    expect(harness.startSession).toHaveBeenCalledTimes(1);
+    expect(harness.sendTurn.mock.calls[1]?.[0]?.input).toBe("Back in original project");
+  });
+
+  it("retains native resumeCursor without visible-context bootstrap when moving Codex or Grok threads", async () => {
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+
+    for (const driver of ["codex", "grok"] as const) {
+      const selection: ModelSelection = {
+        instanceId: ProviderInstanceId.make(driver),
+        model: driver === "codex" ? "gpt-5-codex" : "grok-4.6",
+      };
+      const harness = await createHarness({
+        distinctNativeTurns: true,
+        threadModelSelection: selection,
+      });
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.make(`cmd-${driver}-native-move-project-2`),
+          projectId: asProjectId("project-2"),
+          title: "Destination",
+          workspaceRoot: "/tmp/provider-project-2",
+          defaultModelSelection: selection,
+          createdAt: now,
+        }),
+      );
+
+      const firstTurn = harness.observeNextProviderTurn(asMessageId(`msg-${driver}-native-1`), {
+        opening: true,
+      });
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-${driver}-native-turn-1`),
+          threadId,
+          message: {
+            messageId: asMessageId(`msg-${driver}-native-1`),
+            role: "user",
+            text: `Initial ${driver} message`,
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          createdAt: now,
+        }),
+      );
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      await firstTurn.waitForRunning();
+      await harness.markThreadReady(threadId, "2026-01-01T00:01:00.000Z", firstTurn);
+
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.make(`cmd-${driver}-native-move`),
+          threadId,
+          projectId: asProjectId("project-2"),
+        }),
+      );
+
+      const secondTurn = harness.observeNextProviderTurn(asMessageId(`msg-${driver}-native-2`), {
+        opening: true,
+      });
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-${driver}-native-turn-2`),
+          threadId,
+          message: {
+            messageId: asMessageId(`msg-${driver}-native-2`),
+            role: "user",
+            text: `Continue ${driver} natively`,
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          createdAt: "2026-01-01T00:02:00.000Z",
+        }),
+      );
+      await waitFor(() => harness.startSession.mock.calls.length === 2);
+      await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+      await secondTurn.waitForRunning();
+      expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
+        cwd: "/tmp/provider-project-2",
+        resumeCursor: { opaque: "resume-1" },
+      });
+      expect(harness.sendTurn.mock.calls[1]?.[0]?.input).toBe(`Continue ${driver} natively`);
+    }
   });
 });

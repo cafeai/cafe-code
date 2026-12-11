@@ -14,6 +14,7 @@ import type { ExtraProps } from "react-markdown";
 
 import { isElectron } from "../env";
 import { useTheme } from "../hooks/useTheme";
+import { usePinchAndDoubleTapZoom } from "../hooks/useTouchGestures";
 import { isWindowsPlatform } from "../lib/utils";
 import { scrollViewportOnArrowKey } from "../lib/viewportKeyboardScroll";
 import { ImageExportMenu } from "./ImageExportMenu";
@@ -109,11 +110,47 @@ function ExpandedTable({ children, tableProps, exportContentKey, createPng }: Ex
     geometry.viewportHeight / geometry.tableHeight,
   );
   const scale = zoom === "fit" ? fitScale : zoom;
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  const fitScaleRef = useRef(fitScale);
+  fitScaleRef.current = fitScale;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
 
-  const changeZoom = (next: number | "fit") => {
+  const changeZoom = (next: number | "fit", point?: { x: number; y: number }) => {
+    const viewport = viewportRef.current;
+    const prevScale = scaleRef.current;
     setZoom(next);
-    if (next === "fit" || next === 1) viewportRef.current?.scrollTo(0, 0);
+    if (next === "fit" || next === 1) {
+      viewport?.scrollTo(0, 0);
+    } else if (viewport && point && prevScale > 0) {
+      const ratio = next / prevScale;
+      const targetLeft = (viewport.scrollLeft + point.x) * ratio - point.x;
+      const targetTop = (viewport.scrollTop + point.y) * ratio - point.y;
+      requestAnimationFrame(() => {
+        viewport.scrollLeft = Math.max(0, targetLeft);
+        viewport.scrollTop = Math.max(0, targetTop);
+      });
+    }
   };
+  const changeZoomRef = useRef(changeZoom);
+  changeZoomRef.current = changeZoom;
+
+  usePinchAndDoubleTapZoom({
+    enabled: geometry.viewportWidth > 1 && geometry.viewportHeight > 1,
+    viewportRef,
+    getScale: () => scaleRef.current,
+    minScale: MIN_ZOOM,
+    maxScale: MAX_ZOOM,
+    onZoom: (nextScale, point) => {
+      changeZoomRef.current(nextScale, point);
+    },
+    onDoubleTap: (point) => {
+      const atFit = zoomRef.current === "fit" || scaleRef.current <= fitScaleRef.current + 0.01;
+      const target = atFit ? Math.min(MAX_ZOOM, Math.max(fitScaleRef.current * 2.25, 1.25)) : "fit";
+      changeZoomRef.current(target, point);
+    },
+  });
 
   const beginPan = (event: ReactPointerEvent<HTMLDivElement>) => {
     // Tables contain selectable text and actionable links. Dragging may begin
@@ -192,6 +229,7 @@ function ExpandedTable({ children, tableProps, exportContentKey, createPng }: Ex
         <Button
           size="icon-xs"
           variant="ghost"
+          className="[@media(hover:none)_and_(pointer:coarse)]:hidden"
           aria-label={uiText("Zoom out", undefined, undefined, uiLocale)}
           disabled={scale <= MIN_ZOOM}
           onClick={() => changeZoom(Math.max(MIN_ZOOM, scale / 1.25))}
@@ -207,6 +245,7 @@ function ExpandedTable({ children, tableProps, exportContentKey, createPng }: Ex
         <Button
           size="icon-xs"
           variant="ghost"
+          className="[@media(hover:none)_and_(pointer:coarse)]:hidden"
           aria-label={uiText("Zoom in", undefined, undefined, uiLocale)}
           disabled={scale >= MAX_ZOOM}
           onClick={() => changeZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, scale * 1.25)))}

@@ -9,7 +9,7 @@ import {
   type ServerProvider,
 } from "@cafecode/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { applyInterfaceScalePercent } from "../../interfaceScale";
 import { ProviderInstanceCard } from "../settings/ProviderInstanceCard";
@@ -287,7 +287,7 @@ describe("shared passive quota surfaces", () => {
     expect(page.getByTestId("rail").element().textContent).toContain("20%⋅200/1k context used");
   });
 
-  it("requests only metadata while the context popover is actually open and clears on closing", async () => {
+  it("requests only metadata while context details are open and clears on dismissal", async () => {
     const close = vi.fn();
     subscribe.mockReturnValue(close);
     mounted = await render(<ContextWindowMeter usage={usage} quotaContext={context} />);
@@ -297,9 +297,9 @@ describe("shared passive quota surfaces", () => {
     expect(subscribe).toHaveBeenCalledWith(context.input, expect.any(Function), expect.any(Object));
     subscribe.mock.calls[0]![1](result());
     await expect.element(page.getByText("75% left", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Context window 20% used", exact: true }).click();
-    expect(close).toHaveBeenCalledOnce();
+    await userEvent.keyboard("{Escape}");
     await expect.element(page.getByText("75% left", { exact: true })).not.toBeInTheDocument();
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it("keeps a missing or mismatched Claude runtime unavailable without borrowing legacy account numbers", async () => {

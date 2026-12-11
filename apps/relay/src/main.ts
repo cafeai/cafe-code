@@ -36,6 +36,9 @@ function admitMesh(config: RelayNodeConfig, localTest: boolean): void {
       ? config.listen.host === "127.0.0.1" && config.mesh.host === "127.0.0.1"
       : /^10\.200\.0\.\d{1,3}$/.test(config.mesh.host),
   );
+  if (config.stun) {
+    requireRelay(!localTest || config.stun.host === "127.0.0.1");
+  }
 }
 
 async function main(): Promise<void> {
@@ -84,6 +87,7 @@ async function main(): Promise<void> {
     grants: config.grants,
     host: config.listen.host,
     port: config.listen.port,
+    ...(config.stun ? { stunListen: config.stun } : {}),
     ...(config.forwardedIpKeys ? { forwardedIpKeys: config.forwardedIpKeys } : {}),
     ...(config.hostWork ? { hostWork: config.hostWork } : {}),
     selfService: config.selfService === true,
@@ -117,7 +121,9 @@ async function main(): Promise<void> {
           canonicalBytes(replacement.listen).toString() ===
             canonicalBytes(config.listen).toString() &&
             replacement.mesh.host === config.mesh.host &&
-            replacement.mesh.port === config.mesh.port,
+            replacement.mesh.port === config.mesh.port &&
+            canonicalBytes(replacement.stun ?? null).toString() ===
+              canonicalBytes(config.stun ?? null).toString(),
         );
         requireRelay(
           replacement.nodeId === config.nodeId &&
@@ -162,7 +168,12 @@ async function main(): Promise<void> {
   // receipt cannot send SIGHUP before its native handler has been installed.
   process.stdout.write("relay-ready\n");
   if (localTest && process.send)
-    process.send({ phase: "ready", port: server.port, meshPort: server.meshPort });
+    process.send({
+      phase: "ready",
+      port: server.port,
+      meshPort: server.meshPort,
+      stunPort: server.stunPort,
+    });
 }
 void main().catch(() => {
   process.stderr.write("relay-startup-refused\n");

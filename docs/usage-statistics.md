@@ -6,7 +6,7 @@ Settings → Usage has one date-range selector for its reporting statistics. The
 
 ## Claude plan quotas
 
-Settings → Providers and a chat’s session rail/context popover read allowances through the configured instance’s installed Claude CLI, using its existing selected login and one control-only get_usage request. Only visible surfaces refresh, sharing one 60-second per-instance cache. Cold login selection has its own nine-second envelope; the quota child retains a separate four-second budget. Cafe reads no credentials or private OAuth endpoints, sends no prompt or automatic /usage command, and starts no background allowance scheduler.
+Settings → Agents and a chat’s session rail/context popover read allowances through the configured instance’s installed Claude CLI, using its existing selected login and one control-only get_usage request. Only visible surfaces refresh, sharing one 60-second per-instance cache. Cold login selection has its own nine-second envelope; the quota child retains a separate four-second budget. Cafe reads no credentials or private OAuth endpoints, sends no prompt or automatic /usage command, and starts no background allowance scheduler.
 
 The bounded report preserves reported rows and unknown versus empty levels. The compact view shows remaining percentages and viewer-local reset times; a selected Fable model uses its reported scoped weekly allowance. Old observations and passed resets remain labelled stale, never refilled or retimestamped. Reported enabled extra usage appears as a percentage below the bars. Context tokens and recorded API-equivalent costs remain separate.
 

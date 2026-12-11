@@ -102,6 +102,9 @@ describe("DesktopSettings", () => {
       appIconVariant: "standard",
       appIconSource: "default",
       appIconThemedKey: null,
+      defaultEditor: DEFAULT_DESKTOP_SETTINGS.defaultEditor,
+      powerSaveBlockerMode: DEFAULT_DESKTOP_SETTINGS.powerSaveBlockerMode,
+      keepAwakeWithLidClosed: DEFAULT_DESKTOP_SETTINGS.keepAwakeWithLidClosed,
     } satisfies DesktopSettingsValue);
   });
 
@@ -128,6 +131,9 @@ describe("DesktopSettings", () => {
           appIconVariant: "standard",
           appIconSource: "default",
           appIconThemedKey: null,
+          defaultEditor: DEFAULT_DESKTOP_SETTINGS.defaultEditor,
+          powerSaveBlockerMode: DEFAULT_DESKTOP_SETTINGS.powerSaveBlockerMode,
+          keepAwakeWithLidClosed: DEFAULT_DESKTOP_SETTINGS.keepAwakeWithLidClosed,
         } satisfies DesktopSettingsValue);
 
         const exposure = yield* settings.setServerExposureMode("local-only");
@@ -203,6 +209,9 @@ describe("DesktopSettings", () => {
           appIconVariant: "standard",
           appIconSource: "default",
           appIconThemedKey: null,
+          defaultEditor: DEFAULT_DESKTOP_SETTINGS.defaultEditor,
+          powerSaveBlockerMode: DEFAULT_DESKTOP_SETTINGS.powerSaveBlockerMode,
+          keepAwakeWithLidClosed: DEFAULT_DESKTOP_SETTINGS.keepAwakeWithLidClosed,
         } satisfies DesktopSettingsValue);
       }),
     ),
@@ -265,6 +274,9 @@ describe("DesktopSettings", () => {
           appIconVariant: "standard",
           appIconSource: "default",
           appIconThemedKey: null,
+          defaultEditor: DEFAULT_DESKTOP_SETTINGS.defaultEditor,
+          powerSaveBlockerMode: DEFAULT_DESKTOP_SETTINGS.powerSaveBlockerMode,
+          keepAwakeWithLidClosed: DEFAULT_DESKTOP_SETTINGS.keepAwakeWithLidClosed,
         } satisfies DesktopSettingsValue);
       }),
       { appVersion: "0.0.17-nightly.20260415.1" },
@@ -293,6 +305,9 @@ describe("DesktopSettings", () => {
           appIconVariant: "standard",
           appIconSource: "default",
           appIconThemedKey: null,
+          defaultEditor: DEFAULT_DESKTOP_SETTINGS.defaultEditor,
+          powerSaveBlockerMode: DEFAULT_DESKTOP_SETTINGS.powerSaveBlockerMode,
+          keepAwakeWithLidClosed: DEFAULT_DESKTOP_SETTINGS.keepAwakeWithLidClosed,
         } satisfies DesktopSettingsValue);
       }),
       { appVersion: "0.0.17-nightly.20260415.1" },

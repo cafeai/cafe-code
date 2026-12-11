@@ -50,16 +50,26 @@ vi.mock("../environments/workspaceData", () => ({
 }));
 vi.mock("../environments/workspace", () => ({
   useWorkspaceEnvironmentId: () => "notification-locale-owner",
+  useWorkspaceContextEnvironmentId: () => "notification-locale-owner",
+  readWorkspaceEnvironmentId: () => "notification-locale-owner",
+  readWorkspaceEnvironmentDescriptor: () => null,
+  selectWorkspaceEnvironment: () => {},
+  useIsSavedRemoteEnvironment: () => false,
+  resetWorkspaceEnvironmentForTests: () => {},
 }));
 vi.mock("../hooks/useSettings", () => ({
   useSettings: () => useFixtureSnapshot(() => fixture.settings),
+  getClientSettings: () => fixture.settings,
 }));
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => fixture.router,
   useParams: () => useFixtureSnapshot(() => fixture.routeTarget),
 }));
 vi.mock("../env", () => ({ isElectron: true }));
-vi.mock("../environmentApi", () => ({ readEnvironmentApi: fixture.readApi }));
+vi.mock("../environmentApi", () => ({
+  readEnvironmentApi: fixture.readApi,
+  ensureEnvironmentApi: fixture.readApi,
+}));
 
 import { DesktopNotificationWatcher } from "./DesktopNotificationWatcher";
 

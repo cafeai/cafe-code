@@ -5,7 +5,16 @@ import { memo, useRef, useState } from "react";
 
 import type { WorkLogEntry } from "../../session-logic";
 import { isLiveSubagentStatus, type SubagentRosterEntry } from "../subagents/SubagentRosterRow";
+import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
 import { Button } from "../ui/button";
+import {
+  Drawer,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerPopup,
+  DrawerTitle,
+  DrawerTrigger,
+} from "../ui/drawer";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { SessionPlacementButton } from "./SessionRail";
 import { TaskProgressDetails } from "./TaskProgressDetails";
@@ -60,6 +69,7 @@ export const ComposerTaskProgress = memo(function ComposerTaskProgress(props: {
   };
   const openModeRef = useRef<"hover" | "press" | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const useBottomDrawer = useHasOnScreenKeyboard();
   const subagents = (props.subagents ?? []).filter(
     (entry): entry is SubagentRosterEntry =>
       entry.subagent !== undefined && isLiveSubagentStatus(entry.subagent.status),
@@ -220,6 +230,110 @@ export const ComposerTaskProgress = memo(function ComposerTaskProgress(props: {
   const triggerClassName =
     "h-6 shrink-0 gap-1.5 rounded-full border-border bg-muted px-2 text-muted-foreground text-xs tabular-nums before:rounded-full hover:bg-accent hover:text-foreground";
 
+  const taskHeaderStats = (
+    <span className="text-muted-foreground text-xs tabular-nums">
+      {hasPlan
+        ? uiText(
+            "{value0} of {value1} completed",
+            {
+              value0: completedCount,
+              value1: total,
+            },
+            undefined,
+            uiLocale,
+          )
+        : null}
+      {hasPlan && hasSubagents ? " · " : null}
+      {hasSubagents
+        ? uiText("{value0} active", { value0: subagents.length }, undefined, uiLocale)
+        : null}
+    </span>
+  );
+
+  const taskScrollBody = (
+    <div
+      aria-label={uiText("Task details", undefined, undefined, uiLocale)}
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      data-task-list-scroll="true"
+      role="region"
+      tabIndex={0}
+    >
+      {props.providerTasks ? (
+        <ProviderTasks context={props.providerTasks} section="workflows" />
+      ) : null}
+      <TaskProgressDetails
+        plan={plan}
+        subagents={subagents}
+        onOpenSubagentDetail={(selectedEntry, rowTrigger) => {
+          openModeRef.current = null;
+          setOpen(false);
+          props.onOpenSubagentDetail?.(selectedEntry, triggerRef.current ?? rowTrigger);
+        }}
+      />
+      {open && props.scheduledFollowups ? (
+        <ScheduledFollowups
+          key={`${props.scheduledFollowups.environmentId}:${props.scheduledFollowups.threadId}:${props.scheduledFollowups.modelSelection.instanceId}`}
+          context={props.scheduledFollowups}
+        />
+      ) : null}
+      {/* Keep transient ordinary tasks below stable task sections;
+          workflow cards retain their original position above the plan. */}
+      {props.providerTasks ? <ProviderTasks context={props.providerTasks} section="tasks" /> : null}
+    </div>
+  );
+
+  if (useBottomDrawer) {
+    return (
+      <Drawer
+        side="bottom"
+        snapPoints={[0.6, 0.9]}
+        open={open}
+        onOpenChange={(nextOpen) => setOpen(nextOpen)}
+      >
+        <DrawerTrigger
+          render={
+            <Button
+              ref={triggerRef}
+              type="button"
+              size="xs"
+              variant="ghost"
+              className={triggerClassName}
+              aria-label={uiText(
+                "{value0}. Show task list",
+                { value0: liveLabel },
+                undefined,
+                uiLocale,
+              )}
+              data-composer-task-progress="true"
+              data-composer-task-progress-trigger="true"
+            />
+          }
+        >
+          {triggerContent}
+        </DrawerTrigger>
+        <DrawerPopup
+          side="bottom"
+          showCloseButton={false}
+          className="h-[88dvh] max-h-[90dvh] p-0 pb-safe"
+          data-composer-task-progress-popup="true"
+        >
+          <DrawerHeader className="shrink-0 border-b border-border-subtle px-4 pt-1 pb-3">
+            <div className="flex items-baseline justify-between gap-3">
+              <DrawerTitle className="font-sans text-sm font-semibold leading-5">
+                {uiText("Tasks", undefined, undefined, uiLocale)}
+              </DrawerTitle>
+              <DrawerDescription className="sr-only">
+                {uiText("Task details", undefined, undefined, uiLocale)}
+              </DrawerDescription>
+              <div className="flex shrink-0 items-center gap-1">{taskHeaderStats}</div>
+            </div>
+          </DrawerHeader>
+          {taskScrollBody}
+        </DrawerPopup>
+      </Drawer>
+    );
+  }
+
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger
@@ -274,23 +388,7 @@ export const ComposerTaskProgress = memo(function ComposerTaskProgress(props: {
                 {uiText("Tasks", undefined, undefined, uiLocale)}
               </PopoverTitle>
               <div className="flex shrink-0 items-center gap-1">
-                <span className="text-muted-foreground text-xs tabular-nums">
-                  {hasPlan
-                    ? uiText(
-                        "{value0} of {value1} completed",
-                        {
-                          value0: completedCount,
-                          value1: total,
-                        },
-                        undefined,
-                        uiLocale,
-                      )
-                    : null}
-                  {hasPlan && hasSubagents ? " · " : null}
-                  {hasSubagents
-                    ? uiText("{value0} active", { value0: subagents.length }, undefined, uiLocale)
-                    : null}
-                </span>
+                {taskHeaderStats}
                 {props.onShowOnSide ? (
                   <SessionPlacementButton
                     placement="side"
@@ -309,37 +407,7 @@ export const ComposerTaskProgress = memo(function ComposerTaskProgress(props: {
             </div>
           </div>
 
-          <div
-            aria-label={uiText("Task details", undefined, undefined, uiLocale)}
-            className="min-h-0 overflow-y-auto overscroll-contain px-4 py-3 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            data-task-list-scroll="true"
-            role="region"
-            tabIndex={0}
-          >
-            {props.providerTasks ? (
-              <ProviderTasks context={props.providerTasks} section="workflows" />
-            ) : null}
-            <TaskProgressDetails
-              plan={plan}
-              subagents={subagents}
-              onOpenSubagentDetail={(selectedEntry, rowTrigger) => {
-                openModeRef.current = null;
-                setOpen(false);
-                props.onOpenSubagentDetail?.(selectedEntry, triggerRef.current ?? rowTrigger);
-              }}
-            />
-            {open && props.scheduledFollowups ? (
-              <ScheduledFollowups
-                key={`${props.scheduledFollowups.environmentId}:${props.scheduledFollowups.threadId}:${props.scheduledFollowups.modelSelection.instanceId}`}
-                context={props.scheduledFollowups}
-              />
-            ) : null}
-            {/* Keep transient ordinary tasks below stable task sections;
-                workflow cards retain their original position above the plan. */}
-            {props.providerTasks ? (
-              <ProviderTasks context={props.providerTasks} section="tasks" />
-            ) : null}
-          </div>
+          {taskScrollBody}
         </div>
       </PopoverPopup>
     </Popover>

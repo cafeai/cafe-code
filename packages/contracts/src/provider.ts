@@ -30,7 +30,7 @@ import { ProviderInstanceId, ProviderDriverKind } from "./providerInstance.ts";
 import { MaxConcurrentSubagents } from "./subagentLimits.ts";
 import { ProviderUserInputUnanswered, hasDisjointUserInputAnswers } from "./providerUserInput.ts";
 import { CodexContextWindowOverride } from "./codexContextWindow.ts";
-import { CodexReviewTarget } from "./codexReview.ts";
+import { RemovedCodexReviewField } from "./codexReview.ts";
 import {
   ProviderDeliveryPriority,
   ProviderPrioritySessionBinding,
@@ -180,6 +180,8 @@ export const ProviderSessionStartInput = Schema.Struct({
   requireIdleForSubagentLimitChange: Schema.optional(Schema.Boolean),
   // Parallel internal guard; context changes require the same whole-tree idle proof.
   requireIdleForCodexContextWindowChange: Schema.optional(Schema.Boolean),
+  // Omission lets ProviderService recover the same instance's persisted cursor;
+  // explicit null requests a fresh native session without reusing persisted state.
   resumeCursor: Schema.optional(Schema.Unknown),
   approvalPolicy: Schema.optional(ProviderApprovalPolicy),
   sandboxMode: Schema.optional(ProviderSandboxMode),
@@ -297,7 +299,7 @@ export const ProviderSendTurnInput = Schema.Struct({
   // Valid only with the owner's additive Cafe continuation-fence guarantee.
   // Missing inventory must refuse, never recover or launch another process.
   expectedSubagentPolicySession: Schema.optional(ProviderSubagentPolicySession),
-  codexReview: Schema.optional(CodexReviewTarget),
+  codexReview: RemovedCodexReviewField,
   deliveryPriority: Schema.optional(ProviderDeliveryPriority),
   /** Trusted orchestration provenance; scheduled input must never gain human urgency. */
   inputOrigin: Schema.optional(Schema.Literals(["human", "scheduled"])),

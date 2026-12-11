@@ -136,6 +136,9 @@ import Migration0111 from "./Migrations/111_RetirePlanWorkflow.ts";
 import Migration0112 from "./Migrations/112_RememberedAuthSessions.ts";
 import Migration0113 from "./Migrations/113_ThreadFollowUpQueue.ts";
 import Migration0114 from "./Migrations/114_MultiDaemonSessionRuntimes.ts";
+import Migration0115 from "./Migrations/115_WorkspaceState.ts";
+import Migration0116 from "./Migrations/116_ThreadReadState.ts";
+import Migration0117 from "./Migrations/117_NotificationLedger.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -266,6 +269,9 @@ export const migrationEntries = [
   [112, "RememberedAuthSessions", Migration0112],
   [113, "ThreadFollowUpQueue", Migration0113],
   [114, "MultiDaemonSessionRuntimes", Migration0114],
+  [115, "WorkspaceState", Migration0115],
+  [116, "ThreadReadState", Migration0116],
+  [117, "NotificationLedger", Migration0117],
 ] as const;
 
 export const makeMigrationLoader = (

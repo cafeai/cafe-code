@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { desktopDir, resolveElectronPath } from "./electron-launcher.mjs";
 import { ensureMacDictationHelper } from "./build-mac-dictation-helper.mjs";
 import { ensureMacKeepAwakeHelper } from "./build-mac-keep-awake-helper.mjs";
+import { ensureMacNotificationsAddon } from "./build-mac-notifications-addon.mjs";
 import { ensureMacProviderDaemonControlHelper } from "./build-mac-provider-daemon-control-helper.mjs";
 import { terminateDesktopDevApps } from "./dev-process-cleanup.mjs";
 import { linuxSafeStorageElectronArgs } from "./linux-safe-storage.mjs";
@@ -26,6 +27,7 @@ if (!Number.isInteger(port) || port <= 0) {
 // has the same native prerequisite as the combined development supervisor.
 ensureMacDictationHelper();
 ensureMacKeepAwakeHelper();
+ensureMacNotificationsAddon();
 ensureMacProviderDaemonControlHelper();
 
 const requiredFiles = [

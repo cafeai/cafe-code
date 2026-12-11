@@ -23,15 +23,40 @@ describe("page-owned settings reset", () => {
     ).toEqual({ keepAwakeWithLidClosed: false });
   });
   it("resets every visual control without resetting the Atrium feature or other pages", () => {
+    // Retired color pickers no longer apply, so their saved values are not
+    // offered for reset; the hidden star speed resets with the stars.
     expect(getSettingsPageReset("/settings/appearance", changed, { desktop: true }).patch).toEqual({
       ambianceOpacity: DEFAULT_UNIFIED_SETTINGS.ambianceOpacity,
-      ambianceAtriumColor: DEFAULT_UNIFIED_SETTINGS.ambianceAtriumColor,
+    });
+    expect(
+      getSettingsPageReset(
+        "/settings/appearance",
+        { ...DEFAULT_UNIFIED_SETTINGS, sidebarStarSpeed: 2 },
+        { desktop: true },
+      ),
+    ).toEqual({
+      patch: { sidebarStarSpeed: DEFAULT_UNIFIED_SETTINGS.sidebarStarSpeed },
+      labels: ["Sidebar stars"],
     });
   });
-  it("includes the Atrium feature and copy preference in Chats", () => {
+  it("includes Desk, the Atrium button and copy preference in Chats", () => {
     expect(
       getSettingsPageReset("/settings/chat-threads", changed, { desktop: true }).patch,
     ).toEqual({ ambianceAtriumEnabled: false, chatCopyFormat: "markdown" });
+    expect(
+      getSettingsPageReset(
+        "/settings/chat-threads",
+        { ...DEFAULT_UNIFIED_SETTINGS, deskEnabled: !DEFAULT_UNIFIED_SETTINGS.deskEnabled },
+        { desktop: true },
+      ).patch,
+    ).toEqual({ deskEnabled: DEFAULT_UNIFIED_SETTINGS.deskEnabled });
+    expect(
+      getSettingsPageReset(
+        "/settings/appearance",
+        { ...DEFAULT_UNIFIED_SETTINGS, deskEnabled: !DEFAULT_UNIFIED_SETTINGS.deskEnabled },
+        { desktop: true },
+      ).patch,
+    ).toEqual({});
   });
   it("resets General project defaults and keeps desktop-only preferences out of web resets", () => {
     expect(getSettingsPageReset("/settings/general", changed, { desktop: false }).patch).toEqual({
@@ -48,7 +73,7 @@ describe("page-owned settings reset", () => {
     );
     expect(
       getSettingsPageReset("/settings/general", changed, { desktop: true }, "ja").labels,
-    ).toContain("既定のプロジェクトフォルダー");
+    ).toContain("プロジェクトフォルダー");
     expect(
       getSettingsPageReset("/settings/general", DEFAULT_UNIFIED_SETTINGS, { desktop: true }).labels,
     ).toEqual([]);

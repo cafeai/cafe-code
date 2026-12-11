@@ -1,19 +1,16 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
-import { useMemo, type CSSProperties } from "react";
+import { CheckIcon } from "lucide-react";
+import { useMemo, useState, type CSSProperties } from "react";
 import {
-  DEFAULT_UNIFIED_SETTINGS,
-  DEFAULT_AMBIANCE_ATRIUM_COLOR,
-  DEFAULT_AMBIANCE_COLOR,
   DEFAULT_AMBIANCE_EFFECT,
   DEFAULT_AMBIANCE_INTENSITY,
   DEFAULT_AMBIANCE_OPACITY,
   DEFAULT_AMBIANCE_REACT_MODE,
-  MAX_AMBIANCE_INTENSITY,
-  MAX_AMBIANCE_OPACITY,
-  MIN_AMBIANCE_INTENSITY,
-  MIN_AMBIANCE_OPACITY,
-  type AmbianceReactMode,
+  DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS,
+  DEFAULT_SIDEBAR_STAR_MOTION,
+  type AmbianceEffect,
+  type SidebarStarMotion,
 } from "@cafecode/contracts/settings";
 
 import {
@@ -25,27 +22,33 @@ import {
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { normalizeAccentColor } from "../../themeAccent";
 import { cn } from "../../lib/utils";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { InfoTip } from "../ui/info-tip";
+import { SegmentedControl } from "../ui/segmented-control";
 import { Slider } from "../ui/slider";
 import { Switch } from "../ui/switch";
-import { ColorWheelPicker } from "./ColorWheelPicker";
-import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
-
-const DEFAULT_AMBIANCE_PICKER_COLOR = "#48cfff";
+import { ambianceSettingsFromStrength, ambianceStrengthFromSettings } from "./ambianceStrength";
+import {
+  SettingResetButton,
+  SettingsNested,
+  SettingsNestedRow,
+  SettingsRow,
+  SettingsSection,
+  settingsSearchAnchorProps,
+} from "./settingsLayout";
 
 const EFFECT_TILES = AMBIANCE_EFFECTS;
 
-const REACT_MODE_LABELS: Record<AmbianceReactMode, string> = {
-  get off() {
-    return uiText("Nothing");
-  },
-  get session() {
-    return uiText("Session state");
-  },
-  get live() {
-    return uiText("Session + activity");
-  },
-};
+/** The styles shown before "Show all": a light-to-heavy spread of looks. */
+const FEATURED_EFFECTS: ReadonlySet<AmbianceEffect> = new Set<AmbianceEffect>([
+  "stars",
+  "rain",
+  "snow",
+  "aurora",
+  "blossom",
+  "matrix",
+  "fire",
+  "core",
+]);
 
 /**
  * Cost dot colors. The range across the catalog is wide — a 50-node 2D graph up
@@ -58,377 +61,414 @@ const COST_DOT_CLASS: Record<AmbianceCost, string> = {
   heavy: "bg-status-error",
 };
 
-function AmbianceSurfaceToggle({
-  surface,
+type StarChoice = "off" | "still" | "drift";
+
+function starChoice(motion: SidebarStarMotion): StarChoice {
+  return motion === "drift" || motion === "plugged-in" ? "drift" : motion;
+}
+
+function SurfaceChip({
+  label,
+  accessibleLabel,
   checked,
   onCheckedChange,
 }: {
-  surface: "sidebar" | "chat" | "composer";
+  label: string;
+  accessibleLabel: string;
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
 }) {
-  const uiLocale = useUiLocale();
-
-  // Select whole accessible sentences from the canonical surface, rather than
-  // lowercasing a translated heading and assuming English sentence grammar.
-  const label =
-    surface === "sidebar"
-      ? uiText("Sidebar", undefined, undefined, uiLocale)
-      : surface === "chat"
-        ? uiText("Chat", undefined, undefined, uiLocale)
-        : uiText("Composer", undefined, undefined, uiLocale);
-  const accessibleLabel =
-    surface === "sidebar"
-      ? uiText("Draw ambiance on the sidebar", undefined, undefined, uiLocale)
-      : surface === "chat"
-        ? uiText("Draw ambiance on the chat", undefined, undefined, uiLocale)
-        : uiText("Draw ambiance on the composer", undefined, undefined, uiLocale);
   return (
-    <label className="flex items-center gap-2.5 text-xs text-muted-foreground">
-      {label}
-      <Switch
-        checked={checked}
-        onCheckedChange={(value) => onCheckedChange(Boolean(value))}
-        aria-label={accessibleLabel}
+    <button
+      type="button"
+      aria-pressed={checked}
+      aria-label={accessibleLabel}
+      onClick={() => onCheckedChange(!checked)}
+      className={cn(
+        "focus-ring inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition-colors duration-(--duration-fast)",
+        checked
+          ? "border-primary/40 bg-primary/10 text-foreground"
+          : "border-border-subtle text-muted-foreground hover:border-border-strong",
+      )}
+    >
+      <CheckIcon
+        aria-hidden="true"
+        className={cn(
+          "size-3 transition-[opacity,width] duration-(--duration-fast)",
+          checked ? "w-3 opacity-100" : "w-0 opacity-0",
+        )}
       />
-    </label>
+      {label}
+    </button>
   );
 }
 
-export function AmbianceSettingsSections() {
+/**
+ * Settings → Appearance → Effects: the optional animated background layer, the
+ * sidebar stars and whether decorations keep moving in the background. Effect
+ * colors follow the Appearance accent color.
+ */
+export function EffectsSettingsSection() {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
   const settings = useSettings();
   const { updateSettings } = useUpdateSettings();
+  const [showAllStyles, setShowAllStyles] = useState(
+    () => !FEATURED_EFFECTS.has(settings.ambianceEffect),
+  );
 
-  // The tile previews are tinted with the same resolution order the live
-  // renderer uses: explicit weather color, then the Appearance accent color,
-  // then the sidebar color, then the theme's own sidebar accent.
+  // Tile previews are tinted like the live layer: the accent color, then the
+  // theme's own sidebar accent (via the CSS fallback).
   const previewAccent = useMemo(
     () =>
-      normalizeAccentColor(settings.ambianceColor) ??
       normalizeAccentColor(settings.appAccentColor) ??
       normalizeAccentColor(settings.themeAccentColor) ??
       undefined,
-    [settings.ambianceColor, settings.appAccentColor, settings.themeAccentColor],
+    [settings.appAccentColor, settings.themeAccentColor],
   );
+  const tiles = showAllStyles
+    ? uiPresentation.EFFECT_TILES
+    : uiPresentation.EFFECT_TILES.filter((tile) => FEATURED_EFFECTS.has(tile.effect));
 
-  const intensityDirty = settings.ambianceIntensity !== DEFAULT_AMBIANCE_INTENSITY;
-  const opacityDirty = settings.ambianceOpacity !== DEFAULT_AMBIANCE_OPACITY;
+  const strength = ambianceStrengthFromSettings(settings.ambianceIntensity);
+  const strengthChanged =
+    settings.ambianceIntensity !== DEFAULT_AMBIANCE_INTENSITY ||
+    settings.ambianceOpacity !== DEFAULT_AMBIANCE_OPACITY;
+  const stars = starChoice(settings.sidebarStarMotion);
 
   return (
-    <>
-      <SettingsSection title={uiText("Weather effects", undefined, undefined, uiLocale)}>
-        <SettingsRow
-          searchId="appearance.weatherLayer"
-          title={uiText("Weather layer", undefined, undefined, uiLocale)}
-          description={uiText(
-            "Animated weather over the app. Off keeps the sidebar stars.",
-            undefined,
-            undefined,
-            uiLocale,
-          )}
-          control={
-            <Switch
-              checked={settings.ambianceEnabled}
-              onCheckedChange={(checked) => updateSettings({ ambianceEnabled: Boolean(checked) })}
-              aria-label={uiText("Enable ambiance", undefined, undefined, uiLocale)}
-            />
-          }
-        />
-
-        <SettingsRow
-          searchId="appearance.weatherEffect"
-          title={uiText("Effect", undefined, undefined, uiLocale)}
-          description={uiText("Heavier effects use more battery.", undefined, undefined, uiLocale)}
-          resetAction={
-            settings.ambianceEffect !== DEFAULT_AMBIANCE_EFFECT ? (
-              <SettingResetButton
-                label={uiText("ambiance effect", undefined, undefined, uiLocale)}
-                onClick={() => updateSettings({ ambianceEffect: DEFAULT_AMBIANCE_EFFECT })}
-              />
-            ) : null
-          }
-        >
-          <div
-            className="grid grid-cols-2 gap-2 pt-3 pb-3.5 sm:grid-cols-4 lg:grid-cols-6"
-            style={
-              previewAccent
-                ? ({ "--cafe-ambiance-accent": previewAccent } as CSSProperties)
-                : undefined
-            }
-          >
-            {uiPresentation.EFFECT_TILES.map((tile) => {
-              const selected = settings.ambianceEffect === tile.effect;
-              return (
-                <button
-                  key={tile.effect}
-                  type="button"
-                  aria-pressed={selected}
-                  aria-label={uiText(
-                    "{value0} effect",
-                    { value0: tile.label },
-                    undefined,
-                    uiLocale,
-                  )}
-                  className={cn(
-                    "group focus-ring overflow-hidden rounded-lg border text-left transition-colors duration-(--duration-fast)",
-                    selected
-                      ? "border-primary bg-primary/5"
-                      : "border-border hover:border-border-strong",
-                  )}
-                  onClick={() => updateSettings({ ambianceEffect: tile.effect })}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={cn("cafe-ambiance-preview block h-9", tile.previewClass)}
+    <SettingsSection title={uiText("Effects", undefined, undefined, uiLocale)}>
+      <SettingsRow
+        searchId="appearance.weatherLayer"
+        title={
+          <>
+            {uiText("Background effects", undefined, undefined, uiLocale)}
+            <InfoTip>
+              {uiText(
+                "An animated layer behind the app. Effect colors follow your accent color.",
+                undefined,
+                undefined,
+                uiLocale,
+              )}
+            </InfoTip>
+          </>
+        }
+        description={uiText("Uses more battery.", undefined, undefined, uiLocale)}
+        control={
+          <Switch
+            checked={settings.ambianceEnabled}
+            onCheckedChange={(checked) => updateSettings({ ambianceEnabled: Boolean(checked) })}
+            aria-label={uiText("Background effects", undefined, undefined, uiLocale)}
+          />
+        }
+      >
+        <SettingsNested open={settings.ambianceEnabled}>
+          <div className="py-2" {...settingsSearchAnchorProps("appearance.weatherEffect", "row")}>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-ui font-medium text-foreground">
+                {uiText("Style", undefined, "background effect", uiLocale)}
+                {settings.ambianceEffect !== DEFAULT_AMBIANCE_EFFECT ? (
+                  <SettingResetButton
+                    label={uiText("effect style", undefined, undefined, uiLocale)}
+                    onClick={() => updateSettings({ ambianceEffect: DEFAULT_AMBIANCE_EFFECT })}
                   />
-                  <span className="block px-2 py-1.5">
+                ) : null}
+              </span>
+              <button
+                type="button"
+                aria-expanded={showAllStyles}
+                className="focus-ring rounded-sm text-xs text-primary hover:underline"
+                onClick={() => setShowAllStyles((value) => !value)}
+              >
+                {showAllStyles
+                  ? uiText("Show fewer", undefined, undefined, uiLocale)
+                  : uiText(
+                      "Show all {count}",
+                      { count: uiPresentation.EFFECT_TILES.length },
+                      undefined,
+                      uiLocale,
+                    )}
+              </button>
+            </div>
+            <div
+              className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-8"
+              style={
+                previewAccent
+                  ? ({ "--cafe-ambiance-accent": previewAccent } as CSSProperties)
+                  : undefined
+              }
+            >
+              {tiles.map((tile) => {
+                const selected = settings.ambianceEffect === tile.effect;
+                return (
+                  <button
+                    key={tile.effect}
+                    type="button"
+                    aria-pressed={selected}
+                    aria-label={uiText(
+                      "{value0} effect",
+                      { value0: tile.label },
+                      undefined,
+                      uiLocale,
+                    )}
+                    className="group focus-ring min-w-0 animate-enter-fade space-y-1 rounded-lg text-left"
+                    onClick={() => updateSettings({ ambianceEffect: tile.effect })}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "cafe-ambiance-preview block h-11 rounded-lg border transition-[border-color,box-shadow] duration-(--duration-fast)",
+                        tile.previewClass,
+                        selected
+                          ? "border-primary ring-2 ring-primary/30"
+                          : "border-border-subtle group-hover:border-border-strong",
+                      )}
+                    />
                     <span
                       className={cn(
-                        "block text-2xs font-medium",
+                        "flex items-center justify-center gap-1 truncate text-2xs",
                         selected ? "text-foreground" : "text-muted-foreground",
                       )}
                     >
-                      {tile.label}
-                    </span>
-                    <span className="mt-0.5 flex items-center gap-1 text-2xs text-subtle-foreground">
                       <span
                         aria-hidden="true"
                         className={cn("size-1.5 shrink-0 rounded-full", COST_DOT_CLASS[tile.cost])}
                       />
-                      {AMBIANCE_COST_LABEL[tile.cost]}
-                      {tile.backend === "webgl"
-                        ? uiText(" · GPU", undefined, undefined, uiLocale)
-                        : ""}
+                      <span className="truncate">{tile.label}</span>
+                      <span className="sr-only">
+                        {AMBIANCE_COST_LABEL[tile.cost]}
+                        {tile.backend === "webgl"
+                          ? uiText(" · GPU", undefined, undefined, uiLocale)
+                          : ""}
+                      </span>
                     </span>
-                  </span>
-                </button>
-              );
-            })}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-subtle-foreground">
+              {(["light", "medium", "heavy"] as const).map((cost) => (
+                <span key={cost} className="inline-flex items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className={cn("size-1.5 rounded-full", COST_DOT_CLASS[cost])}
+                  />
+                  {AMBIANCE_COST_LABEL[cost]}
+                </span>
+              ))}
+            </p>
           </div>
-        </SettingsRow>
 
-        <SettingsRow
-          searchId="appearance.weatherIntensity"
-          title={uiText("Intensity", undefined, undefined, uiLocale)}
-          description={uiText(
-            "Base density; chat activity can add more.",
-            undefined,
-            undefined,
-            uiLocale,
-          )}
-          resetAction={
-            intensityDirty ? (
-              <SettingResetButton
-                label={uiText("ambiance intensity", undefined, undefined, uiLocale)}
-                onClick={() => updateSettings({ ambianceIntensity: DEFAULT_AMBIANCE_INTENSITY })}
-              />
-            ) : null
-          }
-          control={
-            <div className="flex w-full items-center gap-3 sm:w-56">
-              <Slider
-                value={settings.ambianceIntensity}
-                min={MIN_AMBIANCE_INTENSITY}
-                max={MAX_AMBIANCE_INTENSITY}
-                step={0.05}
-                aria-label={uiText("Ambiance intensity", undefined, undefined, uiLocale)}
-                onValueChange={(value) =>
-                  updateSettings({
-                    ambianceIntensity: Math.min(
-                      MAX_AMBIANCE_INTENSITY,
-                      Math.max(MIN_AMBIANCE_INTENSITY, Math.round(value * 20) / 20),
-                    ),
-                  })
+          <SettingsNestedRow
+            searchId="appearance.weatherIntensity"
+            title={uiText("Strength", undefined, "background effect", uiLocale)}
+            resetAction={
+              strengthChanged ? (
+                <SettingResetButton
+                  label={uiText("effect strength", undefined, undefined, uiLocale)}
+                  onClick={() =>
+                    updateSettings({
+                      ambianceIntensity: DEFAULT_AMBIANCE_INTENSITY,
+                      ambianceOpacity: DEFAULT_AMBIANCE_OPACITY,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <div className="flex w-full items-center gap-3 text-2xs text-muted-foreground sm:w-64">
+                {uiText("Subtle", undefined, "effect strength", uiLocale)}
+                <Slider
+                  value={strength}
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  aria-label={uiText("Effect strength", undefined, undefined, uiLocale)}
+                  onValueChange={(value) => updateSettings(ambianceSettingsFromStrength(value))}
+                />
+                {uiText("Bold", undefined, "effect strength", uiLocale)}
+              </div>
+            }
+          />
+
+          <SettingsNestedRow
+            searchId="appearance.weatherReact"
+            title={uiText("React to chat activity", undefined, undefined, uiLocale)}
+            resetAction={
+              settings.ambianceReactMode !== DEFAULT_AMBIANCE_REACT_MODE ? (
+                <SettingResetButton
+                  label={uiText("chat activity reaction", undefined, undefined, uiLocale)}
+                  onClick={() => updateSettings({ ambianceReactMode: DEFAULT_AMBIANCE_REACT_MODE })}
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                // "session" (lifecycle only) predates this switch; it still
+                // counts as reacting, and turning the switch on chooses "live".
+                checked={settings.ambianceReactMode !== "off"}
+                onCheckedChange={(checked) =>
+                  updateSettings({ ambianceReactMode: checked ? "live" : "off" })
                 }
+                aria-label={uiText("React to chat activity", undefined, undefined, uiLocale)}
               />
-              <span className="w-9 shrink-0 text-right font-mono text-xs text-muted-foreground">
-                {settings.ambianceIntensity.toFixed(2)}
-              </span>
-            </div>
-          }
-        />
+            }
+          />
 
-        <SettingsRow
-          searchId="appearance.weatherOpacity"
-          title={uiText("Opacity", undefined, undefined, uiLocale)}
-          description={uiText(
-            "How visible the weather is, without changing its density.",
-            undefined,
-            undefined,
-            uiLocale,
-          )}
-          resetAction={
-            opacityDirty ? (
-              <SettingResetButton
-                label={uiText("ambiance opacity", undefined, undefined, uiLocale)}
-                onClick={() => updateSettings({ ambianceOpacity: DEFAULT_AMBIANCE_OPACITY })}
-              />
-            ) : null
-          }
-          control={
-            <div className="flex w-full items-center gap-3 sm:w-56">
-              <Slider
-                value={settings.ambianceOpacity}
-                min={MIN_AMBIANCE_OPACITY}
-                max={MAX_AMBIANCE_OPACITY}
-                step={0.05}
-                aria-label={uiText("Ambiance opacity", undefined, undefined, uiLocale)}
-                onValueChange={(value) =>
-                  updateSettings({
-                    ambianceOpacity: Math.min(
-                      MAX_AMBIANCE_OPACITY,
-                      Math.max(MIN_AMBIANCE_OPACITY, Math.round(value * 20) / 20),
-                    ),
-                  })
-                }
-              />
-              <span className="w-9 shrink-0 text-right font-mono text-xs text-muted-foreground">
-                {settings.ambianceOpacity.toFixed(2)}
-              </span>
-            </div>
-          }
-        />
+          <SettingsNestedRow
+            searchId="appearance.weatherSurfaces"
+            title={
+              <>
+                {uiText("Show on", undefined, "effect surfaces", uiLocale)}
+                <InfoTip>
+                  {uiText(
+                    "On the composer, the effect tints the prompt frame instead of drawing over it.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )}
+                </InfoTip>
+              </>
+            }
+            control={
+              <div className="flex flex-wrap justify-end gap-1.5">
+                <SurfaceChip
+                  label={uiText("Sidebar", undefined, undefined, uiLocale)}
+                  accessibleLabel={uiText(
+                    "Show effects on the sidebar",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )}
+                  checked={settings.ambianceSurfaceSidebar}
+                  onCheckedChange={(checked) => updateSettings({ ambianceSurfaceSidebar: checked })}
+                />
+                <SurfaceChip
+                  label={uiText("Chat", undefined, undefined, uiLocale)}
+                  accessibleLabel={uiText(
+                    "Show effects on the chat",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )}
+                  checked={settings.ambianceSurfaceThread}
+                  onCheckedChange={(checked) => updateSettings({ ambianceSurfaceThread: checked })}
+                />
+                <SurfaceChip
+                  label={uiText("Composer", undefined, undefined, uiLocale)}
+                  accessibleLabel={uiText(
+                    "Show effects on the composer",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )}
+                  checked={settings.ambianceSurfaceComposer}
+                  onCheckedChange={(checked) =>
+                    updateSettings({ ambianceSurfaceComposer: checked })
+                  }
+                />
+              </div>
+            }
+          />
+        </SettingsNested>
+      </SettingsRow>
 
-        <SettingsRow
-          searchId="appearance.weatherReact"
-          title={uiText("React to chat", undefined, undefined, uiLocale)}
-          description={uiText(
-            "How much chat activity changes the weather.",
-            undefined,
-            undefined,
-            uiLocale,
-          )}
-          resetAction={
-            settings.ambianceReactMode !== DEFAULT_AMBIANCE_REACT_MODE ? (
-              <SettingResetButton
-                label={uiText("ambiance chat reaction", undefined, undefined, uiLocale)}
-                onClick={() => updateSettings({ ambianceReactMode: DEFAULT_AMBIANCE_REACT_MODE })}
-              />
-            ) : null
-          }
-          control={
-            <Select
-              value={settings.ambianceReactMode}
-              onValueChange={(value) => {
-                if (value === "off" || value === "session" || value === "live") {
-                  updateSettings({ ambianceReactMode: value });
-                }
-              }}
-            >
-              <SelectTrigger
-                className="w-full sm:w-44"
-                aria-label={uiText("React to chat", undefined, undefined, uiLocale)}
-              >
-                <SelectValue>
-                  {uiPresentation.REACT_MODE_LABELS[settings.ambianceReactMode]}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem hideIndicator value="off">
-                  {uiPresentation.REACT_MODE_LABELS.off}
-                </SelectItem>
-                <SelectItem hideIndicator value="session">
-                  {uiPresentation.REACT_MODE_LABELS.session}
-                </SelectItem>
-                <SelectItem hideIndicator value="live">
-                  {uiPresentation.REACT_MODE_LABELS.live}
-                </SelectItem>
-              </SelectPopup>
-            </Select>
-          }
-        />
-
-        <SettingsRow
-          searchId="appearance.weatherSurfaces"
-          title={uiText("Surfaces", undefined, undefined, uiLocale)}
-          description={uiText(
-            "Composer tints the prompt frame instead of drawing weather.",
-            undefined,
-            undefined,
-            uiLocale,
-          )}
-          control={
-            <div className="flex flex-col items-end gap-2">
-              <AmbianceSurfaceToggle
-                surface="sidebar"
-                checked={settings.ambianceSurfaceSidebar}
-                onCheckedChange={(checked) => updateSettings({ ambianceSurfaceSidebar: checked })}
-              />
-              <AmbianceSurfaceToggle
-                surface="chat"
-                checked={settings.ambianceSurfaceThread}
-                onCheckedChange={(checked) => updateSettings({ ambianceSurfaceThread: checked })}
-              />
-              <AmbianceSurfaceToggle
-                surface="composer"
-                checked={settings.ambianceSurfaceComposer}
-                onCheckedChange={(checked) => updateSettings({ ambianceSurfaceComposer: checked })}
-              />
-            </div>
-          }
-        />
-
-        <SettingsRow
-          searchId="appearance.weatherColor"
-          title={uiText("Weather color", undefined, undefined, uiLocale)}
-          description={uiText(
-            "Defaults to the accent color set in Appearance.",
-            undefined,
-            undefined,
-            uiLocale,
-          )}
-          resetAction={
-            settings.ambianceColor !== DEFAULT_UNIFIED_SETTINGS.ambianceColor ? (
-              <SettingResetButton
-                label={uiText("weather color", undefined, undefined, uiLocale)}
-                onClick={() => updateSettings({ ambianceColor: DEFAULT_AMBIANCE_COLOR })}
-              />
-            ) : null
-          }
-          control={
-            <ColorWheelPicker
-              value={settings.ambianceColor}
-              defaultPickerColor={previewAccent ?? DEFAULT_AMBIANCE_PICKER_COLOR}
-              emptyValue={DEFAULT_AMBIANCE_COLOR}
-              ariaLabel="Ambiance weather color"
-              onCommit={(value) => updateSettings({ ambianceColor: value })}
+      <SettingsRow
+        searchId="appearance.sidebarStarMotion"
+        title={uiText("Sidebar stars", undefined, undefined, uiLocale)}
+        resetAction={
+          settings.sidebarStarMotion !== DEFAULT_SIDEBAR_STAR_MOTION ? (
+            <SettingResetButton
+              label={uiText("sidebar stars", undefined, undefined, uiLocale)}
+              onClick={() => updateSettings({ sidebarStarMotion: DEFAULT_SIDEBAR_STAR_MOTION })}
             />
-          }
-        />
-      </SettingsSection>
-
-      <SettingsSection title={uiText("Task Atrium", undefined, undefined, uiLocale)}>
-        <SettingsRow
-          searchId="appearance.atriumColor"
-          title={uiText("Atrium color", undefined, undefined, uiLocale)}
-          description={uiText("Defaults to the weather color.", undefined, undefined, uiLocale)}
-          resetAction={
-            settings.ambianceAtriumColor !== DEFAULT_UNIFIED_SETTINGS.ambianceAtriumColor ? (
-              <SettingResetButton
-                label={uiText("atrium color", undefined, undefined, uiLocale)}
-                onClick={() =>
-                  updateSettings({ ambianceAtriumColor: DEFAULT_AMBIANCE_ATRIUM_COLOR })
+          ) : null
+        }
+        control={
+          <SegmentedControl<StarChoice>
+            aria-label={uiText("Sidebar stars", undefined, undefined, uiLocale)}
+            value={stars}
+            onValueChange={(value) =>
+              updateSettings({
+                // Drift keeps the battery-saving behavior unless it was
+                // explicitly turned off below.
+                sidebarStarMotion:
+                  value === "drift"
+                    ? settings.sidebarStarMotion === "drift"
+                      ? "drift"
+                      : "plugged-in"
+                    : value,
+              })
+            }
+            options={[
+              { value: "off", label: uiText("Off", undefined, undefined, uiLocale) },
+              { value: "still", label: uiText("Still", undefined, "sidebar stars", uiLocale) },
+              { value: "drift", label: uiText("Drift", undefined, "sidebar stars", uiLocale) },
+            ]}
+          />
+        }
+      >
+        <SettingsNested open={stars === "drift"}>
+          <SettingsNestedRow
+            title={uiText("Pause on battery", undefined, undefined, uiLocale)}
+            control={
+              <Switch
+                checked={settings.sidebarStarMotion !== "drift"}
+                onCheckedChange={(checked) =>
+                  updateSettings({ sidebarStarMotion: checked ? "plugged-in" : "drift" })
                 }
+                aria-label={uiText(
+                  "Pause sidebar stars on battery",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )}
               />
-            ) : null
-          }
-          control={
-            <ColorWheelPicker
-              value={settings.ambianceAtriumColor}
-              defaultPickerColor={previewAccent ?? DEFAULT_AMBIANCE_PICKER_COLOR}
-              emptyValue={DEFAULT_AMBIANCE_ATRIUM_COLOR}
-              ariaLabel="Task Atrium color"
-              onCommit={(value) => updateSettings({ ambianceAtriumColor: value })}
+            }
+          />
+        </SettingsNested>
+      </SettingsRow>
+
+      <SettingsRow
+        searchId="appearance.animateWhileUnfocused"
+        title={uiText("Animate while unfocused", undefined, undefined, uiLocale)}
+        description={uiText(
+          "Keep decorations moving while Cafe is in the background.",
+          undefined,
+          undefined,
+          uiLocale,
+        )}
+        resetAction={
+          settings.continueBackgroundAnimations !== DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS ? (
+            <SettingResetButton
+              label={uiText("animations while unfocused", undefined, undefined, uiLocale)}
+              onClick={() =>
+                updateSettings({
+                  continueBackgroundAnimations: DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS,
+                })
+              }
             />
-          }
-        />
-      </SettingsSection>
-    </>
+          ) : null
+        }
+        control={
+          <Switch
+            checked={settings.continueBackgroundAnimations}
+            onCheckedChange={(checked) =>
+              updateSettings({ continueBackgroundAnimations: Boolean(checked) })
+            }
+            aria-label={uiText(
+              "Keep animations running in background",
+              undefined,
+              undefined,
+              uiLocale,
+            )}
+          />
+        }
+      />
+    </SettingsSection>
   );
 }
 
 // Finite source-owned labels/helpers only; no received or user data.
-const UI_PRESENTATION_SOURCES = { EFFECT_TILES, REACT_MODE_LABELS };
+const UI_PRESENTATION_SOURCES = { EFFECT_TILES };

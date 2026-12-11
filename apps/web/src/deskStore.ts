@@ -1,16 +1,19 @@
-import type { EnvironmentId, ScopedThreadRef } from "@cafecode/contracts";
+import type { EnvironmentId, ScopedThreadRef, WorkspaceDeskState } from "@cafecode/contracts";
 import { create } from "zustand";
 import type { DraftId } from "./composerDraftStore";
 
 import {
+  areWorkspaceDeskStructuresEqual,
   createDeskState,
   deskGroupForTab,
   deskTabKey,
   DESK_LIMITS,
   hydrateDesk,
+  mergeWorkspaceDeskState,
   reduceDesk,
   reduceDeskWithPolicy,
   serializeDesk,
+  toWorkspaceDeskState,
   type DeskAction,
   type DeskOpenPolicy,
   type DeskState,
@@ -32,8 +35,26 @@ export interface DeskStoreState {
   readonly promoteDraftEditor: (draftId: DraftId, threadRef: ScopedThreadRef) => boolean;
   readonly reconcileDraftEditors: (draftIds: readonly DraftId[]) => void;
   readonly bindEnvironment: (environmentId: EnvironmentId | null) => void;
+  readonly applyServerDesk: (environmentId: EnvironmentId, remote: WorkspaceDeskState) => void;
   readonly dispatch: (action: DeskAction) => void;
   readonly flushPersistence: () => void;
+  readonly serverDeskRevision: number | null;
+}
+
+type DeskStructuralChangeListener = (environmentId: EnvironmentId, next: DeskState) => void;
+const deskStructuralChangeListeners = new Set<DeskStructuralChangeListener>();
+
+export function subscribeDeskStructuralChanges(listener: DeskStructuralChangeListener): () => void {
+  deskStructuralChangeListeners.add(listener);
+  return () => {
+    deskStructuralChangeListeners.delete(listener);
+  };
+}
+
+function emitDeskStructuralChange(environmentId: EnvironmentId, next: DeskState): void {
+  for (const listener of deskStructuralChangeListeners) {
+    listener(environmentId, next);
+  }
 }
 
 export function deskStorageKey(environmentId: EnvironmentId): string {
@@ -52,6 +73,7 @@ function browserStorage(): StateStorage | null {
  * without providers, authenticated APIs, or the singleton application store. */
 export function createDeskStore(resolveStorage: () => StateStorage | null = browserStorage) {
   let pendingResize: DeskState | null = null;
+  let pendingResizeNotifyStructural = false;
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
   let listeningWindow: Window | null = null;
 
@@ -74,16 +96,24 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
     if (resizeTimer !== null) clearTimeout(resizeTimer);
     resizeTimer = null;
     pendingResize = null;
+    pendingResizeNotifyStructural = false;
     listeningWindow?.removeEventListener("pagehide", flushPersistence);
     listeningWindow = null;
   };
   const flushPersistence = () => {
     const latest = pendingResize;
+    const notifyStructural = pendingResizeNotifyStructural;
     discardPendingResize();
-    if (latest !== null) persist(latest);
+    if (latest !== null) {
+      persist(latest);
+      if (notifyStructural && latest.environmentId !== null) {
+        emitDeskStructuralChange(latest.environmentId, latest);
+      }
+    }
   };
-  const scheduleResizePersistence = (desk: DeskState) => {
+  const scheduleResizePersistence = (desk: DeskState, notifyStructural: boolean) => {
     pendingResize = desk;
+    pendingResizeNotifyStructural = pendingResizeNotifyStructural || notifyStructural;
     if (resizeTimer !== null) return;
     // Pointer movement may update the layout at display refresh frequency.
     // Coalesce only those metadata writes, with a fixed maximum delay rather
@@ -100,6 +130,7 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
     draftEditors: {},
     activeDraftId: null,
     openPolicy: "tabs",
+    serverDeskRevision: null,
     flushPersistence,
     setOpenPolicy: (openPolicy) => {
       // Changing the policy never rewrites the current layout: tabs that are
@@ -167,6 +198,9 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
       });
       discardPendingResize();
       persist(next);
+      if (next.environmentId !== null) {
+        emitDeskStructuralChange(next.environmentId, next);
+      }
       return true;
     },
     reconcileDraftEditors: (draftIds) => {
@@ -190,7 +224,12 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
       // environment, so a delayed callback cannot publish into its successor.
       flushPersistence();
       if (environmentId === null) {
-        set({ desk: createDeskState(), draftEditors: {}, activeDraftId: null });
+        set({
+          desk: createDeskState(),
+          draftEditors: {},
+          activeDraftId: null,
+          serverDeskRevision: null,
+        });
         return;
       }
       let raw: string | null = null;
@@ -203,7 +242,23 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
       } catch {
         // Storage denial affects persistence, never whether chats can open.
       }
-      set({ desk: hydrateDesk(raw, environmentId), draftEditors: {}, activeDraftId: null });
+      set({
+        desk: hydrateDesk(raw, environmentId),
+        draftEditors: {},
+        activeDraftId: null,
+        serverDeskRevision: null,
+      });
+    },
+    applyServerDesk: (environmentId, remote) => {
+      const current = get();
+      if (current.desk.environmentId !== environmentId) return;
+      if (current.serverDeskRevision !== null && remote.revision < current.serverDeskRevision) {
+        return;
+      }
+      const merged = mergeWorkspaceDeskState(current.desk, remote);
+      set({ desk: merged, serverDeskRevision: remote.revision });
+      discardPendingResize();
+      persist(merged);
     },
     dispatch: (action) => {
       const { desk: current, activeDraftId, draftEditors, openPolicy } = get();
@@ -233,13 +288,22 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
         if (action.type !== "resize") flushPersistence();
         return;
       }
+      const structuralChanged =
+        action.type !== "reconcile" &&
+        !areWorkspaceDeskStructuresEqual(
+          toWorkspaceDeskState(current, 0),
+          toWorkspaceDeskState(next, 0),
+        );
       set({ desk: next, ...(activeDraftId && leavesEditor ? { activeDraftId: null } : {}) });
-      if (action.type === "resize") scheduleResizePersistence(next);
+      if (action.type === "resize") scheduleResizePersistence(next, structuralChanged);
       else {
         // A tab operation includes the latest resize and must be immediately
         // durable. Cancel the stale pending snapshot instead of writing both.
         discardPendingResize();
         persist(next);
+        if (structuralChanged && next.environmentId !== null) {
+          emitDeskStructuralChange(next.environmentId, next);
+        }
       }
     },
   }));

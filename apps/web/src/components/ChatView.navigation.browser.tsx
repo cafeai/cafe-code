@@ -339,40 +339,52 @@ describe("ChatView full app (navigation)", () => {
     }
   });
 
-  it("shows the confirm archive action after clicking the archive button", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-archive-confirm-test" as MessageId,
-        targetText: "archive confirm target",
-      }),
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          clientSettings: {
-            ...nextFixture.serverConfig.clientSettings,
-            confirmThreadArchive: true,
-          },
-        };
-      },
+  it("archives immediately despite the legacy confirmation preference and offers Undo", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "navigation-archive-undo",
     });
+    await owner.run(async () => {
+      let sequence = 1;
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: createSnapshotForTargetUser({
+          targetMessageId: "msg-user-archive-undo-test" as MessageId,
+          targetText: "archive target",
+        }),
+        configureFixture: (nextFixture) => {
+          nextFixture.serverConfig = {
+            ...nextFixture.serverConfig,
+            clientSettings: {
+              ...nextFixture.serverConfig.clientSettings,
+              confirmThreadArchive: true,
+            },
+          };
+        },
+        resolveRpc: (body) =>
+          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
+            ? { sequence: ++sequence }
+            : undefined,
+      });
 
-    try {
-      const threadRow = page.getByTestId(`thread-row-${THREAD_ID}`);
-
-      await expect.element(threadRow).toBeInTheDocument();
-      await threadRow.hover();
-
-      const archiveButton = page.getByTestId(`thread-archive-${THREAD_ID}`);
-      await expect.element(archiveButton).toBeInTheDocument();
-      await archiveButton.click();
-
-      const confirmButton = page.getByTestId(`thread-archive-confirm-${THREAD_ID}`);
-      await expect.element(confirmButton).toBeInTheDocument();
-      await expect.element(confirmButton).toBeVisible();
-    } finally {
-      await mounted.cleanup();
-    }
+      await owner.own("request", async () => {
+        await page.getByTestId(`thread-row-${THREAD_ID}`).hover();
+        await page.getByTestId(`thread-archive-${THREAD_ID}`).click();
+      });
+      await owner.own("controls", () =>
+        page.getByRole("button", { name: "Undo", exact: true }).click(),
+      );
+      await owner.own("receipt", () =>
+        vi.waitFor(() => {
+          const commands = wsRequests.filter(
+            (request) => request._tag === ORCHESTRATION_WS_METHODS.dispatchCommand,
+          );
+          expect(commands).toEqual([
+            expect.objectContaining({ type: "thread.archive", threadId: THREAD_ID }),
+            expect.objectContaining({ type: "thread.unarchive", threadId: THREAD_ID }),
+          ]);
+        }),
+      );
+    });
   });
 
   it("canonicalizes promoted draft threads to the server thread route", async () => {

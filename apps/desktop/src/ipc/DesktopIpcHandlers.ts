@@ -3,6 +3,17 @@ import * as Effect from "effect/Effect";
 import * as DesktopIpc from "./DesktopIpc.ts";
 import { getClientSettings, setClientSettings } from "./methods/clientSettings.ts";
 import {
+  getDeviceKeybindings,
+  getDevicePreferences,
+  getMachineSettings,
+  getSystemIdleSeconds,
+  installDeviceKeybindingsSubscription,
+  removeDeviceKeybinding,
+  setDevicePreferences,
+  setMachineSettings,
+  upsertDeviceKeybinding,
+} from "./methods/deviceSettings.ts";
+import {
   getSavedEnvironmentRegistry,
   getSavedEnvironmentSecret,
   removeSavedEnvironmentSecret,
@@ -63,6 +74,15 @@ export const installDesktopIpcHandlers = Effect.gen(function* () {
 
   yield* ipc.handle(getClientSettings);
   yield* ipc.handle(setClientSettings);
+  yield* ipc.handle(getMachineSettings);
+  yield* ipc.handle(setMachineSettings);
+  yield* ipc.handle(getSystemIdleSeconds);
+  yield* ipc.handle(getDevicePreferences);
+  yield* ipc.handle(setDevicePreferences);
+  yield* ipc.handle(getDeviceKeybindings);
+  yield* ipc.handle(upsertDeviceKeybinding);
+  yield* ipc.handle(removeDeviceKeybinding);
+  yield* installDeviceKeybindingsSubscription;
   yield* ipc.handle(setPowerSaveBlockerState);
   yield* ipc.handle(getMacKeepAwakeState);
   yield* ipc.handle(setMacKeepAwakeIntent);

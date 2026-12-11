@@ -1698,24 +1698,25 @@ export function DiagnosticsSettingsPanel() {
   const tracePlaceholder = useStatPlaceholder(isInitialLoading);
   const signalProcess = useCallback(
     (pid: number, signal: ServerProcessSignal) => {
-      if (
-        signal === "SIGKILL" &&
-        !window.confirm(
-          uiText(
-            "Send SIGKILL to process {value0}? It can''t clean up first.",
-            { value0: pid },
-            undefined,
-            uiLocale,
-          ),
-        )
-      ) {
-        return;
-      }
+      void (async () => {
+        const api = ensureWorkspaceApi();
+        if (
+          signal === "SIGKILL" &&
+          !(await api.dialogs.confirm(
+            uiText(
+              "Send SIGKILL to process {value0}? It can''t clean up first.",
+              { value0: pid },
+              undefined,
+              uiLocale,
+            ),
+          ))
+        ) {
+          return;
+        }
 
-      setSignalingPid(pid);
-      void ensureWorkspaceApi()
-        .server.signalProcess({ pid, signal })
-        .then((result) => {
+        setSignalingPid(pid);
+        try {
+          const result = await api.server.signalProcess({ pid, signal });
           if (!result.signaled) {
             const message = Option.getOrUndefined(result.message);
             refreshProcesses();
@@ -1743,8 +1744,7 @@ export function DiagnosticsSettingsPanel() {
             return;
           }
           refreshProcesses();
-        })
-        .catch((error: unknown) => {
+        } catch (error: unknown) {
           toastManager.add({
             type: "error",
             title: uiText("Could not send {value0}", { value0: signal }, undefined, uiLocale),
@@ -1753,10 +1753,10 @@ export function DiagnosticsSettingsPanel() {
                 ? error.message
                 : uiText("Failed to send {value0}.", { value0: signal }, undefined, uiLocale),
           });
-        })
-        .finally(() => {
+        } finally {
           setSignalingPid(null);
-        });
+        }
+      })();
     },
     [refreshProcesses, uiLocale],
   );

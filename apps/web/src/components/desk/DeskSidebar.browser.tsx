@@ -54,8 +54,8 @@ vi.mock("../ui/toast", () => ({
 }));
 vi.mock("../../hooks/useThreadActions", () => ({
   useThreadActions: () => ({
-    archiveThread: mocks.archive,
-    confirmAndDeleteThread: mocks.recycle,
+    archiveThreadWithUndo: mocks.archive,
+    moveThreadToTrash: mocks.recycle,
     deleteThread: mocks.delete,
     hardDeleteThread: mocks.hardDelete,
     duplicateThread: mocks.duplicate,
@@ -63,7 +63,7 @@ vi.mock("../../hooks/useThreadActions", () => ({
 }));
 vi.mock("../../hooks/useSettings", async () => {
   const { DEFAULT_UNIFIED_SETTINGS } = await import("@cafecode/contracts/settings");
-  const settings = { ...DEFAULT_UNIFIED_SETTINGS, confirmThreadArchive: true };
+  const settings = { ...DEFAULT_UNIFIED_SETTINGS };
   return {
     getClientSettings: () => settings,
     useSettings: (select: (value: typeof settings) => unknown) => select(settings),
@@ -1129,41 +1129,61 @@ describe("Desk sidebar", () => {
       .not.toContain(deskTabKey(chat));
   });
 
-  it("reuses archive consent and recycle-bin actions for the exact unselected chat", async () => {
-    const { screen, onNavigate } = await setup();
-    const row = screen.getByRole("button", { name: "Chat fixture", exact: true });
-    const open = () =>
-      row
-        .element()
-        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    mocks.showMenu.mockResolvedValueOnce("archive");
-    mocks.confirm.mockResolvedValueOnce(false);
-    open();
-    await expect.poll(() => mocks.confirm.mock.calls.length).toBe(1);
-    expect(mocks.archive).not.toHaveBeenCalled();
-    mocks.showMenu.mockResolvedValueOnce("delete");
-    open();
-    await expect.poll(() => mocks.recycle.mock.calls.length).toBe(1);
-    expect(mocks.recycle).toHaveBeenCalledExactlyOnceWith(
-      chat.kind === "server" ? chat.threadRef : null,
-    );
-    expect(mocks.hardDelete).not.toHaveBeenCalled();
-    expect(onNavigate).not.toHaveBeenCalled();
-  });
+  it.for(["archive", "delete"] as const)(
+    "sends %s for the exact unselected chat to the Undo-enabled action without confirmation",
+    async (action, context) => {
+      const fixture = createDeskActionFixture(context);
+      const { dispatch } = useDeskStore.getState();
+      dispatch({ type: "open", target: chat });
+      dispatch({ type: "open", target: draft });
+      const { screen, onNavigate } = await fixture.mount([
+        summary("Chat fixture", { id: chat.threadRef.threadId }),
+      ]);
+      const row = screen.getByRole("button", { name: "Chat fixture", exact: true });
+      const mutate = action === "archive" ? mocks.archive : mocks.recycle;
+      const otherMutation = action === "archive" ? mocks.recycle : mocks.archive;
+      try {
+        mocks.showMenu.mockResolvedValueOnce(action);
+        await fixture.input(() => row.click({ button: "right" }));
+        await vi.waitFor(() => expect(mutate).toHaveBeenCalledExactlyOnceWith(chat.threadRef));
+        expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual({
+          id: "delete",
+          label: "Move to Trash",
+          destructive: true,
+          disabled: false,
+        });
+        if (action === "archive") await expect.element(row).not.toBeInTheDocument();
+        expect(otherMutation).not.toHaveBeenCalled();
+        expect(mocks.confirm).not.toHaveBeenCalled();
+        expect(mocks.hardDelete).not.toHaveBeenCalled();
+        expect(onNavigate).not.toHaveBeenCalled();
+      } finally {
+        await fixture.cleanup();
+      }
+    },
+  );
 
-  it("rechecks archive idleness after confirmation finishes", async () => {
+  it("rechecks archive idleness after the menu answers", async () => {
     const { screen } = await setup();
-    mocks.showMenu.mockResolvedValueOnce("archive");
-    mocks.confirm.mockImplementationOnce(async () => {
-      mocks.working = true;
-      return true;
-    });
+    const reply = deferredMenu();
+    mocks.showMenu.mockReturnValueOnce(reply.promise);
     screen
       .getByRole("button", { name: "Chat fixture", exact: true })
       .element()
       .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    await expect.poll(() => mocks.confirm.mock.calls.length).toBe(1);
+    await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(1);
+    expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual({
+      id: "archive",
+      label: "Archive chat",
+      disabled: false,
+    });
+    // A new turn starts while the menu is open: the stale choice is refused.
+    mocks.working = true;
+    reply.answer("archive");
+    await reply.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(mocks.archive).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
     expect(
       Object.values(useDeskStore.getState().desk.groups).flatMap((group) => group.tabs),
     ).toContain(deskTabKey(chat));

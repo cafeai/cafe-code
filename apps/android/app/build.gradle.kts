@@ -7,6 +7,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Apply Google Services only when google-services.json is present so
+// open-source / CI builds without Firebase credentials still compile cleanly.
+if (file("google-services.json").isFile) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 val syncWebAssets by tasks.registering(Sync::class) {
     val webDistDir = rootProject.layout.projectDirectory.dir("../web/dist")
     doFirst {
@@ -83,6 +89,9 @@ dependencies {
     implementation("androidx.camera:camera-view:1.6.0")
     implementation("com.google.guava:guava:33.3.1-android")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
+
+    implementation(platform("com.google.firebase:firebase-bom:33.12.0"))
+    implementation("com.google.firebase:firebase-messaging")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

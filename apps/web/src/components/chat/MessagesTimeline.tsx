@@ -112,7 +112,9 @@ import { visualizationEntryIdentity } from "../visualizations/visualizationEntry
 import type { VisualizationHistoryViewport } from "../visualizations/visualizationHistoryController";
 import type { VisualizationPane } from "../visualizations/VisualizationViewerProvider";
 import { createVisualizationTimelineScrollOwner } from "../visualizations/visualizationTimelineScroll";
-import { hasOnScreenKeyboard } from "../../hooks/useMediaQuery";
+import { hasOnScreenKeyboard, useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
+import { useLongPress } from "../../hooks/useTouchGestures";
+import { triggerHaptic } from "../../lib/haptics";
 import {
   isWholeMessageSelection,
   prepareChatMessageMarkdownCopyText,
@@ -128,6 +130,7 @@ import { useSettings } from "../../hooks/useSettings";
 import { useServerAvailableEditors } from "../../rpc/serverState";
 import {
   extractOpenablePathTokens,
+  isTimelineCurrentMessageOffscreenBelow,
   isTimelinePhysicallyAtEnd,
   isTimelineScrolledToEnd,
   resolveFileOpenEditor,
@@ -160,6 +163,7 @@ import type { ScheduledFollowupsContext } from "./ScheduledFollowups";
 
 export {
   extractOpenablePathTokens,
+  isTimelineCurrentMessageOffscreenBelow,
   isTimelineScrolledToEnd,
   resolveFileOpenEditor,
   resolveWorkspaceFilePath,
@@ -282,7 +286,7 @@ interface TimelineRowActivityState {
 const TimelineRowCtx = createContext<TimelineRowSharedState>(null!);
 const TimelineRowActivityCtx = createContext<TimelineRowActivityState>(null!);
 const CafeSecretHistoryCtx = createContext<ReadonlyMap<string, string>>(new Map());
-const TIMELINE_LIST_HEADER = <div className="h-3 sm:h-4" />;
+const TIMELINE_LIST_HEADER = <div className="h-3 sm:h-4" data-timeline-list-header="true" />;
 const TIMELINE_LIST_FOOTER = <div className="h-3 sm:h-4" />;
 const EMPTY_TIMELINE_SKILLS: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">> = [];
 // LegendList expresses this as a fraction of the viewport height. A value near
@@ -367,6 +371,7 @@ interface MessagesTimelineProps {
   viewPositionCache?: Map<string, TimelineViewPosition>;
   viewPositionKey?: string;
   onIsAtEndChange: (isAtEnd: boolean) => void;
+  onCurrentMessageOffscreenBelowChange?: ((offscreenBelow: boolean) => void) | undefined;
   /** Fresh loaded-list native geometry only, not optimistic follow/submit state. */
   onObservedBottom?: (() => void) | undefined;
   /** Exact loaded native-list visibility; only compact history read positioning. */
@@ -429,6 +434,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   viewPositionCache,
   viewPositionKey,
   onIsAtEndChange,
+  onCurrentMessageOffscreenBelowChange,
   onObservedBottom,
   onVisualizationHistoryViewport,
   onUserScrollIntent,
@@ -1075,13 +1081,78 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
     };
   }, [rows.length, schedulePhysicalBottomObservation]);
+  const currentMessageObservationFrameRef = useRef<number | null>(null);
+  const observeCurrentMessageOffscreenBelow = useCallback(() => {
+    if (!onCurrentMessageOffscreenBelowChange) return;
+    if (Date.now() <= stickToEndDeadlineMsRef.current) {
+      onCurrentMessageOffscreenBelowChange(false);
+      return;
+    }
+    const state = listRef.current?.getState?.();
+    if (!state) return;
+    const scroller = listRef.current?.getScrollableNode?.() ?? null;
+    onCurrentMessageOffscreenBelowChange(
+      isTimelineCurrentMessageOffscreenBelow(state, { scroller }),
+    );
+  }, [listRef, onCurrentMessageOffscreenBelowChange]);
+  const scheduleCurrentMessageOffscreenObservation = useCallback(() => {
+    if (
+      !onCurrentMessageOffscreenBelowChange ||
+      currentMessageObservationFrameRef.current !== null
+    ) {
+      return;
+    }
+    currentMessageObservationFrameRef.current = window.requestAnimationFrame(() => {
+      currentMessageObservationFrameRef.current = null;
+      observeCurrentMessageOffscreenBelow();
+    });
+  }, [observeCurrentMessageOffscreenBelow, onCurrentMessageOffscreenBelowChange]);
+  useEffect(
+    () => () => {
+      if (currentMessageObservationFrameRef.current !== null) {
+        window.cancelAnimationFrame(currentMessageObservationFrameRef.current);
+        currentMessageObservationFrameRef.current = null;
+      }
+    },
+    [],
+  );
+  useEffect(() => {
+    if (
+      !onCurrentMessageOffscreenBelowChange ||
+      !willRenderTimelineList ||
+      typeof ResizeObserver === "undefined"
+    ) {
+      return;
+    }
+    const scroller = listRef.current?.getScrollableNode?.();
+    if (!scroller) {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      scheduleCurrentMessageOffscreenObservation();
+    });
+    observer.observe(scroller);
+    return () => {
+      observer.disconnect();
+    };
+  }, [
+    listRef,
+    onCurrentMessageOffscreenBelowChange,
+    scheduleCurrentMessageOffscreenObservation,
+    willRenderTimelineList,
+  ]);
   const handleItemSizeChanged = useCallback(() => {
     // Footer metrics use this same follow-only path: delayed proposals can
     // grow after the initial scroll settles, but must never move a reader who
     // deliberately scrolled away. Coalescing covers item and footer changes.
     scheduleTailFollowItemLayoutRepin();
     schedulePhysicalBottomObservation();
-  }, [schedulePhysicalBottomObservation, scheduleTailFollowItemLayoutRepin]);
+    scheduleCurrentMessageOffscreenObservation();
+  }, [
+    scheduleCurrentMessageOffscreenObservation,
+    schedulePhysicalBottomObservation,
+    scheduleTailFollowItemLayoutRepin,
+  ]);
   const handleInitialListLoad = useCallback(() => {
     // Only completion from this exact committed list scope may admit generated
     // cards. Old callbacks cannot unset or grant a newer scope. Once complete,
@@ -1206,15 +1277,26 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         scheduleSubmitStickScrollEventRepin();
       }
       onIsAtEndChange(true);
+      onCurrentMessageOffscreenBelowChange?.(false);
       return;
     }
 
     const state = listRef.current?.getState?.();
     if (state) {
-      if (viewPositionCache && viewPositionKey) {
-        rememberTimelineView(viewPositionCache, viewPositionKey, state, autoFollowTailRef.current);
-      }
+      const scroller = listRef.current?.getScrollableNode?.() ?? null;
       const resolvedIsAtEnd = isTimelineScrolledToEnd(state);
+      const resolvedCurrentMessageOffscreenBelow = isTimelineCurrentMessageOffscreenBelow(state, {
+        scroller,
+      });
+      if (viewPositionCache && viewPositionKey) {
+        rememberTimelineView(
+          viewPositionCache,
+          viewPositionKey,
+          state,
+          autoFollowTailRef.current,
+          resolvedCurrentMessageOffscreenBelow,
+        );
+      }
       if (
         !resolvedIsAtEnd &&
         scrollbarPointerActiveRef.current &&
@@ -1230,6 +1312,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         },
       });
       onIsAtEndChange(resolvedIsAtEnd);
+      onCurrentMessageOffscreenBelowChange?.(resolvedCurrentMessageOffscreenBelow);
     } else {
       emitScrollDebugEvent("scroll-event", {
         details: {
@@ -1242,6 +1325,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     handleUserScrollIntent,
     listRef,
     onIsAtEndChange,
+    onCurrentMessageOffscreenBelowChange,
     observePhysicalBottom,
     scheduleSubmitStickScrollEventRepin,
     viewPositionCache,
@@ -1378,6 +1462,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     }
 
     onIsAtEndChange(true);
+    onCurrentMessageOffscreenBelowChange?.(false);
     let cancelled = false;
     let attempts = 0;
     const frameIds: number[] = [];
@@ -1400,20 +1485,37 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         window.cancelAnimationFrame(frameId);
       }
     };
-  }, [forceScrollToEnd, onIsAtEndChange, rows.length, initialViewPosition]);
+  }, [
+    forceScrollToEnd,
+    onIsAtEndChange,
+    onCurrentMessageOffscreenBelowChange,
+    rows.length,
+    initialViewPosition,
+  ]);
 
   useEffect(() => {
     const frameId = window.requestAnimationFrame(() => {
       const state = listRef.current?.getState?.();
-      if (state && isTimelineScrolledToEnd(state)) {
-        onIsAtEndChange(true);
+      if (state) {
+        if (Date.now() <= stickToEndDeadlineMsRef.current) {
+          onIsAtEndChange(true);
+          onCurrentMessageOffscreenBelowChange?.(false);
+          return;
+        }
+        if (isTimelineScrolledToEnd(state)) {
+          onIsAtEndChange(true);
+        }
+        const scroller = listRef.current?.getScrollableNode?.() ?? null;
+        onCurrentMessageOffscreenBelowChange?.(
+          isTimelineCurrentMessageOffscreenBelow(state, { scroller }),
+        );
       }
     });
 
     return () => {
       window.cancelAnimationFrame(frameId);
     };
-  }, [listRef, onIsAtEndChange, rows]);
+  }, [listRef, onIsAtEndChange, onCurrentMessageOffscreenBelowChange, rows]);
 
   const handledStickToEndRevisionRef = useRef(stickToEndRevision);
   useEffect(() => {
@@ -1424,6 +1526,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     handledStickToEndRevisionRef.current = stickToEndRevision;
     stickToEndDeadlineMsRef.current = Date.now() + TIMELINE_SUBMIT_STICK_TO_END_WINDOW_MS;
     onIsAtEndChange(true);
+    onCurrentMessageOffscreenBelowChange?.(false);
 
     let cancelled = false;
     let attempts = 0;
@@ -1477,7 +1580,13 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         window.clearTimeout(timeoutId);
       }
     };
-  }, [forceScrollToEnd, onIsAtEndChange, rows.length, stickToEndRevision]);
+  }, [
+    forceScrollToEnd,
+    onIsAtEndChange,
+    onCurrentMessageOffscreenBelowChange,
+    rows.length,
+    stickToEndRevision,
+  ]);
 
   useEffect(() => {
     if (rows.length === 0 || Date.now() > stickToEndDeadlineMsRef.current) {
@@ -1819,7 +1928,8 @@ type TimelineRow = MessagesTimelineRow;
 const SYNTHETIC_ASSISTANT_STREAM_MIN_JUMP_CHARS = 80;
 const SYNTHETIC_ASSISTANT_STREAM_FRAME_MS = 24;
 const SYNTHETIC_ASSISTANT_STREAM_MAX_FRAMES = 36;
-type AssistantMessageContextMenuAction = "copy-link" | "copy-message";
+type AssistantMessageContextMenuAction = "copy-link" | "copy-message" | "fork";
+type UserMessageContextMenuAction = "copy-message" | "revert" | "fork";
 
 function hasActiveTextSelection(): boolean {
   if (typeof window === "undefined") {
@@ -2043,6 +2153,7 @@ function VisualizationTimelineRow({
 
 function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const uiLocale = useUiLocale();
+  const isTouchDevice = useHasOnScreenKeyboard();
 
   const ctx = use(TimelineRowCtx);
   const activity = use(TimelineRowActivityCtx);
@@ -2058,6 +2169,80 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     row.message.attachments?.filter((attachment) => attachment.type === "file") ?? [];
   const copyText = displayText.trim().length > 0 ? displayText : null;
   const canRevertAgentWork = typeof row.revertTurnCount === "number";
+  const canForkUserMessage =
+    ctx.activeProvider === "claudeAgent" &&
+    Boolean(ctx.onForkMessage) &&
+    !activity.messageForkDisabled &&
+    !activity.isWorking &&
+    !activity.isRevertingCheckpoint &&
+    !row.message.streaming;
+  const [userContextCopied, setUserContextCopied] = useState(false);
+  useEffect(() => {
+    if (!userContextCopied) return;
+    const timer = window.setTimeout(() => setUserContextCopied(false), 1_200);
+    return () => window.clearTimeout(timer);
+  }, [userContextCopied]);
+
+  const userLongPressHandlers = useLongPress({
+    enabled: isTouchDevice,
+    delayMs: 500,
+    onLongPress: (position) => {
+      if (hasActiveTextSelection()) {
+        return;
+      }
+      const localApi = readLocalApi();
+      if (!localApi) {
+        return;
+      }
+      const items: Array<{ id: UserMessageContextMenuAction; label: string }> = [];
+      if (copyText) {
+        items.push({
+          id: "copy-message",
+          label: uiText("Copy message", undefined, undefined, uiLocale),
+        });
+      }
+      if (canForkUserMessage) {
+        items.push({
+          id: "fork",
+          label: uiText("Fork from this message", undefined, undefined, uiLocale),
+        });
+      }
+      if (canRevertAgentWork && !activity.isRevertingCheckpoint && !activity.isWorking) {
+        items.push({
+          id: "revert",
+          label: uiText("Revert to this message", undefined, undefined, uiLocale),
+        });
+      }
+      if (items.length === 0) {
+        return;
+      }
+      void localApi.contextMenu
+        .show<UserMessageContextMenuAction>(items, position)
+        .then(async (clicked) => {
+          if (clicked === "copy-message" && copyText) {
+            try {
+              await copyTextToClipboard(copyText);
+              setUserContextCopied(true);
+            } catch (error) {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: uiText("Unable to copy message", undefined, undefined, uiLocale),
+                  description:
+                    error instanceof Error
+                      ? error.message
+                      : uiText("Clipboard write failed.", undefined, undefined, uiLocale),
+                }),
+              );
+            }
+          } else if (clicked === "fork") {
+            ctx.onForkMessage?.(row.message.id);
+          } else if (clicked === "revert") {
+            ctx.onRevertUserMessage(row.message.id);
+          }
+        });
+    },
+  });
 
   return (
     <div className="flex justify-end">
@@ -2067,6 +2252,11 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           failed ? "border-destructive" : "border-border",
         )}
         data-message-send-failed={failed || undefined}
+        onTouchStart={userLongPressHandlers.onTouchStart}
+        onTouchMove={userLongPressHandlers.onTouchMove}
+        onTouchEnd={userLongPressHandlers.onTouchEnd}
+        onTouchCancel={userLongPressHandlers.onTouchCancel}
+        onClickCapture={userLongPressHandlers.onClickCapture}
       >
         {userImages.length > 0 && (
           <div className="mb-2 grid max-w-[420px] grid-cols-2 gap-2">
@@ -2122,6 +2312,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                 {copyText && <MessageCopyButton text={copyText} />}
                 {canRevertAgentWork && <RevertUserMessageButton messageId={row.message.id} />}
                 {!row.message.streaming && <ForkMessageButton messageId={row.message.id} />}
+                {userContextCopied ? (
+                  <span
+                    role="status"
+                    className="text-2xs text-subtle-foreground animate-enter-fade"
+                  >
+                    {uiText("Copied", undefined, undefined, uiLocale)}
+                  </span>
+                ) : null}
               </div>
               <p
                 className={cn(
@@ -2385,8 +2583,10 @@ function useSmoothedAssistantText(messageId: MessageId, sourceText: string) {
 function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
+  const isTouchDevice = useHasOnScreenKeyboard();
 
   const ctx = use(TimelineRowCtx);
+  const activity = use(TimelineRowActivityCtx);
   const sourceMessageText = row.message.text || (row.message.streaming ? "" : "(empty response)");
   const normalizeCodexCitations = ctx.activeProvider === "codex";
   const { displayedText: messageText, isAnimating } = useSmoothedAssistantText(
@@ -2424,29 +2624,33 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
     const timer = window.setTimeout(() => setContextCopied(false), 1_200);
     return () => window.clearTimeout(timer);
   }, [contextCopied]);
-  const handleContextMenu = useCallback(
-    async (event: ReactMouseEvent<HTMLDivElement>) => {
-      // On touch devices the contextmenu event comes from a long-press, which
-      // should start native text selection rather than open the custom copy
-      // menu — otherwise text on the page can never be selected.
-      if (hasOnScreenKeyboard()) {
-        return;
-      }
-      if (hasActiveTextSelection()) {
-        return;
-      }
+  const canForkAssistantMessage =
+    ctx.activeProvider === "claudeAgent" &&
+    Boolean(ctx.onForkMessage) &&
+    !activity.messageForkDisabled &&
+    !activity.isWorking &&
+    !activity.isRevertingCheckpoint &&
+    !row.message.streaming;
+  const touchTargetRef = useRef<{
+    target: EventTarget | null;
+    currentTarget: HTMLDivElement | null;
+  } | null>(null);
 
+  const showAssistantActionMenu = useCallback(
+    async (
+      position: { x: number; y: number },
+      eventTarget: EventTarget | null,
+      currentTarget: HTMLElement | null,
+      includeFork: boolean,
+    ) => {
       const localApi = readLocalApi();
       if (!localApi) {
         return;
       }
 
-      event.preventDefault();
-      event.stopPropagation();
-
       // This menu replaces the native one, so offer the link under the pointer
       // too (file links have their own menu and never reach this handler).
-      const link = findCopyableMessageLink(event.target, event.currentTarget);
+      const link = currentTarget ? findCopyableMessageLink(eventTarget, currentTarget) : null;
       const clicked = await localApi.contextMenu.show<AssistantMessageContextMenuAction>(
         [
           ...(link
@@ -2458,8 +2662,16 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
               ]
             : []),
           { id: "copy-message", label: uiText("Copy message", undefined, undefined, uiLocale) },
+          ...(includeFork && canForkAssistantMessage
+            ? [
+                {
+                  id: "fork" as const,
+                  label: uiText("Fork from this message", undefined, undefined, uiLocale),
+                },
+              ]
+            : []),
         ],
-        { x: event.clientX, y: event.clientY },
+        position,
       );
 
       if (clicked === "copy-link" && link) {
@@ -2511,12 +2723,77 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
         }
         return;
       }
+
+      if (clicked === "fork") {
+        ctx.onForkMessage?.(row.message.id);
+      }
     },
-    [ctx.activeProvider, ctx.markdownCwd, row.message.text, uiLocale],
+    [canForkAssistantMessage, ctx, row.message.id, row.message.text, uiLocale],
   );
 
+  const handleContextMenu = useCallback(
+    async (event: ReactMouseEvent<HTMLDivElement>) => {
+      // On touch devices the contextmenu event comes from a long-press, which
+      // should start native text selection rather than open the custom copy
+      // menu — otherwise text on the page can never be selected.
+      if (hasOnScreenKeyboard()) {
+        return;
+      }
+      if (hasActiveTextSelection()) {
+        return;
+      }
+
+      const localApi = readLocalApi();
+      if (!localApi) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      await showAssistantActionMenu(
+        { x: event.clientX, y: event.clientY },
+        event.target,
+        event.currentTarget,
+        false,
+      );
+    },
+    [showAssistantActionMenu],
+  );
+
+  const assistantLongPressHandlers = useLongPress({
+    enabled: isTouchDevice,
+    delayMs: 500,
+    onLongPress: (position) => {
+      if (hasActiveTextSelection()) {
+        return;
+      }
+      const captured = touchTargetRef.current;
+      void showAssistantActionMenu(
+        position,
+        captured?.target ?? null,
+        captured?.currentTarget ?? null,
+        true,
+      );
+    },
+  });
+
   return (
-    <div className="relative min-w-0 px-1 py-0.5" onContextMenu={handleContextMenu}>
+    <div
+      className="relative min-w-0 px-1 py-0.5"
+      onContextMenu={handleContextMenu}
+      onTouchStart={(event) => {
+        touchTargetRef.current = {
+          target: event.target,
+          currentTarget: event.currentTarget,
+        };
+        assistantLongPressHandlers.onTouchStart(event);
+      }}
+      onTouchMove={assistantLongPressHandlers.onTouchMove}
+      onTouchEnd={assistantLongPressHandlers.onTouchEnd}
+      onTouchCancel={assistantLongPressHandlers.onTouchCancel}
+      onClickCapture={assistantLongPressHandlers.onClickCapture}
+    >
       <div data-chat-copy-region="assistant" data-chat-copy-message-id={row.message.id}>
         <ChatMarkdown
           text={messageText}

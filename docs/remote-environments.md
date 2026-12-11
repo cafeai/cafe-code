@@ -172,7 +172,7 @@ exact HTTPS/WSS origin, port and fingerprint. Electron's earlier session verifie
 receives a hostname without a destination port and caches results, so Cafe does
 not move its origin-bound approval there or change global TLS trust.
 
-Under **Settings → Connections → HTTPS certificate addresses**, a server owner
+Under **Settings → Remote access → HTTPS certificate addresses**, a server owner
 can enter additional names and IP addresses, one per line. Cafe includes them
 along with localhost and local interface addresses when it starts. Use exact IP
 addresses for IPv4 and IPv6. A wildcard such as `*.example.com` matches

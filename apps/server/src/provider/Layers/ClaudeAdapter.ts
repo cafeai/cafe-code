@@ -1,5 +1,6 @@
 import {
   makeManagementMcpSession,
+  toMcpAttachmentProcessError,
   type ManagementMcpBinding,
 } from "../../mcp/sessionConnection.ts";
 /**
@@ -11518,13 +11519,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             providerInstanceId: boundInstanceId,
           }).pipe(
             Effect.provideService(ServerConfig, serverConfig),
-            Effect.mapError(
-              () =>
-                new ProviderAdapterProcessError({
-                  provider: PROVIDER,
-                  threadId,
-                  detail: "Could not attach Cafe management tools.",
-                }),
+            Effect.mapError((cause) =>
+              toMcpAttachmentProcessError({
+                provider: PROVIDER,
+                threadId,
+                cause,
+                fallbackDetail: "Could not attach Cafe management tools.",
+                fallbackCategory: "management-tools-attach",
+              }),
             ),
           );
         }),
@@ -11544,11 +11546,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               });
               await schedulingBinding.activate();
             },
-            catch: () =>
-              new ProviderAdapterProcessError({
+            catch: (cause) =>
+              toMcpAttachmentProcessError({
                 provider: PROVIDER,
                 threadId,
-                detail: "Failed to prepare this session's scheduling tools.",
+                cause,
+                fallbackDetail: "Failed to prepare this session's scheduling tools.",
               }),
           }),
         );
@@ -11568,11 +11571,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               });
               await visualizationBinding?.activate();
             },
-            catch: () =>
-              new ProviderAdapterProcessError({
+            catch: (cause) =>
+              toMcpAttachmentProcessError({
                 provider: PROVIDER,
                 threadId,
-                detail: "Failed to prepare visualization tools.",
+                cause,
+                fallbackDetail: "Failed to prepare visualization tools.",
               }),
           }),
         );

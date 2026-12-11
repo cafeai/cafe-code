@@ -1,3 +1,7 @@
+import {
+  classifyDesktopNotificationIssue,
+  type DesktopNotificationMacDetails,
+} from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
@@ -6,9 +10,20 @@ import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as DesktopIpc from "../DesktopIpc.ts";
-import { NOTIFICATION_CLICK_CHANNEL, SHOW_NOTIFICATION_CHANNEL } from "../channels.ts";
+import {
+  GET_NOTIFICATION_DIAGNOSTICS_CHANNEL,
+  NOTIFICATION_CLICK_CHANNEL,
+  OPEN_NOTIFICATION_SETTINGS_CHANNEL,
+  REQUEST_NOTIFICATION_PERMISSION_CHANNEL,
+  SHOW_NOTIFICATION_CHANNEL,
+} from "../channels.ts";
 
-const native = vi.hoisted(() => ({ supported: vi.fn(), create: vi.fn(), owner: vi.fn() }));
+const native = vi.hoisted(() => ({
+  supported: vi.fn(),
+  create: vi.fn(),
+  owner: vi.fn(),
+  openExternal: vi.fn(),
+}));
 vi.mock("electron", () => ({
   Notification: Object.assign(
     function Notification(options: unknown) {
@@ -17,6 +32,7 @@ vi.mock("electron", () => ({
     { isSupported: native.supported },
   ),
   BrowserWindow: { fromWebContents: native.owner },
+  shell: { openExternal: native.openExternal },
 }));
 
 import { installDesktopNotificationHandlers, makeDesktopNotifications } from "./notifications.ts";
@@ -78,13 +94,14 @@ async function withIpc(
     focus: vi.fn(),
   };
   native.owner.mockImplementation((sender) => (sender === contents ? owner : null));
-  let handler: DesktopIpc.DesktopIpcHandleListener | undefined;
+  const handlers = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
   const ipc = DesktopIpc.make({
     handle: (channel, listener) => {
-      expect(channel).toBe(SHOW_NOTIFICATION_CHANNEL);
-      handler = listener;
+      handlers.set(channel, listener);
     },
-    removeHandler: () => {},
+    removeHandler: (channel) => {
+      handlers.delete(channel);
+    },
     on: () => {},
     removeAllListeners: () => {},
   });
@@ -95,10 +112,14 @@ async function withIpc(
         yield* installDesktopNotificationHandlers.pipe(
           Effect.provideService(DesktopIpc.DesktopIpc, ipc),
         );
+        expect(handlers.has(SHOW_NOTIFICATION_CHANNEL)).toBe(true);
+        expect(handlers.has(GET_NOTIFICATION_DIAGNOSTICS_CHANNEL)).toBe(true);
+        expect(handlers.has(REQUEST_NOTIFICATION_PERMISSION_CHANNEL)).toBe(true);
+        expect(handlers.has(OPEN_NOTIFICATION_SETTINGS_CHANNEL)).toBe(true);
         yield* Effect.promise(() =>
           task({
             invoke: (raw = input, event = { sender: contents, senderFrame: contents.mainFrame }) =>
-              Promise.resolve(handler!(event, raw)),
+              Promise.resolve(handlers.get(SHOW_NOTIFICATION_CHANNEL)!(event, raw)),
             contents,
             frame,
             owner,
@@ -280,4 +301,210 @@ describe("trusted native desktop notifications", () => {
       expect(native.create).not.toHaveBeenCalled();
     }, "dictation");
   });
+
+  it("classifies every macOS notification issue state with deterministic priority", () => {
+    const baseMac: DesktopNotificationMacDetails = {
+      centerAvailable: true,
+      codeSignature: "valid-signed",
+      authorizationStatus: "authorized",
+      alertStyle: "banner",
+      alertSetting: "enabled",
+      notificationCenterSetting: "enabled",
+      lockScreenSetting: "enabled",
+      soundSetting: "enabled",
+      scheduledDeliverySetting: "disabled",
+      deliveredCount: 0,
+    };
+
+    expect(
+      classifyDesktopNotificationIssue({ platform: "darwin", supported: false, macOS: baseMac }),
+    ).toBe("unsupported");
+    expect(
+      classifyDesktopNotificationIssue({ platform: "win32", supported: true, macOS: null }),
+    ).toBe("ok");
+    expect(
+      classifyDesktopNotificationIssue({ platform: "darwin", supported: true, macOS: null }),
+    ).toBe("helper-unavailable");
+    expect(
+      classifyDesktopNotificationIssue({
+        platform: "darwin",
+        supported: true,
+        macOS: { ...baseMac, centerAvailable: false, codeSignature: "valid-adhoc" },
+      }),
+    ).toBe("bundle-unavailable");
+    expect(
+      classifyDesktopNotificationIssue({
+        platform: "darwin",
+        supported: true,
+        macOS: { ...baseMac, centerAvailable: false, codeSignature: "unsigned" },
+      }),
+    ).toBe("code-signature-invalid");
+    expect(
+      classifyDesktopNotificationIssue({
+        platform: "darwin",
+        supported: true,
+        macOS: { ...baseMac, codeSignature: "invalid", authorizationStatus: "denied" },
+      }),
+    ).toBe("code-signature-invalid");
+    expect(
+      classifyDesktopNotificationIssue({
+        platform: "darwin",
+        supported: true,
+        macOS: { ...baseMac, authorizationStatus: "denied" },
+      }),
+    ).toBe("permission-denied");
+    expect(
+      classifyDesktopNotificationIssue({
+        platform: "darwin",
+        supported: true,
+        macOS: { ...baseMac, authorizationStatus: "not-determined" },
+      }),
+    ).toBe("permission-not-determined");
+    expect(
+      classifyDesktopNotificationIssue({
+        platform: "darwin",
+        supported: true,
+        macOS: { ...baseMac, authorizationStatus: "provisional" },
+      }),
+    ).toBe("provisional-only");
+    expect(
+      classifyDesktopNotificationIssue({
+        platform: "darwin",
+        supported: true,
+        macOS: { ...baseMac, alertStyle: "none" },
+      }),
+    ).toBe("alerts-disabled");
+    expect(
+      classifyDesktopNotificationIssue({
+        platform: "darwin",
+        supported: true,
+        macOS: { ...baseMac, alertSetting: "disabled" },
+      }),
+    ).toBe("alerts-disabled");
+    expect(
+      classifyDesktopNotificationIssue({
+        platform: "darwin",
+        supported: true,
+        macOS: { ...baseMac, scheduledDeliverySetting: "enabled" },
+      }),
+    ).toBe("scheduled-summary");
+    expect(
+      classifyDesktopNotificationIssue({
+        platform: "darwin",
+        supported: true,
+        macOS: { ...baseMac, authorizationStatus: "unknown" },
+      }),
+    ).toBe("helper-unavailable");
+    expect(
+      classifyDesktopNotificationIssue({ platform: "darwin", supported: true, macOS: baseMac }),
+    ).toBe("ok");
+  });
+
+  effectIt.effect(
+    "diagnoses macOS notification state, requests permission, opens System Settings safely, and fails closed on errors/timeouts",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const rawDiag = {
+            centerAvailable: true,
+            codeSignature: "valid-adhoc" as const,
+            authorizationStatus: "denied" as const,
+            alertStyle: "banner" as const,
+            alertSetting: "enabled" as const,
+            notificationCenterSetting: "enabled" as const,
+            lockScreenSetting: "enabled" as const,
+            soundSetting: "enabled" as const,
+            scheduledDeliverySetting: "not-supported" as const,
+            deliveredCount: 2,
+            appDisplayName: "Cafe Code (Debug)",
+            bundleIdentifier: "com.cafeai.cafecode.debug.runtime.abcdef0123456789abcdef01",
+          };
+          const getDiagnosticsMock = vi.fn(async () => rawDiag);
+          const requestAuthMock = vi.fn(async () => ({
+            granted: true,
+            status: "granted" as const,
+          }));
+          const openExternal = vi.fn(async () => {});
+          const controller = makeDesktopNotifications({
+            platform: "darwin",
+            loadMacAddon: () => ({
+              getDiagnostics: getDiagnosticsMock,
+              requestAuthorization: requestAuthMock,
+            }),
+            openExternal,
+          });
+
+          const diag = yield* controller.getDiagnostics();
+          expect(diag).toEqual({
+            platform: "darwin",
+            supported: true,
+            canOpenSystemSettings: true,
+            issue: "permission-denied",
+            appDisplayName: "Cafe Code (Debug)",
+            bundleIdentifier: "com.cafeai.cafecode.debug.runtime.abcdef0123456789abcdef01",
+            macOS: {
+              centerAvailable: true,
+              codeSignature: "valid-adhoc",
+              authorizationStatus: "denied",
+              alertStyle: "banner",
+              alertSetting: "enabled",
+              notificationCenterSetting: "enabled",
+              lockScreenSetting: "enabled",
+              soundSetting: "enabled",
+              scheduledDeliverySetting: "not-supported",
+              deliveredCount: 2,
+            },
+          });
+
+          expect(yield* controller.requestPermission()).toBe("granted");
+          expect(requestAuthMock).toHaveBeenCalledOnce();
+
+          expect(yield* controller.openSystemSettings()).toBe(true);
+          expect(openExternal).toHaveBeenCalledExactlyOnceWith(
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.cafeai.cafecode.debug.runtime.abcdef0123456789abcdef01",
+          );
+
+          // Rejects malformed bundle IDs and still opens the generic Notifications pane safely.
+          getDiagnosticsMock.mockResolvedValueOnce({
+            ...rawDiag,
+            bundleIdentifier: "bad id with spaces & query=1",
+          });
+          expect(yield* controller.openSystemSettings()).toBe(true);
+          expect(openExternal).toHaveBeenLastCalledWith(
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
+          );
+
+          // Timeout / rejection fails closed cleanly.
+          getDiagnosticsMock.mockRejectedValueOnce(new Error("opaque native detail"));
+          const failedDiag = yield* controller.getDiagnostics();
+          expect(failedDiag.issue).toBe("helper-unavailable");
+          expect(failedDiag.macOS).toBeNull();
+
+          requestAuthMock.mockRejectedValueOnce(new Error("opaque native detail"));
+          expect(yield* controller.requestPermission()).toBe("failed");
+
+          requestAuthMock.mockImplementationOnce(() => new Promise(() => {}));
+          const authFiber = yield* Effect.forkChild(controller.requestPermission());
+          yield* TestClock.adjust("30 seconds");
+          expect(yield* Fiber.join(authFiber)).toBe("failed");
+
+          // Non-macOS platform returns ok/unsupported cleanly.
+          const linuxController = makeDesktopNotifications({
+            platform: "linux",
+            openExternal,
+          });
+          expect(yield* linuxController.getDiagnostics()).toEqual({
+            platform: "linux",
+            supported: true,
+            canOpenSystemSettings: false,
+            issue: "ok",
+            appDisplayName: null,
+            bundleIdentifier: null,
+            macOS: null,
+          });
+          expect(yield* linuxController.requestPermission()).toBe("unsupported");
+          expect(yield* linuxController.openSystemSettings()).toBe(false);
+        }),
+      ),
+  );
 });

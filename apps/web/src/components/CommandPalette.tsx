@@ -99,7 +99,7 @@ import { CommandPaletteResults } from "./CommandPaletteResults";
 import { AzureDevOpsIcon, BitbucketIcon, GitHubIcon, GitLabIcon } from "./Icons";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { ThreadRowLeadingStatus, ThreadRowTrailingStatus } from "./ThreadStatusIndicators";
-import { useServerKeybindings } from "../rpc/serverState";
+import { useDeviceKeybindings } from "../hooks/deviceKeybindingsState";
 import { resolveShortcutCommand } from "../keybindings";
 import {
   Command,
@@ -360,7 +360,7 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   const open = useCommandPaletteStore((store) => store.open);
   const setOpen = useCommandPaletteStore((store) => store.setOpen);
   const toggleOpen = useCommandPaletteStore((store) => store.toggleOpen);
-  const keybindings = useServerKeybindings();
+  const keybindings = useDeviceKeybindings();
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -430,7 +430,7 @@ function OpenCommandPaletteDialog() {
   } = useHandleNewThread();
   const projects = useWorkspaceProjects();
   const threads = useWorkspaceSidebarThreads();
-  const keybindings = useServerKeybindings();
+  const keybindings = useDeviceKeybindings();
   const [viewStack, setViewStack] = useState<CommandPaletteView[]>([]);
   const currentView = viewStack.at(-1) ?? null;
   const [browseGeneration, setBrowseGeneration] = useState(0);

@@ -224,18 +224,11 @@ function useSlidingIndicator(
   return indicator ? { ...indicator, animate } : null;
 }
 
+/** The Atrium scene follows the Appearance accent color (legacy
+ * `ambianceAtriumColor`/`ambianceColor` values are no longer applied). */
 function useAtriumTint(): string {
-  const atriumColor = useSettings((settings) => settings.ambianceAtriumColor);
-  const ambianceColor = useSettings((settings) => settings.ambianceColor);
   const appAccentColor = useSettings((settings) => settings.appAccentColor);
-  return useMemo(
-    () =>
-      normalizeAccentColor(atriumColor) ??
-      normalizeAccentColor(ambianceColor) ??
-      normalizeAccentColor(appAccentColor) ??
-      FALLBACK_TINT,
-    [atriumColor, ambianceColor, appAccentColor],
-  );
+  return useMemo(() => normalizeAccentColor(appAccentColor) ?? FALLBACK_TINT, [appAccentColor]);
 }
 
 /** Display name for a provider driver slug. Unknown slugs render as-is. */

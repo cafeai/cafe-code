@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { ensureMacDictationHelper } from "./build-mac-dictation-helper.mjs";
 import { ensureMacKeepAwakeHelper } from "./build-mac-keep-awake-helper.mjs";
+import { ensureMacNotificationsAddon } from "./build-mac-notifications-addon.mjs";
 import { ensureMacProviderDaemonControlHelper } from "./build-mac-provider-daemon-control-helper.mjs";
 import { assertSandboxedPreloadBundles } from "./assert-sandboxed-preloads.mjs";
 
@@ -19,6 +20,7 @@ const require = createRequire(import.meta.url);
 // or any alternate JavaScript runtime.
 ensureMacDictationHelper();
 ensureMacKeepAwakeHelper();
+ensureMacNotificationsAddon();
 ensureMacProviderDaemonControlHelper();
 
 const packagePath = require.resolve("tsdown/package.json");

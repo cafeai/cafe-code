@@ -1,4 +1,7 @@
-import { makeManagementMcpSession } from "../../mcp/sessionConnection.ts";
+import {
+  makeManagementMcpSession,
+  toMcpAttachmentProcessError,
+} from "../../mcp/sessionConnection.ts";
 import {
   EventId,
   type OpenCodeSettings,
@@ -1578,7 +1581,15 @@ export function makeOpenCodeAdapter(
                       providerInstanceId: boundInstanceId,
                     }).pipe(
                       Effect.provideService(ServerConfig, serverConfig),
-                      Effect.mapError((cause) => toProcessError(input.threadId, cause)),
+                      Effect.mapError((cause) =>
+                        toMcpAttachmentProcessError({
+                          provider: PROVIDER,
+                          threadId: input.threadId,
+                          cause,
+                          fallbackDetail: "Could not attach Cafe management tools.",
+                          fallbackCategory: "management-tools-attach",
+                        }),
+                      ),
                     ),
                     (binding) => binding?.dispose ?? Effect.void,
                   )

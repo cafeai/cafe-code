@@ -215,6 +215,14 @@ export const purgeHardDeletedThreadPersistence = Effect.fn("purgeHardDeletedThre
         WHERE thread_id = ${input.threadId}
       `;
         yield* sql`
+        DELETE FROM projection_thread_read_state
+        WHERE thread_id = ${input.threadId}
+      `;
+        yield* sql`
+        DELETE FROM pending_notifications
+        WHERE thread_id = ${input.threadId}
+      `;
+        yield* sql`
         UPDATE projection_turns
         SET
           source_proposed_plan_thread_id = NULL,

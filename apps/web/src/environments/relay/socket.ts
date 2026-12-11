@@ -127,6 +127,11 @@ export class RelayWebSocket extends EventTarget implements WebSocket {
     this.readyState = this.CLOSING;
     this.finish(1000);
   }
+  handover(): void {
+    if (this.readyState !== this.CONNECTING && this.readyState !== this.OPEN) return;
+    this.readyState = this.CLOSING;
+    this.finish(1001);
+  }
   private isClosed(): boolean {
     return this.readyState === this.CLOSED;
   }
@@ -137,7 +142,7 @@ export class RelayWebSocket extends EventTarget implements WebSocket {
     void this.transport?.close();
     this.pending.length = 0;
     this.bufferedAmount = 0;
-    this.dispatchEvent(new CloseEvent("close", { code, wasClean: code === 1000 }));
+    this.dispatchEvent(new CloseEvent("close", { code, wasClean: code === 1000 || code === 1001 }));
   }
   override addEventListener<K extends keyof WebSocketEventMap>(
     type: K,

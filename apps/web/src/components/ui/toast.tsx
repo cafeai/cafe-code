@@ -32,6 +32,7 @@ import { Spin } from "~/components/ui/spinner";
 import { POPUP_MOTION_CLASS_NAME } from "~/components/ui/popupMotion";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { useIsMobile } from "~/hooks/useMediaQuery";
 import { resolveThreadRouteTarget } from "~/threadRoutes";
 import {
   buildVisibleToastLayout,
@@ -516,6 +517,7 @@ function ToastProvider({ children, position = "top-right", ...props }: ToastProv
 
 function Toasts({ position = "top-right" }: { position: ToastPosition }) {
   const uiLocale = useUiLocale();
+  const isMobile = useIsMobile();
 
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const activeThreadRef = useActiveThreadRefFromRoute();
@@ -639,11 +641,13 @@ function Toasts({ position = "top-right" }: { position: ToastPosition }) {
                 } as CSSProperties
               }
               swipeDirection={
-                position.includes("center")
-                  ? [isTop ? "up" : "down"]
-                  : position.includes("left")
-                    ? ["left", isTop ? "up" : "down"]
-                    : ["right", isTop ? "up" : "down"]
+                isMobile
+                  ? ["left", "right", isTop ? "up" : "down"]
+                  : position.includes("center")
+                    ? [isTop ? "up" : "down"]
+                    : position.includes("left")
+                      ? ["left", isTop ? "up" : "down"]
+                      : ["right", isTop ? "up" : "down"]
               }
               toast={toast}
             >

@@ -34,6 +34,11 @@ import {
   LEGACY_WORKTREE_BRANCH_PREFIX,
   WORKTREE_BRANCH_PREFIX,
 } from "@cafecode/shared/git";
+import {
+  providerStartupFailureDetail,
+  readProviderStartupFailureCategory,
+  type ProviderStartupFailureCategory,
+} from "@cafecode/shared/providerStartupFailure";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
@@ -158,6 +163,38 @@ class ManualCompactionUnavailableError extends Data.TaggedError(
 const isProviderAdapterRequestError = Schema.is(ProviderAdapterRequestError);
 const isProviderAdapterProcessError = Schema.is(ProviderAdapterProcessError);
 const isProviderDriverKind = Schema.is(ProviderDriverKind);
+
+/**
+ * Providers whose native resume cursor is strictly bound to one workspace
+ * directory. When a thread moves to another project or worktree, these drivers
+ * cannot reuse the old-workspace cursor and must open a fresh native session
+ * seeded with Cafe's visible prior conversation transcript.
+ */
+function isWorkspaceBoundResumeDriver(driver: ProviderDriverKind): boolean {
+  return driver === "gemini" || driver === "opencode" || driver === "axiom";
+}
+
+function readPersistedBindingCwd(binding: ProviderRuntimeBinding): string | undefined {
+  const payload = readRecord(binding.runtimePayload);
+  const payloadCwd = payload?.cwd;
+  if (typeof payloadCwd === "string" && payloadCwd.trim().length > 0) {
+    return payloadCwd.trim();
+  }
+  const cursor = readRecord(binding.resumeCursor);
+  if (binding.provider === "gemini") {
+    const cursorCwd = cursor?.cwd;
+    if (typeof cursorCwd === "string" && cursorCwd.trim().length > 0) {
+      return cursorCwd.trim();
+    }
+  }
+  if (binding.provider === "opencode") {
+    const cursorDirectory = cursor?.directory;
+    if (typeof cursorDirectory === "string" && cursorDirectory.trim().length > 0) {
+      return cursorDirectory.trim();
+    }
+  }
+  return undefined;
+}
 const RAW_PROVIDER_PROCESS_FAILURE_PATTERN =
   /\b(?:ProviderAdapterProcessError|Provider adapter process error|process exited with code|Claude Code process exited|Codex CLI .*failed to run)\b/i;
 
@@ -744,6 +781,17 @@ const make = Effect.gen(function* () {
     );
 
   const threadModelSelections = new Map<string, ModelSelection>();
+  // Retains visible-context bootstrap intent after opening a fresh session for
+  // a moved workspace-bound chat until an accepted non-steer turn consumes it,
+  // so a transient sendTurn failure or control-only materialization never drops
+  // prior conversation context on retry.
+  const pendingWorkspaceContextBootstraps = new Map<
+    ThreadId,
+    {
+      readonly providerInstanceId: ProviderInstanceId;
+      readonly cwd: string;
+    }
+  >();
 
   const getProviderSessionForThread = Effect.fnUntraced(function* (threadId: ThreadId) {
     return yield* providerService.listSessions().pipe(
@@ -926,6 +974,7 @@ const make = Effect.gen(function* () {
     };
     readonly codexNonSteerableTurnKind?: CodexNonSteerableTurnKind;
     readonly recoveryBarrier?: string;
+    readonly startupFailureCategory?: ProviderStartupFailureCategory;
   }) => {
     return orchestrationEngine.dispatch({
       type: "thread.activity.append",
@@ -955,6 +1004,9 @@ const make = Effect.gen(function* () {
             : {}),
           ...(input.recoveryBarrier !== undefined
             ? { recoveryBarrier: input.recoveryBarrier }
+            : {}),
+          ...(input.startupFailureCategory !== undefined
+            ? { startupFailureCategory: input.startupFailureCategory }
             : {}),
         },
         turnId: input.turnId,
@@ -1811,8 +1863,12 @@ const make = Effect.gen(function* () {
       readonly activeSessionResolved?: boolean;
       /** Only an actual turn request may reconcile pending numeric execution policy. */
       readonly applySubagentPolicyForTurn?: boolean;
-      /** Ordinary follow-up only, never a copied-history bootstrap or native review. */
+      /** Ordinary follow-up only, never a copied-history bootstrap. */
       readonly allowSubagentPolicyContinuation?: boolean;
+      /** Block fresh workspace replacement before native I/O when an explicit command cannot deliver visible context. */
+      readonly forbidWorkspaceContextBootstrap?: boolean;
+      /** Whether the thread already has visible messages prior to the current request. */
+      readonly hasPriorVisibleMessages?: boolean;
     },
   ) {
     const thread = options?.thread ?? (yield* resolveThread(threadId));
@@ -2028,6 +2084,67 @@ const make = Effect.gen(function* () {
         ? yield* resolveStandaloneTurnWorkspace(thread.id)
         : workspaceDirectories.cwd;
     const effectiveAdditionalDirectories = workspaceDirectories.additionalDirectories;
+    const persistedBindingForWorkspaceCheck =
+      isWorkspaceBoundResumeDriver(desiredDriverKind) &&
+      !providerResumeIdentityChanged &&
+      (activeSession === undefined ||
+        activeSession.providerInstanceId !== desiredInstanceId ||
+        activeSession.cwd === undefined)
+        ? Option.getOrUndefined(yield* providerSessionDirectory.getBinding(threadId))
+        : undefined;
+    const priorSameInstanceCwd =
+      activeSession !== undefined &&
+      activeSession.providerInstanceId === desiredInstanceId &&
+      activeSession.cwd !== undefined
+        ? activeSession.cwd
+        : persistedBindingForWorkspaceCheck !== undefined &&
+            persistedBindingForWorkspaceCheck.providerInstanceId === desiredInstanceId
+          ? readPersistedBindingCwd(persistedBindingForWorkspaceCheck)
+          : undefined;
+    const workspaceChangeRequiresFreshSession =
+      isWorkspaceBoundResumeDriver(desiredDriverKind) &&
+      !providerResumeIdentityChanged &&
+      effectiveCwd !== undefined &&
+      priorSameInstanceCwd !== undefined &&
+      effectiveCwd !== priorSameInstanceCwd;
+    const existingPendingWorkspaceBootstrap = pendingWorkspaceContextBootstraps.get(threadId);
+    const hasMatchingPendingWorkspaceBootstrap =
+      effectiveCwd !== undefined &&
+      existingPendingWorkspaceBootstrap !== undefined &&
+      existingPendingWorkspaceBootstrap.providerInstanceId === desiredInstanceId &&
+      existingPendingWorkspaceBootstrap.cwd === effectiveCwd;
+    const hasPriorVisibleMessagesForSession =
+      options?.hasPriorVisibleMessages ??
+      thread.messages.some(
+        (entry) =>
+          !(entry.role === "assistant" && entry.streaming) &&
+          (entry.text.trim().length > 0 || (entry.attachments?.length ?? 0) > 0),
+      );
+    const workspaceContextBootstrap =
+      (workspaceChangeRequiresFreshSession || hasMatchingPendingWorkspaceBootstrap) &&
+      hasPriorVisibleMessagesForSession;
+    if (options?.forbidWorkspaceContextBootstrap === true && workspaceContextBootstrap) {
+      return yield* new ProviderAdapterRequestError({
+        provider: "Axiom",
+        method: "_axiom/session/command",
+        detail:
+          "Send an ordinary message before running a native command in this copied or continued chat.",
+      });
+    }
+    const recordPendingWorkspaceContextBootstrap = () => {
+      if (workspaceChangeRequiresFreshSession && effectiveCwd !== undefined) {
+        if (hasPriorVisibleMessagesForSession) {
+          pendingWorkspaceContextBootstraps.set(threadId, {
+            providerInstanceId: desiredInstanceId,
+            cwd: effectiveCwd,
+          });
+        } else {
+          pendingWorkspaceContextBootstraps.delete(threadId);
+        }
+      } else if (providerResumeIdentityChanged) {
+        pendingWorkspaceContextBootstraps.delete(threadId);
+      }
+    };
     // Goal controls, startup adoption and runtime-mode changes are not new
     // numeric-policy turn requests. If another legitimate session change needs
     // materialization, retain only this exact selected owner's recorded policy.
@@ -2078,6 +2195,7 @@ const make = Effect.gen(function* () {
     ) => ({
       session,
       expectedSubagentPolicySession,
+      workspaceContextBootstrap,
       // Exact native evidence can already establish that an unchanged request
       // is in force. Do not falsely warn that this existing policy was lost.
       subagentLimitNotApplied:
@@ -2306,11 +2424,15 @@ const make = Effect.gen(function* () {
       }
 
       // Provider resume state is only meaningful inside the same provider
-      // continuation identity. A cross-driver switch such as Claude -> Codex,
-      // or a custom instance switch with a different continuation key, keeps
-      // Cafe's durable thread history but must start a fresh provider session.
-      const resumeCursor =
-        shouldRestartForModelChange || providerResumeIdentityChanged
+      // continuation identity, and for workspace-bound drivers only inside the
+      // same working directory. A cross-driver switch such as Claude -> Codex,
+      // a custom instance switch with a different continuation key, or moving a
+      // workspace-bound chat keeps Cafe's durable thread history and starts a
+      // fresh provider session. Explicit null prevents ProviderService from
+      // re-injecting the same instance's stale persisted cursor on a move.
+      const resumeCursor = workspaceChangeRequiresFreshSession
+        ? null
+        : shouldRestartForModelChange || providerResumeIdentityChanged
           ? undefined
           : (activeSession?.resumeCursor ?? undefined);
       yield* Effect.logInfo("provider command reactor restarting provider session", {
@@ -2330,6 +2452,7 @@ const make = Effect.gen(function* () {
         previousCwd: activeSession?.cwd,
         desiredCwd: effectiveCwd,
         cwdChanged,
+        workspaceChangeRequiresFreshSession,
         previousAdditionalDirectories: activeSession?.additionalDirectories ?? [],
         desiredAdditionalDirectories: effectiveAdditionalDirectories,
         additionalDirectoriesChanged,
@@ -2340,7 +2463,7 @@ const make = Effect.gen(function* () {
         shouldRestartForModelSelectionChange,
         restartResumeModelSelectionChanged,
         concurrencyChanged,
-        hasResumeCursor: resumeCursor !== undefined,
+        hasResumeCursor: resumeCursor !== undefined && resumeCursor !== null,
       });
       const restartedSession = yield* startProviderSession(
         resumeCursor !== undefined ? { resumeCursor } : undefined,
@@ -2382,11 +2505,15 @@ const make = Effect.gen(function* () {
         cwd: restartedSession.cwd,
         additionalDirectories: restartedSession.additionalDirectories,
       });
+      recordPendingWorkspaceContextBootstrap();
       yield* bindSessionToThread(restartedSession);
       return withSubagentLimitFallback(restartedSession);
     }
 
-    const startedSession = yield* startProviderSession(undefined);
+    const startedSession = yield* startProviderSession(
+      workspaceChangeRequiresFreshSession ? { resumeCursor: null } : undefined,
+    );
+    recordPendingWorkspaceContextBootstrap();
     yield* bindSessionToThread(startedSession);
     return withSubagentLimitFallback(startedSession);
   });
@@ -2441,7 +2568,6 @@ const make = Effect.gen(function* () {
     readonly axiomCommand?: ProviderSendTurnInput["axiomCommand"];
     readonly axiomWebEnabled?: boolean;
     readonly axiomMcpRevision?: number;
-    readonly codexReview?: ProviderSendTurnInput["codexReview"];
     readonly deliveryPriority?: ProviderSendTurnInput["deliveryPriority"];
     readonly inputOrigin?: ProviderSendTurnInput["inputOrigin"];
     readonly messageId?: MessageId;
@@ -2469,38 +2595,13 @@ const make = Effect.gen(function* () {
       );
     const requestedModelSelection =
       input.modelSelection ?? threadModelSelections.get(input.threadId) ?? thread.modelSelection;
-    if (input.codexReview !== undefined) {
-      const info = yield* providerService.getInstanceInfo(requestedModelSelection.instanceId);
-      if (
-        info.driverKind !== "codex" ||
-        (input.attachments?.length ?? 0) > 0 ||
-        (activeSession !== undefined &&
-          (activeSession.status !== "ready" || activeSession.activeTurnId !== undefined))
-      ) {
-        return yield* new ProviderAdapterRequestError({
-          provider: providerErrorLabel(info.driverKind),
-          method: "review/start",
-          detail: "Native review requires an idle Codex chat and no attachments.",
-        });
-      }
-    }
     // An explicit Cafe duplicate copies visible history but deliberately has
     // no native history. Admission comes from its projected domain event,
     // survives restart/failed materialization, and uses a constant-size lookup.
     const copiedContext = yield* sql<{ readonly pending: number }>`
       SELECT pending FROM projection_thread_context_bootstraps WHERE thread_id = ${input.threadId}
     `;
-    if (copiedContext[0]?.pending === 1 && input.codexReview !== undefined) {
-      // review/start ignores ordinary prompt text; admitting it here would
-      // consume the copy without ever delivering its visible conversation.
-      return yield* new ProviderAdapterRequestError({
-        provider: "Codex",
-        method: "review/start",
-        detail:
-          "Send a message in this copied chat before starting a native review, so Cafe can transfer its visible context.",
-      });
-    }
-    const shouldBootstrapProviderContext =
+    const preEnsureBootstrapProviderContext =
       copiedContext[0]?.pending === 1 ||
       (input.modelSelection !== undefined
         ? yield* shouldBootstrapProviderContinuationContext({
@@ -2509,7 +2610,7 @@ const make = Effect.gen(function* () {
             activeSession,
           })
         : false);
-    if (input.axiomCommand !== undefined && shouldBootstrapProviderContext) {
+    if (input.axiomCommand !== undefined && preEnsureBootstrapProviderContext) {
       // A local command cannot deliver copied model context or consume its
       // pending marker. Keep the bootstrap for the next ordinary prompt.
       return yield* new ProviderAdapterRequestError({
@@ -2519,10 +2620,17 @@ const make = Effect.gen(function* () {
           "Send an ordinary message before running a native command in this copied or continued chat.",
       });
     }
+    const hasPriorVisibleMessages = thread.messages.some(
+      (entry) =>
+        entry.id !== input.messageId &&
+        !(entry.role === "assistant" && entry.streaming) &&
+        (entry.text.trim().length > 0 || (entry.attachments?.length ?? 0) > 0),
+    );
     const {
       session: ensuredSession,
       expectedSubagentPolicySession,
       subagentLimitNotApplied,
+      workspaceContextBootstrap,
     } = yield* ensureSessionForThread(input.threadId, input.createdAt, {
       ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
       thread,
@@ -2530,9 +2638,12 @@ const make = Effect.gen(function* () {
       activeSession,
       activeSessionResolved: true,
       applySubagentPolicyForTurn: true,
-      allowSubagentPolicyContinuation:
-        input.codexReview === undefined && !shouldBootstrapProviderContext,
+      allowSubagentPolicyContinuation: !preEnsureBootstrapProviderContext,
+      forbidWorkspaceContextBootstrap: input.axiomCommand !== undefined,
+      hasPriorVisibleMessages,
     });
+    const shouldBootstrapProviderContext =
+      preEnsureBootstrapProviderContext || workspaceContextBootstrap;
     if (input.modelSelection !== undefined && input.rememberModelSelection !== false) {
       threadModelSelections.set(input.threadId, input.modelSelection);
     }
@@ -2567,10 +2678,11 @@ const make = Effect.gen(function* () {
       );
     }
     // Codex and Claude receive custom instructions through native session
-    // options. Retain the legacy first-turn behavior for remaining providers.
+    // options. Retain the legacy first-turn behavior for remaining providers,
+    // including fresh native sessions opened for a visible-context continuation.
     const systemPrompt =
       input.axiomCommand === undefined &&
-      isFirstUserMessageTurn &&
+      (isFirstUserMessageTurn || shouldBootstrapProviderContext) &&
       ensuredSession.provider !== "codex" &&
       ensuredSession.provider !== "claudeAgent"
         ? yield* readSystemPromptFileForInjection(serverConfig.systemPromptPath)
@@ -2630,9 +2742,6 @@ const make = Effect.gen(function* () {
       ...(expectedSubagentPolicySession !== undefined ? { expectedSubagentPolicySession } : {}),
       ...(input.deliveryPriority !== undefined ? { deliveryPriority: input.deliveryPriority } : {}),
       ...(input.inputOrigin !== undefined ? { inputOrigin: input.inputOrigin } : {}),
-      ...(input.codexReview !== undefined
-        ? { codexReview: input.codexReview, allowActiveTurnSteerFallback: false }
-        : {}),
       ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
       ...(input.intentSequence !== undefined ? { intentSequence: input.intentSequence } : {}),
       ...(input.allowActiveTurnSteerFallback !== undefined
@@ -2657,19 +2766,14 @@ const make = Effect.gen(function* () {
     return {
       request,
       copiedContextBootstrap: copiedContext[0]?.pending === 1,
-      // review/start inherits native review settings (which may select a
-      // separate review model). Do not publish the ordinary turn's submitted
-      // composer configuration as if those unsupported overrides were applied.
-      configuration: input.codexReview
-        ? undefined
-        : snapshotProviderTurnConfiguration({
-            session: ensuredSession,
-            request,
-            instanceId,
-            providerDisplayName,
-            models,
-            settingsSource: "submitted",
-          }),
+      configuration: snapshotProviderTurnConfiguration({
+        session: ensuredSession,
+        request,
+        instanceId,
+        providerDisplayName,
+        models,
+        settingsSource: "submitted",
+      }),
       activeTurnId: ensuredSession.status === "running" ? ensuredSession.activeTurnId : undefined,
       ...(subagentLimitNotApplied !== undefined ? { subagentLimitNotApplied } : {}),
     } satisfies PreparedProviderTurn;
@@ -2774,6 +2878,9 @@ const make = Effect.gen(function* () {
       turn.deliveryKind === "steer" ||
       turn.clientCorrelationId !== undefined ||
       turn.turnId === prepared.activeTurnId;
+    if (!steeredExistingTurn) {
+      pendingWorkspaceContextBootstraps.delete(prepared.request.threadId);
+    }
     if (prepared.copiedContextBootstrap && !steeredExistingTurn) {
       const acceptedAt = DateTime.formatIso(yield* DateTime.now);
       const identity = createHash("sha256")
@@ -3514,6 +3621,9 @@ const make = Effect.gen(function* () {
   const processTurnStartRequested = Effect.fn("processTurnStartRequested")(function* (
     event: Extract<ProviderIntentEvent, { type: "thread.turn-start-requested" }>,
   ) {
+    // Retain older review intents for history and existing owner reconciliation.
+    // Their description was never an ordinary prompt authorized for delivery.
+    if (event.payload.codexReview !== undefined) return;
     if (event.payload.scheduledFollowUp !== undefined) {
       yield* processScheduledFollowUpStart(event);
       return;
@@ -3660,10 +3770,17 @@ const make = Effect.gen(function* () {
         // diagnostics and can embed private paths or prompt material. Keep
         // the existing sanitized typed-provider errors, but never serialize
         // an arbitrary defect into the persisted work log or session banner.
+        const requestError = findProviderAdapterRequestError(cause);
+        const processError = findProviderAdapterProcessError(cause);
+        const startupFailureCategory = readProviderStartupFailureCategory(
+          processError?.startupFailureCategory ?? requestError?.startupFailureCategory,
+        );
         const detail =
-          findProviderAdapterRequestError(cause) || findProviderAdapterProcessError(cause)
-            ? formatFailureDetail(cause)
-            : "Cafe Code could not start this turn. Check the provider connection before trying again.";
+          startupFailureCategory !== undefined
+            ? providerStartupFailureDetail(startupFailureCategory)
+            : requestError || processError
+              ? formatFailureDetail(cause)
+              : "Cafe Code could not start this turn. Check the provider connection before trying again.";
         return setThreadSessionErrorOnTurnStartFailure({
           threadId: event.payload.threadId,
           detail,
@@ -3676,6 +3793,7 @@ const make = Effect.gen(function* () {
                   kind: "provider.turn.start.failed",
                   summary: "Provider turn start failed",
                   detail,
+                  ...(startupFailureCategory !== undefined ? { startupFailureCategory } : {}),
                   messageId: event.payload.messageId,
                   intentSequence: event.sequence,
                   turnId: null,
@@ -3829,7 +3947,6 @@ const make = Effect.gen(function* () {
             );
       if (
         event.payload.queuedFollowUp === undefined &&
-        event.payload.codexReview === undefined &&
         runtimeActiveSession?.status === "running" &&
         runtimeActiveSession.activeTurnId !== undefined &&
         runtimeActiveSession.providerInstanceId === desiredModelSelection.instanceId
@@ -4138,9 +4255,6 @@ const make = Effect.gen(function* () {
         threadId: event.payload.threadId,
         messageId: event.payload.messageId,
         intentSequence: event.sequence,
-        ...(event.payload.codexReview !== undefined
-          ? { codexReview: event.payload.codexReview, allowActiveTurnSteerFallback: false }
-          : {}),
         ...(event.payload.deliveryPriority !== undefined
           ? { deliveryPriority: event.payload.deliveryPriority }
           : {}),
@@ -4169,7 +4283,6 @@ const make = Effect.gen(function* () {
         activeTurnId: TurnId,
         cause: Cause.Cause<unknown>,
       ) => {
-        if (event.payload.codexReview !== undefined) return recoverTurnStartFailure(cause);
         // Claude priority cannot authorize Codex-specific active-turn recovery.
         // Preserve the failed input rather than creating an unbound fallback.
         if (event.payload.deliveryPriority !== undefined) return recoverTurnStartFailure(cause);
@@ -8128,6 +8241,9 @@ const make = Effect.gen(function* () {
           event.payload.projectId !== undefined ||
           event.payload.branch !== undefined ||
           event.payload.worktreePath !== undefined));
+    if (event.type === "thread.archived" || event.type === "thread.deleted") {
+      pendingWorkspaceContextBootstraps.delete(event.payload.threadId);
+    }
     if (isExplicitControl && "threadId" in event.payload) {
       const submission = transientRecoverySubmissions.get(event.payload.threadId);
       if (submission !== undefined) {

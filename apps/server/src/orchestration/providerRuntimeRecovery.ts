@@ -324,7 +324,8 @@ export const makeRuntimeRecoveryBarrierReader = Effect.gen(function* () {
         ), authenticated_prior_controls AS MATERIALIZED (
           SELECT candidate.sequence, candidate.event_type, candidate.turn_id,
             CASE WHEN json_type(event.payload_json, '$.scheduledFollowUp') IS NOT NULL
-              THEN 1 ELSE 0 END AS scheduled_followup
+              THEN 1 ELSE 0 END AS scheduled_followup,
+            json_type(event.payload_json, '$.codexReview') IS NOT NULL AS retired_review
           FROM prior_control_candidates AS candidate
           CROSS JOIN orchestration_events AS event ON event.sequence = candidate.sequence
           WHERE event.aggregate_kind = 'thread'
@@ -358,7 +359,7 @@ export const makeRuntimeRecoveryBarrierReader = Effect.gen(function* () {
               ) AND candidate.turn_id IS NULL)
             )
         ), latest_prior_control AS (
-          SELECT event_type, scheduled_followup FROM authenticated_prior_controls
+          SELECT event_type, scheduled_followup, retired_review FROM authenticated_prior_controls
           WHERE event_type <> 'thread.turn-interrupt-requested'
             OR turn_id IS NULL OR turn_id = ${turnId}
           ORDER BY sequence DESC LIMIT 1
@@ -370,6 +371,7 @@ export const makeRuntimeRecoveryBarrierReader = Effect.gen(function* () {
             AND event_type = 'thread.turn-start-requested'
             AND actor_kind = 'server'
             AND json_extract(payload_json, '$.threadId') = ${threadId}
+            AND json_type(payload_json, '$.codexReview') IS NULL
             AND json_extract(payload_json, '$.runtimeRecovery.sourceEventSequence') = ${sourceEventSequence}
             AND json_extract(payload_json, '$.runtimeRecovery.turnId') = ${turnId}
             AND json_extract(payload_json, '$.runtimeRecovery.sessionUpdatedAt') = ${sessionUpdatedAt}
@@ -408,6 +410,7 @@ export const makeRuntimeRecoveryBarrierReader = Effect.gen(function* () {
             SELECT 1 FROM latest_prior_control
             WHERE event_type IN ('thread.turn-start-requested', 'thread.turn-steer-requested')
               AND scheduled_followup = 0
+              AND retired_review = 0
           )
           AND (${recoveryIntentSequence} IS NULL OR EXISTS (SELECT 1 FROM exact_recovery_intent))
           AND (${transient === undefined ? 1 : 0} = 0 OR ((SELECT COUNT(*) FROM later_events) <= ${MAX_RECOVERY_SUFFIX_EVENTS}

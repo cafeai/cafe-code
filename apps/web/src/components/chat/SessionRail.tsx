@@ -174,6 +174,7 @@ interface SessionRailProps {
   readonly codexRecovery?: CodexRecoveryPresentation | null | undefined;
   readonly onStopCodexRecovery?: (() => void) | undefined;
   readonly codexRecoveryStopDisabled?: boolean;
+  readonly active?: boolean;
   readonly className?: string;
 }
 
@@ -181,7 +182,7 @@ export const SessionRail = memo(
   forwardRef<HTMLDivElement, SessionRailProps>(function SessionRail(props, ref) {
     const uiLocale = useUiLocale();
 
-    const sessionQuota = useProviderQuota(props.quotaContext, true);
+    const sessionQuota = useProviderQuota(props.quotaContext, props.active ?? true);
     const plan = props.plan;
     const hasPlan = Boolean(plan && plan.steps.length > 0);
     const subagents = (props.subagents ?? []).filter(

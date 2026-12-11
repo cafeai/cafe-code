@@ -22,6 +22,7 @@ import { ModelCapabilities } from "./model.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ClientSettingsSchema, ServerSettings } from "./settings.ts";
 import { ProviderPipelineDiagnostics } from "./providerPipelineDiagnostics.ts";
+import { WorkspaceStateSnapshot } from "./workspaceState.ts";
 
 const KeybindingsMalformedConfigIssue = Schema.Struct({
   kind: Schema.Literal("keybindings.malformed-config"),
@@ -948,13 +949,28 @@ export const ServerConfig = Schema.Struct({
   clientSettings: ClientSettingsSchema,
   /** Exact connection-scoped capability matching `privateVisualizationRead`. */
   visualizationsReadable: Schema.optionalKey(Schema.Boolean),
+  /** Normalized SQLite-backed workspace state (present when `capabilities.workspaceState` is true). */
+  workspaceState: Schema.optionalKey(WorkspaceStateSnapshot),
 });
 export type ServerConfig = typeof ServerConfig.Type;
+
+export const MAX_SYSTEM_PROMPT_BYTES = 256 * 1024;
 
 export const ServerOpenSystemPromptFileResult = Schema.Struct({
   path: TrimmedNonEmptyString,
 });
 export type ServerOpenSystemPromptFileResult = typeof ServerOpenSystemPromptFileResult.Type;
+
+export const ServerGetSystemPromptResult = Schema.Struct({
+  content: Schema.String.check(Schema.isMaxLength(MAX_SYSTEM_PROMPT_BYTES)),
+  exists: Schema.Boolean,
+});
+export type ServerGetSystemPromptResult = typeof ServerGetSystemPromptResult.Type;
+
+export const ServerSetSystemPromptInput = Schema.Struct({
+  content: Schema.String.check(Schema.isMaxLength(MAX_SYSTEM_PROMPT_BYTES)),
+});
+export type ServerSetSystemPromptInput = typeof ServerSetSystemPromptInput.Type;
 
 export class ServerSystemPromptFileError extends Schema.TaggedErrorClass<ServerSystemPromptFileError>()(
   "ServerSystemPromptFileError",
@@ -1026,6 +1042,12 @@ export const ServerConfigClientSettingsUpdatedPayload = Schema.Struct({
 export type ServerConfigClientSettingsUpdatedPayload =
   typeof ServerConfigClientSettingsUpdatedPayload.Type;
 
+export const ServerConfigWorkspaceStateUpdatedPayload = Schema.Struct({
+  workspaceState: WorkspaceStateSnapshot,
+});
+export type ServerConfigWorkspaceStateUpdatedPayload =
+  typeof ServerConfigWorkspaceStateUpdatedPayload.Type;
+
 export const ServerConfigStreamSnapshotEvent = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("snapshot"),
@@ -1065,12 +1087,21 @@ export const ServerConfigStreamClientSettingsUpdatedEvent = Schema.Struct({
 export type ServerConfigStreamClientSettingsUpdatedEvent =
   typeof ServerConfigStreamClientSettingsUpdatedEvent.Type;
 
+export const ServerConfigStreamWorkspaceStateUpdatedEvent = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("workspaceStateUpdated"),
+  payload: ServerConfigWorkspaceStateUpdatedPayload,
+});
+export type ServerConfigStreamWorkspaceStateUpdatedEvent =
+  typeof ServerConfigStreamWorkspaceStateUpdatedEvent.Type;
+
 export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamSnapshotEvent,
   ServerConfigStreamKeybindingsUpdatedEvent,
   ServerConfigStreamProviderStatusesEvent,
   ServerConfigStreamSettingsUpdatedEvent,
   ServerConfigStreamClientSettingsUpdatedEvent,
+  ServerConfigStreamWorkspaceStateUpdatedEvent,
 ]);
 export type ServerConfigStreamEvent = typeof ServerConfigStreamEvent.Type;
 

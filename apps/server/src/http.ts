@@ -16,6 +16,7 @@ import { decodeOtlpTraceRecords } from "@cafecode/shared/observability";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -48,10 +49,16 @@ import { resolveStaticDir, ServerConfig } from "./config.ts";
 import { readHttpsTrustCertificate } from "./httpsCertificate.ts";
 import { BrowserTraceCollector } from "./observability/Services/BrowserTraceCollector.ts";
 import {
+  NativePushRegisterInput,
+  NativePushUnregisterInput,
+  type NotificationError,
+} from "@cafecode/contracts";
+import {
   WebPushNotifications,
   type WebPushNotificationsError,
   WebPushSubscriptionInput,
 } from "./notifications/WebPushNotifications.ts";
+import { NativePushRegistry } from "./notifications/NativePushRegistry.ts";
 import { ProjectFaviconResolver } from "./project/Services/ProjectFaviconResolver.ts";
 import { ServerAuth } from "./auth/Services/ServerAuth.ts";
 import { respondToAuthError } from "./auth/http.ts";
@@ -569,6 +576,15 @@ const WebPushLocaleRequest = Schema.Struct({ subscription: WebPushSubscriptionIn
 const decodeWebPushSubscribeRequest = Schema.decodeUnknownEffect(WebPushSubscribeRequest);
 const decodeWebPushUnsubscribeRequest = Schema.decodeUnknownEffect(WebPushUnsubscribeRequest);
 const decodeWebPushLocaleRequest = Schema.decodeUnknownEffect(WebPushLocaleRequest);
+const decodeNativePushRegisterInput = Schema.decodeUnknownEffect(NativePushRegisterInput);
+const decodeNativePushUnregisterInput = Schema.decodeUnknownEffect(NativePushUnregisterInput);
+
+const respondToNotificationError = (error: NotificationError) =>
+  Effect.logWarning("native push route failed", { message: error.message }).pipe(
+    Effect.as(
+      HttpServerResponse.text(error.message, { status: 500, headers: browserApiCorsHeaders }),
+    ),
+  );
 
 const respondToWebPushError = (error: WebPushNotificationsError) =>
   Effect.logWarning("web push route failed", { detail: error.detail, cause: error.cause }).pipe(
@@ -680,6 +696,86 @@ export const webPushLocaleRouteLayer = HttpRouter.add(
   ),
 );
 
+export const nativePushStatusRouteLayer = HttpRouter.add(
+  "GET",
+  "/api/notifications/native-push/status",
+  Effect.gen(function* () {
+    yield* requireAuthenticatedRequest;
+    const registry = yield* Effect.serviceOption(NativePushRegistry);
+    if (Option.isNone(registry)) {
+      return HttpServerResponse.jsonUnsafe(
+        { fcmConfigured: false, registeredDeviceCount: 0 },
+        { headers: browserApiCorsHeaders },
+      );
+    }
+    const status = yield* registry.value.getStatus();
+    return HttpServerResponse.jsonUnsafe(status, { headers: browserApiCorsHeaders });
+  }).pipe(
+    Effect.catchTag("AuthError", respondToAuthError),
+    Effect.catchTag("NotificationError", respondToNotificationError),
+  ),
+);
+
+export const nativePushRegisterRouteLayer = HttpRouter.add(
+  "POST",
+  "/api/notifications/native-push/register",
+  Effect.gen(function* () {
+    const owner = yield* requireAuthenticatedRequest;
+    const registry = yield* Effect.serviceOption(NativePushRegistry);
+    if (Option.isNone(registry)) {
+      return HttpServerResponse.text("Native push registration is unavailable.", {
+        status: 503,
+        headers: browserApiCorsHeaders,
+      });
+    }
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const body = yield* readHttpJson(request).pipe(Effect.catch(() => Effect.succeed(null)));
+    const decoded = yield* decodeNativePushRegisterInput(body).pipe(
+      Effect.catch(() => Effect.succeed(null)),
+    );
+    if (decoded === null) {
+      return HttpServerResponse.text("Invalid native push registration payload.", {
+        status: 400,
+        headers: browserApiCorsHeaders,
+      });
+    }
+    yield* registry.value.register({ owner, device: decoded });
+    return HttpServerResponse.empty({ status: 204, headers: browserApiCorsHeaders });
+  }).pipe(
+    Effect.catchTag("AuthError", respondToAuthError),
+    Effect.catchTag("NotificationError", respondToNotificationError),
+  ),
+);
+
+const handleNativePushUnregister = Effect.gen(function* () {
+  const owner = yield* requireAuthenticatedRequest;
+  const registry = yield* Effect.serviceOption(NativePushRegistry);
+  if (Option.isNone(registry)) {
+    return HttpServerResponse.empty({ status: 204, headers: browserApiCorsHeaders });
+  }
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const body = yield* readHttpJson(request).pipe(Effect.catch(() => Effect.succeed(null)));
+  const decoded = yield* decodeNativePushUnregisterInput(body).pipe(
+    Effect.catch(() => Effect.succeed(null)),
+  );
+  if (decoded === null) {
+    return HttpServerResponse.text("Invalid native push unregister payload.", {
+      status: 400,
+      headers: browserApiCorsHeaders,
+    });
+  }
+  yield* registry.value.unregister({ owner, device: decoded });
+  return HttpServerResponse.empty({ status: 204, headers: browserApiCorsHeaders });
+}).pipe(
+  Effect.catchTag("AuthError", respondToAuthError),
+  Effect.catchTag("NotificationError", respondToNotificationError),
+);
+
+export const nativePushUnregisterRouteLayer = Layer.mergeAll(
+  HttpRouter.add("POST", "/api/notifications/native-push/unregister", handleNativePushUnregister),
+  HttpRouter.add("DELETE", "/api/notifications/native-push/unregister", handleNativePushUnregister),
+);
+
 // Receives DOM/state debug events from the web UI (see
 // apps/web/src/lib/mobileDebugLog.ts) and echoes them to the server log so
 // mobile composer behavior can be diagnosed without devtools on the device.
@@ -753,7 +849,13 @@ export const brandingSidebarImageUploadRouteLayer = HttpRouter.add(
   "POST",
   "/api/branding/sidebar-image",
   Effect.gen(function* () {
-    yield* requireAuthenticatedRequest;
+    const session = yield* requireAuthenticatedRequest;
+    if (session.role !== "owner") {
+      return HttpServerResponse.text("Only an owner connection can upload a sidebar image.", {
+        status: 403,
+        headers: browserApiCorsHeaders,
+      });
+    }
     const request = yield* HttpServerRequest.HttpServerRequest;
     const contentLengthHeader = request.headers["content-length"];
     if (contentLengthHeader) {

@@ -2,14 +2,13 @@ package com.cafeai.cafecode
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -17,6 +16,8 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -51,14 +52,13 @@ class MainActivity : AppCompatActivity() {
         val callback: (String) -> Unit,
     )
 
-    companion object {
-        private const val NOTIFICATION_CHANNEL_ID = "cafe_chat_updates"
-        private const val EXTRA_NOTIFICATION_TAG = "com.cafeai.cafecode.EXTRA_NOTIFICATION_TAG"
-    }
-
+    private lateinit var rootView: FrameLayout
     private lateinit var webView: WebView
     private lateinit var ioExecutor: ExecutorService
     private lateinit var protocol: AndroidBridgeProtocol
+
+    private var syncedBarColor: Int? = null
+    private var syncedBarIsDark: Boolean? = null
 
     private var activeReplyChannel: ((String) -> Unit)? = null
     private var pendingInvitationUrl: String? = null
@@ -69,6 +69,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
     private var networkCallbackRegistered = false
     private var connectivityManager: ConnectivityManager? = null
+    private var removePushTokenListener: (() -> Unit)? = null
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -76,7 +77,12 @@ class MainActivity : AppCompatActivity() {
             pendingNotificationRequest = null
             if (pending == null) return@registerForActivityResult
             if (granted) {
-                val posted = postNativeNotification(pending.title, pending.body, pending.tag)
+                val posted = AndroidNotifications.postNotification(
+                    context = this@MainActivity,
+                    title = pending.title,
+                    body = pending.body,
+                    tag = pending.tag,
+                )
                 pending.callback(if (posted) "sent" else "failed")
             } else {
                 pending.callback("cancelled")
@@ -126,8 +132,12 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        syncSystemBarsAppearance()
-        ensureNotificationChannel()
+        AndroidNotifications.ensureChannel(this)
+        removePushTokenListener = CafePushTokenProvider.addTokenListener { token ->
+            runOnUiThread {
+                pushNativeEvent("push-token", token = token)
+            }
+        }
 
         captureInvitationFromIntent(intent)
         captureNotificationTagFromIntent(intent)
@@ -195,8 +205,25 @@ class MainActivity : AppCompatActivity() {
                             callback("failed")
                             return@runOnUiThread
                         }
-                        val posted = postNativeNotification(title, body, tag)
+                        val posted = AndroidNotifications.postNotification(
+                            context = this@MainActivity,
+                            title = title,
+                            body = body,
+                            tag = tag,
+                        )
                         callback(if (posted) "sent" else "failed")
+                    }
+                }
+
+                override fun cancelNotification(tag: String) {
+                    runOnUiThread {
+                        AndroidNotifications.cancelNotification(this@MainActivity, tag)
+                    }
+                }
+
+                override fun reconcileActiveNotifications(activeTags: Set<String>) {
+                    runOnUiThread {
+                        AndroidNotifications.reconcileActiveNotifications(this@MainActivity, activeTags)
                     }
                 }
 
@@ -205,26 +232,95 @@ class MainActivity : AppCompatActivity() {
                     pendingNotificationTag = null
                     return value
                 }
+
+                override fun getNativePushToken(callback: (String?) -> Unit) {
+                    CafePushTokenProvider.fetchToken(applicationContext, callback)
+                }
+
+                override fun setSystemBarAppearance(backgroundColor: String, isDark: Boolean) {
+                    val parsedColor = try {
+                        Color.parseColor(backgroundColor)
+                    } catch (_: Exception) {
+                        return
+                    }
+                    runOnUiThread {
+                        if (isDestroyed || isFinishing) return@runOnUiThread
+                        syncedBarColor = parsedColor
+                        syncedBarIsDark = isDark
+                        if (::rootView.isInitialized) {
+                            rootView.setBackgroundColor(parsedColor)
+                        }
+                        window.decorView.setBackgroundColor(parsedColor)
+                        if (::webView.isInitialized) {
+                            webView.setBackgroundColor(parsedColor)
+                        }
+                        syncSystemBarsAppearance()
+                        if (BuildConfig.DEBUG) {
+                            val navContrast = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                window.isNavigationBarContrastEnforced
+                            } else {
+                                false
+                            }
+                            Log.d(
+                                "CafeSystemBars",
+                                "synced color=$backgroundColor isDark=$isDark navContrast=$navContrast",
+                            )
+                        }
+                    }
+                }
+
+                override fun performHaptic(kind: String) {
+                    val constant = when (kind) {
+                        "tick" -> HapticFeedbackConstants.CLOCK_TICK
+                        "confirm" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            HapticFeedbackConstants.CONFIRM
+                        } else {
+                            HapticFeedbackConstants.VIRTUAL_KEY
+                        }
+                        "reject" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            HapticFeedbackConstants.REJECT
+                        } else {
+                            HapticFeedbackConstants.LONG_PRESS
+                        }
+                        "longPress" -> HapticFeedbackConstants.LONG_PRESS
+                        "gestureThreshold" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
+                        } else {
+                            HapticFeedbackConstants.CLOCK_TICK
+                        }
+                        else -> return
+                    }
+                    runOnUiThread {
+                        if (isDestroyed || isFinishing || !::webView.isInitialized) return@runOnUiThread
+                        webView.performHapticFeedback(constant)
+                    }
+                }
             },
             ioExecutor = ioExecutor,
             mainExecutor = ContextCompat.getMainExecutor(this),
         )
 
-        val root = FrameLayout(this).apply {
+        val initialBgColor = ContextCompat.getColor(this, R.color.cafe_window_bg)
+        rootView = FrameLayout(this).apply {
+            setBackgroundColor(initialBgColor)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
-        webView = createConfiguredWebView()
-        root.addView(
+        window.decorView.setBackgroundColor(initialBgColor)
+        webView = createConfiguredWebView().apply {
+            setBackgroundColor(initialBgColor)
+        }
+        installSystemGestureExclusion(webView)
+        rootView.addView(
             webView,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, insets ->
             val area = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or
                     WindowInsetsCompat.Type.ime() or
@@ -233,7 +329,8 @@ class MainActivity : AppCompatActivity() {
             view.setPadding(area.left, area.top, area.right, area.bottom)
             WindowInsetsCompat.CONSUMED
         }
-        setContentView(root)
+        setContentView(rootView)
+        syncSystemBarsAppearance()
 
         onBackPressedDispatcher.addCallback(
             this,
@@ -430,62 +527,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun pushNativeEvent(type: String, url: String? = null, tag: String? = null) {
+    private fun pushNativeEvent(
+        type: String,
+        url: String? = null,
+        tag: String? = null,
+        token: String? = null,
+    ) {
         val channel = activeReplyChannel ?: return
-        channel(AndroidBridgeProtocol.encodeNativeEvent(type, url, tag))
-    }
-
-    private fun ensureNotificationChannel() {
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(NOTIFICATION_CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            NOTIFICATION_CHANNEL_ID,
-            getString(R.string.notification_channel_name),
-            NotificationManager.IMPORTANCE_DEFAULT,
-        ).apply {
-            description = getString(R.string.notification_channel_description)
-        }
-        manager.createNotificationChannel(channel)
-    }
-
-    private fun postNativeNotification(title: String, body: String, tag: String): Boolean {
-        val manager = getSystemService(NotificationManager::class.java) ?: return false
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            action = Intent.ACTION_MAIN
-            addCategory(Intent.CATEGORY_LAUNCHER)
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_NOTIFICATION_TAG, tag)
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            tag.hashCode(),
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notification = Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .apply {
-                if (body.isNotEmpty()) {
-                    setContentText(body)
-                    setStyle(Notification.BigTextStyle().bigText(body))
-                }
-            }
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .build()
-        return try {
-            manager.notify(tag, 0, notification)
-            true
-        } catch (_: Exception) {
-            false
-        }
+        channel(AndroidBridgeProtocol.encodeNativeEvent(type, url, tag, token))
     }
 
     private fun captureNotificationTagFromIntent(intent: Intent?) {
-        val tag = intent?.getStringExtra(EXTRA_NOTIFICATION_TAG)?.trim()?.takeIf { it.isNotEmpty() }
+        val tag = intent?.getStringExtra(AndroidNotifications.EXTRA_NOTIFICATION_TAG)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
             ?: return
-        intent.removeExtra(EXTRA_NOTIFICATION_TAG)
+        intent.removeExtra(AndroidNotifications.EXTRA_NOTIFICATION_TAG)
         val channel = activeReplyChannel
         if (channel != null) {
             channel(AndroidBridgeProtocol.encodeNativeEvent("notification-click", tag = tag))
@@ -508,9 +565,47 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun installSystemGestureExclusion(targetWebView: WebView) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        var lastWidth = -1
+        var lastHeight = -1
+        targetWebView.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            val width = view.width
+            val height = view.height
+            if (width <= 0 || height <= 0 || (width == lastWidth && height == lastHeight)) {
+                return@addOnLayoutChangeListener
+            }
+            lastWidth = width
+            lastHeight = height
+            val density = resources.displayMetrics.density
+            val stripWidthPx = (24f * density).toInt().coerceAtLeast(1)
+            val maxStripHeightPx = (180f * density).toInt()
+            val stripHeightPx = minOf(maxStripHeightPx, (height * 0.35f).toInt()).coerceAtLeast(1)
+            val bottom = (height * 0.85f).toInt()
+            val top = (bottom - stripHeightPx).coerceAtLeast(0)
+            ViewCompat.setSystemGestureExclusionRects(
+                view,
+                listOf(Rect(0, top, minOf(stripWidthPx, width), bottom)),
+            )
+        }
+    }
+
     private fun syncSystemBarsAppearance() {
-        val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+        val isDark = syncedBarIsDark
+            ?: ((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.navigationBarDividerColor = Color.TRANSPARENT
+            }
+        }
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = !isDark
             isAppearanceLightNavigationBars = !isDark
@@ -546,6 +641,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        syncSystemBarsAppearance()
         pushNativeEvent("resume")
     }
 
@@ -562,6 +658,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        removePushTokenListener?.invoke()
+        removePushTokenListener = null
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
         pendingAudioPermissionRequest?.deny()

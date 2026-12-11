@@ -14,7 +14,7 @@ independently admitted saved paths keep the authorization contract below.
 
 ## Custom instructions
 
-Settings → Chats → **Custom instructions** opens the selected server's existing `system-prompt.md` file. The RPC and filename remain compatible with older clients. Local desktop clients open the file in the configured editor; remote clients copy its server-side path.
+Settings → Agents → Defaults → **Custom instructions** opens the selected server's existing `system-prompt.md` file. The RPC and filename remain compatible with older clients. Local desktop clients open the file in the configured editor; remote clients copy its server-side path.
 
 Codex reads that file when Cafe materializes a session. The adapter supplies its trimmed contents separately from the user turn, and `thread/start` and `thread/resume` receive `developerInstructions` containing:
 

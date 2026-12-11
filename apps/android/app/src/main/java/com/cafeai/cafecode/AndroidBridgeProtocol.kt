@@ -11,7 +11,12 @@ interface BridgeHostActions {
     fun readClipboardText(): String?
     fun openExternal(url: String)
     fun showNotification(title: String, body: String, tag: String, callback: (String) -> Unit)
+    fun cancelNotification(tag: String)
+    fun reconcileActiveNotifications(activeTags: Set<String>)
     fun consumePendingNotificationTag(): String?
+    fun getNativePushToken(callback: (String?) -> Unit)
+    fun setSystemBarAppearance(backgroundColor: String, isDark: Boolean)
+    fun performHaptic(kind: String)
 }
 
 class AndroidBridgeProtocol(
@@ -24,13 +29,21 @@ class AndroidBridgeProtocol(
         const val APP_ORIGIN = "https://appassets.androidplatform.net"
         const val APP_ENTRY_URL = "$APP_ORIGIN/relay/connect"
 
-        fun encodeNativeEvent(type: String, url: String? = null, tag: String? = null): String {
+        fun encodeNativeEvent(
+            type: String,
+            url: String? = null,
+            tag: String? = null,
+            token: String? = null,
+        ): String {
             val event = JSONObject().put("type", type)
             if (url != null) {
                 event.put("url", url)
             }
             if (tag != null) {
                 event.put("tag", tag)
+            }
+            if (token != null) {
+                event.put("token", token)
             }
             return JSONObject()
                 .put("type", "event")
@@ -50,6 +63,12 @@ class AndroidBridgeProtocol(
                 false
             }
         }
+
+        private val HEX_COLOR_REGEX = Regex("^#[0-9a-fA-F]{6}$")
+
+        fun isValidHexColor(color: String): Boolean = HEX_COLOR_REGEX.matches(color)
+
+        val ALLOWED_HAPTIC_KINDS = setOf("tick", "confirm", "reject", "longPress", "gestureThreshold")
     }
 
     private fun sendOk(reply: (String) -> Unit, id: String, result: Any?) {
@@ -216,9 +235,59 @@ class AndroidBridgeProtocol(
                 }
             }
 
+            "cancelNotification" -> {
+                val tag = optNonNullString(params, "tag").trim().take(256)
+                if (tag.isNotEmpty()) {
+                    host.cancelNotification(tag)
+                }
+                sendOk(reply, id, null)
+            }
+
+            "reconcileActiveNotifications" -> {
+                val rawTags = params.optJSONArray("activeTags")
+                val activeTags = linkedSetOf<String>()
+                if (rawTags != null) {
+                    val limit = minOf(rawTags.length(), 512)
+                    for (index in 0 until limit) {
+                        val tag = rawTags.optString(index, "").trim().take(256)
+                        if (tag.isNotEmpty()) {
+                            activeTags.add(tag)
+                        }
+                    }
+                }
+                host.reconcileActiveNotifications(activeTags)
+                sendOk(reply, id, null)
+            }
+
             "consumePendingNotificationTag" -> {
                 val pendingTag = host.consumePendingNotificationTag()
                 sendOk(reply, id, pendingTag)
+            }
+
+            "getNativePushToken" -> host.getNativePushToken { token ->
+                val normalized = token?.trim()?.takeIf { it.isNotEmpty() && it.length <= 4096 }
+                sendOk(reply, id, normalized)
+            }
+
+            "setSystemBarAppearance" -> {
+                val backgroundColor = optNonNullString(params, "backgroundColor").trim()
+                if (!isValidHexColor(backgroundColor)) {
+                    sendError(reply, id, "INVALID_COLOR")
+                    return
+                }
+                val isDark = params.optBoolean("isDark", true)
+                host.setSystemBarAppearance(backgroundColor, isDark)
+                sendOk(reply, id, null)
+            }
+
+            "haptic" -> {
+                val kind = optNonNullString(params, "kind").trim()
+                if (!ALLOWED_HAPTIC_KINDS.contains(kind)) {
+                    sendError(reply, id, "INVALID_HAPTIC")
+                    return
+                }
+                host.performHaptic(kind)
+                sendOk(reply, id, null)
             }
 
             else -> sendError(reply, id, "UNKNOWN_METHOD")

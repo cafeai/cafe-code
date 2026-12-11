@@ -3132,6 +3132,403 @@ describe("ChatView full app (composer)", () => {
     });
   });
 
+  it("updates docked sidebar quota immediately when switching provider or model before sending", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "composer-rail-docking",
+    });
+
+    const baseSnapshot = createDraftOnlySnapshot();
+    const unsentCodexSnapshot = addThreadToSnapshot(baseSnapshot, THREAD_ID);
+    const snapshotWithUnsentCodexThread: OrchestrationReadModel = {
+      ...unsentCodexSnapshot,
+      threads: unsentCodexSnapshot.threads.map((thread) =>
+        thread.id === THREAD_ID
+          ? {
+              ...thread,
+              messages: [],
+              session: null,
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5.3-codex",
+              },
+            }
+          : thread,
+      ),
+    };
+
+    const pickProviderModel = async (instanceId: string, modelName: string) => {
+      const trigger = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-chat-provider-model-picker="true"]'),
+        "Unable to find composer model picker.",
+      );
+      await owner.own("picker", () => page.elementLocator(trigger).click());
+      const tab = await waitForElement(
+        () => document.querySelector<HTMLElement>(`[data-model-picker-provider="${instanceId}"]`),
+        `Unable to find provider tab ${instanceId} in model picker.`,
+      );
+      await owner.own("picker", () => page.elementLocator(tab).click());
+      const modelItem = await waitForElement(
+        () =>
+          Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((option) =>
+            option.textContent?.includes(modelName),
+          ) ?? null,
+        `Unable to find model ${modelName} in model picker.`,
+      );
+      await owner.own("picker", () => page.elementLocator(modelItem).click());
+    };
+
+    useUiStateStore.setState({ sessionRailDocked: true });
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: WIDE_FOOTER_VIEWPORT,
+        snapshot: snapshotWithUnsentCodexThread,
+        configureFixture: (nextFixture) => {
+          const baseCodex = nextFixture.serverConfig.providers[0]!;
+          const futureReset = Math.floor(Date.now() / 1_000) + 7_200;
+          nextFixture.serverConfig = {
+            ...nextFixture.serverConfig,
+            providers: [
+              {
+                ...baseCodex,
+                driver: ProviderDriverKind.make("codex"),
+                instanceId: ProviderInstanceId.make("codex"),
+                displayName: "Codex",
+                enabled: true,
+                installed: true,
+                status: "ready",
+                auth: { status: "authenticated" },
+                models: [
+                  {
+                    slug: "gpt-5.3-codex",
+                    name: "GPT-5.3 Codex",
+                    isCustom: false,
+                    capabilities: createModelCapabilities({ optionDescriptors: [] }),
+                  },
+                ],
+                accountRateLimits: {
+                  checkedAt: new Date().toISOString(),
+                  rateLimits: {
+                    limitId: "codex",
+                    primary: {
+                      usedPercent: 19,
+                      windowDurationMins: 10_080,
+                      resetsAt: futureReset,
+                    },
+                    credits: {
+                      hasCredits: true,
+                      unlimited: false,
+                      balance: "42277.62",
+                    },
+                  },
+                  rateLimitResetCredits: {
+                    availableCount: 0,
+                  },
+                },
+              },
+              {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                displayName: "Claude",
+                enabled: true,
+                installed: true,
+                version: "2.1.301",
+                status: "ready",
+                auth: { status: "authenticated" },
+                checkedAt: NOW_ISO,
+                models: [
+                  {
+                    slug: "claude-opus-5-5",
+                    name: "Claude Opus 5.5",
+                    isCustom: false,
+                    capabilities: createModelCapabilities({ optionDescriptors: [] }),
+                  },
+                  {
+                    slug: "claude-fable-5-1",
+                    name: "Claude Fable 5.1",
+                    isCustom: false,
+                    capabilities: createModelCapabilities({ optionDescriptors: [] }),
+                  },
+                ],
+                slashCommands: [],
+                skills: [],
+              },
+              {
+                driver: ProviderDriverKind.make("gemini"),
+                instanceId: ProviderInstanceId.make("gemini"),
+                displayName: "Gemini",
+                enabled: true,
+                installed: true,
+                version: "1.5.16",
+                status: "ready",
+                auth: { status: "authenticated" },
+                checkedAt: NOW_ISO,
+                models: [
+                  {
+                    slug: "gemini-4-neon",
+                    name: "Gemini 4 Neon",
+                    isCustom: false,
+                    capabilities: createModelCapabilities({ optionDescriptors: [] }),
+                  },
+                ],
+                slashCommands: [],
+                skills: [],
+                accountRateLimits: {
+                  checkedAt: new Date().toISOString(),
+                  rateLimits: {
+                    limitId: "gemini-5h",
+                    limitName: "Gemini Models",
+                    primary: {
+                      usedPercent: 12,
+                      windowDurationMins: 300,
+                      resetsAt: futureReset,
+                    },
+                  },
+                },
+              },
+            ],
+          };
+        },
+      });
+
+      await owner.own("rail", () =>
+        vi.waitFor(() => {
+          const railText = findSessionRail()?.textContent ?? "";
+          expect(railText).toContain("81% left");
+          expect(railText).toContain("42,277.62");
+        }),
+      );
+
+      await pickProviderModel("claudeAgent", "Claude Opus 5.5");
+
+      await owner.own("rail", () =>
+        vi.waitFor(() => {
+          const railText = findSessionRail()?.textContent ?? "";
+          expect(railText).not.toContain("81% left");
+          expect(railText).not.toContain("42,277.62");
+          expect(
+            wsRequests.filter(
+              (request) => request._tag === WS_METHODS.serverSubscribeProviderQuota,
+            ),
+          ).toHaveLength(1);
+        }),
+      );
+      expect(
+        wsRequests.find((request) => request._tag === WS_METHODS.serverSubscribeProviderQuota),
+      ).toMatchObject({ instanceId: "claudeAgent" });
+      expect(
+        wsRequests.find((request) => request._tag === WS_METHODS.serverSubscribeProviderQuota),
+      ).not.toHaveProperty("session");
+      expect(wsRequests.some((request) => request.type === "thread.turn.start")).toBe(false);
+
+      rpcHarness.emitStreamValue(WS_METHODS.serverSubscribeProviderQuota, {
+        report: {
+          source: "claude-cli",
+          observedAt: new Date().toISOString(),
+          meters: [
+            {
+              kind: "session",
+              group: "session",
+              usedPercent: 25,
+              resetsAt: null,
+              severity: "normal",
+              isActive: true,
+            },
+            {
+              kind: "weekly_all",
+              group: "weekly",
+              usedPercent: 40,
+              resetsAt: null,
+              severity: "normal",
+              isActive: false,
+            },
+            {
+              kind: "weekly_scoped",
+              group: "weekly",
+              usedPercent: 10,
+              modelLabel: "Fable",
+              resetsAt: null,
+              severity: "normal",
+              isActive: false,
+            },
+          ],
+        },
+      });
+
+      await owner.own("rail", () =>
+        vi.waitFor(() => {
+          const railText = findSessionRail()?.textContent ?? "";
+          expect(railText).toContain("75% left");
+          expect(railText).toContain("60% left");
+          expect(railText).not.toContain("Weekly · Fable");
+        }),
+      );
+
+      await pickProviderModel("claudeAgent", "Claude Fable 5.1");
+
+      await owner.own("rail", () =>
+        vi.waitFor(() => {
+          const railText = findSessionRail()?.textContent ?? "";
+          expect(railText).toContain("Weekly · Fable");
+          expect(railText).toContain("90% left");
+          expect(railText).not.toContain("60% left");
+        }),
+      );
+      expect(
+        wsRequests.filter((request) => request._tag === WS_METHODS.serverSubscribeProviderQuota),
+      ).toHaveLength(1);
+
+      await pickProviderModel("gemini", "Gemini 4 Neon");
+
+      await owner.own("rail", () =>
+        vi.waitFor(() => {
+          const railText = findSessionRail()?.textContent ?? "";
+          expect(railText).toContain("Gemini Models");
+          expect(railText).toContain("88% left");
+          expect(railText).not.toContain("75% left");
+          expect(railText).not.toContain("Weekly · Fable");
+          expect(
+            wsRequests.some(
+              (request) =>
+                request._tag === WS_METHODS.serverSubscribeGeminiQuotaRefresh &&
+                request.instanceId === "gemini",
+            ),
+          ).toBe(true);
+        }),
+      );
+
+      await pickProviderModel("codex", "GPT-5.3 Codex");
+
+      await owner.own("rail", () =>
+        vi.waitFor(() => {
+          const railText = findSessionRail()?.textContent ?? "";
+          expect(railText).toContain("81% left");
+          expect(railText).toContain("42,277.62");
+          expect(railText).not.toContain("Gemini Models");
+        }),
+      );
+      expect(wsRequests.some((request) => request.type === "thread.turn.start")).toBe(false);
+    });
+  });
+
+  it("shows selected Claude account usage in the docked sidebar for a fresh unsent draft even when draft fallback defaults to Codex", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "composer-rail-docking",
+    });
+    const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+
+    setDraftThreadWithoutWorktree();
+    useComposerDraftStore.setState({
+      stickyModelSelectionByProvider: {
+        [claudeInstanceId]: createModelSelection(claudeInstanceId, "claude-opus-5-5"),
+      },
+      stickyActiveProvider: claudeInstanceId,
+    });
+    useComposerDraftStore
+      .getState()
+      .setModelSelection(THREAD_REF, createModelSelection(claudeInstanceId, "claude-opus-5-5"));
+    useUiStateStore.setState({ sessionRailDocked: true });
+
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: WIDE_FOOTER_VIEWPORT,
+        snapshot: createDraftOnlySnapshot(),
+        configureFixture: (nextFixture) => {
+          const baseCodex = nextFixture.serverConfig.providers[0]!;
+          nextFixture.serverConfig = {
+            ...nextFixture.serverConfig,
+            providers: [
+              {
+                ...baseCodex,
+                accountRateLimits: {
+                  checkedAt: new Date().toISOString(),
+                  rateLimits: {
+                    limitId: "codex",
+                    primary: {
+                      usedPercent: 19,
+                      windowDurationMins: 10_080,
+                      resetsAt: Math.floor(Date.now() / 1_000) + 7_200,
+                    },
+                    credits: {
+                      hasCredits: true,
+                      unlimited: false,
+                      balance: "42277.62",
+                    },
+                  },
+                },
+              },
+              {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                instanceId: claudeInstanceId,
+                displayName: "Claude",
+                enabled: true,
+                installed: true,
+                version: "2.1.301",
+                status: "ready",
+                auth: { status: "authenticated" },
+                checkedAt: NOW_ISO,
+                models: [
+                  {
+                    slug: "claude-opus-5-5",
+                    name: "Claude Opus 5.5",
+                    isCustom: false,
+                    capabilities: createModelCapabilities({ optionDescriptors: [] }),
+                  },
+                ],
+                slashCommands: [],
+                skills: [],
+              },
+            ],
+          };
+        },
+      });
+
+      await owner.own("rail", () =>
+        vi.waitFor(() => {
+          const railText = findSessionRail()?.textContent ?? "";
+          expect(findSessionRail()).not.toBeNull();
+          expect(railText).not.toContain("81% left");
+          expect(railText).not.toContain("42,277.62");
+          expect(
+            wsRequests.filter(
+              (request) => request._tag === WS_METHODS.serverSubscribeProviderQuota,
+            ),
+          ).toHaveLength(1);
+        }),
+      );
+      expect(
+        wsRequests.find((request) => request._tag === WS_METHODS.serverSubscribeProviderQuota),
+      ).toMatchObject({ instanceId: "claudeAgent" });
+      expect(
+        wsRequests.find((request) => request._tag === WS_METHODS.serverSubscribeProviderQuota),
+      ).not.toHaveProperty("session");
+
+      rpcHarness.emitStreamValue(WS_METHODS.serverSubscribeProviderQuota, {
+        report: {
+          source: "claude-cli",
+          observedAt: new Date().toISOString(),
+          meters: [
+            {
+              kind: "session",
+              group: "session",
+              usedPercent: 14,
+              resetsAt: null,
+              severity: "normal",
+              isActive: true,
+            },
+          ],
+        },
+      });
+
+      await owner.own("rail", () =>
+        vi.waitFor(() => {
+          const railText = findSessionRail()?.textContent ?? "";
+          expect(railText).toContain("86% left");
+          expect(railText).not.toContain("81% left");
+        }),
+      );
+    });
+  });
+
   it("keeps the Tasks column aligned and full height while an Axiom provider warning is visible", async () => {
     const instanceId = ProviderInstanceId.make("axiom");
     const base = createSnapshotForTargetUser({
@@ -4461,20 +4858,22 @@ describe("ChatView full app (composer)", () => {
     },
   );
 
-  it("exposes the attach-image button in the mobile keyboard overlay", async () => {
+  it("keeps attach button before model, thinking level visible, and clean editor bounds in expanded mobile composer without a Tasks pill", async () => {
     // Headless Chromium reports a fine pointer, so force the touch media query
     // the composer uses to detect on-screen-keyboard devices.
     const restoreTouchMediaQuery = forceOnScreenKeyboardMediaQuery();
     const mounted = await mountChatView({
       viewport: COMPACT_FOOTER_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-mobile-attach-image" as MessageId,
-        targetText: "mobile attach image target",
-      }),
+      snapshot: createSnapshotWithRuntimeTaskProgress({ withAuthoredPlan: true }),
     });
 
     try {
-      useComposerDraftStore.getState().setPrompt(THREAD_REF, "attach on mobile");
+      useComposerDraftStore
+        .getState()
+        .setPrompt(
+          THREAD_REF,
+          Array.from({ length: 10 }, (_, index) => `Mobile line ${index + 1}`).join("\n"),
+        );
       await waitForLayout();
 
       const expandButton = await waitForElement(
@@ -4483,15 +4882,51 @@ describe("ChatView full app (composer)", () => {
       );
       expandButton.click();
 
-      // Focusing opens the on-screen-keyboard overlay, which hides the footer
-      // and surfaces the attach control alongside the primary action so touch
-      // users can add an image without a paste/drag affordance.
-      const overlayAttachButton = await waitForElement(
+      const footer = await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-chat-composer-footer="true"]'),
+        "Expected mobile composer footer to stay visible when expanded.",
+      );
+      expect(
+        document.querySelector('[data-chat-composer-mobile-pending-actions="true"]'),
+      ).toBeNull();
+      expect(document.querySelector('[data-composer-task-progress-trigger="true"]')).toBeNull();
+      expect(
+        footer.querySelector(
+          '[data-chat-composer-actions="right"] button[aria-label="Attach files or images"]',
+        ),
+      ).toBeNull();
+      const modelPicker = footer.querySelector<HTMLElement>(
+        '[data-chat-provider-model-picker="true"]',
+      );
+      const controlsButton = footer.querySelector<HTMLButtonElement>(
+        'button[aria-label="More composer controls"]',
+      );
+      expect(modelPicker).not.toBeNull();
+      expect(controlsButton).not.toBeNull();
+
+      const footerAttachButton = await waitForElement(
         () =>
-          document.querySelector<HTMLButtonElement>(
-            '[data-chat-composer-mobile-pending-actions="true"] button[aria-label="Attach files or images"]',
-          ),
-        "Unable to find mobile overlay attach-image button.",
+          footer.querySelector<HTMLButtonElement>('button[aria-label="Attach files or images"]'),
+        "Unable to find left-side mobile attach-image button.",
+      );
+      const rightActions = footer.querySelector<HTMLElement>(
+        '[data-chat-composer-actions="right"]',
+      );
+      expect(rightActions).not.toBeNull();
+      await waitForElement(
+        () => document.querySelector<HTMLButtonElement>('button[aria-label="Queue message"]'),
+        "Unable to find queue button in running mobile composer.",
+      );
+      expect(footerAttachButton.getBoundingClientRect().right).toBeLessThanOrEqual(
+        modelPicker!.getBoundingClientRect().left + 1,
+      );
+
+      const editor = await waitForComposerEditor();
+      expect(editor.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        footer.getBoundingClientRect().top + 1,
+      );
+      expect(controlsButton!.getBoundingClientRect().right).toBeLessThanOrEqual(
+        rightActions!.getBoundingClientRect().left + 1,
       );
 
       const fileInput = document.querySelector<HTMLInputElement>(
@@ -4504,7 +4939,7 @@ describe("ChatView full app (composer)", () => {
       fileInput!.click = () => {
         pickerOpened = true;
       };
-      overlayAttachButton.click();
+      footerAttachButton.click();
       expect(pickerOpened).toBe(true);
       fileInput!.click = originalClick;
     } finally {
@@ -8440,7 +8875,7 @@ describe("ChatView full app (composer)", () => {
     }
   });
 
-  it("keeps Send guarded when a mobile follow-up collapses the keyboard overlay", async () => {
+  it("keeps Send guarded when a mobile follow-up submits while expanded", async () => {
     const restoreTouchMediaQuery = forceOnScreenKeyboardMediaQuery();
     const mounted = await mountChatView({
       viewport: COMPACT_FOOTER_VIEWPORT,
@@ -8462,40 +8897,36 @@ describe("ChatView full app (composer)", () => {
       );
       expandButton.click();
 
-      const overlayQueueButton = await waitForElement(
+      const footerQueueButton = await waitForElement(
         () =>
           document.querySelector<HTMLButtonElement>(
-            '[data-chat-composer-mobile-pending-actions="true"] button[aria-label="Queue message"]',
+            '[data-chat-composer-actions="right"] button[aria-label="Queue message"]',
           ),
-        "Unable to find the mobile keyboard overlay Send button.",
+        "Unable to find the mobile footer Queue button.",
       );
       expect(
-        document.querySelector<HTMLButtonElement>(
-          '[data-chat-composer-mobile-pending-actions="true"] button[aria-label="Stop generation"]',
-        ),
+        document.querySelector<HTMLButtonElement>('button[aria-label="Stop generation"]'),
       ).toBeNull();
 
       // Let the synchronous expand gesture release before exercising the
       // next touch gesture, matching a real user tap after the keyboard has
       // opened rather than compressing both gestures into one animation frame.
       await waitForLayout();
-      overlayQueueButton.click();
+      footerQueueButton.click();
 
-      const guardedFooterQueueButton = await waitForElement(() => {
-        const button = document.querySelector<HTMLButtonElement>(
-          '[data-chat-composer-actions="right"] button[aria-label="Queue message"]',
-        );
-        return button?.disabled ? button : null;
-      }, "The mobile footer did not preserve the guarded Send action after hiding the keyboard.");
-      expect(document.querySelector('[data-cafe-followup-queue="true"]')).not.toBeNull();
+      await waitForElement(
+        () => document.querySelector<HTMLDivElement>('[data-cafe-followup-queue="true"]'),
+        "The mobile follow-up queue did not appear after queuing.",
+      );
+      await waitForElement(
+        () => document.querySelector<HTMLElement>('[data-chat-composer-mobile-collapsed="true"]'),
+        "The mobile composer did not collapse after queuing.",
+      );
+      expect(document.querySelector('[data-chat-composer-footer="true"]')).toBeNull();
       expect(useComposerDraftStore.getState().draftsByThreadKey[THREAD_KEY]?.prompt ?? "").toBe("");
       expect(
         document.querySelector<HTMLButtonElement>('button[aria-label="Stop generation"]'),
       ).toBeNull();
-
-      // A second activation at the same coordinates remains inert after the
-      // overlay-to-footer transition instead of interrupting the provider.
-      guardedFooterQueueButton.click();
       await waitForLayout();
       expect(
         wsRequests.some(
@@ -8508,6 +8939,88 @@ describe("ChatView full app (composer)", () => {
       await waitForElement(
         () => document.querySelector<HTMLButtonElement>('button[aria-label="Stop generation"]'),
         "Stop did not return after the mobile post-send guard elapsed.",
+      );
+    } finally {
+      await mounted.cleanup();
+      restoreTouchMediaQuery();
+    }
+  });
+
+  it("hides the collapsed mobile bottom toolbar and expands when swiped up", async () => {
+    const restoreTouchMediaQuery = forceOnScreenKeyboardMediaQuery();
+    const mounted = await mountChatView({
+      viewport: COMPACT_FOOTER_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "msg-user-mobile-collapsed-swipe" as MessageId,
+        targetText: "mobile collapsed toolbar target",
+      }),
+    });
+
+    try {
+      const expandButton = await waitForElement(
+        () => document.querySelector<HTMLButtonElement>('button[aria-label="Expand composer"]'),
+        "Unable to find compact composer expand button.",
+      );
+      expect(document.querySelector('[data-chat-composer-footer="true"]')).toBeNull();
+
+      const surface = document.querySelector<HTMLElement>(
+        '[data-chat-composer-mobile-collapsed="true"]',
+      );
+      expect(surface).not.toBeNull();
+
+      const startTouch = new Touch({
+        identifier: 1,
+        target: expandButton,
+        clientX: 160,
+        clientY: 720,
+      });
+      expandButton.dispatchEvent(
+        new TouchEvent("touchstart", {
+          bubbles: true,
+          cancelable: true,
+          touches: [startTouch],
+          targetTouches: [startTouch],
+          changedTouches: [startTouch],
+        }),
+      );
+      const moveTouch = new Touch({
+        identifier: 1,
+        target: expandButton,
+        clientX: 160,
+        clientY: 670,
+      });
+      expandButton.dispatchEvent(
+        new TouchEvent("touchmove", {
+          bubbles: true,
+          cancelable: true,
+          touches: [moveTouch],
+          targetTouches: [moveTouch],
+          changedTouches: [moveTouch],
+        }),
+      );
+      const endTouch = new Touch({
+        identifier: 1,
+        target: expandButton,
+        clientX: 160,
+        clientY: 660,
+      });
+      expandButton.dispatchEvent(
+        new TouchEvent("touchend", {
+          bubbles: true,
+          cancelable: true,
+          touches: [],
+          targetTouches: [],
+          changedTouches: [endTouch],
+        }),
+      );
+
+      await vi.waitFor(
+        () => {
+          expect(document.querySelector('[data-chat-composer-footer="true"]')).not.toBeNull();
+          const editor = document.querySelector<HTMLElement>('[data-testid="composer-editor"]');
+          expect(editor?.getAttribute("contenteditable")).toBe("true");
+        },
+        { timeout: 8_000, interval: 16 },
       );
     } finally {
       await mounted.cleanup();

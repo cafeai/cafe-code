@@ -282,16 +282,22 @@ describe("SidebarStatusBadge", () => {
       try {
         recordWsConnectionClosed();
         await waitForReconnect(mounted.host);
-        const settings = mounted.host.querySelector<HTMLButtonElement>(
-          '[data-sidebar="menu-button"]',
-        )!;
+        const settings = mounted.screen.getByRole("button", { name: "Settings", exact: true });
+        await expect.element(settings).toBeVisible();
         const chip = connectionChip(mounted.host)!;
-        const settingsBounds = settings.getBoundingClientRect();
+        const settingsBounds = settings.element().getBoundingClientRect();
         const chipBounds = chip.getBoundingClientRect();
         const hostBounds = mounted.host.getBoundingClientRect();
         expect(settingsBounds.width).toBeGreaterThan(40);
         expect(settingsBounds.right).toBeLessThanOrEqual(chipBounds.left);
         expect(chipBounds.right).toBeLessThanOrEqual(hostBounds.right);
+        for (const name of ["Archive", "Trash"]) {
+          const action = mounted.screen.getByRole("button", { name, exact: true });
+          await expect.element(action).toBeVisible();
+          const bounds = action.element().getBoundingClientRect();
+          expect(bounds.left).toBeGreaterThanOrEqual(hostBounds.left);
+          expect(bounds.right).toBeLessThanOrEqual(hostBounds.right);
+        }
         chip.focus();
         await userEvent.keyboard("{Enter}");
         await expect.element(page.getByText("Disconnected from Local fixture")).toBeVisible();

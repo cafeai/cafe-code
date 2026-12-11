@@ -40,7 +40,14 @@ import { Kbd } from "../ui/kbd";
 import { Skeleton } from "../ui/skeleton";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
-import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
+import {
+  SettingsNested,
+  SettingsNestedRow,
+  SettingsPageContainer,
+  SettingsReveal,
+  SettingsRow,
+  SettingsSection,
+} from "./settingsLayout";
 
 type CredentialOperation = "saving" | "removing" | null;
 
@@ -261,6 +268,8 @@ export function DictationSettings() {
   const [operation, setOperation] = useState<CredentialOperation>(null);
   const [feedbackCode, setFeedbackCode] = useState<OperationFeedback | null>(null);
   const [removeDialogOpen, setRemoveDialogOpen] = useState(false);
+  // Whether the owner opened the in-place form to replace a stored key.
+  const [replacingKey, setReplacingKey] = useState(false);
   const [removeErrorCode, setRemoveErrorCode] = useState<CredentialFeedbackCode | null>(null);
   const [globalSettings, setGlobalSettings] = useState<GlobalDictationSettingsState | null>(null);
   const [globalSettingsPending, setGlobalSettingsPending] = useState(false);
@@ -359,6 +368,16 @@ export function DictationSettings() {
   const configured = status?.configured === true;
   const canManage = status?.canManage === true;
   const isBusy = operation !== null;
+  // Without a stored key the entry field is the page's main action, so it is
+  // open; with one, it opens only from Replace key. Until the status is known
+  // it stays closed rather than flashing open and shut.
+  const keyFormOpen = status !== undefined && (!status.configured || replacingKey);
+  const closeKeyForm = useCallback(() => {
+    // Never keep a typed-but-unsent key in component state once its field is
+    // hidden: the closed form stays mounted (inert) so it can animate.
+    setNewApiKey("");
+    setReplacingKey(false);
+  }, []);
 
   const writeAuthoritativeStatus = useCallback(
     (nextStatus: DictationCredentialStatus) => {
@@ -398,6 +417,7 @@ export function DictationSettings() {
           primaryEnvironmentId,
         ).client.dictation.setApiKey({ apiKey });
         writeAuthoritativeStatus(nextStatus);
+        setReplacingKey(false);
         setFeedbackCode({
           kind: "success",
           code: configured ? "key-replaced" : "key-saved",
@@ -423,6 +443,7 @@ export function DictationSettings() {
       const nextStatus =
         await requireEnvironmentConnection(primaryEnvironmentId).client.dictation.clearApiKey();
       writeAuthoritativeStatus(nextStatus);
+      setReplacingKey(false);
       setRemoveDialogOpen(false);
       setFeedbackCode({ kind: "success", code: "key-removed" });
     } catch (error) {
@@ -467,9 +488,9 @@ export function DictationSettings() {
 
   return (
     <SettingsPageContainer
-      title={uiText("Dictation", undefined, undefined, uiLocale)}
+      title={uiText("Voice", undefined, undefined, uiLocale)}
       description={uiText(
-        "OpenAI live transcription for the composer. Needs a paid API project with Realtime access.",
+        "Dictate with OpenAI live transcription.",
         undefined,
         undefined,
         uiLocale,
@@ -487,6 +508,12 @@ export function DictationSettings() {
                     <InfoTip
                       label={uiText("About the OpenAI API key", undefined, undefined, uiLocale)}
                     >
+                      {uiText(
+                        "Needs a paid API project with Realtime access.",
+                        undefined,
+                        undefined,
+                        uiLocale,
+                      )}{" "}
                       {uiText(
                         "Only an owner can add, replace or remove the key. It stays in Cafe''s private server-side secret store; this page only learns whether a key is set, and dictation uses short-lived transcription credentials. Audio is sent to OpenAI only while you dictate.",
                         undefined,
@@ -545,85 +572,126 @@ export function DictationSettings() {
               </span>
             ) : null
           }
-          control={uiPresentation.statusBadge({
-            environmentReady: primaryEnvironmentId !== null,
-            isPending: statusQuery.isPending,
-            showPending: showStatusPending,
-            isError: statusQuery.isError,
-            status,
-          })}
-        >
-          <form className="mt-3 space-y-3 border-t border-border-subtle py-4" onSubmit={handleSave}>
-            <label className="block space-y-1.5">
-              <span className="block text-xs font-medium text-foreground">
-                {uiText("New OpenAI API key", undefined, undefined, uiLocale)}
-              </span>
-              <Input
-                type="password"
-                autoComplete="new-password"
-                autoCapitalize="none"
-                spellCheck={false}
-                maxLength={DICTATION_API_KEY_MAX_CHARS}
-                value={newApiKey}
-                onChange={(event) => {
-                  setNewApiKey(event.target.value);
-                  setFeedbackCode(null);
-                }}
-                placeholder={
-                  configured
-                    ? uiText("Enter a replacement key", undefined, undefined, uiLocale)
-                    : uiText("Enter an API key", undefined, undefined, uiLocale)
-                }
-                disabled={!canManage || isBusy}
-                aria-describedby="dictation-api-key-help"
-              />
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="submit"
-                size="sm"
-                disabled={!canManage || isBusy || newApiKey.trim().length === 0}
-              >
-                {/* The spinner takes the icon's place so the label and width stay put. */}
-                {operation === "saving" ? (
-                  <Spinner className="size-3.5" />
-                ) : (
-                  <KeyRoundIcon className="size-3.5" />
-                )}
-                {configured
-                  ? uiText("Replace key", undefined, undefined, uiLocale)
-                  : uiText("Save key", undefined, undefined, uiLocale)}
-              </Button>
+          control={
+            <>
+              {uiPresentation.statusBadge({
+                environmentReady: primaryEnvironmentId !== null,
+                isPending: statusQuery.isPending,
+                showPending: showStatusPending,
+                isError: statusQuery.isError,
+                status,
+              })}
               {configured ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={!canManage || isBusy}
-                  onClick={() => {
-                    setRemoveErrorCode(null);
-                    setRemoveDialogOpen(true);
-                  }}
-                >
-                  {uiText("Remove key", undefined, undefined, uiLocale)}
-                </Button>
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    aria-expanded={keyFormOpen}
+                    aria-controls="dictation-api-key-form"
+                    disabled={!canManage || isBusy}
+                    onClick={() => {
+                      if (keyFormOpen) closeKeyForm();
+                      else {
+                        setFeedbackCode(null);
+                        setReplacingKey(true);
+                      }
+                    }}
+                  >
+                    {uiText("Replace key", undefined, undefined, uiLocale)}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive-outline"
+                    disabled={!canManage || isBusy}
+                    onClick={() => {
+                      closeKeyForm();
+                      setRemoveErrorCode(null);
+                      setRemoveDialogOpen(true);
+                    }}
+                  >
+                    {uiText("Remove key", undefined, undefined, uiLocale)}
+                  </Button>
+                </>
               ) : null}
-            </div>
-          </form>
+            </>
+          }
+        >
+          {/* The key is entered in place: open while no key is stored, and
+              revealed by Replace key once one is. Closing clears the field. */}
+          <SettingsReveal open={keyFormOpen}>
+            <form
+              id="dictation-api-key-form"
+              className="flex flex-col gap-2 pt-1 pb-3.5 sm:flex-row sm:items-center"
+              onSubmit={handleSave}
+            >
+              <label className="min-w-0 flex-1">
+                <span className="sr-only">
+                  {uiText("New OpenAI API key", undefined, undefined, uiLocale)}
+                </span>
+                <Input
+                  type="password"
+                  autoComplete="new-password"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  maxLength={DICTATION_API_KEY_MAX_CHARS}
+                  value={newApiKey}
+                  onChange={(event) => {
+                    setNewApiKey(event.target.value);
+                    setFeedbackCode(null);
+                  }}
+                  placeholder={
+                    configured
+                      ? uiText("Enter a replacement key", undefined, undefined, uiLocale)
+                      : uiText("Enter an API key", undefined, undefined, uiLocale)
+                  }
+                  disabled={!canManage || isBusy}
+                  aria-describedby="dictation-api-key-help"
+                />
+              </label>
+              <div className="flex shrink-0 items-center gap-2">
+                {configured ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={isBusy}
+                    onClick={closeKeyForm}
+                  >
+                    {uiText("Cancel", undefined, undefined, uiLocale)}
+                  </Button>
+                ) : null}
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={!canManage || isBusy || newApiKey.trim().length === 0}
+                >
+                  {/* The spinner takes the icon's place so the label and width stay put. */}
+                  {operation === "saving" ? (
+                    <Spinner className="size-3.5" />
+                  ) : (
+                    <KeyRoundIcon className="size-3.5" />
+                  )}
+                  {uiText("Save key", undefined, undefined, uiLocale)}
+                </Button>
+              </div>
+            </form>
+          </SettingsReveal>
         </SettingsRow>
       </SettingsSection>
 
       {isMacDesktop ? (
         <SettingsSection
-          searchId="dictation.global"
           title={uiText("Global dictation", undefined, undefined, uiLocale)}
           icon={<KeyboardIcon className="size-3.5" />}
         >
           <SettingsRow
+            searchId="dictation.global"
             title={
               <span className="inline-flex items-center gap-1.5">
                 <UiMessage
-                  message="Enable on this Mac<slot1></slot1>"
+                  message="Dictate in any app<slot1></slot1>"
                   slots={{
                     slot1: (
                       <InfoTip
@@ -650,7 +718,7 @@ export function DictationSettings() {
               </span>
             }
             description={uiText(
-              "Dictate into any Mac app. Insert needs Accessibility permission.",
+              "Insert needs Accessibility permission.",
               undefined,
               undefined,
               uiLocale,
@@ -686,47 +754,51 @@ export function DictationSettings() {
                 />
               )
             }
-          />
-          <SettingsRow
-            searchId="dictation.shortcut"
-            title={uiText("Shortcut", undefined, undefined, uiLocale)}
-            description={
-              capturingShortcut
-                ? uiText("⌘⇧ + one key · Esc cancels", undefined, undefined, uiLocale)
-                : uiText("⌘⇧ + one key", undefined, undefined, uiLocale)
-            }
-            status={
-              shortcutCaptureHintCode ? (
-                <span className="text-destructive" role="alert">
-                  {formatDictationFeedback(shortcutCaptureHintCode, uiLocale)}
-                </span>
-              ) : null
-            }
-            control={
-              <div className="flex items-center gap-2">
-                <Kbd className="h-6 px-2 text-foreground">
-                  {globalSettings
-                    ? macShortcutLabel(globalSettings.shortcut)
-                    : uiText("⌘ ⇧ ,", undefined, undefined, uiLocale)}
-                </Kbd>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="min-w-18"
-                  disabled={!globalSettings || globalSettingsPending}
-                  onClick={() => {
-                    setShortcutCaptureHintCode(null);
-                    setCapturingShortcut((current) => !current);
-                  }}
-                >
-                  {capturingShortcut
-                    ? uiText("Cancel", undefined, undefined, uiLocale)
-                    : uiText("Change", undefined, undefined, uiLocale)}
-                </Button>
-              </div>
-            }
-          />
+          >
+            {/* The shortcut only matters while global dictation is on. */}
+            <SettingsNested open={globalSettings?.enabled === true}>
+              <SettingsNestedRow
+                searchId="dictation.shortcut"
+                title={uiText("Shortcut", undefined, undefined, uiLocale)}
+                description={
+                  capturingShortcut
+                    ? uiText("⌘⇧ + one key · Esc cancels", undefined, undefined, uiLocale)
+                    : uiText("⌘⇧ + one key", undefined, undefined, uiLocale)
+                }
+                status={
+                  shortcutCaptureHintCode ? (
+                    <span className="text-destructive" role="alert">
+                      {formatDictationFeedback(shortcutCaptureHintCode, uiLocale)}
+                    </span>
+                  ) : null
+                }
+                control={
+                  <div className="flex items-center gap-2">
+                    <Kbd className="h-6 px-2 text-foreground">
+                      {globalSettings
+                        ? macShortcutLabel(globalSettings.shortcut)
+                        : uiText("⌘ ⇧ ,", undefined, undefined, uiLocale)}
+                    </Kbd>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-w-18"
+                      disabled={!globalSettings || globalSettingsPending}
+                      onClick={() => {
+                        setShortcutCaptureHintCode(null);
+                        setCapturingShortcut((current) => !current);
+                      }}
+                    >
+                      {capturingShortcut
+                        ? uiText("Cancel", undefined, undefined, uiLocale)
+                        : uiText("Change", undefined, undefined, uiLocale)}
+                    </Button>
+                  </div>
+                }
+              />
+            </SettingsNested>
+          </SettingsRow>
         </SettingsSection>
       ) : null}
 

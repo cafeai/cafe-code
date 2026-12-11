@@ -49,7 +49,7 @@ not determine its project association.
   [Desk and chat tabs](desk-tabs.md) for pending/error and opening behavior.
 - In **Projects → Chats**, hover a saved row or focus it with the keyboard to
   reveal its archive action. Touch screens show it directly. Archived chats can
-  be restored from **Settings → Archived threads**. Move to Recycle Bin remains
+  be restored from **Settings → Chat history → Archive**. Move to Trash remains
   available in the row's context menu, with restore in **Recently Deleted**.
 - Closing a Desk tab is view-only. It does not delete or archive the chat, stop
   the agent, or discard saved input. Rename and archive use the familiar sidebar

@@ -1,12 +1,20 @@
 import {
+  ClientSettingsSchema,
+  DEFAULT_MACHINE_SETTINGS,
+  DefaultEditorSelection,
   DesktopAppIconSourceSchema,
   DesktopAppIconVariantSchema,
   DesktopServerExposureModeSchema,
   DesktopUpdateChannelSchema,
+  PowerSaveBlockerMode,
+  type DefaultEditorSelection as DefaultEditorSelectionValue,
   type DesktopAppIconSource,
   type DesktopAppIconVariant,
   type DesktopServerExposureMode,
   type DesktopUpdateChannel,
+  type MachineSettings,
+  type MachineSettingsPatch,
+  type PowerSaveBlockerMode as PowerSaveBlockerModeValue,
 } from "@cafecode/contracts";
 import { fromLenientJson } from "@cafecode/shared/schemaJson";
 import * as Context from "effect/Context";
@@ -38,6 +46,10 @@ export interface DesktopSettings {
   readonly appIconSource: DesktopAppIconSource;
   /** Which accent/theme rendering of the variant is stored privately, if any. */
   readonly appIconThemedKey: string | null;
+  /** Tier 1 machine-local settings bound strictly to this computer. */
+  readonly defaultEditor: DefaultEditorSelectionValue;
+  readonly powerSaveBlockerMode: PowerSaveBlockerModeValue;
+  readonly keepAwakeWithLidClosed: boolean;
 }
 
 export interface DesktopSettingsChange {
@@ -55,6 +67,9 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   appIconVariant: "standard",
   appIconSource: "default",
   appIconThemedKey: null,
+  defaultEditor: DEFAULT_MACHINE_SETTINGS.defaultEditor,
+  powerSaveBlockerMode: DEFAULT_MACHINE_SETTINGS.powerSaveBlockerMode,
+  keepAwakeWithLidClosed: DEFAULT_MACHINE_SETTINGS.keepAwakeWithLidClosed,
 };
 
 const THEMED_APP_ICON_KEY_PATTERN = /^(?:standard|dekai)-[a-z]{1,16}-(?:dark|light)$/u;
@@ -82,13 +97,18 @@ const DesktopSettingsDocument = Schema.Struct({
   appIconVariant: Schema.optionalKey(DesktopAppIconVariantSchema),
   appIconSource: Schema.optionalKey(DesktopAppIconSourceSchema),
   appIconThemedKey: Schema.optionalKey(Schema.String),
+  defaultEditor: Schema.optionalKey(DefaultEditorSelection),
+  powerSaveBlockerMode: Schema.optionalKey(PowerSaveBlockerMode),
+  keepAwakeWithLidClosed: Schema.optionalKey(Schema.Boolean),
 });
 
 type DesktopSettingsDocument = typeof DesktopSettingsDocument.Type;
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 const DesktopSettingsJson = fromLenientJson(DesktopSettingsDocument);
+const LegacyClientSettingsJson = fromLenientJson(ClientSettingsSchema);
 const decodeDesktopSettingsJson = Schema.decodeEffect(DesktopSettingsJson);
+const decodeLegacyClientSettingsJson = Schema.decodeEffect(LegacyClientSettingsJson);
 const encodeDesktopSettingsJson = Schema.encodeEffect(DesktopSettingsJson);
 
 const settingsChange = (settings: DesktopSettings, changed: boolean): DesktopSettingsChange => ({
@@ -139,6 +159,9 @@ export interface DesktopAppSettingsShape {
     /** Omit to keep the stored key; null clears it. */
     readonly themedKey?: string | null;
   }) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+  readonly setMachineSettings: (
+    patch: MachineSettingsPatch,
+  ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
 }
 
 export class DesktopAppSettings extends Context.Service<
@@ -184,6 +207,9 @@ function normalizeDesktopSettingsDocument(
       THEMED_APP_ICON_KEY_PATTERN.test(parsed.appIconThemedKey)
         ? parsed.appIconThemedKey
         : null,
+    defaultEditor: parsed.defaultEditor ?? defaultSettings.defaultEditor,
+    powerSaveBlockerMode: parsed.powerSaveBlockerMode ?? defaultSettings.powerSaveBlockerMode,
+    keepAwakeWithLidClosed: parsed.keepAwakeWithLidClosed ?? defaultSettings.keepAwakeWithLidClosed,
   };
 }
 
@@ -219,6 +245,15 @@ function toDesktopSettingsDocument(
   }
   if (settings.appIconThemedKey !== null) {
     document.appIconThemedKey = settings.appIconThemedKey;
+  }
+  if (settings.defaultEditor !== defaults.defaultEditor) {
+    document.defaultEditor = settings.defaultEditor;
+  }
+  if (settings.powerSaveBlockerMode !== defaults.powerSaveBlockerMode) {
+    document.powerSaveBlockerMode = settings.powerSaveBlockerMode;
+  }
+  if (settings.keepAwakeWithLidClosed !== defaults.keepAwakeWithLidClosed) {
+    document.keepAwakeWithLidClosed = settings.keepAwakeWithLidClosed;
   }
 
   return document;
@@ -296,26 +331,96 @@ function setAppIcon(
       };
 }
 
-function readSettings(
-  fileSystem: FileSystem.FileSystem,
-  settingsPath: string,
-  appVersion: string,
-): Effect.Effect<DesktopSettings> {
-  const defaultSettings = resolveDefaultDesktopSettings(appVersion);
+function setMachineSettings(
+  settings: DesktopSettings,
+  patch: MachineSettingsPatch,
+): DesktopSettings {
+  const defaultEditor = patch.defaultEditor ?? settings.defaultEditor;
+  const powerSaveBlockerMode = patch.powerSaveBlockerMode ?? settings.powerSaveBlockerMode;
+  const keepAwakeWithLidClosed = patch.keepAwakeWithLidClosed ?? settings.keepAwakeWithLidClosed;
+  return settings.defaultEditor === defaultEditor &&
+    settings.powerSaveBlockerMode === powerSaveBlockerMode &&
+    settings.keepAwakeWithLidClosed === keepAwakeWithLidClosed
+    ? settings
+    : {
+        ...settings,
+        defaultEditor,
+        powerSaveBlockerMode,
+        keepAwakeWithLidClosed,
+      };
+}
 
-  return fileSystem.readFileString(settingsPath).pipe(
+export function extractMachineSettings(settings: DesktopSettings): MachineSettings {
+  return {
+    defaultEditor: settings.defaultEditor,
+    powerSaveBlockerMode: settings.powerSaveBlockerMode,
+    keepAwakeWithLidClosed: settings.keepAwakeWithLidClosed,
+  };
+}
+
+function readLegacyMachineSettingsSeed(
+  fileSystem: FileSystem.FileSystem,
+  clientSettingsPath: string,
+): Effect.Effect<Option.Option<MachineSettings>> {
+  return fileSystem.readFileString(clientSettingsPath).pipe(
     Effect.option,
     Effect.flatMap(
       Option.match({
-        onNone: () => Effect.succeed(defaultSettings),
+        onNone: () => Effect.succeed(Option.none<MachineSettings>()),
         onSome: (raw) =>
-          decodeDesktopSettingsJson(raw).pipe(
-            Effect.map((parsed) => normalizeDesktopSettingsDocument(parsed, appVersion)),
-            Effect.catch(() => Effect.succeed(defaultSettings)),
+          decodeLegacyClientSettingsJson(raw).pipe(
+            Effect.map((legacy) =>
+              Option.some<MachineSettings>({
+                defaultEditor: legacy.defaultEditor,
+                powerSaveBlockerMode: legacy.powerSaveBlockerMode,
+                keepAwakeWithLidClosed: legacy.keepAwakeWithLidClosed,
+              }),
+            ),
+            Effect.catch(() => Effect.succeed(Option.none<MachineSettings>())),
           ),
       }),
     ),
   );
+}
+
+function readSettings(
+  fileSystem: FileSystem.FileSystem,
+  settingsPath: string,
+  clientSettingsPath: string,
+  appVersion: string,
+): Effect.Effect<DesktopSettings> {
+  const defaultSettings = resolveDefaultDesktopSettings(appVersion);
+
+  return Effect.gen(function* () {
+    const rawOption = yield* fileSystem.readFileString(settingsPath).pipe(Effect.option);
+    const parsedOption = yield* Option.match(rawOption, {
+      onNone: () => Effect.succeed(Option.none<DesktopSettingsDocument>()),
+      onSome: (raw) =>
+        decodeDesktopSettingsJson(raw).pipe(
+          Effect.map((doc) => Option.some(doc)),
+          Effect.catch(() => Effect.succeed(Option.none<DesktopSettingsDocument>())),
+        ),
+    });
+    const base = Option.match(parsedOption, {
+      onNone: () => defaultSettings,
+      onSome: (parsed) => normalizeDesktopSettingsDocument(parsed, appVersion),
+    });
+    const needsSeed = Option.match(parsedOption, {
+      onNone: () => true,
+      onSome: (parsed) =>
+        parsed.defaultEditor === undefined &&
+        parsed.powerSaveBlockerMode === undefined &&
+        parsed.keepAwakeWithLidClosed === undefined,
+    });
+    if (!needsSeed) {
+      return base;
+    }
+    const seed = yield* readLegacyMachineSettingsSeed(fileSystem, clientSettingsPath);
+    return Option.match(seed, {
+      onNone: () => base,
+      onSome: (machine) => setMachineSettings(base, machine),
+    });
+  });
 }
 
 const writeSettings = Effect.fn("desktop.settings.writeSettings")(function* (input: {
@@ -371,6 +476,7 @@ export const layer = Layer.effect(
         const settings = yield* readSettings(
           fileSystem,
           environment.desktopSettingsPath,
+          environment.clientSettingsPath,
           environment.appVersion,
         );
         return yield* SynchronizedRef.setAndGet(settingsRef, settings);
@@ -406,6 +512,10 @@ export const layer = Layer.effect(
           Effect.withSpan("desktop.settings.setAppIcon", {
             attributes: { variant: input.variant, source: input.source },
           }),
+        ),
+      setMachineSettings: (patch) =>
+        persist((settings) => setMachineSettings(settings, patch)).pipe(
+          Effect.withSpan("desktop.settings.setMachineSettings"),
         ),
     });
   }),
@@ -445,6 +555,7 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
             : update((settings) => setGlobalDictationShortcut(settings, normalized));
         },
         setAppIcon: (input) => update((settings) => setAppIcon(settings, input)),
+        setMachineSettings: (patch) => update((settings) => setMachineSettings(settings, patch)),
       });
     }),
   );

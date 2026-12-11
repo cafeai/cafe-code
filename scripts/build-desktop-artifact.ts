@@ -1002,6 +1002,7 @@ export function resolveMacDesktopBuildConfig(
         to: "mac-dictation-target",
       },
       { from: "apps/desktop/resources/mac-keep-awake", to: "mac-keep-awake" },
+      { from: "apps/desktop/resources/mac-notifications.node", to: "mac-notifications.node" },
       {
         from: "apps/desktop/resources/mac-provider-daemon-control",
         to: "mac-provider-daemon-control",
@@ -1112,6 +1113,8 @@ const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       "apps/server/dist/cafe-mcp-bridge",
       "apps/server/dist/cafe-process-monitor",
       "apps/server/dist/cafe-process-monitor.exe",
+      "apps/server/dist/cafe-webrtc-helper",
+      "apps/server/dist/cafe-webrtc-helper.exe",
     ],
     electronLanguages: DESKTOP_ELECTRON_LANGUAGES,
     directories: {
@@ -1350,6 +1353,20 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       ChildProcess.make(
         process.execPath,
         [
+          path.join(repoRoot, "apps/desktop/scripts/build-mac-notifications-addon.mjs"),
+          "--arch",
+          options.arch,
+          "--output",
+          path.join(stageResourcesDir, "mac-notifications.node"),
+          "--force",
+        ],
+        { cwd: repoRoot, ...commandOutputOptions(options.verbose), shell: false },
+      ),
+    );
+    yield* runCommand(
+      ChildProcess.make(
+        process.execPath,
+        [
           path.join(repoRoot, "apps/desktop/scripts/build-mac-provider-daemon-control-helper.mjs"),
           "--arch",
           options.arch,
@@ -1391,6 +1408,21 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
         { cwd: repoRoot, ...commandOutputOptions(options.verbose), shell: false },
       ),
     );
+    yield* runCommand(
+      ChildProcess.make(
+        process.execPath,
+        [
+          path.join(repoRoot, "apps/server/scripts/build-native-webrtc-helper.mjs"),
+          "--arch",
+          options.arch,
+          "--output",
+          path.join(stageServerDist, "cafe-webrtc-helper"),
+          "--force",
+          "--required",
+        ],
+        { cwd: repoRoot, ...commandOutputOptions(options.verbose), shell: false },
+      ),
+    );
     // Verify the pre-signing staged target-arch Mach-O binaries against the build
     // version receipt before electron-builder packs app.asar (which omits the
     // build-staging manifests via DESKTOP_RUNTIME_FILES) and @electron/osx-sign
@@ -1402,6 +1434,12 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
           stageServerDist,
           appVersion,
           "cafe-process-monitor",
+          "rebind",
+        );
+        rebindServerNativeHelperInApplicationBuildVersion(
+          stageServerDist,
+          appVersion,
+          "cafe-webrtc-helper",
           "rebind",
         );
         verifyDesktopApplicationBuildVersions(stageServerDist, appVersion);
@@ -1443,29 +1481,47 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       }
     }
     const targetNodePlatform = options.platform === "win" ? "win32" : "linux";
-    const crossTargetMonitor =
+    const crossTargetHelper =
       targetNodePlatform !== process.platform || options.arch !== process.arch;
-    for (const monitorName of ["cafe-process-monitor", "cafe-process-monitor.exe"] as const) {
-      const expectedName =
-        targetNodePlatform === "win32" ? "cafe-process-monitor.exe" : "cafe-process-monitor";
-      if (!crossTargetMonitor && monitorName === expectedName) continue;
-      const stagedMonitor = path.join(stageServerDist, monitorName);
-      if (yield* fs.exists(stagedMonitor)) {
-        yield* fs.remove(stagedMonitor);
+    for (const [helperName, expectedName, label] of [
+      [
+        "cafe-process-monitor",
+        targetNodePlatform === "win32" ? "cafe-process-monitor.exe" : "cafe-process-monitor",
+        "native process monitor",
+      ],
+      [
+        "cafe-process-monitor.exe",
+        targetNodePlatform === "win32" ? "cafe-process-monitor.exe" : "cafe-process-monitor",
+        "native process monitor",
+      ],
+      [
+        "cafe-webrtc-helper",
+        targetNodePlatform === "win32" ? "cafe-webrtc-helper.exe" : "cafe-webrtc-helper",
+        "native WebRTC helper",
+      ],
+      [
+        "cafe-webrtc-helper.exe",
+        targetNodePlatform === "win32" ? "cafe-webrtc-helper.exe" : "cafe-webrtc-helper",
+        "native WebRTC helper",
+      ],
+    ] as const) {
+      if (!crossTargetHelper && helperName === expectedName) continue;
+      const stagedHelper = path.join(stageServerDist, helperName);
+      if (yield* fs.exists(stagedHelper)) {
+        yield* fs.remove(stagedHelper);
         yield* Effect.try({
           try: () => {
             rebindServerNativeHelperInApplicationBuildVersion(
               stageServerDist,
               appVersion,
-              monitorName,
+              helperName,
               "omit",
             );
             verifyDesktopApplicationBuildVersions(stageServerDist, appVersion);
           },
           catch: () =>
             new BuildScriptError({
-              message:
-                "Staged desktop server version evidence is invalid after omitting native process monitor.",
+              message: `Staged desktop server version evidence is invalid after omitting ${label}.`,
             }),
         });
       }

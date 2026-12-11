@@ -112,7 +112,6 @@ import { matchesSubagentPolicySession } from "../subagentPolicyContinuation.ts";
 import { isCodexRootAgentPath } from "./CodexSubagentPath.ts";
 import { CodexResponseGenerationTracker } from "../codexResponseGeneration.ts";
 import { rewindCodexThreadWithClient } from "./CodexThreadRewind.ts";
-import { codexNativeReviewParams, decodeCodexNativeReviewResponse } from "./CodexNativeReview.ts";
 import type { ProviderAdapterRewindOutcomeUnknownError } from "../Errors.ts";
 import {
   buildCodexSteerClientCorrelationId,
@@ -535,7 +534,6 @@ export interface CodexSessionRuntimeOptions {
 export interface CodexSessionRuntimeSendTurnInput {
   readonly expectedSubagentPolicySession?: ProviderSubagentPolicySession | undefined;
   readonly cyberAccessProgram?: EffectCodexSchema.V2TurnStartParams__CyberAccessProgram | undefined;
-  readonly codexReview?: import("@cafecode/contracts").CodexReviewTarget;
   /** Internal exact-root recovery guard; never forwarded as app-server params. */
   readonly expectedCompletedRootTurnId?: TurnId | undefined;
   /** Server-only failed-root continuation proof; never an app-server parameter. */
@@ -9934,27 +9932,13 @@ export const makeCodexSessionRuntime = (
         Effect.gen(function* () {
           const providerThreadId = yield* readProviderThreadId;
           yield* assertHistoryUsable(providerThreadId);
-          if (input.expectedFailedRoot !== undefined && input.codexReview !== undefined) {
-            return yield* CodexErrors.CodexAppServerRequestError.invalidRequest(
-              "Failed-root continuation cannot start a native review.",
-            );
-          }
-          const reviewParams =
-            input.codexReview === undefined
-              ? undefined
-              : yield* codexNativeReviewParams(providerThreadId, input.codexReview);
-          if (reviewParams && input.attachments?.length) {
-            return yield* CodexErrors.CodexAppServerRequestError.invalidRequest(
-              "Native review cannot include attachments.",
-            );
-          }
           if (yield* Ref.get(manualCompactionPendingRef)) {
             return yield* CodexErrors.CodexAppServerRequestError.invalidRequest(
               "Cannot send a message while manual compaction is starting.",
             );
           }
           const normalizedModel = normalizeCodexModelSlug(
-            (reviewParams ? undefined : input.model) ?? (yield* Ref.get(sessionRef)).model,
+            input.model ?? (yield* Ref.get(sessionRef)).model,
           );
           const effectiveAdditionalDirectories =
             input.additionalDirectories ?? options.additionalDirectories ?? [];
@@ -10005,7 +9989,7 @@ export const makeCodexSessionRuntime = (
               ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
               additionalDirectories: effectiveAdditionalDirectories,
             });
-          let params = reviewParams ? undefined : yield* buildParams(nativeReasoningEffort);
+          let params = yield* buildParams(nativeReasoningEffort);
           const turnStartRequestedAt = yield* nowIso;
           const turnStartRequestedAtMs = yield* Clock.currentTimeMillis;
           const {
@@ -10023,13 +10007,9 @@ export const makeCodexSessionRuntime = (
             manualCompactionPendingRef,
             closedRef,
             sessionRef,
-            ...(!reviewParams ? { reasoningEffortSnapshotRef } : {}),
-            ...(!reviewParams ? { serviceTierSnapshotRef } : {}),
-            // A native review is always idle-only; internal recovery evidence
-            // cannot grant it permission to supersede a child-owning aggregate.
-            expectedCompletedRootTurnId: reviewParams
-              ? undefined
-              : input.expectedCompletedRootTurnId,
+            reasoningEffortSnapshotRef,
+            serviceTierSnapshotRef,
+            expectedCompletedRootTurnId: input.expectedCompletedRootTurnId,
             expectedFailedRoot: input.expectedFailedRoot,
             expectedRecoverySession: input.expectedRecoverySession,
             notificationSettled: () => notificationRetirementFence.isSettled(),
@@ -10043,12 +10023,9 @@ export const makeCodexSessionRuntime = (
             expectedSubagentPolicySession: input.expectedSubagentPolicySession,
             latestRootTurnIdRef: latestHistoryRootTurnRef,
             nativeContextAvailable,
-            allowActiveTurnSteerFallback: reviewParams ? false : input.allowActiveTurnSteerFallback,
+            allowActiveTurnSteerFallback: input.allowActiveTurnSteerFallback,
           });
-          if (
-            !reviewParams &&
-            admittedReasoningEffortSnapshot?.revision !== reasoningEffortSnapshot?.revision
-          ) {
+          if (admittedReasoningEffortSnapshot?.revision !== reasoningEffortSnapshot?.revision) {
             // Preflight validation happens before reserving a native start.
             // If settings changed while waiting for admission, rebuild only
             // the local wire object from the atomically admitted selection.
@@ -10069,12 +10046,7 @@ export const makeCodexSessionRuntime = (
               ),
             );
           }
-          // Review uses the same exact native-start reservation as ordinary
-          // turns. The API inherits materialized native settings and accepts
-          // no per-turn model, effort, permission or service-tier overrides.
-          const request = reviewParams
-            ? client.raw.request("review/start", reviewParams)
-            : client.raw.request("turn/start", params!);
+          const request = client.raw.request("turn/start", params);
           const rawResponse = yield* assertHistoryUsable(providerThreadId).pipe(
             Effect.andThen(
               input.expectedRecoverySession === undefined
@@ -10133,21 +10105,17 @@ export const makeCodexSessionRuntime = (
           );
           const turnStartAcknowledgedAt = yield* nowIso;
           const turnStartAcknowledgedAtMs = yield* Clock.currentTimeMillis;
-          const response = reviewParams
-            ? yield* decodeCodexNativeReviewResponse(providerThreadId, rawResponse)
-            : yield* decodeV2TurnStartResponse(rawResponse).pipe(
-                Effect.mapError((error) =>
-                  toProtocolParseError("Invalid turn/start response payload", error),
-                ),
-              );
+          const response = yield* decodeV2TurnStartResponse(rawResponse).pipe(
+            Effect.mapError((error) =>
+              toProtocolParseError("Invalid turn/start response payload", error),
+            ),
+          );
           const turnId = TurnId.make(response.turn.id);
-          const resolvedServiceTier = reviewParams
-            ? undefined
-            : resolveCodexTurnServiceTier({
-                providerThreadId,
-                snapshot: admittedServiceTierSnapshot,
-                requestedTier: input.serviceTier,
-              });
+          const resolvedServiceTier = resolveCodexTurnServiceTier({
+            providerThreadId,
+            snapshot: admittedServiceTierSnapshot,
+            requestedTier: input.serviceTier,
+          });
           const pendingHistoryFailure = yield* aggregateLifecycleSemaphore.withPermits(1)(
             Effect.gen(function* () {
               const pending = yield* Ref.get(pendingHistoryFailureRef);
@@ -10235,31 +10203,30 @@ export const makeCodexSessionRuntime = (
               },
             });
           }
-          if (!reviewParams)
-            yield* aggregateLifecycleSemaphore.withPermits(1)(
-              Effect.gen(function* () {
-                if (yield* Ref.get(closedRef)) return;
-                yield* Ref.update(reasoningEffortSnapshotRef, (current) =>
-                  acknowledgeCodexReasoningEffortRequest({
+          yield* aggregateLifecycleSemaphore.withPermits(1)(
+            Effect.gen(function* () {
+              if (yield* Ref.get(closedRef)) return;
+              yield* Ref.update(reasoningEffortSnapshotRef, (current) =>
+                acknowledgeCodexReasoningEffortRequest({
+                  current,
+                  providerThreadId,
+                  requestToken,
+                  requestedRevision: admittedReasoningEffortSnapshot?.revision,
+                  requestedEffort: input.effort,
+                }),
+              );
+              if ((yield* Ref.get(nativeTurnStartRequestRef)) === requestToken) {
+                yield* Ref.update(serviceTierSnapshotRef, (current) =>
+                  acknowledgeCodexServiceTier({
                     current,
+                    admitted: admittedServiceTierSnapshot,
                     providerThreadId,
-                    requestToken,
-                    requestedRevision: admittedReasoningEffortSnapshot?.revision,
-                    requestedEffort: input.effort,
+                    requestedTier: input.serviceTier,
                   }),
                 );
-                if ((yield* Ref.get(nativeTurnStartRequestRef)) === requestToken) {
-                  yield* Ref.update(serviceTierSnapshotRef, (current) =>
-                    acknowledgeCodexServiceTier({
-                      current,
-                      admitted: admittedServiceTierSnapshot,
-                      providerThreadId,
-                      requestedTier: input.serviceTier,
-                    }),
-                  );
-                }
-              }),
-            );
+              }
+            }),
+          );
           yield* recordTurnStartObservation({
             providerThreadId,
             turnId,
@@ -10268,10 +10235,10 @@ export const makeCodexSessionRuntime = (
             ackLatencyMs: Math.max(0, turnStartAcknowledgedAtMs - turnStartRequestedAtMs),
             promptByteLength: Buffer.byteLength(input.input ?? "", "utf8"),
             attachmentCount: input.attachments?.length ?? 0,
-            model: reviewParams ? undefined : normalizedModel,
-            effort: reviewParams ? undefined : input.effort,
-            interactionMode: reviewParams ? undefined : input.interactionMode,
-            serviceTier: reviewParams ? undefined : input.serviceTier,
+            model: normalizedModel,
+            effort: input.effort,
+            interactionMode: input.interactionMode,
+            serviceTier: input.serviceTier,
             additionalDirectoryCount: effectiveAdditionalDirectories.length,
             firstNotificationAt: undefined,
             firstNotificationMethod: undefined,
@@ -10296,13 +10263,14 @@ export const makeCodexSessionRuntime = (
             ackLatencyMs: Math.max(0, turnStartAcknowledgedAtMs - turnStartRequestedAtMs),
             promptByteLength: Buffer.byteLength(input.input ?? "", "utf8"),
             attachmentCount: input.attachments?.length ?? 0,
-            model: reviewParams ? null : (normalizedModel ?? null),
-            effort: reviewParams ? null : (input.effort ?? null),
-            interactionMode: reviewParams ? null : (input.interactionMode ?? null),
-            serviceTier: reviewParams ? null : (input.serviceTier ?? null),
-            operation: reviewParams ? "review/start" : "turn/start",
+            model: normalizedModel ?? null,
+            effort: input.effort ?? null,
+            interactionMode: input.interactionMode ?? null,
+            serviceTier: input.serviceTier ?? null,
+            operation: "turn/start",
             additionalDirectoryCount: effectiveAdditionalDirectories.length,
-            semantics: `${reviewParams ? "review/start" : "turn/start"} is an acknowledgement; turn/started must arrive later from the app-server listener.`,
+            semantics:
+              "turn/start is an acknowledgement; turn/started must arrive later from the app-server listener.",
           };
           yield* Effect.logInfo("codex.turnStart.accepted", {
             threadId: options.threadId,
@@ -10314,7 +10282,7 @@ export const makeCodexSessionRuntime = (
             threadId: options.threadId,
             method: "codex.turnStart/accepted",
             turnId,
-            message: `Codex app-server accepted ${reviewParams ? "review/start" : "turn/start"}.`,
+            message: "Codex app-server accepted turn/start.",
             payload: turnStartDiagnostics,
           });
           const appliedStart = yield* acknowledgeCodexTurnStartLifecycleBoundary({

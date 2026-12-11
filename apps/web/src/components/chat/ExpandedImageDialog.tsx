@@ -1,9 +1,17 @@
 import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
-import { memo, useCallback, useEffect, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type TouchEvent as ReactTouchEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { isElectron } from "../../env";
+import { triggerHaptic } from "../../lib/haptics";
 import { isWindowsPlatform } from "../../lib/utils";
 import { Button } from "../ui/button";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -24,6 +32,14 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
 
   const pane = useChatPane();
   const [preview, setPreview] = useState(initialPreview);
+  const [atFitZoom, setAtFitZoom] = useState(true);
+  const [dismissDragY, setDismissDragY] = useState(0);
+  const swipeStateRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    mode: "pending" | "horizontal" | "vertical" | "rejected";
+  } | null>(null);
 
   // Sync when the parent hands us a new preview reference.
   useEffect(() => {
@@ -81,6 +97,93 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
 
   const item = preview.images[preview.index];
   useEffect(() => {
+    setAtFitZoom(true);
+    setDismissDragY(0);
+    swipeStateRef.current = null;
+  }, [item?.src, preview.index]);
+
+  const handleTouchStart = useCallback(
+    (event: ReactTouchEvent<HTMLDivElement>) => {
+      if (!atFitZoom || event.touches.length !== 1) {
+        swipeStateRef.current = null;
+        return;
+      }
+      const touch = event.touches.item(0);
+      if (!touch) return;
+      swipeStateRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startTime: Date.now(),
+        mode: "pending",
+      };
+    },
+    [atFitZoom],
+  );
+
+  const handleTouchMove = useCallback(
+    (event: ReactTouchEvent<HTMLDivElement>) => {
+      const swipe = swipeStateRef.current;
+      if (!swipe || !atFitZoom || event.touches.length !== 1) {
+        swipeStateRef.current = null;
+        setDismissDragY(0);
+        return;
+      }
+      const touch = event.touches.item(0);
+      if (!touch) return;
+      const dx = touch.clientX - swipe.startX;
+      const dy = touch.clientY - swipe.startY;
+      if (swipe.mode === "rejected") return;
+      if (swipe.mode === "pending") {
+        if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+        if (Math.abs(dx) > Math.abs(dy) * 1.3 && preview.images.length > 1) {
+          swipe.mode = "horizontal";
+        } else if (dy > 12 && dy > Math.abs(dx) * 1.3) {
+          swipe.mode = "vertical";
+        } else {
+          swipe.mode = "rejected";
+          return;
+        }
+      }
+      if (swipe.mode === "vertical") {
+        setDismissDragY(Math.max(0, dy));
+      }
+    },
+    [atFitZoom, preview.images.length],
+  );
+
+  const handleTouchEnd = useCallback(
+    (event: ReactTouchEvent<HTMLDivElement>) => {
+      const swipe = swipeStateRef.current;
+      swipeStateRef.current = null;
+      setDismissDragY(0);
+      if (!swipe || !atFitZoom) return;
+      const touch = event.changedTouches.item(0);
+      if (!touch) return;
+      const dx = touch.clientX - swipe.startX;
+      const dy = touch.clientY - swipe.startY;
+      const duration = Math.max(1, Date.now() - swipe.startTime);
+      if (swipe.mode === "horizontal" && preview.images.length > 1) {
+        const velocity = Math.abs(dx) / duration;
+        if (Math.abs(dx) >= 48 || (Math.abs(dx) >= 24 && velocity >= 0.4)) {
+          triggerHaptic("tick");
+          navigateImage(dx < 0 ? 1 : -1);
+        }
+      } else if (swipe.mode === "vertical") {
+        const velocity = Math.max(0, dy) / duration;
+        if (dy >= 72 || (dy >= 32 && velocity >= 0.45)) {
+          triggerHaptic("tick");
+          onClose();
+        }
+      }
+    },
+    [atFitZoom, navigateImage, onClose, preview.images.length],
+  );
+
+  const handleTouchCancel = useCallback(() => {
+    swipeStateRef.current = null;
+    setDismissDragY(0);
+  }, []);
+  useEffect(() => {
     if (!pane.visible || !item) return;
     return registerAndroidBackHandler(() => {
       onClose();
@@ -109,16 +212,37 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         aria-label={uiText("Close image preview", undefined, undefined, uiLocale)}
         onClick={onClose}
       />
-      <div className="relative isolate z-10 flex h-full min-h-0 w-full min-w-0 max-w-[1600px] flex-col gap-2 rounded-xl border border-border bg-card p-3 text-foreground shadow-2xl animate-enter-scale">
+      <div
+        className="relative isolate z-10 flex h-full min-h-0 w-full min-w-0 max-w-[1600px] flex-col gap-2 rounded-xl border border-border bg-card p-3 text-foreground shadow-2xl animate-enter-scale"
+        style={
+          dismissDragY > 0
+            ? {
+                transform: `translate3d(0, ${dismissDragY}px, 0)`,
+                opacity: Math.max(0.3, 1 - dismissDragY / 260),
+                transition: "none",
+              }
+            : undefined
+        }
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
+      >
         {/* Each selected image owns its measurements and view, so navigation
             starts fitted without carrying another image's pan or zoom. */}
-        <ExpandedImageViewer key={`${preview.index}:${item.src}`} item={item} onClose={onClose} />
+        <ExpandedImageViewer
+          key={`${preview.index}:${item.src}`}
+          item={item}
+          onClose={onClose}
+          onAtFitZoomChange={setAtFitZoom}
+        />
         <div className="flex shrink-0 items-center gap-2">
           {preview.images.length > 1 && (
             <Button
               type="button"
               size="icon"
               variant="ghost"
+              className="[@media(hover:none)_and_(pointer:coarse)]:hidden"
               aria-label={uiText("Previous image", undefined, undefined, uiLocale)}
               onClick={() => navigateImage(-1)}
             >
@@ -134,6 +258,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               type="button"
               size="icon"
               variant="ghost"
+              className="[@media(hover:none)_and_(pointer:coarse)]:hidden"
               aria-label={uiText("Next image", undefined, undefined, uiLocale)}
               onClick={() => navigateImage(1)}
             >

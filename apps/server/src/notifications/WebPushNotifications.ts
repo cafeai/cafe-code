@@ -174,6 +174,13 @@ export interface WebPushNotificationsShape {
     subscription: WebPushSubscriptionInput,
     owner: AuthenticatedSession,
   ) => Effect.Effect<void, WebPushNotificationsError>;
+  /** Direct send triggered by NotificationCoordinator after 15-minute desktop-inactivity gating. */
+  readonly notifyThreadDirect: (
+    threadId: ThreadId,
+    kind: "completion" | "user-input",
+  ) => Effect.Effect<void>;
+  /** Start session-revocation/expiry reconciliation without duplicating provider event listeners. */
+  readonly startSessionReconciliation: () => Effect.Effect<void, never, Scope.Scope>;
   /** Subscribe to provider runtime events and push on turn completion. */
   readonly start: () => Effect.Effect<void, never, Scope.Scope>;
 }
@@ -380,10 +387,11 @@ const initializeWebPushNotifications = Effect.gen(function* () {
         const existing = state.subscriptions.find(
           (subscription) => subscription.endpoint === entry.endpoint,
         );
-        if (
-          (existing && existing.owner?.sessionId !== input.owner.sessionId) ||
-          (!existing && state.subscriptions.length >= 512)
-        )
+        const existingOwnedByAnotherActiveSession =
+          existing !== undefined &&
+          existing.owner?.sessionId !== input.owner.sessionId &&
+          (yield* isActive(existing));
+        if (existingOwnedByAnotherActiveSession || (!existing && state.subscriptions.length >= 512))
           return yield* new WebPushNotificationsError({
             detail: "Push subscription cannot be assigned",
           });
@@ -568,25 +576,30 @@ const initializeWebPushNotifications = Effect.gen(function* () {
     }
   });
 
+  const startSessionReconciliation: WebPushNotificationsShape["startSessionReconciliation"] =
+    Effect.fn("startSessionReconciliation")(function* () {
+      yield* Effect.forkScoped(
+        Stream.runForEach(sessions.streamChanges, (change) =>
+          syncSessionChange(change).pipe(
+            Effect.catch(() => Effect.logWarning("Push owner reconciliation failed")),
+          ),
+        ),
+      );
+      yield* Effect.forkScoped(
+        Effect.forever(
+          Effect.sleep("1 minute").pipe(
+            Effect.andThen(reconcileOwners),
+            Effect.catch(() => Effect.logWarning("Push expiry reconciliation failed")),
+          ),
+        ),
+      );
+    });
+
   const start: WebPushNotificationsShape["start"] = Effect.fn("start")(function* () {
     // Daemon journal catch-up can replay an input event. Bound suppression to
     // recent immutable event IDs instead of retaining an entire chat history.
     const recentInputEvents = new Set<string>();
-    yield* Effect.forkScoped(
-      Stream.runForEach(sessions.streamChanges, (change) =>
-        syncSessionChange(change).pipe(
-          Effect.catch(() => Effect.logWarning("Push owner reconciliation failed")),
-        ),
-      ),
-    );
-    yield* Effect.forkScoped(
-      Effect.forever(
-        Effect.sleep("1 minute").pipe(
-          Effect.andThen(reconcileOwners),
-          Effect.catch(() => Effect.logWarning("Push expiry reconciliation failed")),
-        ),
-      ),
-    );
+    yield* startSessionReconciliation();
     yield* Effect.forkScoped(
       Stream.runForEach(providerService.streamEvents, (event) => {
         if (event.type !== "turn.completed" && event.type !== "user-input.requested") {
@@ -633,6 +646,9 @@ const initializeWebPushNotifications = Effect.gen(function* () {
     saveSubscription,
     removeSubscription,
     updateSubscriptionLocale,
+    notifyThreadDirect: (threadId, kind) =>
+      notifyThread(threadId, kind).pipe(Effect.catch(() => Effect.void)),
+    startSessionReconciliation,
     start,
   } satisfies WebPushNotificationsShape;
 });
@@ -663,6 +679,8 @@ export const makeWebPushNotifications = initializeWebPushNotifications.pipe(
         saveSubscription: unavailable,
         removeSubscription: unavailable,
         updateSubscriptionLocale: unavailable,
+        notifyThreadDirect: () => Effect.void,
+        startSessionReconciliation: () => Effect.void,
         start: () => Effect.void,
       } satisfies WebPushNotificationsShape),
     );
@@ -680,5 +698,7 @@ export const WebPushNotificationsTest = Layer.succeed(WebPushNotifications, {
   saveSubscription: () => Effect.void,
   removeSubscription: () => Effect.void,
   updateSubscriptionLocale: () => Effect.void,
+  notifyThreadDirect: () => Effect.void,
+  startSessionReconciliation: () => Effect.void,
   start: () => Effect.void,
 });

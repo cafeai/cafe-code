@@ -230,7 +230,7 @@ function SidebarThreadGroupRow({
       );
       const lines = [
         uiText(
-          'Move group "{title}" and its {count, plural, one {# chat} other {# chats}} to the Recycle Bin?',
+          'Move group "{title}" and its {count, plural, one {# chat} other {# chats}} to Trash?',
           { title: node.title, count: descendants.length },
           undefined,
           uiLocale,

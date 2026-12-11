@@ -22,7 +22,13 @@ type RelayViewerDocument = Window & {
 };
 
 export function readEmbeddedViewer() {
-  if (window.parent === window || !relayViewerLauncherOrigin(new URL(location.href)))
+  if (
+    typeof window === "undefined" ||
+    typeof location === "undefined" ||
+    !window.parent ||
+    window.parent === window ||
+    !relayViewerLauncherOrigin(new URL(location.href))
+  )
     return undefined;
   try {
     if (
@@ -120,7 +126,7 @@ async function startFrame(port: MessagePort, data: Record<string, unknown>): Pro
   });
   const app = document.createElement("iframe");
   app.title = "Cafe Code workspace";
-  app.allow = "clipboard-write 'src'";
+  app.allow = "clipboard-write 'src'; microphone 'src'; fullscreen 'src'";
   app.src = "/";
   document.body.append(app);
 }

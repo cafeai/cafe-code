@@ -4,6 +4,9 @@ import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { XIcon } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
+import { useHasOnScreenKeyboard, useIsMobile } from "~/hooks/useMediaQuery";
+import { triggerHaptic } from "~/lib/haptics";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { ScrollArea } from "~/components/ui/scroll-area";
@@ -51,17 +54,132 @@ function DialogViewport({ className, ...props }: DialogPrimitive.Viewport.Props)
   );
 }
 
+function hasScrolledDownAncestor(target: EventTarget | null, boundary: HTMLElement): boolean {
+  let current = target instanceof Element ? target : null;
+  while (current && current !== boundary) {
+    if (current.scrollHeight > current.clientHeight + 1 && current.scrollTop > 0) {
+      return true;
+    }
+    current = current.parentElement;
+  }
+  return false;
+}
+
 function DialogPopup({
   className,
   children,
   showCloseButton = true,
   bottomStickOnMobile = true,
+  style,
+  onTouchStart,
+  onTouchMove,
+  onTouchEnd,
+  onTouchCancel,
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean;
   bottomStickOnMobile?: boolean;
 }) {
   const uiLocale = useUiLocale();
+  const isMobileOrTouch = useHasOnScreenKeyboard() || useIsMobile();
+  const swipeEnabled = bottomStickOnMobile && isMobileOrTouch;
+  const swipeCloseRef = useRef<HTMLButtonElement | null>(null);
+  const [dragY, setDragY] = useState(0);
+  const [swiping, setSwiping] = useState(false);
+  const gestureRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    status: "pending" | "locked" | "rejected";
+    thresholdHapticFired: boolean;
+  } | null>(null);
+
+  const resetSwipe = useCallback(() => {
+    gestureRef.current = null;
+    setSwiping(false);
+    setDragY(0);
+  }, []);
+
+  const handleTouchStart: NonNullable<DialogPrimitive.Popup.Props["onTouchStart"]> = (event) => {
+    onTouchStart?.(event);
+    if (!swipeEnabled || event.touches.length !== 1) {
+      gestureRef.current = null;
+      return;
+    }
+    const touch = event.touches.item(0);
+    if (!touch) return;
+    if (hasScrolledDownAncestor(event.target, event.currentTarget)) {
+      gestureRef.current = null;
+      return;
+    }
+    gestureRef.current = {
+      startX: touch.clientX,
+      startY: touch.clientY,
+      startTime: Date.now(),
+      status: "pending",
+      thresholdHapticFired: false,
+    };
+  };
+
+  const handleTouchMove: NonNullable<DialogPrimitive.Popup.Props["onTouchMove"]> = (event) => {
+    onTouchMove?.(event);
+    const gesture = gestureRef.current;
+    if (!gesture || !swipeEnabled) return;
+    if (event.touches.length !== 1) {
+      resetSwipe();
+      return;
+    }
+    const touch = event.touches.item(0);
+    if (!touch) return;
+    const dx = touch.clientX - gesture.startX;
+    const dy = touch.clientY - gesture.startY;
+    if (gesture.status === "rejected") return;
+    if (gesture.status === "pending") {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (
+        dy > 10 &&
+        dy > Math.abs(dx) * 1.4 &&
+        !hasScrolledDownAncestor(event.target, event.currentTarget)
+      ) {
+        gesture.status = "locked";
+        setSwiping(true);
+      } else {
+        gesture.status = "rejected";
+        return;
+      }
+    }
+    const clampedY = Math.max(0, dy);
+    setDragY(clampedY);
+    if (!gesture.thresholdHapticFired && clampedY >= 88) {
+      gesture.thresholdHapticFired = true;
+      triggerHaptic("gestureThreshold");
+    } else if (clampedY < 88) {
+      gesture.thresholdHapticFired = false;
+    }
+  };
+
+  const handleTouchEnd: NonNullable<DialogPrimitive.Popup.Props["onTouchEnd"]> = (event) => {
+    onTouchEnd?.(event);
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.status !== "locked") {
+      resetSwipe();
+      return;
+    }
+    const touch = event.changedTouches.item(0);
+    const dy = touch ? Math.max(0, touch.clientY - gesture.startY) : 0;
+    const duration = Math.max(1, Date.now() - gesture.startTime);
+    const velocity = dy / duration;
+    resetSwipe();
+    if (dy >= 88 || (dy >= 40 && velocity >= 0.45)) {
+      if (!gesture.thresholdHapticFired) triggerHaptic("gestureThreshold");
+      swipeCloseRef.current?.click();
+    }
+  };
+
+  const handleTouchCancel: NonNullable<DialogPrimitive.Popup.Props["onTouchCancel"]> = (event) => {
+    onTouchCancel?.(event);
+    resetSwipe();
+  };
 
   return (
     <DialogPortal>
@@ -78,17 +196,42 @@ function DialogPopup({
             // translate/scale above still applies through the same transition.
             "duration-(--duration-slow) ease-out data-starting-style:translate-y-1 data-starting-style:scale-97 data-starting-style:opacity-0 data-ending-style:scale-97 data-ending-style:opacity-0 data-ending-style:duration-(--duration-fast) data-ending-style:ease-in",
             bottomStickOnMobile &&
-              "max-sm:max-w-none max-sm:rounded-none max-sm:border-x-0 max-sm:border-t max-sm:border-b-0 max-sm:opacity-[calc(1-min(var(--nested-dialogs),1))] max-sm:data-ending-style:translate-y-4 max-sm:data-starting-style:translate-y-4 max-sm:before:hidden max-sm:before:rounded-none",
+              "max-sm:max-w-none max-sm:rounded-none max-sm:rounded-t-2xl max-sm:border-x-0 max-sm:border-t max-sm:border-b-0 max-sm:opacity-[calc(1-min(var(--nested-dialogs),1))] max-sm:data-ending-style:translate-y-4 max-sm:data-starting-style:translate-y-4 max-sm:before:hidden max-sm:before:rounded-none",
             className,
           )}
           data-slot="dialog-popup"
+          style={{
+            ...style,
+            ...(dragY > 0 || swiping
+              ? {
+                  transform: `translate3d(0, ${dragY}px, 0)`,
+                  transition: "none",
+                }
+              : {}),
+          }}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchCancel}
           {...props}
         >
+          {bottomStickOnMobile ? (
+            <div
+              aria-hidden="true"
+              className="mx-auto mt-2.5 mb-0.5 h-1 w-9 shrink-0 rounded-full bg-border-strong/80 sm:hidden"
+            />
+          ) : null}
           {children}
+          {swipeEnabled ? (
+            <DialogPrimitive.Close ref={swipeCloseRef} hidden tabIndex={-1} aria-hidden="true" />
+          ) : null}
           {showCloseButton && (
             <DialogPrimitive.Close
               aria-label={uiText("Close", undefined, undefined, uiLocale)}
-              className="absolute end-2 top-2"
+              className={cn(
+                "absolute end-2 top-2",
+                bottomStickOnMobile && "max-sm:pointer-coarse:sr-only",
+              )}
               render={<Button size="icon" variant="ghost" />}
             >
               <XIcon />

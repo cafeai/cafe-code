@@ -85,11 +85,10 @@ export const ChatHeader = memo(function ChatHeader({
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden sm:gap-3">
         <ContentSidebarTriggerWithUnreadDot />
         <h2
-          // Desktop keeps a single truncated line; on mobile (max-md) allow up to
-          // two lines so the chat title is not cut off as aggressively. When
-          // Desk tabs are visible, the compact header above uses sr-only instead.
+          // Desktop keeps a single truncated line; on mobile (max-md) keep a
+          // compact single-line title so the mobile top bar stays half-height.
           data-chat-header-title
-          className="min-w-0 shrink truncate text-sm font-medium text-foreground max-md:line-clamp-2 max-md:whitespace-normal"
+          className="min-w-0 shrink truncate text-sm font-medium text-foreground max-md:text-xs max-md:leading-tight"
           title={activeThreadTitle}
         >
           {activeThreadTitle}
@@ -99,7 +98,7 @@ export const ChatHeader = memo(function ChatHeader({
           <Badge
             variant="secondary"
             data-chat-header-project
-            className="min-w-0 shrink overflow-hidden font-normal text-muted-foreground"
+            className="min-w-0 shrink overflow-hidden font-normal text-muted-foreground max-md:px-1.5 max-md:py-0 max-md:text-2xs"
           >
             <span className="min-w-0 truncate">{activeProjectName}</span>
           </Badge>

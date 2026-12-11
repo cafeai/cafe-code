@@ -38,6 +38,7 @@ export const RelayNodeConfig = Schema.Struct({
     Schema.Struct({ locator: Id32, admissionPublicKey: Id32, tokenDigest: Id32 }),
   ).check(Schema.isMaxLength(32)),
   listen: Schema.Struct({ host: Address, port: Port }),
+  stun: Schema.optionalKey(Schema.Struct({ host: Address, port: Port })),
   tls: Schema.optionalKey(Schema.Struct({ key: FilePath, certificate: FilePath })),
   mesh: Schema.Struct({
     host: Address,

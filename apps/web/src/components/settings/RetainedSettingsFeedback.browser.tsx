@@ -38,6 +38,9 @@ vi.mock("~/environments/workspace", () => ({ useWorkspaceEnvironmentId: () => "f
 vi.mock("~/environments/primary", () => ({
   readPrimaryEnvironmentDescriptor: () => ({ environmentId: "feedback-local" }),
   isLoopbackHostname: (hostname: string) => hostname === "localhost" || hostname === "127.0.0.1",
+  // Remote access reads the primary session role; these fixtures are the owner.
+  getPrimarySessionRole: () => "owner",
+  subscribePrimarySessionRole: () => () => undefined,
 }));
 vi.mock("~/environments/workspaceAuth", () => ({
   createWorkspaceAuthApi: () => ({
@@ -164,6 +167,10 @@ function endpointLocaleBridge() {
   };
 }
 
+function endpointLabel(name: string) {
+  return page.getByRole("listitem").getByText(name, { exact: true });
+}
+
 function expectOnlyMetadataReads(bridge: ReturnType<typeof endpointLocaleBridge>, count: number) {
   expect(bridge.getEndpoints).toHaveBeenCalledTimes(count);
   expect(bridge.getExposure).toHaveBeenCalledTimes(1);
@@ -188,14 +195,10 @@ it("refreshes native endpoint labels only after admitted main language events wi
   const bridge = endpointLocaleBridge();
   mounted = await render(<ConnectionsSettings />);
   try {
-    await expect
-      .element(page.getByRole("heading", { name: "This machine", exact: true }))
-      .toBeVisible();
-    await expect
-      .element(page.getByRole("heading", { name: "Local network", exact: true }))
-      .toBeVisible();
+    await expect.element(endpointLabel("This machine")).toBeVisible();
+    await expect.element(endpointLabel("Local network")).toBeVisible();
     const originalRows = ["This machine", "Local network"].map((name) =>
-      page.getByRole("heading", { name, exact: true }).element(),
+      endpointLabel(name).element().closest("li"),
     );
     expectOnlyMetadataReads(bridge, 1);
     expect(bridge.onUiLocaleChanged).toHaveBeenCalledTimes(1);
@@ -209,7 +212,7 @@ it("refreshes native endpoint labels only after admitted main language events wi
       await expect
         .element(
           page.getByRole("heading", {
-            name: uiText("Local server", undefined, undefined, locale),
+            name: uiText("This computer", undefined, undefined, locale),
             exact: true,
           }),
         )
@@ -218,20 +221,19 @@ it("refreshes native endpoint labels only after admitted main language events wi
       bridge.getEndpoints.mockResolvedValue(endpointSnapshot(locale));
       bridge.emitMainLocale(locale);
       for (const [index, source] of ["This machine", "Local network"].entries()) {
-        const heading = page.getByRole("heading", {
-          name: uiText(source, undefined, undefined, locale),
-          exact: true,
-        });
-        await expect.element(heading).toBeVisible();
+        const label = endpointLabel(uiText(source, undefined, undefined, locale));
+        await expect.element(label).toBeVisible();
         // Stable canonical endpoint IDs keep the same row nodes and URLs;
         // translated labels cannot become selection or reconciliation keys.
-        expect(heading.element()).toBe(originalRows[index]);
-        expect(heading.element().parentElement?.querySelector("p")?.textContent).toBe(
+        const row = label.element().closest("li");
+        expect(row).toBe(originalRows[index]);
+        expect(row?.querySelector('[data-slot="endpoint-url"]')?.textContent).toBe(
           endpointHttpUrls[index],
         );
       }
-      const lanRow = originalRows[1]!.parentElement!.parentElement!;
-      expect(lanRow.textContent).toContain(uiText("Default", undefined, undefined, locale));
+      expect(originalRows[1]?.textContent).toContain(
+        uiText("Default", undefined, undefined, locale),
+      );
       expect(useUiStateStore.getState().defaultAdvertisedEndpointKey).toBe("desktop-core:lan:http");
       expectOnlyMetadataReads(bridge, count);
     }
@@ -249,9 +251,7 @@ it("refreshes native endpoint labels only after admitted main language events wi
 it("rejects late endpoint-language responses and releases the main-event subscription on unmount", async () => {
   const bridge = endpointLocaleBridge();
   mounted = await render(<ConnectionsSettings />);
-  await expect
-    .element(page.getByRole("heading", { name: "Local network", exact: true }))
-    .toBeVisible();
+  await expect.element(endpointLabel("Local network")).toBeVisible();
   const lateJapanese = deferredEndpoints();
   bridge.getEndpoints.mockReturnValueOnce(lateJapanese.promise);
   setUiLocale("ja");
@@ -259,18 +259,12 @@ it("rejects late endpoint-language responses and releases the main-event subscri
   bridge.getEndpoints.mockResolvedValue(endpointSnapshot("ko"));
   setUiLocale("ko");
   bridge.emitMainLocale("ko");
-  await expect
-    .element(page.getByRole("heading", { name: "로컬 네트워크", exact: true }))
-    .toBeVisible();
+  await expect.element(endpointLabel("로컬 네트워크")).toBeVisible();
   lateJapanese.resolve(endpointSnapshot("ja"));
   await lateJapanese.promise;
   await mounted.rerender(<ConnectionsSettings />);
-  await expect
-    .element(page.getByRole("heading", { name: "로컬 네트워크", exact: true }))
-    .toBeVisible();
-  await expect
-    .element(page.getByRole("heading", { name: "ローカルネットワーク", exact: true }))
-    .not.toBeInTheDocument();
+  await expect.element(endpointLabel("로컬 네트워크")).toBeVisible();
+  await expect.element(endpointLabel("ローカルネットワーク")).not.toBeInTheDocument();
   expectOnlyMetadataReads(bridge, 3);
   const lateUnmount = deferredEndpoints();
   bridge.getEndpoints.mockReturnValueOnce(lateUnmount.promise);
@@ -364,10 +358,10 @@ it("retranslates password validation without clearing drafts or invoking authent
   const toggle = page.getByRole("switch", { name: "Enable password authentication" });
   await expect.element(toggle).toBeEnabled();
   await toggle.click();
-  await expect.element(page.getByRole("dialog")).toBeVisible();
-  await page.getByRole("textbox", { name: "Admin password", exact: true }).fill("short");
-  await page.getByRole("textbox", { name: "Confirm password", exact: true }).fill("short");
-  await page.getByRole("button", { name: "Enable", exact: true }).click();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await page.getByLabelText("Admin password", { exact: true }).fill("short");
+  await page.getByLabelText("Confirm password", { exact: true }).fill("short");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect
     .element(page.getByText("Admin password must be at least 8 characters.", { exact: true }))
     .toBeVisible();
@@ -377,10 +371,7 @@ it("retranslates password validation without clearing drafts or invoking authent
     .toBeVisible();
   await expect
     .element(
-      page.getByRole("textbox", {
-        name: uiText("Admin password", undefined, undefined, "ko"),
-        exact: true,
-      }),
+      page.getByLabelText(uiText("Admin password", undefined, undefined, "ko"), { exact: true }),
     )
     .toHaveValue("short");
   expect(harness.setPassword).not.toHaveBeenCalled();
@@ -392,30 +383,27 @@ it("retranslates password validation without clearing drafts or invoking authent
 });
 
 it.each(["source", "received"] as const)(
-  "preserves %s provenance for retained network-state errors without another desktop read",
+  "localizes retained %s network-state failures without another desktop read or received text",
   async (origin) => {
     const { getExposure, getEndpoints } = connectionBridge();
     const source = "Failed to load network exposure state.";
-    getExposure.mockRejectedValueOnce(origin === "received" ? new Error(source) : undefined);
+    const received = "Private transport details from the desktop bridge";
+    getExposure.mockRejectedValueOnce(origin === "received" ? new Error(received) : undefined);
     mounted = await render(<ConnectionsSettings />);
     await expect.element(page.getByText(source, { exact: true })).toBeVisible();
     setUiLocale("ko");
     await expect
       .element(
         page.getByRole("heading", {
-          name: uiText("Local server", undefined, undefined, "ko"),
+          name: uiText("This computer", undefined, undefined, "ko"),
           exact: true,
         }),
       )
       .toBeVisible();
     await expect
-      .element(
-        page.getByText(
-          origin === "received" ? source : "네트워크 공개 상태를 불러오지 못했습니다.",
-          { exact: true },
-        ),
-      )
+      .element(page.getByText("네트워크 공개 상태를 불러오지 못했습니다.", { exact: true }))
       .toBeVisible();
+    await expect.element(page.getByText(received, { exact: true })).not.toBeInTheDocument();
     expect(harness.passwordStatus).toHaveBeenCalledTimes(1);
     expect(harness.subscribeAccess).toHaveBeenCalledTimes(1);
     expect(getExposure).toHaveBeenCalledTimes(1);

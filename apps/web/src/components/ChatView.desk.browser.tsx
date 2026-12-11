@@ -23,6 +23,7 @@ import {
 } from "./ChatViewBrowser.shared";
 import { scopeThreadRef } from "@cafecode/client-runtime";
 import {
+  EventId,
   MessageId,
   ORCHESTRATION_WS_METHODS,
   type OrchestrationReadModel,
@@ -1608,6 +1609,292 @@ describe("ChatView full app (desk)", () => {
           expect(document.querySelectorAll('button[aria-label^="Context window"]')).toHaveLength(2),
         ),
       );
+    });
+  });
+
+  it("shows Scroll to bottom only once the current message scrolls offscreen below and without options dots", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "desk-scroll-current-message-offscreen",
+    });
+    await owner.run(async () => {
+      const base = createSnapshotForTargetUser({
+        targetMessageId: MessageId.make("desk-scroll-threshold"),
+        targetText: "Desk scroll threshold fixture",
+      });
+      const tallAssistantText = Array.from(
+        { length: 100 },
+        (_, index) => `Tall current assistant paragraph ${index + 1} with readable content.`,
+      ).join("\n\n");
+      const lastMessageIndex = base.threads[0]!.messages.length - 1;
+      const lastMessageId = base.threads[0]!.messages[lastMessageIndex]!.id;
+      const snapshot: OrchestrationReadModel = {
+        ...base,
+        threads: base.threads.map((thread) => ({
+          ...thread,
+          messages: thread.messages.map((message, index) =>
+            index === lastMessageIndex ? { ...message, text: tallAssistantText } : message,
+          ),
+        })),
+      };
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot,
+      });
+      owner.assertActive();
+      const timeline = await owner.own("first-row", () =>
+        waitForElement(
+          () => document.querySelector<HTMLElement>('[data-timeline-root="true"]'),
+          "Timeline root missing",
+        ),
+      );
+      const fadeContainer = await owner.own("first-row", () =>
+        waitForElement(
+          () => timeline.closest<HTMLElement>("[data-bottom-fade]"),
+          "Timeline fade container missing",
+        ),
+      );
+      const scroller = await owner.own("first-row", () =>
+        waitForElement(
+          () => timeline.closest<HTMLElement>(".overscroll-y-contain") ?? null,
+          "Timeline scroller missing",
+        ),
+      );
+      const lastMessageElement = await owner.own("first-row", () =>
+        waitForElement(
+          () => document.querySelector<HTMLElement>(`[data-message-id="${lastMessageId}"]`),
+          "Current message element missing",
+        ),
+      );
+      await owner.own("layout", () =>
+        vi.waitFor(() =>
+          expect(lastMessageElement.getBoundingClientRect().height).toBeGreaterThan(
+            scroller.clientHeight * 2 + 200,
+          ),
+        ),
+      );
+      await owner.own("layout", () =>
+        vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(1000)),
+      );
+      await owner.own("layout", waitForLayout);
+
+      const scrollerRect = scroller.getBoundingClientRect();
+      const lastRect = lastMessageElement.getBoundingClientRect();
+      const lastMessageOffsetTop = scroller.scrollTop + (lastRect.top - scrollerRect.top);
+      const stillOnscreenTop = Math.round(lastMessageOffsetTop + 200);
+      expect(scroller.scrollHeight - stillOnscreenTop - scroller.clientHeight).toBeGreaterThan(
+        scroller.clientHeight,
+      );
+
+      owner.assertActive();
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
+      scroller.scrollTop = stillOnscreenTop;
+      scroller.dispatchEvent(new Event("scroll"));
+      await owner.own("layout", () =>
+        vi.waitFor(() => expect(fadeContainer.getAttribute("data-bottom-fade")).toBe("true")),
+      );
+      const scrollControl = page.getByRole("button", { name: "Scroll to bottom", exact: true });
+      await owner.own("controls", () => expect.element(scrollControl).not.toBeInTheDocument());
+
+      const offscreenBelowTop = Math.max(
+        0,
+        Math.floor(lastMessageOffsetTop - scroller.clientHeight - 300),
+      );
+      owner.assertActive();
+      scroller.scrollTop = offscreenBelowTop;
+      scroller.dispatchEvent(new Event("scroll"));
+      await owner.own("controls", () => expect.element(scrollControl).toBeVisible());
+      expect(document.querySelector("[data-scroll-to-bottom-options]")).toBeNull();
+      expect(fadeContainer.getAttribute("data-bottom-fade")).toBe("true");
+
+      owner.assertActive();
+      scroller.scrollTop = stillOnscreenTop;
+      scroller.dispatchEvent(new Event("scroll"));
+      await owner.own("controls", () => expect.element(scrollControl).not.toBeInTheDocument());
+      expect(fadeContainer.getAttribute("data-bottom-fade")).toBe("true");
+    });
+  });
+
+  it("keeps Scroll to bottom hidden across a multi-row active turn until scrolling above its start", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "desk-scroll-current-message-offscreen",
+    });
+    await owner.run(async () => {
+      const base = createSnapshotForTargetUser({
+        targetMessageId: MessageId.make("desk-scroll-multi-row-target"),
+        targetText: "Desk multi-row scroll fixture",
+        sessionStatus: "running",
+      });
+      const activeTurnId = TurnId.make("desk-streaming-multi-row-turn");
+      const commentaryMessageId = MessageId.make("desk-streaming-commentary");
+      const trailingMessageId = MessageId.make("desk-streaming-tail");
+      const commentaryText = Array.from(
+        { length: 50 },
+        (_, index) => `Active turn commentary paragraph ${index + 1} before tool execution.`,
+      ).join("\n\n");
+      const trailingText = Array.from(
+        { length: 45 },
+        (_, index) => `Trailing streaming reply paragraph ${index + 1} still generating.`,
+      ).join("\n\n");
+
+      const baseMessages = base.threads[0]!.messages.slice(0, -1);
+      const snapshot: OrchestrationReadModel = {
+        ...base,
+        threads: base.threads.map((thread) => ({
+          ...thread,
+          latestTurn: {
+            turnId: activeTurnId,
+            state: "running",
+            requestedAt: isoAt(128),
+            startedAt: isoAt(129),
+            completedAt: null,
+            assistantMessageId: trailingMessageId,
+          },
+          messages: [
+            ...baseMessages,
+            {
+              id: commentaryMessageId,
+              role: "assistant",
+              text: commentaryText,
+              turnId: activeTurnId,
+              streaming: false,
+              createdAt: isoAt(130),
+              updatedAt: isoAt(131),
+            },
+            {
+              id: trailingMessageId,
+              role: "assistant",
+              text: trailingText,
+              turnId: activeTurnId,
+              streaming: true,
+              createdAt: isoAt(140),
+              updatedAt: isoAt(141),
+            },
+          ],
+          activities: [
+            {
+              id: EventId.make("desk-streaming-work-1"),
+              tone: "tool",
+              kind: "tool.completed",
+              summary: "Inspect timeline scroll state",
+              payload: {
+                itemType: "command_execution",
+                itemId: "cmd-scroll-1",
+                title: "Inspect timeline scroll state",
+                status: "completed",
+              },
+              turnId: activeTurnId,
+              sequence: 1,
+              createdAt: isoAt(135),
+            },
+          ],
+          session: {
+            ...thread.session!,
+            status: "running",
+            activeTurnId,
+          },
+        })),
+      };
+
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot,
+      });
+      owner.assertActive();
+      const timeline = await owner.own("first-row", () =>
+        waitForElement(
+          () => document.querySelector<HTMLElement>('[data-timeline-root="true"]'),
+          "Timeline root missing",
+        ),
+      );
+      const fadeContainer = await owner.own("first-row", () =>
+        waitForElement(
+          () => timeline.closest<HTMLElement>("[data-bottom-fade]"),
+          "Timeline fade container missing",
+        ),
+      );
+      const scroller = await owner.own("first-row", () =>
+        waitForElement(
+          () => timeline.closest<HTMLElement>(".overscroll-y-contain") ?? null,
+          "Timeline scroller missing",
+        ),
+      );
+      const trailingMessageElement = await owner.own("first-row", () =>
+        waitForElement(
+          () => document.querySelector<HTMLElement>(`[data-message-id="${trailingMessageId}"]`),
+          "Trailing streaming message element missing",
+        ),
+      );
+      await owner.own("layout", () =>
+        vi.waitFor(() =>
+          expect(trailingMessageElement.getBoundingClientRect().height).toBeGreaterThan(
+            scroller.clientHeight + 200,
+          ),
+        ),
+      );
+      await owner.own("layout", () =>
+        vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(1000)),
+      );
+      await owner.own("layout", waitForLayout);
+
+      const initialScrollerRect = scroller.getBoundingClientRect();
+      const trailingOffsetTop =
+        scroller.scrollTop +
+        (trailingMessageElement.getBoundingClientRect().top - initialScrollerRect.top);
+      // Scroll up onto the earlier commentary/work rows while the trailing
+      // streaming assistant row is completely offscreen below the viewport.
+      const onEarlierTurnPartTop = Math.max(
+        0,
+        Math.floor(trailingOffsetTop - scroller.clientHeight - 150),
+      );
+      owner.assertActive();
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
+      scroller.scrollTop = onEarlierTurnPartTop;
+      scroller.dispatchEvent(new Event("scroll"));
+      await owner.own("layout", () =>
+        vi.waitFor(() => expect(fadeContainer.getAttribute("data-bottom-fade")).toBe("true")),
+      );
+      await owner.own("layout", waitForLayout);
+      const commentaryElement = await owner.own("layout", () =>
+        waitForElement(
+          () => document.querySelector<HTMLElement>(`[data-message-id="${commentaryMessageId}"]`),
+          "Active commentary message element missing",
+        ),
+      );
+      const workLogElement = await owner.own("layout", () =>
+        waitForElement(
+          () => document.querySelector<HTMLElement>('[data-work-log="true"]'),
+          "Active turn work log element missing",
+        ),
+      );
+      const scrollerRect = scroller.getBoundingClientRect();
+      expect(workLogElement).toBeInstanceOf(HTMLElement);
+      const commentaryRect = commentaryElement.getBoundingClientRect();
+      expect(commentaryRect.top).toBeLessThan(scrollerRect.bottom);
+      expect(commentaryRect.bottom).toBeGreaterThan(scrollerRect.top);
+      expect(scroller.scrollTop + scroller.clientHeight).toBeLessThan(trailingOffsetTop);
+      const scrollControl = page.getByRole("button", { name: "Scroll to bottom", exact: true });
+      await owner.own("controls", () => expect.element(scrollControl).not.toBeInTheDocument());
+
+      // Now scroll above the start of the active turn: Scroll to bottom must appear.
+      const commentaryOffsetTop =
+        scroller.scrollTop + (commentaryElement.getBoundingClientRect().top - scrollerRect.top);
+      expect(commentaryOffsetTop).toBeGreaterThan(scroller.clientHeight + 200);
+      const offscreenAboveTurnTop = Math.max(
+        0,
+        Math.floor(commentaryOffsetTop - scroller.clientHeight - 200),
+      );
+      owner.assertActive();
+      scroller.scrollTop = offscreenAboveTurnTop;
+      scroller.dispatchEvent(new Event("scroll"));
+      await owner.own("controls", () => expect.element(scrollControl).toBeVisible());
+      expect(fadeContainer.getAttribute("data-bottom-fade")).toBe("true");
+
+      // Returning back onto the start of the active turn hides Scroll to bottom again.
+      owner.assertActive();
+      scroller.scrollTop = Math.round(commentaryOffsetTop + 100);
+      scroller.dispatchEvent(new Event("scroll"));
+      await owner.own("controls", () => expect.element(scrollControl).not.toBeInTheDocument());
+      expect(fadeContainer.getAttribute("data-bottom-fade")).toBe("true");
     });
   });
 });

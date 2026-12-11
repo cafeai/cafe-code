@@ -857,4 +857,43 @@ describe("ProviderDaemonCommandLedger", () => {
       }).pipe(Effect.scoped, Effect.provide(SqlitePersistenceTest)),
     );
   });
+
+  it("omits hasResumeCursor in command diagnostics when startSession passes explicit null resumeCursor", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const ledger = yield* makeProviderDaemonCommandLedger();
+        const request = {
+          method: "startSession" as const,
+          commandId: "10000000-0000-4000-8000-000000000099",
+          payload: {
+            threadId: ThreadId.make("thread-null-cursor"),
+            runtimeMode: "full-access" as const,
+            cwd: "/tmp/moved-workspace",
+            resumeCursor: null,
+          },
+        } satisfies ProviderDaemonRpcRequestValue;
+
+        const result = yield* ledger.runOnce(
+          request,
+          Effect.succeed({
+            ok: true as const,
+            value: {
+              threadId: request.payload.threadId,
+              provider: "gemini",
+              status: "ready",
+              resumeCursor: null,
+            },
+          }),
+        );
+        expect(result).toMatchObject({ ok: true });
+        const snapshot = yield* ledger.snapshot;
+        expect(snapshot.recentCompletedCommands[0]?.requestSummary).not.toHaveProperty(
+          "hasResumeCursor",
+        );
+        expect(snapshot.recentCompletedCommands[0]?.responseSummary).not.toHaveProperty(
+          "hasResumeCursor",
+        );
+      }).pipe(Effect.scoped, Effect.provide(SqlitePersistenceTest)),
+    );
+  });
 });

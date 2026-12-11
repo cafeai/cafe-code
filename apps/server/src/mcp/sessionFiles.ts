@@ -19,9 +19,65 @@ export interface SessionMcpFiles extends SessionMcpConnectionFile {
 }
 
 const sameFile = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino;
-const unavailable = () => new Error("The private MCP session files are unavailable.");
 const MAX_BRIDGE_BYTES = 4 * 1024 * 1024;
 const MAX_CONNECTION_BYTES = 16 * 1024;
+
+export type SessionMcpFilesFailureReason = "temp-storage-full" | "unavailable";
+
+export class SessionMcpFilesError extends Error {
+  readonly reason: SessionMcpFilesFailureReason;
+
+  constructor(reason: SessionMcpFilesFailureReason) {
+    super(
+      reason === "temp-storage-full"
+        ? "The server temporary directory is full or over its disk quota."
+        : "The private MCP session files are unavailable.",
+    );
+    this.name = "SessionMcpFilesError";
+    this.reason = reason;
+  }
+}
+
+const unavailable = () => new SessionMcpFilesError("unavailable");
+
+/**
+ * Detect disk-full / disk-quota OS failures (`ENOSPC`, `EDQUOT`), including
+ * raw Linux `errno: -122` (`Unknown system error -122` when Node does not map
+ * `EDQUOT` on tmpfs user quotas) and macOS `EDQUOT` (`-69`).
+ */
+export function isTempStorageFullError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current !== null && typeof current === "object"; depth += 1) {
+    if (current instanceof SessionMcpFilesError && current.reason === "temp-storage-full") {
+      return true;
+    }
+    const codeDesc = Object.getOwnPropertyDescriptor(current, "code");
+    const code = codeDesc && "value" in codeDesc ? codeDesc.value : undefined;
+    if (code === "ENOSPC" || code === "EDQUOT") {
+      return true;
+    }
+    const errnoDesc = Object.getOwnPropertyDescriptor(current, "errno");
+    const errno = errnoDesc && "value" in errnoDesc ? errnoDesc.value : undefined;
+    if (errno === -28 || errno === -122 || errno === -69) {
+      return true;
+    }
+    const causeDesc = Object.getOwnPropertyDescriptor(current, "cause");
+    current = causeDesc && "value" in causeDesc ? causeDesc.value : undefined;
+  }
+  return false;
+}
+
+export function isSessionMcpTempStorageFullError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current !== null && typeof current === "object"; depth += 1) {
+    if (current instanceof SessionMcpFilesError && current.reason === "temp-storage-full") {
+      return true;
+    }
+    const causeDesc = Object.getOwnPropertyDescriptor(current, "cause");
+    current = causeDesc && "value" in causeDesc ? causeDesc.value : undefined;
+  }
+  return false;
+}
 
 async function makePrivateSessionMcpDir(input: {
   readonly bridgeSource?: string;
@@ -172,9 +228,11 @@ async function makePrivateSessionMcpDir(input: {
       await rotation;
     };
     return { bridgePath, connectionPath, replaceToken, remove };
-  } catch {
+  } catch (error) {
     await remove?.().catch(() => undefined);
-    throw unavailable();
+    throw new SessionMcpFilesError(
+      isTempStorageFullError(error) ? "temp-storage-full" : "unavailable",
+    );
   }
 }
 

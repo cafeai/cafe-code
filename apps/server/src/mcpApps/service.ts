@@ -367,10 +367,10 @@ export const makeMcpAppsService = Effect.gen(function* () {
         if (pending.size >= MCP_APP_MAX_PENDING_CONSENTS)
           return { kind: "reply" as const, json: failureReply(request) };
         const operationId = randomUUID();
-        const expiresAtMs = Math.min(
-          DateTime.toEpochMillis(DateTime.nowUnsafe()) + MCP_APP_CONSENT_LIFETIME_MS,
-          session.expiresAt,
-        );
+        const nowMs = DateTime.toEpochMillis(DateTime.nowUnsafe());
+        const expiresAtMs = Math.min(nowMs + MCP_APP_CONSENT_LIFETIME_MS, session.expiresAt);
+        const ttlMs = expiresAtMs - nowMs;
+        if (ttlMs <= 0) return yield* visualizationDenied();
         pending.set(operationId, {
           session,
           request,
@@ -380,6 +380,7 @@ export const makeMcpAppsService = Effect.gen(function* () {
           kind: "consent" as const,
           operationId,
           expiresAtMs,
+          ttlMs,
           method: request.method as "tools/call" | "resources/read" | "ui/message" | "ui/open-link",
           ...(name ? { name } : {}),
         };

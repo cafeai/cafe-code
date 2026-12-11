@@ -125,13 +125,12 @@ function readCssVariable(name: string): string {
 }
 
 /**
- * Weather tint resolution. An explicit ambiance color wins; otherwise follow
- * the Appearance tab's accent color (which also colors the sidebar), then the
- * theme-provided sidebar accent variable.
+ * Weather tint resolution: the Appearance accent color (which also colors the
+ * sidebar), then the theme-provided sidebar accent variable. The legacy
+ * `ambianceColor` setting is no longer offered or applied; effect colors
+ * follow the accent.
  */
-function resolveAmbianceTint(ambianceColor: string, appAccentColor: string): string {
-  const custom = normalizeAccentColor(ambianceColor);
-  if (custom) return custom;
+function resolveAmbianceTint(appAccentColor: string): string {
   const appAccent = normalizeAccentColor(appAccentColor);
   if (appAccent) return appAccent;
   return normalizeAmbianceTint(readCssVariable("--cafe-sidebar-accent"));
@@ -147,7 +146,6 @@ type AmbianceConfigInputs = {
   effect: AmbianceEffect;
   intensity: number;
   reactMode: AmbianceReactMode;
-  ambianceColor: string;
   appAccentColor: string;
   surfaceSidebar: boolean;
   surfaceThread: boolean;
@@ -160,7 +158,7 @@ function buildEngineConfig(inputs: AmbianceConfigInputs) {
     effect: inputs.effect,
     intensity: inputs.intensity,
     reactMode: inputs.reactMode,
-    tint: resolveAmbianceTint(inputs.ambianceColor, inputs.appAccentColor),
+    tint: resolveAmbianceTint(inputs.appAccentColor),
     surfaces: { sidebar: inputs.surfaceSidebar, thread: inputs.surfaceThread },
     reducedMotion: inputs.reducedMotion,
     dark: inputs.dark,
@@ -194,7 +192,6 @@ function AmbianceCanvas() {
   const surfaceSidebar = useSettings((settings) => settings.ambianceSurfaceSidebar);
   const surfaceThread = useSettings((settings) => settings.ambianceSurfaceThread);
   const surfaceComposer = useSettings((settings) => settings.ambianceSurfaceComposer);
-  const ambianceColor = useSettings((settings) => settings.ambianceColor);
   const appAccentColor = useSettings((settings) => settings.appAccentColor);
   const continueBackgroundAnimations = useSettings(
     (settings) => settings.continueBackgroundAnimations,
@@ -250,7 +247,6 @@ function AmbianceCanvas() {
     effect,
     intensity,
     reactMode,
-    ambianceColor,
     appAccentColor,
     surfaceSidebar,
     surfaceThread,
@@ -261,7 +257,6 @@ function AmbianceCanvas() {
     effect,
     intensity,
     reactMode,
-    ambianceColor,
     appAccentColor,
     surfaceSidebar,
     surfaceThread,
@@ -274,7 +269,6 @@ function AmbianceCanvas() {
   useEffect(() => {
     engineRef.current?.setConfig(buildEngineConfig(configInputsRef.current));
   }, [
-    ambianceColor,
     appAccentColor,
     effect,
     intensity,

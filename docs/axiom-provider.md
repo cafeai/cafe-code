@@ -9,7 +9,7 @@ scope, conversation presentation, approvals and its own local history.
 ## Configure and sign in
 
 Cafe includes an enabled **Axiom** account by default in the model picker and
-Settings → Providers. Leave Binary path empty to use
+Settings → Agents. Leave Binary path empty to use
 `axiomcli` from the backend's PATH, or select the native executable. On macOS,
 the Axiom application bundles it at
 `/Applications/Axiom.app/Contents/Resources/bin/axiomcli`; the installer can link

@@ -4,14 +4,28 @@ import { RelayConnectionsSettings } from "./RelayConnectionsSettings";
 import { uiFormatDateTime, uiText, type UiLocale } from "@cafecode/shared/i18n";
 import { UiMessage } from "~/i18n";
 import {
+  BotIcon,
+  CheckIcon,
   ChevronDownIcon,
+  CopyIcon,
   DownloadIcon,
-  KeyRoundIcon,
+  MonitorIcon,
+  MonitorSmartphoneIcon,
   PlusIcon,
-  QrCodeIcon,
+  SmartphoneIcon,
+  TabletIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { type ReactNode, memo, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   type AuthClientSession,
   type AuthPairingLink,
@@ -22,32 +36,31 @@ import {
 import { CAFE_CODE_HTTPS_CERTIFICATE_PATH } from "@cafecode/shared/environmentEndpoint";
 import * as DateTime from "effect/DateTime";
 
-import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useDelayedFlag } from "../../hooks/useDelayedFlag";
+import { copyTextToClipboard } from "../../lib/copyToClipboard";
 import { cn } from "../../lib/utils";
-import { formatElapsedDurationLabel, formatExpiresInLabel } from "../../timestampFormat";
+import {
+  formatElapsedDurationLabel,
+  formatExpiresInLabel,
+  formatRelativeTimeLabel,
+} from "../../timestampFormat";
 import { resolveDesktopPairingUrl } from "./pairingUrls";
 import {
   BusyButtonLabel,
+  SettingsNested,
+  SettingsNestedRow,
   SettingsPageContainer,
+  SettingsReveal,
   SettingsRow,
+  SettingsSavedIndicator,
   SettingsSection,
   useRelativeTimeTick,
+  useSavedFlash,
 } from "./settingsLayout";
 import { Badge } from "../ui/badge";
 import { Checkbox } from "../ui/checkbox";
 import { InfoTip } from "../ui/info-tip";
 import { Input } from "../ui/input";
-import {
-  Dialog,
-  DialogFooter,
-  DialogDescription,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-  DialogTrigger,
-} from "../ui/dialog";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -57,12 +70,11 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { QRCodeSvg } from "../ui/qr-code";
 import { Skeleton } from "../ui/skeleton";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
-import { stackedThreadToast, toastManager } from "../ui/toast";
+import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { Button } from "../ui/button";
 import { Group, GroupSeparator } from "../ui/group";
@@ -72,10 +84,11 @@ import {
   MenuGroupLabel,
   MenuItem,
   MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
   MenuSeparator,
   MenuTrigger,
 } from "../ui/menu";
-import { Textarea } from "../ui/textarea";
 import { setPairingTokenOnUrl } from "../../pairingUrl";
 import {
   getPrimarySessionRole,
@@ -91,6 +104,7 @@ import {
   getPrimaryEnvironmentConnection,
   readEnvironmentConnection,
 } from "~/environments/runtime";
+import { isRemoteEnvironmentAuthHttpError } from "~/environments/remote/api";
 import { useWorkspaceEnvironmentId } from "~/environments/workspace";
 import { createWorkspaceAuthApi } from "~/environments/workspaceAuth";
 import { TwoFactorManagementRow } from "./TwoFactorManagementRow";
@@ -109,6 +123,7 @@ type ConnectionFeedbackCode =
   | "password-load-failed"
   | "exposure-update-failed"
   | "https-update-failed"
+  | "pairing-create-failed"
   | "pairing-revoke-failed"
   | "client-revoke-failed"
   | "client-role-update-failed"
@@ -116,23 +131,57 @@ type ConnectionFeedbackCode =
   | "exposure-load-failed"
   | "endpoints-load-failed";
 
-type ConnectionFeedback =
-  | { readonly kind: "received"; readonly text: string }
-  | { readonly kind: "source"; readonly code: ConnectionFeedbackCode };
+/**
+ * Failure kinds the page can tell apart from typed errors alone. Server and
+ * desktop failures arrive as `Error`s whose message may be a received response
+ * body (or a JSON parse failure of one); that text is never displayed or
+ * retained. Only the error's type/status selects one of these finite kinds.
+ */
+type ConnectionFailureKind = "failed" | "denied" | "busy";
+
+type ConnectionFeedback = {
+  readonly code: ConnectionFeedbackCode;
+  readonly kind: ConnectionFailureKind;
+};
+
+function connectionFailureKind(error: unknown): ConnectionFailureKind {
+  if (isRemoteEnvironmentAuthHttpError(error)) {
+    if (error.status === 401 || error.status === 403) return "denied";
+    if (error.status === 429) return "busy";
+  }
+  return "failed";
+}
 
 /**
- * Distinguish finite Cafe fallbacks from received errors before retaining them.
- * A language change can format only our codes; it cannot reinterpret an error
- * message as a catalog key or repeat password/network/auth operations.
+ * Retain a finite Cafe code plus the failure kind, never the error message. A
+ * language change can reformat these codes without repeating any password,
+ * network or authentication operation.
  */
-function connectionFeedback(error: unknown, fallback: ConnectionFeedbackCode): ConnectionFeedback {
-  return error instanceof Error
-    ? { kind: "received", text: error.message }
-    : { kind: "source", code: fallback };
+function connectionFeedback(error: unknown, code: ConnectionFeedbackCode): ConnectionFeedback {
+  return { code, kind: connectionFailureKind(error) };
+}
+
+function validationFeedback(code: ConnectionFeedbackCode): ConnectionFeedback {
+  return { code, kind: "failed" };
 }
 
 function formatConnectionFeedback(feedback: ConnectionFeedback, locale: UiLocale): string {
-  if (feedback.kind === "received") return feedback.text;
+  if (feedback.kind === "denied") {
+    return uiText(
+      "This server refused the request. Sign in again as an owner.",
+      undefined,
+      undefined,
+      locale,
+    );
+  }
+  if (feedback.kind === "busy") {
+    return uiText(
+      "Too many requests. Wait a moment, then try again.",
+      undefined,
+      undefined,
+      locale,
+    );
+  }
   switch (feedback.code) {
     case "password-empty":
       return uiText("Enter an admin password.", undefined, undefined, locale);
@@ -150,6 +199,8 @@ function formatConnectionFeedback(feedback: ConnectionFeedback, locale: UiLocale
       return uiText("Failed to update network exposure.", undefined, undefined, locale);
     case "https-update-failed":
       return uiText("Failed to update HTTPS.", undefined, undefined, locale);
+    case "pairing-create-failed":
+      return uiText("Failed to create pairing URL.", undefined, undefined, locale);
     case "pairing-revoke-failed":
       return uiText("Failed to revoke pairing link.", undefined, undefined, locale);
     case "client-revoke-failed":
@@ -173,81 +224,49 @@ function formatAccessTimestamp(value: string): string {
   return uiFormatDateTime(parsed, { dateStyle: "medium", timeStyle: "short" });
 }
 
-type ConnectionStatusDotProps = {
-  tooltipText?: string | null;
-  dotClassName: string;
-  pingClassName?: string | null;
-};
-
-function ConnectionStatusDot({
-  tooltipText,
-  dotClassName,
-  pingClassName,
-}: ConnectionStatusDotProps) {
-  const dotContent = (
-    <>
-      {pingClassName ? (
-        <span
-          className={cn(
-            "absolute inline-flex h-full w-full animate-ping rounded-full",
-            pingClassName,
-          )}
-        />
-      ) : null}
-      <span className={cn("relative inline-flex size-2 rounded-full", dotClassName)} />
-    </>
+/**
+ * Inline copy feedback for one group of copy buttons. Each attempt carries its
+ * own token, so a late clipboard result (after a newer copy or unmount) cannot
+ * overwrite the current "Copied"/failure state. Failures never show the
+ * clipboard error text.
+ */
+function useInlineCopy() {
+  const [state, setState] = useState<{
+    readonly key: string;
+    readonly outcome: "copied" | "failed";
+  } | null>(null);
+  const attempt = useRef<object | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      attempt.current = null;
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
   );
-
-  if (!tooltipText) {
-    return (
-      <span className="relative flex size-3 shrink-0 items-center justify-center">
-        {dotContent}
-      </span>
+  const copy = useCallback((key: string, value: string) => {
+    const token = {};
+    attempt.current = token;
+    if (timer.current) clearTimeout(timer.current);
+    setState(null);
+    copyTextToClipboard(value).then(
+      () => {
+        if (attempt.current !== token) return;
+        setState({ key, outcome: "copied" });
+        timer.current = setTimeout(() => {
+          if (attempt.current === token) setState(null);
+        }, 1_600);
+      },
+      () => {
+        if (attempt.current === token) setState({ key, outcome: "failed" });
+      },
     );
-  }
-
-  const dot = (
-    <button
-      type="button"
-      aria-label={tooltipText}
-      className="focus-ring relative flex size-3 shrink-0 cursor-help items-center justify-center rounded-full"
-    >
-      {dotContent}
-    </button>
-  );
-
-  return (
-    <Tooltip>
-      <TooltipTrigger render={dot} />
-      <TooltipPopup side="top" className="max-w-80 whitespace-pre-wrap leading-tight">
-        {tooltipText}
-      </TooltipPopup>
-    </Tooltip>
-  );
-}
-
-/** Direct row in the card – same pattern as the Provider / ACP-agent list rows. */
-const ITEM_ROW_CLASSNAME = "border-t border-border-subtle px-4 py-4 first:border-t-0 sm:px-5";
-const ENDPOINT_ROW_CLASSNAME = "border-t border-border-subtle px-4 py-2.5 first:border-t-0 sm:px-5";
-
-const ITEM_ROW_INNER_CLASSNAME =
-  "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between";
-
-type AccessSectionPresentation = "current" | "endpoint-rail";
-
-function accessRowClassName(_presentation: AccessSectionPresentation) {
-  return ITEM_ROW_CLASSNAME;
-}
-
-function endpointRowClassName(presentation: AccessSectionPresentation, isAvailable: boolean) {
-  if (presentation === "endpoint-rail") {
-    return cn(
-      "relative border-t border-border-subtle px-4 py-3 first:border-t-0 sm:px-5",
-      !isAvailable && "bg-muted/20",
-    );
-  }
-
-  return cn(ENDPOINT_ROW_CLASSNAME, !isAvailable && "bg-muted/24");
+  }, []);
+  return {
+    copy,
+    copiedKey: state?.outcome === "copied" ? state.key : null,
+    failedKey: state?.outcome === "failed" ? state.key : null,
+  } as const;
 }
 
 function sortDesktopPairingLinks(links: ReadonlyArray<ServerPairingLinkRecord>) {
@@ -381,34 +400,142 @@ function resolveCurrentOriginPairingUrl(credential: string): string {
   return setPairingTokenOnUrl(url, credential).toString();
 }
 
-type PairingLinkListRowProps = {
+/**
+ * The addresses other devices can use, as copyable chips. The chip that
+ * pairing links use is marked "Default"; nodes are keyed by the stable
+ * canonical endpoint id, so a translated label never becomes an identity.
+ */
+function ReachableAddressChips({
+  endpoints,
+  defaultEndpointKey,
+  fallbackUrl,
+}: {
+  endpoints: ReadonlyArray<AdvertisedEndpoint>;
+  defaultEndpointKey: string | null;
+  fallbackUrl: string | null;
+}) {
+  const uiLocale = useUiLocale();
+  const { copy, copiedKey, failedKey } = useInlineCopy();
+  const items =
+    endpoints.length > 0
+      ? endpoints.map((endpoint) => ({
+          key: endpoint.id,
+          label: endpoint.label as string | null,
+          url: endpoint.httpBaseUrl,
+          isDefault: endpointDefaultPreferenceKey(endpoint) === defaultEndpointKey,
+          isAvailable: endpoint.status !== "unavailable",
+        }))
+      : fallbackUrl
+        ? [
+            {
+              key: "fallback",
+              label: null as string | null,
+              url: fallbackUrl,
+              isDefault: false,
+              isAvailable: true,
+            },
+          ]
+        : [];
+  if (items.length === 0) return null;
+  return (
+    <div className="space-y-1.5 pt-1 pb-2">
+      <ul
+        aria-label={uiText("Addresses", undefined, undefined, uiLocale)}
+        className="flex flex-wrap gap-2"
+      >
+        {items.map((item) => (
+          <li
+            key={item.key}
+            data-endpoint-id={item.key}
+            className={cn(
+              "inline-flex h-7 min-w-0 max-w-full items-center gap-2 rounded-md border bg-muted/40 pr-0.5 pl-2.5 text-xs",
+              item.isDefault ? "border-primary/40" : "border-border-subtle",
+              !item.isAvailable && "opacity-60",
+            )}
+          >
+            {item.label ? (
+              <span data-slot="endpoint-label" className="shrink-0 text-muted-foreground">
+                {item.label}
+              </span>
+            ) : null}
+            <span data-slot="endpoint-url" className="min-w-0 truncate font-mono select-all">
+              {item.url}
+            </span>
+            {item.isDefault ? (
+              <span className="shrink-0 text-2xs font-medium text-primary">
+                {uiText("Default", undefined, undefined, uiLocale)}
+              </span>
+            ) : null}
+            {!item.isAvailable ? (
+              <span className="shrink-0 text-2xs text-muted-foreground">
+                {uiText("Unavailable", undefined, undefined, uiLocale)}
+              </span>
+            ) : null}
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              className="size-6 shrink-0 sm:size-6"
+              aria-label={uiText("Copy {address}", { address: item.url }, undefined, uiLocale)}
+              onClick={() => copy(item.key, item.url)}
+            >
+              {copiedKey === item.key ? (
+                <CheckIcon aria-hidden className="size-3 text-success-foreground" />
+              ) : (
+                <CopyIcon aria-hidden className="size-3" />
+              )}
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {failedKey ? (
+        <p role="status" className="text-2xs text-destructive-foreground">
+          {uiText(
+            "Couldn't copy. Select the address and copy it manually.",
+            undefined,
+            undefined,
+            uiLocale,
+          )}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+type PendingPairingCodeProps = {
   pairingLink: ServerPairingLinkRecord;
   endpointUrl: string | null | undefined;
   endpoints: ReadonlyArray<AdvertisedEndpoint>;
   defaultEndpointKey: string | null;
-  presentation?: AccessSectionPresentation;
+  revealed: boolean;
+  onRevealedChange: (id: string, revealed: boolean) => void;
   revokingPairingLinkId: string | null;
   onRevoke: (id: string) => void;
 };
 
-const PairingLinkListRow = memo(function PairingLinkListRow({
+/**
+ * One outstanding one-time pairing credential. The code and its QR code are
+ * shown only while the owner reveals them (a freshly created code starts
+ * revealed); hidden codes are not rendered at all. The link expires on the
+ * server; the row disappears at its expiry instant.
+ */
+const PendingPairingCode = memo(function PendingPairingCode({
   pairingLink,
   endpointUrl,
   endpoints,
   defaultEndpointKey,
-  presentation = "current",
+  revealed,
+  onRevealedChange,
   revokingPairingLinkId,
   onRevoke,
-}: PairingLinkListRowProps) {
+}: PendingPairingCodeProps) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
-
   const nowMs = useRelativeTimeTick(1_000);
   const expiresAtMs = useMemo(
     () => new Date(pairingLink.expiresAt).getTime(),
     [pairingLink.expiresAt],
   );
-  const [isRevealDialogOpen, setIsRevealDialogOpen] = useState(false);
+  const { copy, copiedKey, failedKey } = useInlineCopy();
 
   const currentOriginPairingUrl = useMemo(
     () => resolveCurrentOriginPairingUrl(pairingLink.credential),
@@ -422,16 +549,12 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
     () =>
       endpoints
         .filter((endpoint) => endpoint.status !== "unavailable")
-        .map((endpoint) => {
-          const url = resolveAdvertisedEndpointPairingUrl(endpoint, pairingLink.credential);
-          return {
-            key: endpointDefaultPreferenceKey(endpoint),
-            label: endpoint.label,
-            url,
-            detail: uiText("Pairing URL", undefined, undefined, uiLocale),
-          };
-        }),
-    [endpoints, pairingLink.credential, uiLocale],
+        .map((endpoint) => ({
+          key: endpointDefaultPreferenceKey(endpoint),
+          label: endpoint.label,
+          url: resolveAdvertisedEndpointPairingUrl(endpoint, pairingLink.credential),
+        })),
+    [endpoints, pairingLink.credential],
   );
   const shareablePairingUrl =
     endpointPairingUrl ??
@@ -440,59 +563,12 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
       : isLoopbackHostname(window.location.hostname)
         ? null
         : currentOriginPairingUrl);
-  const revealValue = shareablePairingUrl ?? pairingLink.credential;
-  const canCopyToClipboard = typeof window !== "undefined";
 
-  const { copyToClipboard } = useCopyToClipboard<"code" | "link">({
-    onCopy: (kind) => {
-      toastManager.add({
-        type: "success",
-        title:
-          kind === "link"
-            ? uiText("Pairing URL copied", undefined, undefined, uiLocale)
-            : uiText("Pairing code copied", undefined, undefined, uiLocale),
-        description:
-          kind === "link"
-            ? uiText("Open it on the device you want to pair.", undefined, undefined, uiLocale)
-            : uiText("Enter it on the device you want to pair.", undefined, undefined, uiLocale),
-      });
-    },
-    onError: (error, kind) => {
-      setIsRevealDialogOpen(true);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: canCopyToClipboard
-            ? kind === "link"
-              ? uiText("Could not copy pairing URL", undefined, undefined, uiLocale)
-              : uiText("Could not copy pairing code", undefined, undefined, uiLocale)
-            : uiText("Clipboard copy unavailable", undefined, undefined, uiLocale),
-          description: canCopyToClipboard
-            ? error.message
-            : uiText("Showing the full value instead.", undefined, undefined, uiLocale),
-        }),
-      );
-    },
-  });
+  if (expiresAtMs <= nowMs) {
+    return null;
+  }
 
-  const copyPairingValue = useCallback(
-    (value: string, kind: "code" | "link") => {
-      copyToClipboard(value, kind);
-    },
-    [copyToClipboard],
-  );
-
-  const handleCopyCode = useCallback(() => {
-    copyPairingValue(pairingLink.credential, "code");
-  }, [copyPairingValue, pairingLink.credential]);
-
-  const handleCopyDefaultLink = useCallback(() => {
-    if (!shareablePairingUrl) return;
-    copyPairingValue(shareablePairingUrl, "link");
-  }, [copyPairingValue, shareablePairingUrl]);
-
-  const expiresAbsolute = formatAccessTimestamp(pairingLink.expiresAt);
-
+  const isRevoking = revokingPairingLinkId === pairingLink.id;
   const roleLabel =
     pairingLink.role === "owner"
       ? uiText("Owner", undefined, undefined, uiLocale)
@@ -505,142 +581,22 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
       undefined,
       uiLocale,
     );
-  const defaultEndpointCopyOption =
-    endpointCopyOptions.find((option) => option.key === defaultEndpointKey) ??
-    endpointCopyOptions[0] ??
-    null;
-  const defaultEndpointCopyLabel =
-    defaultEndpointCopyOption?.label ?? uiText("URL", undefined, undefined, uiLocale);
-  const renderEndpointMenuItems = (
-    options: typeof endpointCopyOptions = endpointCopyOptions,
-    renderDetail = true,
-  ) =>
-    options.map((option) => (
-      <MenuItem key={option.key} onClick={() => copyPairingValue(option.url, "link")}>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate">{option.label}</span>
-          {renderDetail ? (
-            <span className="block truncate text-2xs text-muted-foreground">{option.detail}</span>
-          ) : null}
-        </span>
-      </MenuItem>
-    ));
-  const renderPairingCodeMenuItem = (renderDetail = true) => (
-    <MenuItem onClick={handleCopyCode}>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate">
-          {uiText("Copy code", undefined, undefined, uiLocale)}
-        </span>
-        {renderDetail ? (
-          <span className="block truncate text-2xs text-muted-foreground">
-            {uiText("Code only", undefined, undefined, uiLocale)}
-          </span>
-        ) : null}
-      </span>
-    </MenuItem>
-  );
-  const renderCompactEndpointGroup = (
-    label: string,
-    options: typeof endpointCopyOptions,
-    includeSeparator: boolean,
-  ) =>
-    options.length > 0 ? (
-      <>
-        {includeSeparator ? <MenuSeparator /> : null}
-        <MenuGroup>
-          <MenuGroupLabel>{label}</MenuGroupLabel>
-          {renderEndpointMenuItems(options, false)}
-        </MenuGroup>
-      </>
-    ) : null;
-  const renderGroupedCopyMenuItems = (options?: { codeFirst?: boolean }) => (
-    <>
-      {options?.codeFirst ? (
-        <>
-          <MenuGroup>
-            <MenuGroupLabel>
-              {uiText("Pairing code", undefined, undefined, uiLocale)}
-            </MenuGroupLabel>
-            {renderPairingCodeMenuItem(false)}
-          </MenuGroup>
-          {endpointCopyOptions.length > 0 ? <MenuSeparator /> : null}
-        </>
-      ) : null}
-      {renderCompactEndpointGroup(
-        uiText("Pairing URLs", undefined, undefined, uiLocale),
-        endpointCopyOptions,
-        false,
-      )}
-      {!options?.codeFirst ? (
-        <>
-          {endpointCopyOptions.length > 0 ? <MenuSeparator /> : null}
-          <MenuGroup>
-            <MenuGroupLabel>
-              {uiText("Pairing code", undefined, undefined, uiLocale)}
-            </MenuGroupLabel>
-            {renderPairingCodeMenuItem(false)}
-          </MenuGroup>
-        </>
-      ) : null}
-    </>
-  );
-
-  if (expiresAtMs <= nowMs) {
-    return null;
-  }
+  const failedValue =
+    failedKey === "code"
+      ? pairingLink.credential
+      : failedKey !== null
+        ? (endpointCopyOptions.find((option) => option.key === failedKey)?.url ??
+          shareablePairingUrl)
+        : null;
 
   return (
-    <div className={accessRowClassName(presentation)}>
-      <div className={ITEM_ROW_INNER_CLASSNAME}>
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex min-h-5 items-center gap-1.5">
-            <ConnectionStatusDot
-              tooltipText={uiText(
-                "Link created at {timestamp}",
-                {
-                  timestamp: formatAccessTimestamp(pairingLink.createdAt),
-                },
-                undefined,
-                uiLocale,
-              )}
-              dotClassName="bg-warning"
-            />
-            <h3 className="text-ui font-medium text-foreground">{primaryLabel}</h3>
-            <Popover>
-              {shareablePairingUrl ? (
-                <>
-                  <PopoverTrigger
-                    openOnHover
-                    delay={250}
-                    closeDelay={100}
-                    render={
-                      <button
-                        type="button"
-                        className="focus-ring inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-subtle-foreground hover:text-foreground"
-                        aria-label={uiText("Show QR code", undefined, undefined, uiLocale)}
-                      />
-                    }
-                  >
-                    <QrCodeIcon aria-hidden className="size-3" />
-                  </PopoverTrigger>
-                  <PopoverPopup side="top" align="start" tooltipStyle className="w-max">
-                    <QRCodeSvg
-                      value={shareablePairingUrl}
-                      size={88}
-                      level="M"
-                      marginSize={2}
-                      title={uiText(
-                        "Pairing link — scan to open on another device",
-                        undefined,
-                        undefined,
-                        uiLocale,
-                      )}
-                    />
-                  </PopoverPopup>
-                </>
-              ) : null}
-            </Popover>
-          </div>
+    <div
+      data-pairing-link-id={pairingLink.id}
+      className="rounded-xl border border-border-subtle bg-muted/30 p-3"
+    >
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 space-y-0.5">
+          <h4 className="truncate text-ui font-medium text-foreground">{primaryLabel}</h4>
           <Tooltip>
             <TooltipTrigger
               delay={500}
@@ -651,40 +607,91 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               )}
             </TooltipTrigger>
             <TooltipPopup side="top">
-              <UiMessage message="Expires <slot1></slot1>" slots={{ slot1: expiresAbsolute }} />
+              <UiMessage
+                message="Expires <slot1></slot1>"
+                slots={{ slot1: formatAccessTimestamp(pairingLink.expiresAt) }}
+              />
             </TooltipPopup>
           </Tooltip>
-          {shareablePairingUrl === null ? (
-            <p className="text-2xs text-muted-foreground">
-              {uiText(
-                "Copy the code and pair using this server''s network address.",
-                undefined,
-                undefined,
-                uiLocale,
-              )}
-            </p>
-          ) : null}
         </div>
-        <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
-          <Dialog open={isRevealDialogOpen} onOpenChange={setIsRevealDialogOpen}>
-            {canCopyToClipboard ? (
-              <>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            size="xs"
+            variant="outline"
+            aria-expanded={revealed}
+            onClick={() => onRevealedChange(pairingLink.id, !revealed)}
+          >
+            {revealed
+              ? uiText("Hide code", undefined, undefined, uiLocale)
+              : uiText("Show code", undefined, undefined, uiLocale)}
+          </Button>
+          <Button
+            size="xs"
+            variant="destructive-outline"
+            disabled={isRevoking}
+            aria-busy={isRevoking || undefined}
+            onClick={() => void onRevoke(pairingLink.id)}
+          >
+            <BusyButtonLabel busy={isRevoking}>
+              {uiText("Revoke", undefined, undefined, uiLocale)}
+            </BusyButtonLabel>
+          </Button>
+        </div>
+      </div>
+      <SettingsReveal open={revealed}>
+        {revealed ? (
+          <div className="flex flex-col gap-4 pt-3 sm:flex-row sm:items-center">
+            {shareablePairingUrl ? (
+              <QRCodeSvg
+                value={shareablePairingUrl}
+                size={112}
+                level="M"
+                marginSize={2}
+                className="shrink-0 self-start rounded-lg"
+                title={uiText(
+                  "Pairing link — scan to open on another device",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )}
+              />
+            ) : null}
+            <div className="min-w-0 space-y-2">
+              <code
+                aria-label={uiText("Pairing code", undefined, undefined, uiLocale)}
+                className="block font-mono text-lg tracking-widest break-all select-all text-foreground"
+              >
+                {pairingLink.credential}
+              </code>
+              <p className="text-xs text-muted-foreground">
+                {shareablePairingUrl
+                  ? uiText(
+                      "Scan the QR code, or enter the code on the other device.",
+                      undefined,
+                      undefined,
+                      uiLocale,
+                    )
+                  : uiText(
+                      "Copy the code and pair using this server''s network address.",
+                      undefined,
+                      undefined,
+                      uiLocale,
+                    )}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
                 {shareablePairingUrl ? (
-                  <Group
-                    aria-label={uiText("Copy selected endpoint", undefined, undefined, uiLocale)}
-                  >
+                  <Group aria-label={uiText("Copy pairing link", undefined, undefined, uiLocale)}>
                     <Button
                       size="xs"
                       variant="outline"
-                      className="max-w-56"
-                      onClick={handleCopyDefaultLink}
+                      onClick={() => copy("link", shareablePairingUrl)}
                     >
-                      <span className="truncate">
-                        <UiMessage
-                          message="Copy pairing URL for: <slot1></slot1>"
-                          slots={{ slot1: defaultEndpointCopyLabel }}
-                        />
-                      </span>
+                      {copiedKey === "link" ? (
+                        <CheckIcon aria-hidden className="size-3 text-success-foreground" />
+                      ) : (
+                        <CopyIcon aria-hidden className="size-3" />
+                      )}
+                      {uiText("Copy link", undefined, undefined, uiLocale)}
                     </Button>
                     <GroupSeparator />
                     <Menu>
@@ -705,112 +712,281 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                         <ChevronDownIcon className="size-3.5" />
                       </MenuTrigger>
                       <MenuPopup align="end" className="min-w-60">
-                        {renderGroupedCopyMenuItems()}
+                        {endpointCopyOptions.length > 0 ? (
+                          <>
+                            <MenuGroup>
+                              <MenuGroupLabel>
+                                {uiText("Pairing URLs", undefined, undefined, uiLocale)}
+                              </MenuGroupLabel>
+                              {endpointCopyOptions.map((option) => (
+                                <MenuItem
+                                  key={option.key}
+                                  onClick={() => copy(option.key, option.url)}
+                                >
+                                  <span className="block min-w-0 flex-1 truncate">
+                                    {option.label}
+                                  </span>
+                                </MenuItem>
+                              ))}
+                            </MenuGroup>
+                            <MenuSeparator />
+                          </>
+                        ) : null}
+                        <MenuItem onClick={() => copy("code", pairingLink.credential)}>
+                          {uiText("Copy code", undefined, undefined, uiLocale)}
+                        </MenuItem>
                       </MenuPopup>
                     </Menu>
                   </Group>
                 ) : (
-                  <Button size="xs" variant="outline" onClick={handleCopyCode}>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => copy("code", pairingLink.credential)}
+                  >
+                    {copiedKey === "code" ? (
+                      <CheckIcon aria-hidden className="size-3 text-success-foreground" />
+                    ) : (
+                      <CopyIcon aria-hidden className="size-3" />
+                    )}
                     {uiText("Copy code", undefined, undefined, uiLocale)}
                   </Button>
                 )}
-              </>
-            ) : (
-              <DialogTrigger render={<Button size="xs" variant="outline" />}>
-                {shareablePairingUrl
-                  ? uiText("Show link", undefined, undefined, uiLocale)
-                  : uiText("Show code", undefined, undefined, uiLocale)}
-              </DialogTrigger>
-            )}
-            <DialogPopup className="max-w-md">
-              <DialogHeader>
-                <DialogTitle>
-                  {shareablePairingUrl
-                    ? uiText("Pairing link", undefined, undefined, uiLocale)
-                    : uiText("Pairing code", undefined, undefined, uiLocale)}
-                </DialogTitle>
-                <DialogDescription>
-                  {shareablePairingUrl
-                    ? uiText(
-                        "Copying isn''t available here, so copy this link by hand or scan the code.",
-                        undefined,
-                        undefined,
-                        uiLocale,
-                      )
-                    : uiText(
-                        "Copying isn''t available here, so copy this code by hand.",
-                        undefined,
-                        undefined,
-                        uiLocale,
-                      )}
-                </DialogDescription>
-              </DialogHeader>
-              <DialogPanel className="space-y-4">
-                <Textarea
-                  readOnly
-                  value={revealValue}
-                  rows={shareablePairingUrl ? 4 : 3}
-                  className="text-xs leading-relaxed"
-                  onFocus={(event) => event.currentTarget.select()}
-                  onClick={(event) => event.currentTarget.select()}
-                />
-                {shareablePairingUrl ? (
-                  <div className="flex justify-center rounded-xl border border-border-subtle bg-muted/30 p-4">
-                    <QRCodeSvg
-                      value={shareablePairingUrl}
-                      size={132}
-                      level="M"
-                      marginSize={2}
-                      title={uiText(
-                        "Pairing link — scan to open on another device",
-                        undefined,
-                        undefined,
-                        uiLocale,
-                      )}
-                    />
-                  </div>
+                {copiedKey !== null ? (
+                  <span aria-live="polite" className="text-2xs text-success-foreground">
+                    {uiText("Copied", undefined, undefined, uiLocale)}
+                  </span>
                 ) : null}
-              </DialogPanel>
-              <DialogFooter variant="bare">
-                <Button variant="outline" onClick={() => setIsRevealDialogOpen(false)}>
-                  {uiText("Done", undefined, undefined, uiLocale)}
-                </Button>
-                {canCopyToClipboard ? (
-                  <Button variant="outline" size="xs" onClick={handleCopyCode}>
-                    {uiText("Copy code", undefined, undefined, uiLocale)}
-                  </Button>
-                ) : null}
-              </DialogFooter>
-            </DialogPopup>
-          </Dialog>
-          <Button
-            size="xs"
-            variant="destructive-outline"
-            disabled={revokingPairingLinkId === pairingLink.id}
-            aria-busy={revokingPairingLinkId === pairingLink.id || undefined}
-            onClick={() => void onRevoke(pairingLink.id)}
-          >
-            <BusyButtonLabel busy={revokingPairingLinkId === pairingLink.id}>
-              {uiText("Revoke", undefined, undefined, uiLocale)}
-            </BusyButtonLabel>
-          </Button>
-        </div>
-      </div>
+              </div>
+              {failedValue ? (
+                <div className="space-y-1">
+                  <p role="status" className="text-2xs text-destructive-foreground">
+                    {uiText(
+                      "Couldn't copy. Select it below and copy it manually.",
+                      undefined,
+                      undefined,
+                      uiLocale,
+                    )}
+                  </p>
+                  <Input
+                    readOnly
+                    aria-label={uiText("Pairing value", undefined, undefined, uiLocale)}
+                    value={failedValue}
+                    className="font-mono text-xs"
+                    onFocus={(event) => event.currentTarget.select()}
+                  />
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+      </SettingsReveal>
     </div>
   );
 });
 
-type ConnectedClientListRowProps = {
-  clientSession: ServerClientSessionRecord;
-  presentation?: AccessSectionPresentation;
-  revokingClientSessionId: string | null;
-  updatingRoleClientSessionId: string | null;
-  onRevokeSession: (sessionId: ServerClientSessionRecord["sessionId"]) => void;
-  onUpdateSessionRole: (
-    sessionId: ServerClientSessionRecord["sessionId"],
-    role: AuthSessionRole,
-  ) => Promise<void>;
+type PairDeviceRowProps = {
+  createPairingCredential: ReturnType<
+    typeof createWorkspaceAuthApi
+  >["createServerPairingCredential"];
+  endpoints: ReadonlyArray<AdvertisedEndpoint>;
+  defaultEndpointKey: string | null;
+  onSetDefaultEndpoint: (endpoint: AdvertisedEndpoint) => void;
+  onCreated: (id: string) => void;
+  children: ReactNode;
 };
+
+/**
+ * "Pair a device": an explicit inline form issues a one-time pairing code (no
+ * code is minted just by opening the row), and outstanding codes are listed
+ * beneath it. When more than one address is reachable, the owner chooses the
+ * address pairing links use.
+ */
+function PairDeviceRow({
+  createPairingCredential,
+  endpoints,
+  defaultEndpointKey,
+  onSetDefaultEndpoint,
+  onCreated,
+  children,
+}: PairDeviceRowProps) {
+  const uiLocale = useUiLocale();
+  const [formOpen, setFormOpen] = useState(false);
+  const [label, setLabel] = useState("");
+  const [grantOwner, setGrantOwner] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
+  const [error, setError] = useState<ConnectionFeedback | null>(null);
+  const labelInputRef = useRef<HTMLInputElement | null>(null);
+  const availableEndpoints = endpoints.filter((endpoint) => endpoint.status !== "unavailable");
+  const selectedEndpoint = selectPairingEndpoint(availableEndpoints, defaultEndpointKey);
+
+  useEffect(() => {
+    if (formOpen) labelInputRef.current?.focus();
+  }, [formOpen]);
+
+  const closeForm = () => {
+    setFormOpen(false);
+    setLabel("");
+    setGrantOwner(false);
+    setError(null);
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (isCreating) return;
+    setIsCreating(true);
+    setError(null);
+    try {
+      const result = await createPairingCredential(
+        label,
+        grantOwner ? { role: "owner" } : undefined,
+      );
+      onCreated(result.id);
+      closeForm();
+    } catch (caughtError) {
+      setError(connectionFeedback(caughtError, "pairing-create-failed"));
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
+  return (
+    <SettingsNestedRow
+      title={uiText("Pair a device", undefined, undefined, uiLocale)}
+      className="pb-2"
+      control={
+        <>
+          {availableEndpoints.length > 1 && selectedEndpoint ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    className="max-w-48 text-muted-foreground"
+                    aria-label={uiText(
+                      "Address used in pairing links: {address}",
+                      { address: selectedEndpoint.label },
+                      undefined,
+                      uiLocale,
+                    )}
+                  />
+                }
+              >
+                <span className="truncate">{selectedEndpoint.label}</span>
+                <ChevronDownIcon aria-hidden className="size-3.5" />
+              </MenuTrigger>
+              <MenuPopup align="end" className="min-w-56">
+                <MenuGroup>
+                  <MenuGroupLabel>
+                    {uiText("Address used in pairing links", undefined, undefined, uiLocale)}
+                  </MenuGroupLabel>
+                  <MenuRadioGroup
+                    value={endpointDefaultPreferenceKey(selectedEndpoint)}
+                    onValueChange={(value) => {
+                      const endpoint = availableEndpoints.find(
+                        (candidate) => endpointDefaultPreferenceKey(candidate) === value,
+                      );
+                      if (endpoint) onSetDefaultEndpoint(endpoint);
+                    }}
+                  >
+                    {availableEndpoints.map((endpoint) => (
+                      <MenuRadioItem
+                        key={endpoint.id}
+                        value={endpointDefaultPreferenceKey(endpoint)}
+                      >
+                        <span className="min-w-0">
+                          <span className="block truncate">{endpoint.label}</span>
+                          <span className="block truncate font-mono text-2xs text-muted-foreground">
+                            {endpoint.httpBaseUrl}
+                          </span>
+                        </span>
+                      </MenuRadioItem>
+                    ))}
+                  </MenuRadioGroup>
+                </MenuGroup>
+              </MenuPopup>
+            </Menu>
+          ) : null}
+          <Button
+            size="xs"
+            variant="outline"
+            aria-expanded={formOpen}
+            disabled={formOpen}
+            onClick={() => setFormOpen(true)}
+          >
+            <PlusIcon aria-hidden className="size-3" />
+            {uiText("New code", undefined, undefined, uiLocale)}
+          </Button>
+        </>
+      }
+    >
+      <SettingsReveal open={formOpen}>
+        <form
+          onSubmit={(event) => void submit(event)}
+          className="mt-2 space-y-3 rounded-xl border border-border-subtle p-3"
+        >
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <Input
+              ref={labelInputRef}
+              value={label}
+              onChange={(event) => setLabel(event.target.value)}
+              aria-label={uiText("Device name (optional)", undefined, undefined, uiLocale)}
+              placeholder={uiText("Device name (optional)", undefined, undefined, uiLocale)}
+              disabled={isCreating}
+              className="sm:max-w-64"
+            />
+            <label className="flex items-center gap-2 text-xs text-foreground">
+              <Checkbox
+                checked={grantOwner}
+                onCheckedChange={setGrantOwner}
+                disabled={isCreating}
+              />
+              {uiText("Grant owner access to this device", undefined, undefined, uiLocale)}
+            </label>
+          </div>
+          {grantOwner ? (
+            <p className="text-xs text-muted-foreground">
+              {uiText(
+                "Owner devices can manage server settings, issue pairing links, and manage other devices.",
+                undefined,
+                undefined,
+                uiLocale,
+              )}
+            </p>
+          ) : null}
+          {error ? (
+            <p role="alert" className="text-xs text-destructive-foreground">
+              {formatConnectionFeedback(error, uiLocale)}
+            </p>
+          ) : null}
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={isCreating}
+              onClick={closeForm}
+            >
+              {uiText("Cancel", undefined, undefined, uiLocale)}
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={isCreating}
+              aria-busy={isCreating || undefined}
+            >
+              <BusyButtonLabel busy={isCreating}>
+                {uiText("Create code", undefined, undefined, uiLocale)}
+              </BusyButtonLabel>
+            </Button>
+          </div>
+        </form>
+      </SettingsReveal>
+      {children}
+    </SettingsNestedRow>
+  );
+}
 
 function clientDeviceTypeLabel(
   deviceType: AuthClientSession["client"]["deviceType"],
@@ -831,9 +1007,39 @@ function clientDeviceTypeLabel(
   }
 }
 
+function ClientDeviceIcon({
+  deviceType,
+}: {
+  deviceType: AuthClientSession["client"]["deviceType"];
+}) {
+  const className = "size-4 shrink-0 text-muted-foreground";
+  switch (deviceType) {
+    case "desktop":
+      return <MonitorIcon aria-hidden className={className} />;
+    case "mobile":
+      return <SmartphoneIcon aria-hidden className={className} />;
+    case "tablet":
+      return <TabletIcon aria-hidden className={className} />;
+    case "bot":
+      return <BotIcon aria-hidden className={className} />;
+    case "unknown":
+      return <MonitorSmartphoneIcon aria-hidden className={className} />;
+  }
+}
+
+type ConnectedClientListRowProps = {
+  clientSession: ServerClientSessionRecord;
+  revokingClientSessionId: string | null;
+  updatingRoleClientSessionId: string | null;
+  onRevokeSession: (sessionId: ServerClientSessionRecord["sessionId"]) => void;
+  onUpdateSessionRole: (
+    sessionId: ServerClientSessionRecord["sessionId"],
+    role: AuthSessionRole,
+  ) => Promise<void>;
+};
+
 const ConnectedClientListRow = memo(function ConnectedClientListRow({
   clientSession,
-  presentation = "current",
   revokingClientSessionId,
   updatingRoleClientSessionId,
   onRevokeSession,
@@ -843,16 +1049,19 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
   const [confirmPromoteOpen, setConfirmPromoteOpen] = useState(false);
 
-  const nowMs = useRelativeTimeTick(1_000);
+  const nowMs = useRelativeTimeTick(30_000);
   const isLive = clientSession.current || clientSession.connected;
   const lastConnectedAt = clientSession.lastConnectedAt;
-  const statusTooltip = isLive
+  const activityLabel = isLive
+    ? uiText("Active now", undefined, undefined, uiLocale)
+    : lastConnectedAt
+      ? uiPresentation.formatRelativeTimeLabel(lastConnectedAt)
+      : uiText("Not connected yet", undefined, undefined, uiLocale);
+  const activityTooltip = isLive
     ? lastConnectedAt
       ? uiText(
           "Connected for {value0}",
-          {
-            value0: uiPresentation.formatElapsedDurationLabel(lastConnectedAt, nowMs),
-          },
+          { value0: uiPresentation.formatElapsedDurationLabel(lastConnectedAt, nowMs) },
           undefined,
           uiLocale,
         )
@@ -864,12 +1073,12 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
           undefined,
           uiLocale,
         )
-      : uiText("Not connected yet.", undefined, undefined, uiLocale);
+      : null;
   const roleLabel =
     clientSession.role === "owner"
       ? uiText("Owner", undefined, undefined, uiLocale)
       : uiText("Client", undefined, undefined, uiLocale);
-  const deviceInfoBits = [
+  const deviceDetails = [
     uiPresentation.clientDeviceTypeLabel(clientSession.client.deviceType),
     clientSession.client.os ?? null,
     clientSession.client.browser ?? null,
@@ -880,6 +1089,7 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
     ([clientSession.client.os, clientSession.client.browser].filter(Boolean).join(" · ") ||
       clientSession.subject);
 
+  // Internal bridge/provider sessions can be revoked but never change role.
   const isProtectedSession =
     clientSession.subject === "cafe-mcp-local-bridge" ||
     clientSession.subject.startsWith("provider:");
@@ -888,279 +1098,132 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
   const isSessionBusy = isRevoking || isUpdatingRole;
 
   return (
-    <div className={accessRowClassName(presentation)}>
-      <div className={ITEM_ROW_INNER_CLASSNAME}>
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex min-h-5 items-center gap-1.5">
-            <ConnectionStatusDot
-              tooltipText={statusTooltip}
-              dotClassName={isLive ? "bg-success" : "bg-muted-foreground/30"}
-              pingClassName={isLive ? "bg-success/60 duration-2000" : null}
-            />
-            <h3 className="text-ui font-medium text-foreground">{primaryLabel}</h3>
-            {clientSession.current ? (
-              <Badge variant="secondary">
-                {uiText("This device", undefined, undefined, uiLocale)}
-              </Badge>
-            ) : null}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {[roleLabel, ...deviceInfoBits].join(" · ")}
-          </p>
-        </div>
-        <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
-          {!clientSession.current ? (
-            <>
-              {!isProtectedSession ? (
-                clientSession.role === "client" ? (
-                  <>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={isSessionBusy}
-                      aria-busy={isUpdatingRole || undefined}
-                      onClick={() => setConfirmPromoteOpen(true)}
-                    >
-                      <BusyButtonLabel busy={isUpdatingRole}>
-                        {uiText("Promote to owner", undefined, undefined, uiLocale)}
-                      </BusyButtonLabel>
-                    </Button>
-                    <AlertDialog
-                      open={confirmPromoteOpen}
-                      onOpenChange={(open) => {
-                        if (!isUpdatingRole) {
-                          setConfirmPromoteOpen(open);
-                        }
-                      }}
-                    >
-                      <AlertDialogPopup>
-                        <AlertDialogHeader>
-                          <AlertDialogTitle>
-                            {uiText("Promote device to owner?", undefined, undefined, uiLocale)}
-                          </AlertDialogTitle>
-                          <AlertDialogDescription>
-                            {uiText(
-                              "Owner devices can manage server settings, issue pairing links, and manage other devices.",
-                              undefined,
-                              undefined,
-                              uiLocale,
-                            )}
-                          </AlertDialogDescription>
-                        </AlertDialogHeader>
-                        <AlertDialogFooter>
-                          <AlertDialogClose
-                            disabled={isUpdatingRole}
-                            render={<Button variant="outline" disabled={isUpdatingRole} />}
-                          >
-                            {uiText("Cancel", undefined, undefined, uiLocale)}
-                          </AlertDialogClose>
-                          <Button
-                            disabled={isUpdatingRole}
-                            aria-busy={isUpdatingRole || undefined}
-                            onClick={() =>
-                              void onUpdateSessionRole(clientSession.sessionId, "owner")
-                                .then(() => setConfirmPromoteOpen(false))
-                                .catch(() => undefined)
-                            }
-                          >
-                            <BusyButtonLabel busy={isUpdatingRole}>
-                              {uiText("Promote", undefined, undefined, uiLocale)}
-                            </BusyButtonLabel>
-                          </Button>
-                        </AlertDialogFooter>
-                      </AlertDialogPopup>
-                    </AlertDialog>
-                  </>
-                ) : (
+    <SettingsRow
+      title={
+        <>
+          <ClientDeviceIcon deviceType={clientSession.client.deviceType} />
+          <span className="truncate">{primaryLabel}</span>
+          {clientSession.current ? (
+            <Badge variant="secondary">
+              {uiText("This device", undefined, undefined, uiLocale)}
+            </Badge>
+          ) : null}
+        </>
+      }
+      description={
+        <span className="inline-flex items-center gap-1.5">
+          {isLive ? (
+            <span aria-hidden className="inline-flex size-1.5 rounded-full bg-success" />
+          ) : null}
+          {activityTooltip ? (
+            <Tooltip>
+              <TooltipTrigger delay={400} render={<span className="tabular-nums" />}>
+                {[roleLabel, activityLabel].join(" · ")}
+              </TooltipTrigger>
+              <TooltipPopup side="top">{activityTooltip}</TooltipPopup>
+            </Tooltip>
+          ) : (
+            <span>{[roleLabel, activityLabel].join(" · ")}</span>
+          )}
+        </span>
+      }
+      status={deviceDetails.length > 0 ? deviceDetails.join(" · ") : null}
+      control={
+        !clientSession.current ? (
+          <>
+            {!isProtectedSession ? (
+              clientSession.role === "client" ? (
+                <>
                   <Button
                     size="xs"
-                    variant="outline"
+                    variant="ghost"
                     disabled={isSessionBusy}
                     aria-busy={isUpdatingRole || undefined}
-                    onClick={() =>
-                      void onUpdateSessionRole(clientSession.sessionId, "client").catch(
-                        () => undefined,
-                      )
-                    }
+                    onClick={() => setConfirmPromoteOpen(true)}
                   >
                     <BusyButtonLabel busy={isUpdatingRole}>
-                      {uiText("Demote to client", undefined, undefined, uiLocale)}
+                      {uiText("Promote to owner", undefined, undefined, uiLocale)}
                     </BusyButtonLabel>
                   </Button>
-                )
-              ) : null}
-              <Button
-                size="xs"
-                variant="destructive-outline"
-                disabled={isSessionBusy}
-                aria-busy={isRevoking || undefined}
-                onClick={() => void onRevokeSession(clientSession.sessionId)}
-              >
-                <BusyButtonLabel busy={isRevoking}>
-                  {uiText("Revoke", undefined, undefined, uiLocale)}
-                </BusyButtonLabel>
-              </Button>
-            </>
-          ) : null}
-        </div>
-      </div>
-    </div>
-  );
-});
-
-type AuthorizedClientsHeaderActionProps = {
-  canCreatePairingLink: boolean;
-  createPairingCredential: ReturnType<
-    typeof createWorkspaceAuthApi
-  >["createServerPairingCredential"];
-  clientSessions: ReadonlyArray<ServerClientSessionRecord>;
-  isRevokingOtherClients: boolean;
-  onRevokeOtherClients: () => void;
-};
-
-const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHeaderAction({
-  canCreatePairingLink,
-  createPairingCredential,
-  clientSessions,
-  isRevokingOtherClients,
-  onRevokeOtherClients,
-}: AuthorizedClientsHeaderActionProps) {
-  const uiLocale = useUiLocale();
-
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [pairingLabel, setPairingLabel] = useState("");
-  const [grantOwner, setGrantOwner] = useState(false);
-  const [isCreatingPairingLink, setIsCreatingPairingLink] = useState(false);
-
-  const handleCreatePairingLink = useCallback(async () => {
-    setIsCreatingPairingLink(true);
-    try {
-      await createPairingCredential(pairingLabel, grantOwner ? { role: "owner" } : undefined);
-      setPairingLabel("");
-      setGrantOwner(false);
-      setDialogOpen(false);
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : uiText("Failed to create pairing URL.", undefined, undefined, uiLocale);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: uiText("Could not create pairing URL", undefined, undefined, uiLocale),
-          description: message,
-        }),
-      );
-    } finally {
-      setIsCreatingPairingLink(false);
-    }
-  }, [pairingLabel, grantOwner, createPairingCredential, uiLocale]);
-
-  return (
-    <div className="flex items-center gap-2">
-      <Button
-        size="xs"
-        variant="destructive-outline"
-        disabled={
-          isRevokingOtherClients || clientSessions.every((clientSession) => clientSession.current)
-        }
-        aria-busy={isRevokingOtherClients || undefined}
-        onClick={() => void onRevokeOtherClients()}
-      >
-        <BusyButtonLabel busy={isRevokingOtherClients}>
-          {uiText("Revoke others", undefined, undefined, uiLocale)}
-        </BusyButtonLabel>
-      </Button>
-      {canCreatePairingLink ? (
-        <Dialog
-          open={dialogOpen}
-          onOpenChange={(open) => {
-            setDialogOpen(open);
-            if (!open) {
-              setPairingLabel("");
-              setGrantOwner(false);
-            }
-          }}
-        >
-          <DialogTrigger
-            render={
-              <Button size="xs" variant="default">
-                <PlusIcon className="size-3" />
-                {uiText("Create link", undefined, undefined, uiLocale)}
-              </Button>
-            }
-          />
-          <DialogPopup className="max-w-sm">
-            <DialogHeader>
-              <DialogTitle>
-                {uiText("Create pairing link", undefined, undefined, uiLocale)}
-              </DialogTitle>
-              <DialogDescription>
-                {uiText(
-                  "Another device can use this one-time link to connect.",
-                  undefined,
-                  undefined,
-                  uiLocale,
-                )}
-              </DialogDescription>
-            </DialogHeader>
-            <DialogPanel className="space-y-3">
-              <label className="block">
-                <span className="mb-1.5 block text-xs font-medium text-foreground">
-                  {uiText("Device name (optional)", undefined, undefined, uiLocale)}
-                </span>
-                <Input
-                  value={pairingLabel}
-                  onChange={(event) => setPairingLabel(event.target.value)}
-                  placeholder={uiText("e.g. Living room iPad", undefined, undefined, uiLocale)}
-                  disabled={isCreatingPairingLink}
-                  autoFocus
-                />
-              </label>
-              <label className="flex items-start gap-2 text-sm">
-                <Checkbox
-                  checked={grantOwner}
-                  onCheckedChange={setGrantOwner}
-                  disabled={isCreatingPairingLink}
-                  className="mt-0.5"
-                />
-                <span className="space-y-0.5">
-                  <span className="block text-xs font-medium text-foreground">
-                    {uiText("Grant owner access to this device", undefined, undefined, uiLocale)}
-                  </span>
-                  <span className="block text-xs text-muted-foreground">
-                    {uiText(
-                      "Owner devices can manage server settings, issue pairing links, and manage other devices.",
-                      undefined,
-                      undefined,
-                      uiLocale,
-                    )}
-                  </span>
-                </span>
-              </label>
-            </DialogPanel>
-            <DialogFooter variant="bare">
-              <Button
-                variant="outline"
-                disabled={isCreatingPairingLink}
-                onClick={() => setDialogOpen(false)}
-              >
-                {uiText("Cancel", undefined, undefined, uiLocale)}
-              </Button>
-              <Button
-                disabled={isCreatingPairingLink}
-                aria-busy={isCreatingPairingLink || undefined}
-                onClick={() => void handleCreatePairingLink()}
-              >
-                <BusyButtonLabel busy={isCreatingPairingLink}>
-                  {uiText("Create link", undefined, undefined, uiLocale)}
-                </BusyButtonLabel>
-              </Button>
-            </DialogFooter>
-          </DialogPopup>
-        </Dialog>
-      ) : null}
-    </div>
+                  <AlertDialog
+                    open={confirmPromoteOpen}
+                    onOpenChange={(open) => {
+                      if (!isUpdatingRole) {
+                        setConfirmPromoteOpen(open);
+                      }
+                    }}
+                  >
+                    <AlertDialogPopup>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>
+                          {uiText("Promote device to owner?", undefined, undefined, uiLocale)}
+                        </AlertDialogTitle>
+                        <AlertDialogDescription>
+                          {uiText(
+                            "Owner devices can manage server settings, issue pairing links, and manage other devices.",
+                            undefined,
+                            undefined,
+                            uiLocale,
+                          )}
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogClose
+                          disabled={isUpdatingRole}
+                          render={<Button variant="outline" disabled={isUpdatingRole} />}
+                        >
+                          {uiText("Cancel", undefined, undefined, uiLocale)}
+                        </AlertDialogClose>
+                        <Button
+                          disabled={isUpdatingRole}
+                          aria-busy={isUpdatingRole || undefined}
+                          onClick={() =>
+                            void onUpdateSessionRole(clientSession.sessionId, "owner")
+                              .then(() => setConfirmPromoteOpen(false))
+                              .catch(() => undefined)
+                          }
+                        >
+                          <BusyButtonLabel busy={isUpdatingRole}>
+                            {uiText("Promote", undefined, undefined, uiLocale)}
+                          </BusyButtonLabel>
+                        </Button>
+                      </AlertDialogFooter>
+                    </AlertDialogPopup>
+                  </AlertDialog>
+                </>
+              ) : (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={isSessionBusy}
+                  aria-busy={isUpdatingRole || undefined}
+                  onClick={() =>
+                    void onUpdateSessionRole(clientSession.sessionId, "client").catch(
+                      () => undefined,
+                    )
+                  }
+                >
+                  <BusyButtonLabel busy={isUpdatingRole}>
+                    {uiText("Demote to client", undefined, undefined, uiLocale)}
+                  </BusyButtonLabel>
+                </Button>
+              )
+            ) : null}
+            <Button
+              size="xs"
+              variant="destructive-outline"
+              disabled={isSessionBusy}
+              aria-busy={isRevoking || undefined}
+              onClick={() => void onRevokeSession(clientSession.sessionId)}
+            >
+              <BusyButtonLabel busy={isRevoking}>
+                {uiText("Revoke", undefined, undefined, uiLocale)}
+              </BusyButtonLabel>
+            </Button>
+          </>
+        ) : null
+      }
+    />
   );
 });
 
@@ -1173,6 +1236,12 @@ type AdminPasswordManagementRowProps = {
   onClearPassword: () => Promise<void>;
 };
 
+/**
+ * Admin password with an inline editor. Turning the switch on (or choosing
+ * Change) unfolds a password + confirmation editor beneath the row; turning it
+ * off still asks for confirmation because it removes a sign-in method. The
+ * typed passwords are cleared on save, cancel and close, and never retained.
+ */
 const AdminPasswordManagementRow = memo(function AdminPasswordManagementRow({
   configured,
   isLoading,
@@ -1183,59 +1252,67 @@ const AdminPasswordManagementRow = memo(function AdminPasswordManagementRow({
 }: AdminPasswordManagementRowProps) {
   const uiLocale = useUiLocale();
 
-  const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
-  const [passwordDialogMode, setPasswordDialogMode] = useState<"enable" | "change">("enable");
+  const [editing, setEditing] = useState(false);
   const [disableDialogOpen, setDisableDialogOpen] = useState(false);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [dialogErrorCode, setDialogErrorCode] = useState<ConnectionFeedback | null>(null);
-  const resetPasswordDialog = useCallback(() => {
+  const [formError, setFormError] = useState<ConnectionFeedback | null>(null);
+  const [disableError, setDisableError] = useState<ConnectionFeedback | null>(null);
+  const [saved, flashSaved] = useSavedFlash();
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (editing) passwordInputRef.current?.focus();
+  }, [editing]);
+
+  const closeEditor = useCallback(() => {
+    setEditing(false);
     setPassword("");
     setConfirmPassword("");
-    setDialogErrorCode(null);
+    setFormError(null);
   }, []);
-  const openPasswordDialog = useCallback((mode: "enable" | "change") => {
-    setPasswordDialogMode(mode);
-    setPasswordDialogOpen(true);
-    setDialogErrorCode(null);
+  const openEditor = useCallback(() => {
+    setEditing(true);
+    setFormError(null);
   }, []);
-  const handleSavePassword = useCallback(async () => {
+
+  const handleSavePassword = async (event: FormEvent) => {
+    event.preventDefault();
+    if (isSaving) return;
     const nextPassword = password.trim();
     if (!nextPassword) {
-      setDialogErrorCode({ kind: "source", code: "password-empty" });
+      setFormError(validationFeedback("password-empty"));
       return;
     }
     if (nextPassword.length < 8) {
-      setDialogErrorCode({ kind: "source", code: "password-short" });
+      setFormError(validationFeedback("password-short"));
       return;
     }
     if (nextPassword !== confirmPassword.trim()) {
-      setDialogErrorCode({ kind: "source", code: "password-mismatch" });
+      setFormError(validationFeedback("password-mismatch"));
       return;
     }
 
-    setDialogErrorCode(null);
+    setFormError(null);
     try {
       await onSetPassword(nextPassword);
-      setPasswordDialogOpen(false);
-      resetPasswordDialog();
+      closeEditor();
+      flashSaved();
     } catch (caughtError) {
-      setDialogErrorCode(connectionFeedback(caughtError, "password-update-failed"));
+      setFormError(connectionFeedback(caughtError, "password-update-failed"));
     }
-  }, [confirmPassword, onSetPassword, password, resetPasswordDialog]);
-  const handleClearPassword = useCallback(async () => {
+  };
+  const handleClearPassword = async () => {
     try {
       await onClearPassword();
       setDisableDialogOpen(false);
+      flashSaved();
     } catch (caughtError) {
-      setDialogErrorCode(connectionFeedback(caughtError, "password-disable-failed"));
+      setDisableError(connectionFeedback(caughtError, "password-disable-failed"));
     }
-  }, [onClearPassword]);
+  };
 
   const isConfigured = configured === true;
-  const dialogErrorText = dialogErrorCode
-    ? formatConnectionFeedback(dialogErrorCode, uiLocale)
-    : null;
   const controlsDisabled = isLoading || isSaving || configured === null;
   const showLoadingSpinner = useDelayedFlag(isLoading);
 
@@ -1243,30 +1320,25 @@ const AdminPasswordManagementRow = memo(function AdminPasswordManagementRow({
     <>
       <SettingsRow
         searchId="connections.adminPassword"
+        className="pb-3.5"
         title={uiText("Admin password", undefined, undefined, uiLocale)}
-        description={uiText(
-          "Lets owners sign in from the pairing screen with a password.",
-          undefined,
-          undefined,
-          uiLocale,
-        )}
-        status={error ? <span className="block text-destructive-foreground">{error}</span> : null}
+        description={uiText("Sign in from the pairing screen.", undefined, undefined, uiLocale)}
+        status={
+          error && !editing ? (
+            <span className="block text-destructive-foreground">{error}</span>
+          ) : null
+        }
         control={
           <>
+            <SettingsSavedIndicator show={saved} />
             {showLoadingSpinner ? (
               <Spinner
                 aria-label={uiText("Loading password status", undefined, undefined, uiLocale)}
                 className="size-3.5 text-muted-foreground"
               />
             ) : null}
-            {isConfigured ? (
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={controlsDisabled}
-                onClick={() => openPasswordDialog("change")}
-              >
-                <KeyRoundIcon className="size-3" />
+            {isConfigured && !editing ? (
+              <Button size="xs" variant="outline" disabled={controlsDisabled} onClick={openEditor}>
                 {uiText("Change", undefined, undefined, uiLocale)}
               </Button>
             ) : null}
@@ -1275,105 +1347,81 @@ const AdminPasswordManagementRow = memo(function AdminPasswordManagementRow({
               disabled={controlsDisabled}
               onCheckedChange={(checked) => {
                 if (checked) {
-                  openPasswordDialog("enable");
+                  openEditor();
+                } else if (!isConfigured) {
+                  closeEditor();
                 } else {
+                  closeEditor();
+                  setDisableError(null);
                   setDisableDialogOpen(true);
-                  setDialogErrorCode(null);
                 }
               }}
               aria-label={uiText("Enable password authentication", undefined, undefined, uiLocale)}
             />
           </>
         }
-      />
-      <Dialog
-        open={passwordDialogOpen}
-        onOpenChange={(open) => {
-          if (isSaving) return;
-          setPasswordDialogOpen(open);
-          if (!open) {
-            resetPasswordDialog();
-          }
-        }}
       >
-        <DialogPopup className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>
-              {passwordDialogMode === "enable"
-                ? uiText("Enable admin password", undefined, undefined, uiLocale)
-                : uiText("Change admin password", undefined, undefined, uiLocale)}
-            </DialogTitle>
-            <DialogDescription>
-              {uiText(
-                "Set the password used for owner login from the pairing screen.",
-                undefined,
-                undefined,
-                uiLocale,
-              )}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel className="space-y-3">
-            <label className="block">
-              <span className="mb-1.5 block text-xs font-medium text-foreground">
-                {uiText("Admin password", undefined, undefined, uiLocale)}
-              </span>
+        <SettingsReveal open={editing}>
+          <form onSubmit={(event) => void handleSavePassword(event)} className="space-y-2 pt-3">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <Input
+                ref={passwordInputRef}
+                type="password"
+                autoComplete="new-password"
+                aria-label={uiText("Admin password", undefined, undefined, uiLocale)}
+                placeholder={uiText("New password", undefined, undefined, uiLocale)}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
+                disabled={isSaving}
+                className="sm:max-w-56"
+              />
+              <Input
                 type="password"
                 autoComplete="new-password"
-                disabled={isSaving}
-                autoFocus
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1.5 block text-xs font-medium text-foreground">
-                {uiText("Confirm password", undefined, undefined, uiLocale)}
-              </span>
-              <Input
+                aria-label={uiText("Confirm password", undefined, undefined, uiLocale)}
+                placeholder={uiText("Confirm password", undefined, undefined, uiLocale)}
                 value={confirmPassword}
                 onChange={(event) => setConfirmPassword(event.target.value)}
-                type="password"
-                autoComplete="new-password"
                 disabled={isSaving}
+                className="sm:max-w-56"
               />
-            </label>
-            {dialogErrorText ? (
-              <p className="text-xs text-destructive-foreground">{dialogErrorText}</p>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={isSaving}
+                  aria-busy={isSaving || undefined}
+                >
+                  <BusyButtonLabel busy={isSaving}>
+                    {uiText("Save", undefined, undefined, uiLocale)}
+                  </BusyButtonLabel>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={isSaving}
+                  onClick={closeEditor}
+                >
+                  {uiText("Cancel", undefined, undefined, uiLocale)}
+                </Button>
+              </div>
+            </div>
+            {formError ? (
+              <p role="alert" className="text-xs text-destructive-foreground">
+                {formatConnectionFeedback(formError, uiLocale)}
+              </p>
             ) : null}
-          </DialogPanel>
-          <DialogFooter variant="bare">
-            <Button
-              variant="outline"
-              disabled={isSaving}
-              onClick={() => {
-                setPasswordDialogOpen(false);
-                resetPasswordDialog();
-              }}
-            >
-              {uiText("Cancel", undefined, undefined, uiLocale)}
-            </Button>
-            <Button
-              disabled={isSaving}
-              aria-busy={isSaving || undefined}
-              onClick={() => void handleSavePassword()}
-            >
-              <BusyButtonLabel busy={isSaving}>
-                {passwordDialogMode === "enable"
-                  ? uiText("Enable", undefined, undefined, uiLocale)
-                  : uiText("Save", undefined, undefined, uiLocale)}
-              </BusyButtonLabel>
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
+          </form>
+        </SettingsReveal>
+      </SettingsRow>
       <AlertDialog
         open={disableDialogOpen}
         onOpenChange={(open) => {
           if (isSaving) return;
           setDisableDialogOpen(open);
           if (!open) {
-            setDialogErrorCode(null);
+            setDisableError(null);
           }
         }}
       >
@@ -1391,8 +1439,10 @@ const AdminPasswordManagementRow = memo(function AdminPasswordManagementRow({
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {dialogErrorText ? (
-            <div className="px-6 pb-2 text-xs text-destructive-foreground">{dialogErrorText}</div>
+          {disableError ? (
+            <div role="alert" className="px-6 pb-2 text-xs text-destructive-foreground">
+              {formatConnectionFeedback(disableError, uiLocale)}
+            </div>
           ) : null}
           <AlertDialogFooter>
             <AlertDialogClose
@@ -1418,96 +1468,23 @@ const AdminPasswordManagementRow = memo(function AdminPasswordManagementRow({
   );
 });
 
-type PairingClientsListProps = {
-  endpointUrl: string | null | undefined;
-  endpoints: ReadonlyArray<AdvertisedEndpoint>;
-  defaultEndpointKey: string | null;
-  presentation?: AccessSectionPresentation;
-  isLoading: boolean;
-  pairingLinks: ReadonlyArray<ServerPairingLinkRecord>;
-  clientSessions: ReadonlyArray<ServerClientSessionRecord>;
-  revokingPairingLinkId: string | null;
-  revokingClientSessionId: string | null;
-  updatingRoleClientSessionId: string | null;
-  onRevokePairingLink: (id: string) => void;
-  onRevokeClientSession: (sessionId: ServerClientSessionRecord["sessionId"]) => void;
-  onUpdateClientSessionRole: (
-    sessionId: ServerClientSessionRecord["sessionId"],
-    role: AuthSessionRole,
-  ) => Promise<void>;
-};
-
-const PairingClientsList = memo(function PairingClientsList({
-  endpointUrl,
-  endpoints,
-  defaultEndpointKey,
-  presentation = "current",
-  isLoading,
-  pairingLinks,
-  clientSessions,
-  revokingPairingLinkId,
-  revokingClientSessionId,
-  updatingRoleClientSessionId,
-  onRevokePairingLink,
-  onRevokeClientSession,
-  onUpdateClientSessionRole,
-}: PairingClientsListProps) {
-  const uiLocale = useUiLocale();
-
-  const isEmpty = pairingLinks.length === 0 && clientSessions.length === 0;
-  const showSkeleton = useDelayedFlag(isLoading && isEmpty);
-  return (
-    <>
-      {showSkeleton ? <PairingClientRowsSkeleton presentation={presentation} /> : null}
-      {pairingLinks.map((pairingLink) => (
-        <PairingLinkListRow
-          key={pairingLink.id}
-          pairingLink={pairingLink}
-          endpointUrl={endpointUrl}
-          endpoints={endpoints}
-          defaultEndpointKey={defaultEndpointKey}
-          presentation={presentation}
-          revokingPairingLinkId={revokingPairingLinkId}
-          onRevoke={onRevokePairingLink}
-        />
-      ))}
-
-      {clientSessions.map((clientSession) => (
-        <ConnectedClientListRow
-          key={clientSession.sessionId}
-          clientSession={clientSession}
-          presentation={presentation}
-          revokingClientSessionId={revokingClientSessionId}
-          updatingRoleClientSessionId={updatingRoleClientSessionId}
-          onRevokeSession={onRevokeClientSession}
-          onUpdateSessionRole={onUpdateClientSessionRole}
-        />
-      ))}
-
-      {isEmpty && !isLoading ? (
-        <div className={accessRowClassName(presentation)}>
-          <p className="text-xs text-muted-foreground">
-            {uiText("No pairing links or devices yet.", undefined, undefined, uiLocale)}
-          </p>
-        </div>
-      ) : null}
-    </>
-  );
-});
-
-/** Layout-matching placeholder rows for the first device/pairing-link read. */
-function PairingClientRowsSkeleton({ presentation }: { presentation: AccessSectionPresentation }) {
+/** Layout-matching placeholder rows for the first paired-device read. */
+function PairedDeviceRowsSkeleton() {
   return (
     <>
       {[0, 1].map((index) => (
-        <div key={index} aria-hidden className={accessRowClassName(presentation)}>
-          <div className={ITEM_ROW_INNER_CLASSNAME}>
+        <div
+          key={index}
+          aria-hidden
+          className="border-t border-border-subtle px-4 py-3.5 first:border-t-0 sm:px-5"
+        >
+          <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-2">
               <div className="flex items-center gap-2">
-                <Skeleton className="size-2 rounded-full" />
+                <Skeleton className="size-4 rounded-sm" />
                 <Skeleton className="h-3.5 w-32" />
               </div>
-              <Skeleton className="h-3 w-48" />
+              <Skeleton className="h-3 w-40" />
             </div>
             <Skeleton className="h-6 w-16 rounded-md" />
           </div>
@@ -1516,57 +1493,6 @@ function PairingClientRowsSkeleton({ presentation }: { presentation: AccessSecti
     </>
   );
 }
-
-type AdvertisedEndpointListRowProps = {
-  endpoint: AdvertisedEndpoint;
-  isDefault: boolean;
-  presentation?: AccessSectionPresentation;
-  onSetDefault: (endpoint: AdvertisedEndpoint) => void;
-};
-
-const AdvertisedEndpointListRow = memo(function AdvertisedEndpointListRow({
-  endpoint,
-  isDefault,
-  presentation = "current",
-  onSetDefault,
-}: AdvertisedEndpointListRowProps) {
-  const uiLocale = useUiLocale();
-
-  const isAvailable = endpoint.status === "available";
-  const isEndpointRail = presentation === "endpoint-rail";
-  return (
-    <div className={endpointRowClassName(presentation, isAvailable)}>
-      {isEndpointRail && isDefault ? (
-        <span className="absolute inset-y-2 left-0 w-1 rounded-r-full bg-primary" aria-hidden />
-      ) : null}
-      <div className="flex min-h-6 min-w-0 flex-col gap-2 sm:-my-0.5 sm:flex-row sm:items-center">
-        <div className="flex min-w-0 items-baseline gap-3">
-          <h3 className="shrink-0 text-ui leading-5 font-medium text-foreground">
-            {endpoint.label}
-          </h3>
-          <p className="min-w-0 truncate text-xs leading-5 text-muted-foreground">
-            {endpoint.httpBaseUrl}
-          </p>
-          {!isAvailable ? (
-            <Badge variant="outline">{uiText("Unavailable", undefined, undefined, uiLocale)}</Badge>
-          ) : null}
-        </div>
-        <div className="ml-auto flex min-h-6 shrink-0 items-center justify-end gap-2">
-          {isDefault ? (
-            <Badge className="bg-primary/10 text-primary">
-              {uiText("Default", undefined, undefined, uiLocale)}
-            </Badge>
-          ) : null}
-          {isAvailable && !isDefault ? (
-            <Button size="xs" variant="outline" onClick={() => onSetDefault(endpoint)}>
-              {uiText("Set as default", undefined, undefined, uiLocale)}
-            </Button>
-          ) : null}
-        </div>
-      </div>
-    </div>
-  );
-});
 
 /**
  * A restart takes long enough to deserve a "Restarting…" label (docs/style-guide.md
@@ -1599,55 +1525,6 @@ function RestartButtonLabel({
   );
 }
 
-function NetworkAccessDescription({
-  endpoint,
-  hiddenEndpointCount,
-  expanded,
-  onToggleExpanded,
-  fallback,
-}: {
-  endpoint: AdvertisedEndpoint | null;
-  hiddenEndpointCount: number;
-  expanded: boolean;
-  onToggleExpanded: () => void;
-  fallback: ReactNode;
-}) {
-  const uiLocale = useUiLocale();
-
-  if (!endpoint) {
-    return fallback;
-  }
-
-  const summary = (
-    <>
-      <span className="min-w-0 truncate">{endpoint.httpBaseUrl}</span>
-      {hiddenEndpointCount > 0 ? (
-        <span className="shrink-0 text-xs font-medium">
-          {expanded ? uiText("Hide", undefined, undefined, uiLocale) : `+${hiddenEndpointCount}`}
-        </span>
-      ) : null}
-    </>
-  );
-
-  return (
-    <span className="inline-flex min-w-0 max-w-full items-baseline gap-1">
-      <span className="shrink-0">{uiText("Reachable at", undefined, undefined, uiLocale)}</span>
-      {hiddenEndpointCount > 0 ? (
-        <button
-          type="button"
-          className="focus-ring inline-flex min-w-0 max-w-full items-baseline gap-2 border-b border-dotted border-subtle-foreground text-left text-muted-foreground underline-offset-4 hover:border-foreground hover:text-foreground"
-          onClick={onToggleExpanded}
-          aria-expanded={expanded}
-        >
-          {summary}
-        </button>
-      ) : (
-        <span className="inline-flex min-w-0 max-w-full items-baseline gap-2">{summary}</span>
-      )}
-    </span>
-  );
-}
-
 export function ConnectionsSettings() {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
@@ -1673,7 +1550,7 @@ export function ConnectionsSettings() {
   );
   const [currentAuthPolicy, setCurrentAuthPolicy] = useState<
     "desktop-managed-local" | "loopback-browser" | "remote-reachable" | "unsafe-no-auth" | null
-  >(desktopBridge ? null : null);
+  >(null);
 
   const [desktopServerExposureState, setDesktopServerExposureState] =
     useState<DesktopServerExposureState | null>(null);
@@ -1717,10 +1594,14 @@ export function ConnectionsSettings() {
   const [pendingDesktopServerHttpsEnabled, setPendingDesktopServerHttpsEnabled] = useState<
     boolean | null
   >(null);
+  // Codes the owner chose to show. A code created here starts revealed; any
+  // other outstanding code stays hidden until explicitly shown.
+  const [revealedPairingLinkIds, setRevealedPairingLinkIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const primaryServerConfig = useServerConfig();
   const primaryVersionMismatch =
     uiPresentation.resolveServerConfigVersionMismatch(primaryServerConfig);
-  const [isAdvertisedEndpointListExpanded, setIsAdvertisedEndpointListExpanded] = useState(true);
   const defaultAdvertisedEndpointKey = useUiStateStore(
     (state) => state.defaultAdvertisedEndpointKey,
   );
@@ -1745,21 +1626,12 @@ export function ConnectionsSettings() {
         setIsDesktopServerExposureDialogOpen(false);
         setIsUpdatingDesktopServerExposure(false);
       } catch (error) {
-        const feedback = connectionFeedback(error, "exposure-update-failed");
-        const message = formatConnectionFeedback(feedback, uiLocale);
         setIsDesktopServerExposureDialogOpen(false);
-        setDesktopServerExposureErrorCode(feedback);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText("Could not update network access", undefined, undefined, uiLocale),
-            description: message,
-          }),
-        );
+        setDesktopServerExposureErrorCode(connectionFeedback(error, "exposure-update-failed"));
         setIsUpdatingDesktopServerExposure(false);
       }
     },
-    [desktopBridge, uiLocale],
+    [desktopBridge],
   );
 
   const handleConfirmDesktopServerExposureChange = useCallback(() => {
@@ -1779,21 +1651,12 @@ export function ConnectionsSettings() {
         setIsDesktopServerHttpsDialogOpen(false);
         setIsUpdatingDesktopServerHttps(false);
       } catch (error) {
-        const feedback = connectionFeedback(error, "https-update-failed");
-        const message = formatConnectionFeedback(feedback, uiLocale);
         setIsDesktopServerHttpsDialogOpen(false);
-        setDesktopServerExposureErrorCode(feedback);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText("Could not update HTTPS", undefined, undefined, uiLocale),
-            description: message,
-          }),
-        );
+        setDesktopServerExposureErrorCode(connectionFeedback(error, "https-update-failed"));
         setIsUpdatingDesktopServerHttps(false);
       }
     },
-    [desktopBridge, uiLocale],
+    [desktopBridge],
   );
 
   const handleConfirmDesktopServerHttpsChange = useCallback(() => {
@@ -1807,22 +1670,34 @@ export function ConnectionsSettings() {
       setDesktopAccessManagementErrorCode(null);
       try {
         await revokeServerPairingLink(id);
+        setRevealedPairingLinkIds((current) => {
+          if (!current.has(id)) return current;
+          const next = new Set(current);
+          next.delete(id);
+          return next;
+        });
       } catch (error) {
-        const feedback = connectionFeedback(error, "pairing-revoke-failed");
-        const message = formatConnectionFeedback(feedback, uiLocale);
-        setDesktopAccessManagementErrorCode(feedback);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText("Could not revoke pairing link", undefined, undefined, uiLocale),
-            description: message,
-          }),
-        );
+        setDesktopAccessManagementErrorCode(connectionFeedback(error, "pairing-revoke-failed"));
       } finally {
         setRevokingDesktopPairingLinkId(null);
       }
     },
-    [uiLocale],
+    [revokeServerPairingLink],
+  );
+
+  const handlePairingLinkRevealedChange = useCallback((id: string, revealed: boolean) => {
+    setRevealedPairingLinkIds((current) => {
+      if (current.has(id) === revealed) return current;
+      const next = new Set(current);
+      if (revealed) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+
+  const handlePairingCodeCreated = useCallback(
+    (id: string) => handlePairingLinkRevealedChange(id, true),
+    [handlePairingLinkRevealedChange],
   );
 
   const handleRevokeDesktopClientSession = useCallback(
@@ -1832,21 +1707,12 @@ export function ConnectionsSettings() {
       try {
         await revokeServerClientSession(sessionId);
       } catch (error) {
-        const feedback = connectionFeedback(error, "client-revoke-failed");
-        const message = formatConnectionFeedback(feedback, uiLocale);
-        setDesktopAccessManagementErrorCode(feedback);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText("Could not revoke client access", undefined, undefined, uiLocale),
-            description: message,
-          }),
-        );
+        setDesktopAccessManagementErrorCode(connectionFeedback(error, "client-revoke-failed"));
       } finally {
         setRevokingDesktopClientSessionId(null);
       }
     },
-    [revokeServerClientSession, uiLocale],
+    [revokeServerClientSession],
   );
 
   const handleUpdateDesktopClientSessionRole = useCallback(
@@ -1860,31 +1726,15 @@ export function ConnectionsSettings() {
           setDesktopClientSessions((current) =>
             upsertDesktopClientSession(current, updatedSession),
           );
-          toastManager.add({
-            type: "success",
-            title:
-              role === "owner"
-                ? uiText("Promoted device to owner", undefined, undefined, uiLocale)
-                : uiText("Demoted device to client", undefined, undefined, uiLocale),
-          });
         }
       } catch (error) {
-        const feedback = connectionFeedback(error, "client-role-update-failed");
-        const message = formatConnectionFeedback(feedback, uiLocale);
-        setDesktopAccessManagementErrorCode(feedback);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText("Could not update device role", undefined, undefined, uiLocale),
-            description: message,
-          }),
-        );
+        setDesktopAccessManagementErrorCode(connectionFeedback(error, "client-role-update-failed"));
         throw error;
       } finally {
         setUpdatingRoleDesktopClientSessionId(null);
       }
     },
-    [updateServerClientSessionRole, uiLocale],
+    [updateServerClientSessionRole],
   );
 
   const handleRevokeOtherDesktopClients = useCallback(async () => {
@@ -1906,20 +1756,11 @@ export function ConnectionsSettings() {
         ),
       });
     } catch (error) {
-      const feedback = connectionFeedback(error, "other-clients-revoke-failed");
-      const message = formatConnectionFeedback(feedback, uiLocale);
-      setDesktopAccessManagementErrorCode(feedback);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: uiText("Could not revoke other clients", undefined, undefined, uiLocale),
-          description: message,
-        }),
-      );
+      setDesktopAccessManagementErrorCode(connectionFeedback(error, "other-clients-revoke-failed"));
     } finally {
       setIsRevokingOtherDesktopClients(false);
     }
-  }, [uiLocale]);
+  }, [revokeOtherServerClientSessions, uiLocale]);
 
   const handleSetAdminPassword = useCallback(
     async (password: string) => {
@@ -1928,33 +1769,11 @@ export function ConnectionsSettings() {
       try {
         const result = await setServerAdminPassword(password);
         setAdminPasswordConfigured(result.configured);
-        toastManager.add({
-          type: "success",
-          title: uiText("Admin password updated", undefined, undefined, uiLocale),
-          description: uiText(
-            "Password login is available from the pairing screen.",
-            undefined,
-            undefined,
-            uiLocale,
-          ),
-        });
-      } catch (error) {
-        const feedback = connectionFeedback(error, "password-update-failed");
-        const message = formatConnectionFeedback(feedback, uiLocale);
-        setAdminPasswordErrorCode(feedback);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText("Could not update admin password", undefined, undefined, uiLocale),
-            description: message,
-          }),
-        );
-        throw error;
       } finally {
         setIsSavingAdminPassword(false);
       }
     },
-    [uiLocale],
+    [setServerAdminPassword],
   );
 
   const handleClearAdminPassword = useCallback(async () => {
@@ -1963,37 +1782,10 @@ export function ConnectionsSettings() {
     try {
       const result = await clearServerAdminPassword();
       setAdminPasswordConfigured(result.configured);
-      toastManager.add({
-        type: "success",
-        title: uiText("Password authentication disabled", undefined, undefined, uiLocale),
-        description: uiText(
-          "New browser logins will need a pairing link.",
-          undefined,
-          undefined,
-          uiLocale,
-        ),
-      });
-    } catch (error) {
-      const feedback = connectionFeedback(error, "password-disable-failed");
-      const message = formatConnectionFeedback(feedback, uiLocale);
-      setAdminPasswordErrorCode(feedback);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: uiText(
-            "Could not disable password authentication",
-            undefined,
-            undefined,
-            uiLocale,
-          ),
-          description: message,
-        }),
-      );
-      throw error;
     } finally {
       setIsSavingAdminPassword(false);
     }
-  }, [uiLocale]);
+  }, [clearServerAdminPassword]);
 
   useEffect(() => {
     if (desktopBridge) {
@@ -2056,6 +1848,9 @@ export function ConnectionsSettings() {
     return () => {
       cancelled = true;
     };
+    // The settings page is keyed by environment, so the bound auth API cannot
+    // change underneath this read.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [canManageLocalBackend]);
 
   useEffect(() => {
@@ -2186,14 +1981,12 @@ export function ConnectionsSettings() {
     setDesktopServerExposureState(null);
     setDesktopAdvertisedEndpoints([]);
     setDesktopServerExposureErrorCode(null);
+    setRevealedPairingLinkIds(new Set());
   }, [canManageLocalBackend]);
   const visibleDesktopPairingLinks = useMemo(
     () => desktopPairingLinks.filter((pairingLink) => pairingLink.subject !== "owner-bootstrap"),
     [desktopPairingLinks],
   );
-  const hasManageableRemoteDevices =
-    desktopClientSessions.some((clientSession) => !clientSession.current) ||
-    visibleDesktopPairingLinks.length > 0;
   const visibleDesktopNetworkAdvertisedEndpoints = useMemo(
     () =>
       isLocalBackendNetworkAccessible
@@ -2227,123 +2020,143 @@ export function ConnectionsSettings() {
   const exposureSkeleton = showExposureSkeleton ? (
     <Skeleton aria-hidden className="mt-0.5 h-3 w-40" />
   ) : null;
-  const renderNetworkAccessToggle = () => (
-    <Switch
-      checked={desktopServerExposureState?.mode === "network-accessible"}
-      disabled={!desktopServerExposureState || isUpdatingDesktopServerExposure}
-      onCheckedChange={(checked) => {
-        setPendingDesktopServerExposureMode(checked ? "network-accessible" : "local-only");
-        setIsDesktopServerExposureDialogOpen(true);
-      }}
-      aria-label={uiText("Enable network access", undefined, undefined, uiLocale)}
-    />
-  );
-  const renderHttpsToggle = () => (
-    <Switch
-      checked={desktopServerExposureState?.httpsEnabled ?? false}
-      disabled={!desktopServerExposureState || isUpdatingDesktopServerHttps}
-      onCheckedChange={(checked) => {
-        setPendingDesktopServerHttpsEnabled(checked);
-        setIsDesktopServerHttpsDialogOpen(true);
-      }}
-      aria-label={uiText("Enable HTTPS", undefined, undefined, uiLocale)}
-    />
-  );
-  const renderEndpointRows = (presentation: AccessSectionPresentation) =>
-    isAdvertisedEndpointListExpanded
-      ? visibleDesktopNetworkAdvertisedEndpoints.map((endpoint) => {
-          const endpointKey = endpointDefaultPreferenceKey(endpoint);
-          return (
-            <AdvertisedEndpointListRow
-              key={endpoint.id}
-              endpoint={endpoint}
-              isDefault={endpointKey === defaultDesktopAdvertisedEndpointKey}
-              presentation={presentation}
-              onSetDefault={handleSetDefaultAdvertisedEndpoint}
-            />
-          );
-        })
-      : null;
   const desktopAccessManagementErrorText = desktopAccessManagementErrorCode
     ? formatConnectionFeedback(desktopAccessManagementErrorCode, uiLocale)
     : null;
   const desktopServerExposureErrorText = desktopServerExposureErrorCode
     ? formatConnectionFeedback(desktopServerExposureErrorCode, uiLocale)
     : null;
-  const renderAuthorizedClients = (presentation: AccessSectionPresentation) => (
-    <>
-      {desktopAccessManagementErrorText ? (
-        <div className={accessRowClassName(presentation)}>
-          <p className="text-xs text-destructive-foreground">{desktopAccessManagementErrorText}</p>
-        </div>
-      ) : null}
-      <PairingClientsList
-        endpointUrl={
-          isPrimary
-            ? desktopServerExposureState?.endpointUrl
-            : environmentId
+  const pairingEndpointUrl = isPrimary
+    ? desktopServerExposureState?.endpointUrl
+    : environmentId
+      ? getEnvironmentHttpBaseUrl(environmentId)
+      : null;
+  const renderPendingPairingCodes = () =>
+    visibleDesktopPairingLinks.length > 0 ? (
+      <div className="space-y-2 pt-2">
+        {visibleDesktopPairingLinks.map((pairingLink) => (
+          <PendingPairingCode
+            key={pairingLink.id}
+            pairingLink={pairingLink}
+            endpointUrl={pairingEndpointUrl}
+            endpoints={visibleDesktopNetworkAdvertisedEndpoints}
+            defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
+            revealed={revealedPairingLinkIds.has(pairingLink.id)}
+            onRevealedChange={handlePairingLinkRevealedChange}
+            revokingPairingLinkId={revokingDesktopPairingLinkId}
+            onRevoke={handleRevokeDesktopPairingLink}
+          />
+        ))}
+      </div>
+    ) : null;
+  const pairedDeviceSessions = desktopClientSessions;
+  const showPairedDeviceSkeleton = useDelayedFlag(
+    isLoadingDesktopAccessManagement && pairedDeviceSessions.length === 0,
+  );
+  // Outstanding codes stay revocable even after network access is turned off.
+  const showPendingCodesInPairedDevices =
+    !isLocalBackendRemotelyReachable && visibleDesktopPairingLinks.length > 0;
+  const showPairedDevicesSection =
+    isLocalBackendRemotelyReachable ||
+    pairedDeviceSessions.some((clientSession) => !clientSession.current) ||
+    visibleDesktopPairingLinks.length > 0;
+
+  const networkAccessTitle = uiText(
+    "Allow other devices to connect",
+    undefined,
+    undefined,
+    uiLocale,
+  );
+  const networkAccessDescription = uiText(
+    "Phones, tablets and other computers on your network.",
+    undefined,
+    undefined,
+    uiLocale,
+  );
+  const renderNetworkAccessNested = () => (
+    <SettingsNested open={isLocalBackendNetworkAccessible} className="mb-0">
+      <ReachableAddressChips
+        endpoints={visibleDesktopNetworkAdvertisedEndpoints}
+        defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
+        fallbackUrl={
+          desktopBridge
+            ? (desktopServerExposureState?.endpointUrl ?? null)
+            : environmentId && !isPrimary
               ? getEnvironmentHttpBaseUrl(environmentId)
               : null
         }
-        endpoints={visibleDesktopNetworkAdvertisedEndpoints}
-        defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
-        presentation={presentation}
-        isLoading={isLoadingDesktopAccessManagement}
-        pairingLinks={visibleDesktopPairingLinks}
-        clientSessions={desktopClientSessions}
-        revokingPairingLinkId={revokingDesktopPairingLinkId}
-        revokingClientSessionId={revokingDesktopClientSessionId}
-        updatingRoleClientSessionId={updatingRoleDesktopClientSessionId}
-        onRevokePairingLink={handleRevokeDesktopPairingLink}
-        onRevokeClientSession={handleRevokeDesktopClientSession}
-        onUpdateClientSessionRole={handleUpdateDesktopClientSessionRole}
       />
-    </>
+      {isLocalBackendRemotelyReachable ? (
+        <PairDeviceRow
+          createPairingCredential={createServerPairingCredential}
+          endpoints={visibleDesktopNetworkAdvertisedEndpoints}
+          defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
+          onSetDefaultEndpoint={handleSetDefaultAdvertisedEndpoint}
+          onCreated={handlePairingCodeCreated}
+        >
+          {renderPendingPairingCodes()}
+        </PairDeviceRow>
+      ) : null}
+    </SettingsNested>
   );
   const renderNetworkAccessRow = () => (
     <SettingsRow
       searchId="connections.networkAccess"
-      title={uiText("Network access", undefined, undefined, uiLocale)}
-      description={
-        isLocalBackendNetworkAccessible ? (
-          <NetworkAccessDescription
-            endpoint={defaultDesktopNetworkAdvertisedEndpoint}
-            hiddenEndpointCount={Math.max(visibleDesktopNetworkAdvertisedEndpoints.length - 1, 0)}
-            expanded={isAdvertisedEndpointListExpanded}
-            onToggleExpanded={() => setIsAdvertisedEndpointListExpanded((expanded) => !expanded)}
-            fallback={
-              desktopServerExposureState?.endpointUrl
-                ? uiText(
-                    "Reachable at {url}",
-                    { url: desktopServerExposureState.endpointUrl },
-                    undefined,
-                    uiLocale,
-                  )
-                : desktopServerExposureState?.advertisedHost
-                  ? uiText(
-                      "Reachable on your network; pairing links use {host}.",
-                      {
-                        host: desktopServerExposureState.advertisedHost,
-                      },
-                      undefined,
-                      uiLocale,
-                    )
-                  : uiText("Reachable on your network.", undefined, undefined, uiLocale)
-            }
-          />
-        ) : desktopServerExposureState ? null : (
-          exposureSkeleton
-        )
-      }
+      className="pb-3.5"
+      title={networkAccessTitle}
+      description={desktopServerExposureState ? networkAccessDescription : exposureSkeleton}
       status={
         desktopServerExposureErrorText ? (
-          <span className="block text-destructive-foreground">
+          <span role="alert" className="block text-destructive-foreground">
             {desktopServerExposureErrorText}
           </span>
         ) : null
       }
-      control={renderNetworkAccessToggle()}
-    />
+      control={
+        <Switch
+          checked={desktopServerExposureState?.mode === "network-accessible"}
+          disabled={!desktopServerExposureState || isUpdatingDesktopServerExposure}
+          onCheckedChange={(checked) => {
+            setPendingDesktopServerExposureMode(checked ? "network-accessible" : "local-only");
+            setIsDesktopServerExposureDialogOpen(true);
+          }}
+          aria-label={uiText("Enable network access", undefined, undefined, uiLocale)}
+        />
+      }
+    >
+      {renderNetworkAccessNested()}
+    </SettingsRow>
+  );
+  const renderDisabledNetworkAccessRow = () => (
+    <SettingsRow
+      searchId="connections.networkAccess"
+      className="pb-3.5"
+      title={
+        <>
+          {networkAccessTitle}
+          <InfoTip label={uiText("About network access", undefined, undefined, uiLocale)}>
+            {currentAuthPolicy === "remote-reachable"
+              ? uiText("Change this where the server is started.", undefined, undefined, uiLocale)
+              : uiText(
+                  "Restart the server so other devices on your network can reach it.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )}
+          </InfoTip>
+        </>
+      }
+      description={networkAccessDescription}
+      control={
+        <Switch
+          checked={isLocalBackendNetworkAccessible}
+          disabled
+          aria-label={uiText("Enable network access", undefined, undefined, uiLocale)}
+        />
+      }
+    >
+      {renderNetworkAccessNested()}
+    </SettingsRow>
   );
   const renderHttpsRow = () => (
     <SettingsRow
@@ -2375,55 +2188,30 @@ export function ConnectionsSettings() {
           exposureSkeleton
         )
       }
-      control={renderHttpsToggle()}
-    />
-  );
-  const renderDisabledNetworkAccessRow = () => (
-    <SettingsRow
-      searchId="connections.networkAccess"
-      title={uiText("Network access", undefined, undefined, uiLocale)}
-      description={
-        currentAuthPolicy === "remote-reachable"
-          ? uiText("Change this where the server is started.", undefined, undefined, uiLocale)
-          : uiText(
-              "Restart the server so other devices on your network can reach it.",
-              undefined,
-              undefined,
-              uiLocale,
-            )
-      }
       control={
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <span className="inline-flex">
-                <Switch
-                  checked={isLocalBackendNetworkAccessible}
-                  disabled
-                  aria-label={uiText("Enable network access", undefined, undefined, uiLocale)}
-                />
-              </span>
-            }
-          />
-          <TooltipPopup side="top">
-            {uiText("Set where the server is started.", undefined, undefined, uiLocale)}
-          </TooltipPopup>
-        </Tooltip>
+        <Switch
+          checked={desktopServerExposureState?.httpsEnabled ?? false}
+          disabled={!desktopServerExposureState || isUpdatingDesktopServerHttps}
+          onCheckedChange={(checked) => {
+            setPendingDesktopServerHttpsEnabled(checked);
+            setIsDesktopServerHttpsDialogOpen(true);
+          }}
+          aria-label={uiText("Enable HTTPS", undefined, undefined, uiLocale)}
+        />
       }
     />
   );
 
   return (
-    <SettingsPageContainer title={uiText("Connections", undefined, undefined, uiLocale)}>
-      <AndroidRelayConnectionSettings />
+    <SettingsPageContainer title={uiText("Remote access", undefined, undefined, uiLocale)}>
       <SavedEnvironmentsSettings />
-      {canManageLocalBackend ? <RelayConnectionsSettings /> : null}
+      <AndroidRelayConnectionSettings />
       {canManageLocalBackend ? (
         <>
           <SettingsSection
             title={
               isPrimary
-                ? uiText("Local server", undefined, undefined, uiLocale)
+                ? uiText("This computer", undefined, undefined, uiLocale)
                 : uiText("Selected server", undefined, undefined, uiLocale)
             }
           >
@@ -2447,19 +2235,12 @@ export function ConnectionsSettings() {
                 }
               />
             ) : null}
-            {desktopBridge ? (
-              <>
-                {renderNetworkAccessRow()}
-                {renderEndpointRows("endpoint-rail")}
-                {renderHttpsRow()}
-              </>
-            ) : (
-              renderDisabledNetworkAccessRow()
-            )}
-            <HttpsCertificateNamesRow
-              key={`https-certificate-names:${environmentId ?? "primary"}`}
-              environmentId={environmentId}
-            />
+            {desktopBridge ? renderNetworkAccessRow() : renderDisabledNetworkAccessRow()}
+            <RelayConnectionsSettings />
+            {desktopBridge ? renderHttpsRow() : null}
+          </SettingsSection>
+
+          <SettingsSection title={uiText("Sign-in security", undefined, undefined, uiLocale)}>
             <AdminPasswordManagementRow
               configured={adminPasswordConfigured}
               isLoading={isLoadingAdminPassword}
@@ -2476,23 +2257,61 @@ export function ConnectionsSettings() {
               key={`two-factor:${environmentId ?? "primary"}`}
               environmentId={environmentId}
             />
+            <HttpsCertificateNamesRow
+              key={`https-certificate-names:${environmentId ?? "primary"}`}
+              environmentId={environmentId}
+            />
           </SettingsSection>
 
-          {isLocalBackendRemotelyReachable || hasManageableRemoteDevices ? (
+          {showPairedDevicesSection ? (
             <SettingsSection
               searchId="connections.pairedDevices"
               title={uiText("Paired devices", undefined, undefined, uiLocale)}
               headerAction={
-                <AuthorizedClientsHeaderAction
-                  canCreatePairingLink={isLocalBackendRemotelyReachable}
-                  createPairingCredential={createServerPairingCredential}
-                  clientSessions={desktopClientSessions}
-                  isRevokingOtherClients={isRevokingOtherDesktopClients}
-                  onRevokeOtherClients={handleRevokeOtherDesktopClients}
-                />
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className="text-destructive-foreground"
+                  disabled={
+                    isRevokingOtherDesktopClients ||
+                    pairedDeviceSessions.every((clientSession) => clientSession.current)
+                  }
+                  aria-busy={isRevokingOtherDesktopClients || undefined}
+                  onClick={() => void handleRevokeOtherDesktopClients()}
+                >
+                  <BusyButtonLabel busy={isRevokingOtherDesktopClients}>
+                    {uiText("Revoke others", undefined, undefined, uiLocale)}
+                  </BusyButtonLabel>
+                </Button>
               }
             >
-              {renderAuthorizedClients("current")}
+              {desktopAccessManagementErrorText ? (
+                <p
+                  role="alert"
+                  className="border-b border-border-subtle px-4 py-3 text-xs text-destructive-foreground sm:px-5"
+                >
+                  {desktopAccessManagementErrorText}
+                </p>
+              ) : null}
+              {showPendingCodesInPairedDevices ? (
+                <div className="px-4 pb-3 sm:px-5">{renderPendingPairingCodes()}</div>
+              ) : null}
+              {showPairedDeviceSkeleton ? <PairedDeviceRowsSkeleton /> : null}
+              {pairedDeviceSessions.map((clientSession) => (
+                <ConnectedClientListRow
+                  key={clientSession.sessionId}
+                  clientSession={clientSession}
+                  revokingClientSessionId={revokingDesktopClientSessionId}
+                  updatingRoleClientSessionId={updatingRoleDesktopClientSessionId}
+                  onRevokeSession={handleRevokeDesktopClientSession}
+                  onUpdateSessionRole={handleUpdateDesktopClientSessionRole}
+                />
+              ))}
+              {pairedDeviceSessions.length === 0 && !isLoadingDesktopAccessManagement ? (
+                <p className="px-4 py-3.5 text-xs text-muted-foreground sm:px-5">
+                  {uiText("No paired devices yet.", undefined, undefined, uiLocale)}
+                </p>
+              ) : null}
             </SettingsSection>
           ) : null}
           <AlertDialog
@@ -2617,5 +2436,6 @@ const UI_PRESENTATION_SOURCES = {
   clientDeviceTypeLabel,
   formatElapsedDurationLabel,
   formatExpiresInLabel,
+  formatRelativeTimeLabel,
   resolveServerConfigVersionMismatch,
 };

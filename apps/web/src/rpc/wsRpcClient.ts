@@ -164,6 +164,8 @@ export interface WsRpcClient {
     readonly openSystemPromptFile: RpcUnaryNoArgMethod<
       typeof WS_METHODS.serverOpenSystemPromptFile
     >;
+    readonly getSystemPrompt: RpcUnaryNoArgMethod<typeof WS_METHODS.serverGetSystemPrompt>;
+    readonly setSystemPrompt: RpcUnaryMethod<typeof WS_METHODS.serverSetSystemPrompt>;
     readonly upsertKeybinding: RpcUnaryMethod<typeof WS_METHODS.serverUpsertKeybinding>;
     readonly removeKeybinding: RpcUnaryMethod<typeof WS_METHODS.serverRemoveKeybinding>;
     readonly getSettings: RpcUnaryNoArgMethod<typeof WS_METHODS.serverGetSettings>;
@@ -219,6 +221,7 @@ export interface WsRpcClient {
     readonly setFollowUpEditHold: RpcUnaryMethod<
       typeof ORCHESTRATION_WS_METHODS.setFollowUpEditHold
     >;
+    readonly markThreadRead: RpcUnaryMethod<typeof ORCHESTRATION_WS_METHODS.markThreadRead>;
     readonly repairAssistantMessageFromProviderJournal: RpcUnaryMethod<
       typeof ORCHESTRATION_WS_METHODS.repairAssistantMessageFromProviderJournal
     >;
@@ -236,6 +239,33 @@ export interface WsRpcClient {
     readonly runNow: RpcUnaryMethod<typeof WS_METHODS.scheduledFollowupsRunNow>;
     readonly history: RpcUnaryMethod<typeof WS_METHODS.scheduledFollowupsHistory>;
     readonly notification: RpcUnaryMethod<typeof WS_METHODS.scheduledFollowupsNotification>;
+  };
+  readonly workspace: {
+    readonly getState: RpcUnaryNoArgMethod<typeof WS_METHODS.workspaceGetState>;
+    readonly updatePreferences: RpcUnaryMethod<typeof WS_METHODS.workspaceUpdatePreferences>;
+    readonly setProjectOrder: RpcUnaryMethod<typeof WS_METHODS.workspaceSetProjectOrder>;
+    readonly setProjectHidden: RpcUnaryMethod<typeof WS_METHODS.workspaceSetProjectHidden>;
+    readonly setProjectGroupingOverride: RpcUnaryMethod<
+      typeof WS_METHODS.workspaceSetProjectGroupingOverride
+    >;
+    readonly toggleModelFavorite: RpcUnaryMethod<typeof WS_METHODS.workspaceToggleModelFavorite>;
+    readonly setProviderModelPreferences: RpcUnaryMethod<
+      typeof WS_METHODS.workspaceSetProviderModelPreferences
+    >;
+    readonly setModelPricingOverride: RpcUnaryMethod<
+      typeof WS_METHODS.workspaceSetModelPricingOverride
+    >;
+    readonly dismissErrors: RpcUnaryMethod<typeof WS_METHODS.workspaceDismissErrors>;
+    readonly dismissProviderUpdate: RpcUnaryMethod<
+      typeof WS_METHODS.workspaceDismissProviderUpdate
+    >;
+    readonly updateDesk: RpcUnaryMethod<typeof WS_METHODS.workspaceUpdateDesk>;
+  };
+  readonly presence: {
+    readonly report: RpcUnaryMethod<typeof WS_METHODS.clientReportPresence>;
+  };
+  readonly notifications: {
+    readonly subscribe: RpcStreamMethod<typeof WS_METHODS.subscribeNotifications>;
   };
 }
 
@@ -397,6 +427,10 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
         transport.request((client) => client[WS_METHODS.serverRestartProviderRuntime](input)),
       openSystemPromptFile: () =>
         transport.request((client) => client[WS_METHODS.serverOpenSystemPromptFile]({})),
+      getSystemPrompt: () =>
+        transport.request((client) => client[WS_METHODS.serverGetSystemPrompt]({})),
+      setSystemPrompt: (input) =>
+        transport.request((client) => client[WS_METHODS.serverSetSystemPrompt](input)),
       upsertKeybinding: (input) =>
         transport.request((client) => client[WS_METHODS.serverUpsertKeybinding](input)),
       removeKeybinding: (input) =>
@@ -524,6 +558,44 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
       notification: (input) =>
         transport.request((client) => client[WS_METHODS.scheduledFollowupsNotification](input)),
     },
+    workspace: {
+      getState: () => transport.request((client) => client[WS_METHODS.workspaceGetState]({})),
+      updatePreferences: (input) =>
+        transport.request((client) => client[WS_METHODS.workspaceUpdatePreferences](input)),
+      setProjectOrder: (input) =>
+        transport.request((client) => client[WS_METHODS.workspaceSetProjectOrder](input)),
+      setProjectHidden: (input) =>
+        transport.request((client) => client[WS_METHODS.workspaceSetProjectHidden](input)),
+      setProjectGroupingOverride: (input) =>
+        transport.request((client) =>
+          client[WS_METHODS.workspaceSetProjectGroupingOverride](input),
+        ),
+      toggleModelFavorite: (input) =>
+        transport.request((client) => client[WS_METHODS.workspaceToggleModelFavorite](input)),
+      setProviderModelPreferences: (input) =>
+        transport.request((client) =>
+          client[WS_METHODS.workspaceSetProviderModelPreferences](input),
+        ),
+      setModelPricingOverride: (input) =>
+        transport.request((client) => client[WS_METHODS.workspaceSetModelPricingOverride](input)),
+      dismissErrors: (input) =>
+        transport.request((client) => client[WS_METHODS.workspaceDismissErrors](input)),
+      dismissProviderUpdate: (input) =>
+        transport.request((client) => client[WS_METHODS.workspaceDismissProviderUpdate](input)),
+      updateDesk: (input) =>
+        transport.request((client) => client[WS_METHODS.workspaceUpdateDesk](input)),
+    },
+    presence: {
+      report: (input) =>
+        transport.request((client) => client[WS_METHODS.clientReportPresence](input)),
+    },
+    notifications: {
+      subscribe: (listener, options) =>
+        transport.subscribe((client) => client[WS_METHODS.subscribeNotifications]({}), listener, {
+          ...options,
+          tag: WS_METHODS.subscribeNotifications,
+        }),
+    },
     orchestration: {
       dispatchCommand: (input) =>
         // A WebSocket close can interrupt the response after the server has
@@ -567,6 +639,8 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
         transport.request((client) => client[ORCHESTRATION_WS_METHODS.hardDeleteThread](input)),
       setFollowUpEditHold: (input) =>
         transport.request((client) => client[ORCHESTRATION_WS_METHODS.setFollowUpEditHold](input)),
+      markThreadRead: (input) =>
+        transport.request((client) => client[ORCHESTRATION_WS_METHODS.markThreadRead](input)),
       repairAssistantMessageFromProviderJournal: (input) =>
         transport.request((client) =>
           client[ORCHESTRATION_WS_METHODS.repairAssistantMessageFromProviderJournal](input),

@@ -85,6 +85,11 @@ export const McpAppPrepareResult = Schema.Union([
     expiresAtMs: Schema.Int.check(
       Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
     ),
+    // Relative remaining budget computed on the server clock so remote clients
+    // with wall-clock skew can drive their local countdown monotonically.
+    ttlMs: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+    ),
     method: Schema.Literals(["tools/call", "resources/read", "ui/message", "ui/open-link"]),
     name: Schema.optionalKey(shortLabel),
   }).annotate(strict),

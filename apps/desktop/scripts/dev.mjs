@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { ensureMacDictationHelper } from "./build-mac-dictation-helper.mjs";
 import { ensureMacKeepAwakeHelper } from "./build-mac-keep-awake-helper.mjs";
+import { ensureMacNotificationsAddon } from "./build-mac-notifications-addon.mjs";
 import { ensureMacProviderDaemonControlHelper } from "./build-mac-provider-daemon-control-helper.mjs";
 
 const gracefulShutdownMs = 5_000;
@@ -74,6 +75,7 @@ export function runDesktopDevelopment({
   // fail only because the source workspace has never been built.
   ensureMacDictationHelper();
   ensureMacKeepAwakeHelper();
+  ensureMacNotificationsAddon();
   ensureMacProviderDaemonControlHelper();
   const children = new Set();
   const childExitPromises = [];

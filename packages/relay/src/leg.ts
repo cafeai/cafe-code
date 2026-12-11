@@ -1,5 +1,6 @@
 import { deferred } from "./deferred.ts";
 import type { AbortOptions, MessageStream } from "@libp2p/interface";
+import type { SecureCircuit } from "./circuit.ts";
 import { admissionProof } from "./broker.ts";
 import { Budget, CreditWindow, TokenBucket } from "./budget.ts";
 import { randomOpaque } from "./bytes.ts";
@@ -354,7 +355,7 @@ export class RelayLeg {
   }
 }
 
-export class EndpointCircuit {
+export class EndpointCircuit implements SecureCircuit {
   readonly clock: RelayResources["clock"];
   readonly raw: RelayNoiseStream;
   readonly accepted: Promise<void>;

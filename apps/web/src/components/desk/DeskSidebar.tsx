@@ -54,7 +54,10 @@ import {
 } from "../sidebar/sidebarListAnimation";
 import { Button } from "../ui/button";
 import { SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem } from "../ui/sidebar";
+import { SwipeableRow, type SwipeRowActionConfig } from "../ui/SwipeableRow";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
+import { useLongPress } from "../../hooks/useTouchGestures";
 import { buildDeskSidebarEntries, hasDeskTargetWork } from "./deskSidebar.logic";
 import { useDeskTabMetadata } from "./useDeskTabMetadata";
 import { useDeskChatActions } from "./useDeskChatActions";
@@ -230,6 +233,45 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
       await chatActions.run(action, target);
     }
   };
+  const isTouchDevice = useHasOnScreenKeyboard();
+  const deskLongPressHandlers = useLongPress({
+    enabled: isTouchDevice && !editing,
+    onLongPress: (position) => {
+      void showMenu(position);
+    },
+  });
+  const canRename = Boolean(metadata.threadRef && metadata.exists);
+  const swipeLeftAction = useMemo<SwipeRowActionConfig | undefined>(() => {
+    if (!isTouchDevice || editing) return undefined;
+    if (onClose) {
+      return {
+        label: uiText("Close", undefined, undefined, uiLocale),
+        icon: XIcon,
+        tone: "neutral",
+        onTrigger: onClose,
+        ...(canRename
+          ? {
+              secondaryAction: {
+                label: uiText("Rename", undefined, undefined, uiLocale),
+                icon: PencilIcon,
+                tone: "primary",
+                onTrigger: beginRename,
+              },
+            }
+          : {}),
+      };
+    }
+    if (canRename) {
+      return {
+        label: uiText("Rename", undefined, undefined, uiLocale),
+        icon: PencilIcon,
+        tone: "primary",
+        onTrigger: beginRename,
+      };
+    }
+    return undefined;
+  }, [beginRename, canRename, editing, isTouchDevice, onClose, uiLocale]);
+
   return (
     <SidebarMenuSubItem
       className="group/desk-row w-full"
@@ -245,152 +287,164 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
       {/* Use Projects' row primitive and state classes, including its full-width
           selected background. Time and actions share one reserved trailing slot;
           hovering swaps them without shifting or retruncating the title. */}
-      <SidebarMenuSubButton
-        size="sm"
-        isActive={selected}
-        className={`${resolveThreadRowClassName({ isActive: selected, isSelected: false })} relative isolate group-hover/desk-row:bg-accent group-hover/desk-row:text-foreground ${selected ? "dark:group-hover/desk-row:bg-accent/70" : ""}`}
-        render={
-          editing ? (
-            <div />
-          ) : (
-            <button
-              ref={buttonRef}
-              type="button"
-              aria-label={metadata.title}
-              aria-current={selected ? "page" : undefined}
-              onClick={onActivate}
-              onDoubleClick={onKeepOpen}
-              onKeyDown={(event) => {
-                if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  void showMenu({ x: rect.left, y: rect.bottom });
-                  return;
-                }
-                if (event.key === "F2" && metadata.threadRef && metadata.exists) {
-                  event.preventDefault();
-                  beginRename();
-                }
-              }}
-            />
-          )
-        }
+      <SwipeableRow
+        disabled={!isTouchDevice || editing || !swipeLeftAction}
+        leftAction={swipeLeftAction}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
-          <ThreadStatusLabel status={metadata.status} />
-          {editing ? (
-            <input
-              ref={inputRef}
-              aria-label={uiText("Chat title", undefined, undefined, uiLocale)}
-              aria-invalid={error !== null}
-              aria-busy={saving}
-              className="min-w-0 flex-1 truncate rounded-sm border border-ring bg-transparent px-0.5 text-base outline-none sm:text-ui"
-              value={title}
-              readOnly={saving}
-              onChange={(event) => {
-                setTitle(event.target.value);
-                if (renameRef.current) renameRef.current.value = event.target.value;
-                setError(null);
-              }}
-              onKeyDown={(event) => {
-                event.stopPropagation();
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void saveRename();
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  cancelRename();
-                }
-              }}
-              onBlur={() => void saveRename()}
-            />
-          ) : (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <span
-                    data-desk-row-title
-                    className={`min-w-0 flex-1 truncate text-ui ${preview ? "italic" : ""}`}
-                  >
-                    {metadata.title}
-                  </span>
-                }
+        <SidebarMenuSubButton
+          size="sm"
+          isActive={selected}
+          className={`${resolveThreadRowClassName({ isActive: selected, isSelected: false })} relative isolate group-hover/desk-row:bg-accent group-hover/desk-row:text-foreground ${selected ? "dark:group-hover/desk-row:bg-accent/70" : ""}`}
+          onTouchStart={deskLongPressHandlers.onTouchStart}
+          onTouchMove={deskLongPressHandlers.onTouchMove}
+          onTouchEnd={deskLongPressHandlers.onTouchEnd}
+          onTouchCancel={deskLongPressHandlers.onTouchCancel}
+          onClickCapture={deskLongPressHandlers.onClickCapture}
+          render={
+            editing ? (
+              <div />
+            ) : (
+              <button
+                ref={buttonRef}
+                type="button"
+                aria-label={metadata.title}
+                aria-current={selected ? "page" : undefined}
+                onClick={onActivate}
+                onDoubleClick={onKeepOpen}
+                onKeyDown={(event) => {
+                  if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    void showMenu({ x: rect.left, y: rect.bottom });
+                    return;
+                  }
+                  if (event.key === "F2" && metadata.threadRef && metadata.exists) {
+                    event.preventDefault();
+                    beginRename();
+                  }
+                }}
               />
-              {/* The project is context, so it lives in the tooltip, not the row. */}
-              <TooltipPopup side="top" className="max-w-80 whitespace-normal leading-tight">
-                {metadata.projectName
-                  ? `${metadata.title} · ${metadata.projectName}`
-                  : metadata.title}
-              </TooltipPopup>
-            </Tooltip>
-          )}
-        </div>
-        <div className="ml-auto flex min-w-12 shrink-0 justify-end max-md:min-w-20">
-          <span
-            data-desk-row-meta
-            className={`pointer-events-none text-2xs tabular-nums transition-opacity duration-(--duration-fast) group-hover/desk-row:opacity-0 group-has-focus-visible/desk-row:opacity-0 [@media(hover:none)_and_(pointer:coarse)]:opacity-0 ${editing ? "opacity-0" : ""} ${selected ? "text-muted-foreground" : "text-subtle-foreground"}`}
-          >
-            {metadata.activityAt ? formatRelativeTimeLabel(metadata.activityAt) : null}
-          </span>
-        </div>
-      </SidebarMenuSubButton>
-      {!editing ? (
-        <div
-          data-desk-row-actions
-          className="pointer-events-none absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/desk-row:pointer-events-auto group-hover/desk-row:opacity-100 group-has-focus-visible/desk-row:pointer-events-auto group-has-focus-visible/desk-row:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:pointer-events-auto [@media(hover:none)_and_(pointer:coarse)]:opacity-100"
+            )
+          }
         >
-          {metadata.threadRef && metadata.exists ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={uiText(
-                      "Rename {value0}",
-                      { value0: metadata.title },
-                      undefined,
-                      uiLocale,
-                    )}
-                    className={DESK_ROW_ACTION_CLASS_NAME}
-                    onClick={beginRename}
-                  >
-                    <PencilIcon className="size-3" />
-                  </button>
-                }
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
+            <ThreadStatusLabel status={metadata.status} />
+            {editing ? (
+              <input
+                ref={inputRef}
+                aria-label={uiText("Chat title", undefined, undefined, uiLocale)}
+                aria-invalid={error !== null}
+                aria-busy={saving}
+                className="min-w-0 flex-1 truncate rounded-sm border border-ring bg-transparent px-0.5 text-base outline-none sm:text-ui"
+                value={title}
+                readOnly={saving}
+                onChange={(event) => {
+                  setTitle(event.target.value);
+                  if (renameRef.current) renameRef.current.value = event.target.value;
+                  setError(null);
+                }}
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void saveRename();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    cancelRename();
+                  }
+                }}
+                onBlur={() => void saveRename()}
               />
-              <TooltipPopup side="top">
-                {uiText("Rename (F2)", undefined, undefined, uiLocale)}
-              </TooltipPopup>
-            </Tooltip>
-          ) : null}
-          {onClose ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={uiText(
-                      "Close tab {value0}",
-                      { value0: metadata.title },
-                      undefined,
-                      uiLocale,
-                    )}
-                    className={DESK_ROW_ACTION_CLASS_NAME}
-                    onClick={onClose}
-                  >
-                    <XIcon className="size-3" />
-                  </button>
-                }
-              />
-              <TooltipPopup side="top">
-                {uiText("Close tab (chat keeps running)", undefined, undefined, uiLocale)}
-              </TooltipPopup>
-            </Tooltip>
-          ) : null}
-        </div>
-      ) : null}
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span
+                      data-desk-row-title
+                      className={`min-w-0 flex-1 truncate text-ui ${preview ? "italic" : ""}`}
+                    >
+                      {metadata.title}
+                    </span>
+                  }
+                />
+                {/* The project is context, so it lives in the tooltip, not the row. */}
+                <TooltipPopup side="top" className="max-w-80 whitespace-normal leading-tight">
+                  {metadata.projectName
+                    ? `${metadata.title} · ${metadata.projectName}`
+                    : metadata.title}
+                </TooltipPopup>
+              </Tooltip>
+            )}
+          </div>
+          <div
+            className={`ml-auto flex min-w-12 shrink-0 justify-end ${!isTouchDevice ? "max-md:min-w-20" : ""}`}
+          >
+            <span
+              data-desk-row-meta
+              className={`pointer-events-none text-2xs tabular-nums transition-opacity duration-(--duration-fast) ${!isTouchDevice ? "group-hover/desk-row:opacity-0 group-has-focus-visible/desk-row:opacity-0 [@media(hover:none)_and_(pointer:coarse)]:opacity-0" : ""} ${editing ? "opacity-0" : ""} ${selected ? "text-muted-foreground" : "text-subtle-foreground"}`}
+            >
+              {metadata.activityAt ? formatRelativeTimeLabel(metadata.activityAt) : null}
+            </span>
+          </div>
+        </SidebarMenuSubButton>
+        {!editing && !isTouchDevice ? (
+          <div
+            data-desk-row-actions
+            className="pointer-events-none absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/desk-row:pointer-events-auto group-hover/desk-row:opacity-100 group-has-focus-visible/desk-row:pointer-events-auto group-has-focus-visible/desk-row:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:pointer-events-auto [@media(hover:none)_and_(pointer:coarse)]:opacity-100"
+          >
+            {metadata.threadRef && metadata.exists ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={uiText(
+                        "Rename {value0}",
+                        { value0: metadata.title },
+                        undefined,
+                        uiLocale,
+                      )}
+                      className={DESK_ROW_ACTION_CLASS_NAME}
+                      onClick={beginRename}
+                    >
+                      <PencilIcon className="size-3" />
+                    </button>
+                  }
+                />
+                <TooltipPopup side="top">
+                  {uiText("Rename (F2)", undefined, undefined, uiLocale)}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
+            {onClose ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={uiText(
+                        "Close tab {value0}",
+                        { value0: metadata.title },
+                        undefined,
+                        uiLocale,
+                      )}
+                      className={DESK_ROW_ACTION_CLASS_NAME}
+                      onClick={onClose}
+                    >
+                      <XIcon className="size-3" />
+                    </button>
+                  }
+                />
+                <TooltipPopup side="top">
+                  {uiText("Close tab (chat keeps running)", undefined, undefined, uiLocale)}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
+          </div>
+        ) : null}
+      </SwipeableRow>
       {error ? (
         <p role="alert" className="px-2 py-1 text-xs text-destructive">
           {error}

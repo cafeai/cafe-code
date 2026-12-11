@@ -1,5 +1,6 @@
 import {
   makeManagementMcpSession,
+  toMcpAttachmentProcessError,
   type ManagementMcpBinding,
 } from "../../mcp/sessionConnection.ts";
 import { isArchivedPrivateToolServer } from "../archivedToolPrivacy.ts";
@@ -5861,13 +5862,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             providerInstanceId: boundInstanceId,
           }).pipe(
             Effect.provideService(ServerConfig, serverConfig),
-            Effect.mapError(
-              () =>
-                new ProviderAdapterProcessError({
-                  provider: PROVIDER,
-                  threadId: input.threadId,
-                  detail: "Could not attach Cafe management tools.",
-                }),
+            Effect.mapError((cause) =>
+              toMcpAttachmentProcessError({
+                provider: PROVIDER,
+                threadId: input.threadId,
+                cause,
+                fallbackDetail: "Could not attach Cafe management tools.",
+                fallbackCategory: "management-tools-attach",
+              }),
             ),
           ),
           (binding) => binding?.dispose ?? Effect.void,
@@ -5887,11 +5889,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     providerInstanceId: boundInstanceId,
                     provider: "codex",
                   }),
-                catch: () =>
-                  new ProviderAdapterProcessError({
+                catch: (cause) =>
+                  toMcpAttachmentProcessError({
                     provider: PROVIDER,
                     threadId: input.threadId,
-                    detail: "Could not attach scheduling tools to this conversation.",
+                    cause,
+                    fallbackDetail: "Could not attach scheduling tools to this conversation.",
                   }),
               }),
               disposeSchedulingSession,
@@ -5910,11 +5913,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     provider: "codex",
                     runtimeMode: input.runtimeMode,
                   }),
-                catch: () =>
-                  new ProviderAdapterProcessError({
+                catch: (cause) =>
+                  toMcpAttachmentProcessError({
                     provider: PROVIDER,
                     threadId: input.threadId,
-                    detail: "Could not attach visualization tools.",
+                    cause,
+                    fallbackDetail: "Could not attach visualization tools.",
                   }),
               }),
               (binding) =>
@@ -7068,7 +7072,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         expected?.restartSession !== true ||
         expected.providerInstanceId !== boundInstanceId ||
         expected.observedAt === undefined ||
-        request.codexReview !== undefined ||
         request.expectedCompletedRootTurnId !== undefined ||
         request.expectedSubagentPolicySession !== undefined ||
         request.modelSelection !== undefined ||
@@ -7326,7 +7329,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const current = yield* context.runtime.getSession;
         const failure = current.codexRootTurnFailure;
         if (
-          input.codexReview !== undefined ||
           input.expectedCompletedRootTurnId !== undefined ||
           (input.modelSelection !== undefined &&
             input.modelSelection.instanceId !== boundInstanceId) ||
@@ -7344,8 +7346,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         if (input.expectedFailedRoot.restartSession === true) {
           const expected = input.expectedFailedRoot;
           // Validate every compound policy before destructive retirement. A
-          // cold automatic continuation cannot borrow a model edit, native
-          // review, old-process policy exception or different account/mode.
+          // cold automatic continuation cannot borrow a model edit,
+          // old-process policy exception or different account/mode.
           if (
             expected.observedAt === undefined ||
             expected.providerInstanceId !== boundInstanceId ||
@@ -7371,27 +7373,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           restarting = { context, current };
         }
       }
-      if (
-        input.codexReview !== undefined &&
-        (input.attachments?.length ||
-          (input.modelSelection !== undefined &&
-            input.modelSelection.instanceId !== boundInstanceId))
-      ) {
-        return yield* new ProviderAdapterValidationError({
-          provider: PROVIDER,
-          operation: "sendTurn",
-          issue: "Native review requires the exact Codex account and no attachments.",
-        });
-      }
-      // Native review inherits its materialized session/review-model settings.
-      // No ordinary composer override is supported by review/start; do not even
-      // validate a draft tier as if it were going to be submitted here.
-      const advertisedModels =
-        input.codexReview === undefined ? yield* getRequestModels(input.modelSelection) : undefined;
-      const daybreak =
-        input.codexReview === undefined
-          ? resolveCodexDaybreak(input.modelSelection, boundInstanceId, advertisedModels)
-          : {};
+      const advertisedModels = yield* getRequestModels(input.modelSelection);
+      const daybreak = resolveCodexDaybreak(
+        input.modelSelection,
+        boundInstanceId,
+        advertisedModels,
+      );
       if (daybreak.error)
         return yield* new ProviderAdapterValidationError({
           provider: PROVIDER,
@@ -7401,13 +7388,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       const tier =
         // Internal guarded continuations carry their exact existing policy, not
         // an unset composer choice. Preserve that policy (including native
-        // omission) and the native review contract. Ordinary new turns instead
+        // omission). Ordinary new turns instead
         // resolve an absent selection to explicit Standard, so a preceding Fast
         // turn or native account default cannot silently enable paid routing.
-        input.codexReview !== undefined ||
-        (input.modelSelection === undefined &&
-          (input.expectedFailedRoot !== undefined ||
-            input.expectedSubagentPolicySession !== undefined))
+        input.modelSelection === undefined &&
+        (input.expectedFailedRoot !== undefined ||
+          input.expectedSubagentPolicySession !== undefined)
           ? {}
           : resolveCodexServiceTier(input.modelSelection, boundInstanceId, advertisedModels);
       if (tier.error)
@@ -7515,10 +7501,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           ...(input.expectedSubagentPolicySession !== undefined
             ? { expectedSubagentPolicySession: input.expectedSubagentPolicySession }
             : {}),
-          ...(input.codexReview !== undefined
-            ? { codexReview: input.codexReview, allowActiveTurnSteerFallback: false }
-            : {}),
-          ...(input.codexReview === undefined && input.allowActiveTurnSteerFallback !== undefined
+          ...(input.allowActiveTurnSteerFallback !== undefined
             ? { allowActiveTurnSteerFallback: input.allowActiveTurnSteerFallback }
             : {}),
           ...(input.expectedCompletedRootTurnId !== undefined
@@ -7531,11 +7514,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             ? { expectedRecoverySession: recoverySession, allowActiveTurnSteerFallback: false }
             : {}),
           ...(prompt !== undefined ? { input: prompt } : {}),
-          ...(input.codexReview === undefined &&
-          input.modelSelection?.instanceId === boundInstanceId
+          ...(input.modelSelection?.instanceId === boundInstanceId
             ? { model: input.modelSelection.model }
             : {}),
-          ...(input.codexReview === undefined && reasoningEffort
+          ...(reasoningEffort
             ? {
                 effort: reasoningEffort as EffectCodexSchema.V2TurnStartParams__ReasoningEffort,
               }
@@ -7544,19 +7526,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           ...(daybreak.cyberAccessProgram !== undefined
             ? { cyberAccessProgram: daybreak.cyberAccessProgram }
             : {}),
-          ...(input.codexReview === undefined && input.interactionMode !== undefined
+          ...(input.interactionMode !== undefined
             ? { interactionMode: input.interactionMode }
             : {}),
           ...(codexAttachments.length > 0 ? { attachments: codexAttachments } : {}),
         })
         .pipe(
-          Effect.mapError((cause) =>
-            mapCodexRuntimeError(
-              input.threadId,
-              input.codexReview ? "review/start" : "turn/start",
-              cause,
-            ),
-          ),
+          Effect.mapError((cause) => mapCodexRuntimeError(input.threadId, "turn/start", cause)),
         );
       // Retain only successful native model/tier evidence for this exact owner.
       // Saved account defaults do not mutate the scalar opening policy.

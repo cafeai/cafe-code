@@ -8,6 +8,8 @@ import {
   type PendingUserInputDraftAnswer,
 } from "../../pendingUserInput";
 import { CheckIcon } from "lucide-react";
+import { useHorizontalCanvasSwipe } from "../../hooks/useTouchGestures";
+import { triggerHaptic } from "../../lib/haptics";
 import { cn } from "~/lib/utils";
 import { useChatPane } from "../../chatPaneContext";
 import {
@@ -22,6 +24,7 @@ interface PendingUserInputPanelProps extends ComposerInteractionCallbacks {
   questionIndex: number;
   onToggleOption: (questionId: string, optionLabel: string) => void;
   onAdvance: () => void;
+  onPrevious?: () => void;
   onSkipQuestion: (requestId: ApprovalRequestId, questionId: string) => void;
   onDismiss: (requestId: ApprovalRequestId) => void;
   autoResolutionSnoozed: boolean;
@@ -38,6 +41,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   questionIndex,
   onToggleOption,
   onAdvance,
+  onPrevious,
   onSkipQuestion,
   onDismiss,
   autoResolutionSnoozed,
@@ -68,6 +72,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       questionIndex={questionIndex}
       onToggleOption={onToggleOption}
       onAdvance={onAdvance}
+      {...(onPrevious ? { onPrevious } : {})}
       onSkipQuestion={onSkipQuestion}
       onDismiss={onDismiss}
       autoResolutionSnoozed={autoResolutionSnoozed}
@@ -83,6 +88,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   questionIndex,
   onToggleOption,
   onAdvance,
+  onPrevious,
   onSkipQuestion,
   onDismiss,
   autoResolutionSnoozed,
@@ -94,6 +100,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   questionIndex: number;
   onToggleOption: (questionId: string, optionLabel: string) => void;
   onAdvance: () => void;
+  onPrevious?: () => void;
   onSkipQuestion: (requestId: ApprovalRequestId, questionId: string) => void;
   onDismiss: (requestId: ApprovalRequestId) => void;
   autoResolutionSnoozed: boolean;
@@ -213,6 +220,23 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     return () => document.removeEventListener("keydown", handler);
   }, [activeQuestion, isResponding, pane.active, pane.visible]);
 
+  const questionSwipeHandlers = useHorizontalCanvasSwipe({
+    enabled: prompt.questions.length > 1 && !isResponding,
+    allowInsideDialogOrDrawer: true,
+    onSwipeLeft: () => {
+      if (!progress.isLastQuestion) {
+        triggerHaptic("tick");
+        onAdvance();
+      }
+    },
+    onSwipeRight: () => {
+      if (questionIndex > 0) {
+        triggerHaptic("tick");
+        onPrevious?.();
+      }
+    },
+  });
+
   if (!activeQuestion) {
     return null;
   }
@@ -238,13 +262,33 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       : null;
 
   return (
-    <div className="px-4 py-3 sm:px-5" onPointerDownCapture={onSnoozeAutoResolution}>
+    <div
+      className="px-4 py-3 touch-pan-y sm:px-5"
+      onPointerDownCapture={onSnoozeAutoResolution}
+      onTouchStart={questionSwipeHandlers.onTouchStart}
+      onTouchMove={questionSwipeHandlers.onTouchMove}
+      onTouchEnd={questionSwipeHandlers.onTouchEnd}
+      onTouchCancel={questionSwipeHandlers.onTouchCancel}
+    >
       <div className="flex items-center gap-3">
         <div className="flex items-center gap-2">
           {prompt.questions.length > 1 ? (
-            <span className="flex h-5 items-center rounded-sm bg-muted px-1.5 text-2xs font-medium tabular-nums text-muted-foreground">
-              {questionIndex + 1}/{prompt.questions.length}
-            </span>
+            <>
+              <span className="flex h-5 items-center rounded-sm bg-muted px-1.5 text-2xs font-medium tabular-nums text-muted-foreground">
+                {questionIndex + 1}/{prompt.questions.length}
+              </span>
+              <span className="flex items-center gap-1" aria-hidden="true">
+                {prompt.questions.map((entry, idx) => (
+                  <span
+                    key={entry.id}
+                    className={cn(
+                      "h-1.5 rounded-full transition-all",
+                      idx === questionIndex ? "w-3 bg-primary" : "w-1.5 bg-muted-foreground/35",
+                    )}
+                  />
+                ))}
+              </span>
+            </>
           ) : null}
           <span className="label-overline">{activeQuestion.header}</span>
         </div>
@@ -281,7 +325,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               {shortcutKey !== null ? (
                 <kbd
                   className={cn(
-                    "flex size-5 shrink-0 items-center justify-center rounded-sm text-2xs font-medium tabular-nums transition-colors duration-(--duration-fast)",
+                    "flex size-5 shrink-0 items-center justify-center rounded-sm text-2xs font-medium tabular-nums transition-colors duration-(--duration-fast) [@media(hover:none)_and_(pointer:coarse)]:hidden",
                     isSelected
                       ? "bg-primary/16 text-primary"
                       : "bg-muted text-subtle-foreground group-hover:text-muted-foreground",

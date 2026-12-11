@@ -8,7 +8,7 @@ import { resolveShortcutCommand } from "../keybindings";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { resolveSidebarNewThreadEnvMode } from "~/components/Sidebar.logic";
 import { useSettings } from "~/hooks/useSettings";
-import { useServerKeybindings } from "~/rpc/serverState";
+import { useDeviceKeybindings } from "~/hooks/deviceKeybindingsState";
 import DeskWorkspace from "../components/desk/DeskWorkspace";
 import { ChatPaneRuntimeProvider } from "../chatPaneContext";
 import { VisualizationViewerProvider } from "../components/visualizations/VisualizationViewerProvider";
@@ -23,7 +23,7 @@ function ChatRouteGlobalShortcuts() {
     handleNewThread,
     handleNewStandaloneChat,
   } = useHandleNewThread();
-  const keybindings = useServerKeybindings();
+  const keybindings = useDeviceKeybindings();
   const appSettings = useSettings();
 
   useEffect(() => {

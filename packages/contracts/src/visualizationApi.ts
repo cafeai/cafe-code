@@ -117,6 +117,11 @@ export const VisualizationInlineResult = Schema.Struct({
   frameId: Schema.String.check(Schema.isUUID()),
   ticket: token,
   expiresAtMs: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  // Relative grant budget from server clock so remote clients with skewed wall
+  // clocks do not misread a fresh grant as expired. Optional for older servers.
+  ttlMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  ),
 }).annotate(strict);
 export type VisualizationInlineResult = typeof VisualizationInlineResult.Type;
 export const VisualizationInlineFrameInput = Schema.Struct({
@@ -129,6 +134,7 @@ export const VisualizationInlineFrameResult = Schema.Struct({
   ...VisualizationDetailsInput.fields,
   frameId: VisualizationInlineResult.fields.frameId,
   expiresAtMs: VisualizationInlineResult.fields.expiresAtMs,
+  ttlMs: VisualizationInlineResult.fields.ttlMs,
 }).annotate(strict);
 export type VisualizationInlineFrameResult = typeof VisualizationInlineFrameResult.Type;
 export const VisualizationInlineFrameRetireResult = Schema.Struct({

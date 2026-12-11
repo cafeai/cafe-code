@@ -178,7 +178,6 @@ type ComposerCasePhase =
   | "tooltip"
   | "keyboard"
   | "tab"
-  | "review"
   | "assertion";
 let activeComposerOwner: { readonly cleanup: () => Promise<void> } | undefined;
 
@@ -332,9 +331,6 @@ async function mountComposer(
   const activeThread = thread();
   const threadRef = { environmentId, threadId: activeThread.id };
   const composerRef = createRef<ChatComposerHandle>();
-  const onStartCodeReview = vi
-    .fn<NonNullable<ChatComposerProps["onStartCodeReview"]>>()
-    .mockResolvedValue();
   const onSend = vi.fn();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   resources.queryClient = queryClient;
@@ -343,7 +339,6 @@ async function mountComposer(
   host.style.width = `${width}px`;
   document.body.append(host);
   const props: ChatComposerProps = {
-    onStartCodeReview,
     composerDraftTarget: threadRef,
     environmentId,
     routeKind: "server",
@@ -373,7 +368,6 @@ async function mountComposer(
     sidebarProposedPlan: null,
     planSidebarOpen: false,
     goalControlsSupported: false,
-    runtimeMode: "approval-required",
     lockedProvider: null,
     providerStatuses: providers,
     activeProjectDefaultModelSelection: null,
@@ -441,7 +435,6 @@ async function mountComposer(
     props,
     host,
     composerRef,
-    onStartCodeReview,
     onSend,
     async setPane(next: typeof pane) {
       owner?.assertActive();
@@ -465,7 +458,9 @@ async function mountComposer(
       await perform(() =>
         page.getByRole("button", { name: selected.displayName!, exact: true }).click(),
       );
-      await perform(() => page.getByText(selected.models[0]!.name, { exact: true }).click());
+      await perform(() =>
+        page.getByRole("listbox").getByText(selected.models[0]!.name, { exact: true }).click(),
+      );
       await perform(() =>
         vi.waitFor(() =>
           expect(composerRef.current?.getSendContext().selectedModelSelection.instanceId).toBe(id),
@@ -511,18 +506,9 @@ async function closeComposerControlsWithKeyboard(owner?: ComposerOwner) {
   );
 }
 
-async function waitForTabEntrance(owner?: ComposerOwner) {
-  owner?.assertActive();
+async function waitForTabEntrance() {
   const tab = document.querySelector(".cafe-composer-tab-entry")!;
-  // Preserve the original animation observation, but own each original result:
-  // one rejecting finished promise does not settle its still-running siblings.
-  await Promise.all(
-    tab
-      .getAnimations({ subtree: true })
-      .map((animation) =>
-        owner ? owner.observe("tab", () => animation.finished) : animation.finished,
-      ),
-  );
+  await Promise.all(tab.getAnimations({ subtree: true }).map((animation) => animation.finished));
 }
 
 describe("provider-specific composer menu actions", () => {
@@ -699,7 +685,6 @@ describe("provider-specific composer menu actions", () => {
       .element(page.getByRole("menuitemradio", { name: "Red", exact: true }))
       .not.toBeInTheDocument();
     expect(fixture.onSend).not.toHaveBeenCalled();
-    expect(fixture.onStartCodeReview).not.toHaveBeenCalled();
   });
 
   it("saves Daybreak Off when switching to an unsupported model and keeps it Off when switching back", async () => {
@@ -972,7 +957,8 @@ describe("provider-specific composer menu actions", () => {
     expect(onScrollToBottom).toHaveBeenCalledOnce();
     expect(fixture.onSend).not.toHaveBeenCalled();
     expect(fixture.props.promptRef.current).toBe(prompt);
-    await page.getByRole("button", { name: "Scroll to bottom options", exact: true }).click();
+    await page.getByRole("button", { name: "Send message", exact: true }).hover();
+    await page.getByRole("button", { name: "Scroll to bottom", exact: true }).hover();
     await page.getByRole("button", { name: "Hide until bottom", exact: true }).click();
     expect(onHideUntilBottom).toHaveBeenCalledOnce();
     expect(fixture.onSend).not.toHaveBeenCalled();
@@ -1301,7 +1287,6 @@ describe("provider-specific composer menu actions", () => {
         );
         expect(fixture.onSend).not.toHaveBeenCalled();
         expect(fixture.props.onSteer).not.toHaveBeenCalled();
-        expect(fixture.onStartCodeReview).not.toHaveBeenCalled();
       } finally {
         setUiLocale(originalLocale);
       }
@@ -1472,68 +1457,11 @@ describe("provider-specific composer menu actions", () => {
     });
   });
 
-  it("preserves minimized state across chats and providers without sending the draft", async () => {
-    await using fixture = await mountComposer(1100);
-    await page.getByRole("button", { name: "Code review", exact: true }).click();
-    await expect.element(page.getByRole("dialog", { name: "Start a Codex review" })).toBeVisible();
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
-    await page.getByRole("button", { name: "Minimize composer tools", exact: true }).click();
-    const nextThread = thread("next-tab-chat");
-    const nextRef = { environmentId, threadId: nextThread.id };
-    await fixture.update({
-      activeThread: nextThread,
-      activeThreadId: nextThread.id,
-      routeThreadRef: nextRef,
-      composerDraftTarget: nextRef,
-    });
-    await expect
-      .element(page.getByRole("button", { name: "Expand composer tools", exact: true }))
-      .toBeVisible();
-    await fixture.select("claudeAgent");
-    expect(document.querySelector('[data-chat-composer-tab="true"]')).toBeNull();
-    expect(useUiStateStore.getState().composerTabCollapsed).toBe(true);
-    await fixture.select("codex");
-    const sharedTab = document.querySelector(".cafe-composer-tab");
-    const sharedCaret = page
-      .getByRole("button", { name: "Expand composer tools", exact: true })
-      .element();
-    await page.getByRole("button", { name: "Expand composer tools", exact: true }).click();
-    await expect
-      .element(page.getByRole("button", { name: "Code review", exact: true }))
-      .toBeVisible();
-    const review = page.getByRole("button", { name: "Code review", exact: true });
-    for (const unavailable of [
-      { phase: "running" as const },
-      { phase: "ready" as const, isServerThread: false },
-      { isServerThread: true, isConnecting: true },
-      { isConnecting: false, codeReviewDisabled: true },
-    ]) {
-      await fixture.update(unavailable);
-      await expect.element(review).toBeVisible();
-      await expect.element(review).toHaveAttribute("aria-disabled", "true");
-      expect(document.querySelector(".cafe-composer-tab")).toBe(sharedTab);
-      expect(
-        page.getByRole("button", { name: "Minimize composer tools", exact: true }).element(),
-      ).toBe(sharedCaret);
-      // aria-disabled controls remain focusable for their explanation, but
-      // mouse and keyboard activation must never open or dispatch a review.
-      (review.element() as HTMLButtonElement).click();
-      review.element().focus();
-      await userEvent.keyboard("{Enter}{Space}");
-      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-    }
-    await fixture.update({ codeReviewDisabled: false });
-    await expect.element(review).toHaveAttribute("aria-disabled", "false");
-    expect(document.querySelector(".cafe-composer-tab")).toBe(sharedTab);
-    expect(fixture.onSend).not.toHaveBeenCalled();
-    expect(fixture.onStartCodeReview).not.toHaveBeenCalled();
-  });
-
   it.for([
     { width: 1100, compact: "false" },
     { width: 390, compact: "true" },
   ])(
-    "keeps Code review in its tab and Claude delivery only in the controls menu at width $width",
+    "omits the Codex tab and keeps Claude delivery in the controls menu at width $width",
     async ({ width, compact }, context) => {
       const owner = createComposerOwner(context, "composer-controls");
       await owner.run(async () => {
@@ -1548,60 +1476,19 @@ describe("provider-specific composer menu actions", () => {
               ).toBe(compact),
             ),
           );
-          await owner.observe("assertion", () =>
-            expect
-              .element(page.getByRole("menuitem", { name: "Codex review", exact: true }))
-              .not.toBeInTheDocument(),
-          );
-          await owner.observe("assertion", () =>
-            expect
-              .element(page.getByRole("button", { name: "Code review", exact: true }))
-              .toBeVisible(),
-          );
-          await owner.observe("assertion", () =>
-            expect
-              .element(page.getByText("Message delivery", { exact: true }))
-              .not.toBeInTheDocument(),
-          );
-          await owner.observe("tab", () => waitForTabEntrance(owner));
-          await owner.observe("controls", () =>
-            page.getByRole("button", { name: "More composer controls", exact: true }).click(),
-          );
-          await owner.observe("assertion", () =>
-            expect
-              .element(page.getByRole("menuitem", { name: "Codex review", exact: true }))
-              .not.toBeInTheDocument(),
-          );
-          await owner.observe("controls", () => closeComposerControlsWithKeyboard(owner));
-          await owner.observe("review", () =>
-            page.getByRole("button", { name: "Code review", exact: true }).click(),
-          );
-          await owner.observe("assertion", () =>
-            expect.element(page.getByRole("menu")).not.toBeInTheDocument(),
-          );
-          await owner.observe("review", () =>
-            expect
-              .element(page.getByRole("dialog", { name: "Start a Codex review" }))
-              .toBeVisible(),
-          );
-          // The native reviewer runs the saved session, including its full-access
-          // policy, even when the unsent composer policy has changed to supervised.
-          await owner.observe("assertion", () =>
-            expect
-              .element(page.getByText(/· Full access · runs without approval prompts$/))
-              .toBeVisible(),
-          );
-          await owner.observe("review", () =>
-            page.getByRole("button", { name: "Start review", exact: true }).click(),
-          );
-          expect(fixture.onStartCodeReview).toHaveBeenCalledExactlyOnceWith({
-            type: "uncommittedChanges",
-          });
-          expect(fixture.onSend).not.toHaveBeenCalled();
-          expect(fixture.composerRef.current?.getSendContext().prompt).toBe(
-            "Unsent prompt must remain here",
-          );
-
+          for (const id of ["codex", "codex-work"]) {
+            await owner.observe("selection", () => fixture.select(id));
+            expect(fixture.host.querySelector("[data-chat-composer-tab]")).toBeNull();
+            await owner.observe("controls", () =>
+              page.getByRole("button", { name: "More composer controls", exact: true }).click(),
+            );
+            await owner.observe("assertion", () =>
+              expect
+                .element(page.getByRole("menuitem", { name: /code(?:x)? review/i }))
+                .not.toBeInTheDocument(),
+            );
+            await owner.observe("controls", () => closeComposerControlsWithKeyboard(owner));
+          }
           await owner.observe("selection", () => fixture.select("claudeAgent"));
           expect(document.querySelector('[data-chat-composer-tab="true"]')).toBeNull();
           await owner.observe("assertion", () =>
@@ -1638,73 +1525,6 @@ describe("provider-specific composer menu actions", () => {
           throw failure;
         }
       });
-    },
-  );
-
-  it("follows unsent picker provider and exact Codex account instead of the saved session alone", async () => {
-    await using fixture = await mountComposer(1100);
-    for (const id of ["claudeAgent", "codex-work", "grok"]) {
-      await fixture.select(id);
-      if (id === "grok" || id === "claudeAgent") {
-        expect(document.querySelector('[data-chat-composer-tab="true"]')).toBeNull();
-      } else if (id === "codex-work") {
-        const review = page.getByRole("button", { name: "Code review", exact: true });
-        await expect.element(review).toBeVisible();
-        await expect.element(review).toHaveAttribute("aria-disabled", "true");
-        (review.element() as HTMLButtonElement).click();
-        await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-      }
-      const controls = document.querySelector('button[aria-label="More composer controls"]');
-      if (controls !== null) {
-        await page.elementLocator(controls).click();
-        const menu = page.getByRole("menu");
-        await expect.element(menu).toBeVisible();
-        await expect
-          .element(menu.getByRole("menuitem", { name: "Codex review", exact: true }))
-          .not.toBeInTheDocument();
-        await closeComposerControlsWithKeyboard();
-      }
-    }
-    await fixture.select("codex");
-    const review = page.getByRole("button", { name: "Code review", exact: true });
-    // Keyboard activation still opens review from its dedicated tab.
-    await expect.element(review).toBeVisible();
-    review.element().focus();
-    await userEvent.keyboard("{Enter}");
-    await expect.element(page.getByRole("dialog", { name: "Start a Codex review" })).toBeVisible();
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
-    expect(fixture.onStartCodeReview).not.toHaveBeenCalled();
-    expect(fixture.onSend).not.toHaveBeenCalled();
-  });
-
-  it.each(["claudeAgent", "codex-work"])(
-    "invalidates an open dialog when another pane selects %s",
-    async (id) => {
-      await using fixture = await mountComposer(1100);
-      await page.getByRole("button", { name: "Code review", exact: true }).click();
-      await page.getByRole("combobox", { name: "Review target" }).click();
-      await page.getByRole("option", { name: "Custom instructions", exact: true }).click();
-      await page
-        .getByRole("textbox", { name: "Review instructions" })
-        .fill("Review private account changes");
-      const selected = providers.find((entry) => entry.instanceId === id)!;
-      // A second pane may change the shared real draft while this modal is open.
-      useComposerDraftStore
-        .getState()
-        .setModelSelection(
-          fixture.props.composerDraftTarget,
-          createModelSelection(selected.instanceId, selected.models[0]!.slug),
-        );
-      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-      expect(fixture.onStartCodeReview).not.toHaveBeenCalled();
-      await fixture.select("codex");
-      await page.getByRole("button", { name: "Code review", exact: true }).click();
-      await expect
-        .element(page.getByRole("combobox", { name: "Review target" }))
-        .toHaveTextContent("Uncommitted changes");
-      await expect
-        .element(page.getByText("Review private account changes"))
-        .not.toBeInTheDocument();
     },
   );
 

@@ -48,11 +48,13 @@ export default mergeConfig(
         // before collection: late discovery reloads that test iframe and is
         // not an assertion or browser-input policy failure.
         "@base-ui/react/collapsible",
+        "@base-ui/react/drawer",
         "@base-ui/react/popover",
         // Collapsed sidebar controls also run in the native reduced-motion
         // context. Admit their separator dependency before collection rather
         // than reoptimizing React's graph underneath an executing fixture.
         "@base-ui/react/separator",
+        "@base-ui/react/tabs",
         "@base-ui/react/toast",
         "@effect/atom-react",
         "@tanstack/react-query",

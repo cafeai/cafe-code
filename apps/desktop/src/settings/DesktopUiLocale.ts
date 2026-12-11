@@ -18,6 +18,7 @@ import { watch } from "node:fs";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as DesktopClientSettings from "./DesktopClientSettings.ts";
+import * as DesktopDevicePreferences from "./DesktopDevicePreferences.ts";
 
 export interface DesktopUiLocaleShape {
   readonly initialize: Effect.Effect<void>;
@@ -32,7 +33,7 @@ export class DesktopUiLocale extends Context.Service<DesktopUiLocale, DesktopUiL
  * authoritative document; this service never writes it or derives provider or
  * process authority from its contents. Exact namespace observation is scoped. */
 export const makeDesktopUiLocale = Effect.fn("desktop.uiLocale.make")(function* (input: {
-  readonly settings: Effect.Effect<Option.Option<ClientSettings>>;
+  readonly settings: Effect.Effect<Option.Option<Pick<ClientSettings, "languagePreference">>>;
   readonly preferredSystemLanguages: Effect.Effect<readonly string[]>;
   readonly changes: Stream.Stream<unknown, unknown>;
   readonly changesReady?: Effect.Effect<void>;
@@ -137,13 +138,30 @@ export const layer = Layer.effect(
   DesktopUiLocale,
   Effect.gen(function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
-    const settings = yield* DesktopClientSettings.DesktopClientSettings;
+    const devicePreferences = yield* Effect.serviceOption(
+      DesktopDevicePreferences.DesktopDevicePreferences,
+    );
+    const legacySettings = yield* DesktopClientSettings.DesktopClientSettings;
     const app = yield* ElectronApp.ElectronApp;
-    const observation = yield* observeDesktopUiLocaleSettings(environment.clientSettingsPath);
+    const primaryObservation = yield* observeDesktopUiLocaleSettings(
+      environment.devicePreferencesPath,
+    );
+    const legacyObservation = yield* observeDesktopUiLocaleSettings(environment.clientSettingsPath);
     return yield* makeDesktopUiLocale({
-      settings: settings.get,
+      settings: Option.isSome(devicePreferences)
+        ? devicePreferences.value.get.pipe(
+            Effect.flatMap(
+              (prefs): Effect.Effect<Option.Option<Pick<ClientSettings, "languagePreference">>> =>
+                Option.isSome(prefs) ? Effect.succeed(prefs) : legacySettings.get,
+            ),
+          )
+        : legacySettings.get,
       preferredSystemLanguages: app.preferredSystemLanguages ?? Effect.succeed([]),
-      ...observation,
+      changes: Stream.merge(primaryObservation.changes, legacyObservation.changes),
+      changesReady: Effect.all([
+        primaryObservation.changesReady,
+        legacyObservation.changesReady,
+      ]).pipe(Effect.asVoid),
     });
   }),
 );

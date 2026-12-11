@@ -76,6 +76,27 @@ if (process.isMainFrame === true) {
     getClientSettings: () => ipcRenderer.invoke(IpcChannels.GET_CLIENT_SETTINGS_CHANNEL),
     setClientSettings: (settings) =>
       ipcRenderer.invoke(IpcChannels.SET_CLIENT_SETTINGS_CHANNEL, settings),
+    getMachineSettings: () => ipcRenderer.invoke(IpcChannels.GET_MACHINE_SETTINGS_CHANNEL),
+    setMachineSettings: (patch) =>
+      ipcRenderer.invoke(IpcChannels.SET_MACHINE_SETTINGS_CHANNEL, patch),
+    getSystemIdleSeconds: () => ipcRenderer.invoke(IpcChannels.GET_SYSTEM_IDLE_SECONDS_CHANNEL),
+    getDevicePreferences: () => ipcRenderer.invoke(IpcChannels.GET_DEVICE_PREFERENCES_CHANNEL),
+    setDevicePreferences: (preferences) =>
+      ipcRenderer.invoke(IpcChannels.SET_DEVICE_PREFERENCES_CHANNEL, preferences),
+    getDeviceKeybindings: () => ipcRenderer.invoke(IpcChannels.GET_DEVICE_KEYBINDINGS_CHANNEL),
+    upsertDeviceKeybinding: (rule) =>
+      ipcRenderer.invoke(IpcChannels.UPSERT_DEVICE_KEYBINDING_CHANNEL, rule),
+    removeDeviceKeybinding: (rule) =>
+      ipcRenderer.invoke(IpcChannels.REMOVE_DEVICE_KEYBINDING_CHANNEL, rule),
+    onDeviceKeybindingsChanged: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+        if (typeof payload !== "object" || payload === null) return;
+        listener(payload as Parameters<typeof listener>[0]);
+      };
+      ipcRenderer.on(IpcChannels.DEVICE_KEYBINDINGS_CHANGED_CHANNEL, wrapped);
+      return () =>
+        ipcRenderer.removeListener(IpcChannels.DEVICE_KEYBINDINGS_CHANGED_CHANNEL, wrapped);
+    },
     setPowerSaveBlockerState: (state) =>
       ipcRenderer.invoke(IpcChannels.SET_POWER_SAVE_BLOCKER_STATE_CHANNEL, state),
     ...(process.platform === "darwin"
@@ -157,6 +178,13 @@ if (process.isMainFrame === true) {
     getAppIconState: () => ipcRenderer.invoke(IpcChannels.GET_APP_ICON_STATE_CHANNEL),
     setAppIcon: (input) => ipcRenderer.invoke(IpcChannels.SET_APP_ICON_CHANNEL, input),
     showNotification: (input) => ipcRenderer.invoke(IpcChannels.SHOW_NOTIFICATION_CHANNEL, input),
+    dismissNotification: (tag) => ipcRenderer.invoke(IpcChannels.DISMISS_NOTIFICATION_CHANNEL, tag),
+    getNotificationDiagnostics: () =>
+      ipcRenderer.invoke(IpcChannels.GET_NOTIFICATION_DIAGNOSTICS_CHANNEL),
+    requestNotificationPermission: () =>
+      ipcRenderer.invoke(IpcChannels.REQUEST_NOTIFICATION_PERMISSION_CHANNEL),
+    openNotificationSettings: () =>
+      ipcRenderer.invoke(IpcChannels.OPEN_NOTIFICATION_SETTINGS_CHANNEL),
     onNotificationClick: (listener) => {
       const wrapped = (_event: Electron.IpcRendererEvent, tag: unknown) => {
         if (typeof tag === "string" && tag.length > 0 && tag.length <= 512) listener(tag);

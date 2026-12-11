@@ -26,6 +26,7 @@ import { RELAY_LIMITS } from "@cafecode/relay/limits";
 import { nativeDriver } from "@cafecode/relay/nativeWire";
 import { PacketConnection, relayResources } from "@cafecode/relay/wire";
 import { PeerAttribution, peerPrefix } from "./peer.ts";
+import { startStunServer, type StunServer } from "./stun.ts";
 
 export { peerPrefix } from "./peer.ts";
 
@@ -35,6 +36,7 @@ export interface RelayServerOptions {
   readonly grants: readonly HostCapacityGrant[];
   readonly host: string;
   readonly port: number;
+  readonly stunListen?: { readonly host: string; readonly port: number };
   readonly tls?: { readonly key: string; readonly cert: string };
   readonly allowLoopbackTest?: boolean;
   readonly nodeIdentity?: RelayIdentity;
@@ -134,6 +136,7 @@ export async function startRelayServer(options: RelayServerOptions) {
       })
     : http.createServer(serverOptions);
   const meshServer = options.meshListen ? http.createServer(serverOptions) : undefined;
+  let stun: StunServer | undefined;
   const webSockets = new WebSocketServer({
     noServer: true,
     maxPayload: RELAY_LIMITS.outerBytes,
@@ -416,6 +419,7 @@ export async function startRelayServer(options: RelayServerOptions) {
       // native close before any close caller may observe completed retirement.
       await Promise.all(sockets.values());
       await mesh?.close();
+      await stun?.close();
       await Promise.allSettled([...requestsHeld]);
       await lifetime.close();
     })().then(closed.resolve, closed.reject);
@@ -442,6 +446,9 @@ export async function startRelayServer(options: RelayServerOptions) {
         meshServer.once("error", () => reject(new RelayError("UNAVAILABLE")));
         meshServer.listen(options.meshListen!.port, options.meshListen!.host, () => resolve());
       });
+    if (options.stunListen) {
+      stun = await startStunServer(options.stunListen);
+    }
     if (mesh && !options.manualMeshSync) mesh.start();
     const updateNetwork = async (bytes: Uint8Array, peerUrls?: ReadonlyMap<string, string>) => {
       const network = await verifyNetwork(bytes, {
@@ -462,6 +469,7 @@ export async function startRelayServer(options: RelayServerOptions) {
     return {
       port: address.port,
       meshPort: meshAddress && typeof meshAddress !== "string" ? meshAddress.port : undefined,
+      stunPort: stun?.port,
       broker,
       mesh,
       updateNetwork,
@@ -475,6 +483,7 @@ export async function startRelayServer(options: RelayServerOptions) {
         pendingBytes: resources.pending.current,
         nativeSockets: sockets.size,
         pendingTls: pending.current,
+        ...(stun ? { stun: stun.stats() } : {}),
       }),
     };
   } catch (error) {

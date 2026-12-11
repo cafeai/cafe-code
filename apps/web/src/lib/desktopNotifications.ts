@@ -1,5 +1,7 @@
 import type {
+  DesktopNotificationDiagnostics,
   DesktopNotificationInput,
+  DesktopNotificationPermissionResult,
   DesktopNotificationResult,
   ScopedThreadRef,
 } from "@cafecode/contracts";
@@ -45,6 +47,43 @@ export async function sendDesktopNotification(
     for (const listener of listeners) listener();
   }
   return result;
+}
+
+export async function getDesktopNotificationDiagnostics(): Promise<DesktopNotificationDiagnostics | null> {
+  try {
+    const inspect = window.desktopBridge?.getNotificationDiagnostics;
+    if (!inspect) return null;
+    const result = await inspect();
+    if (result === null || typeof result !== "object" || Array.isArray(result)) {
+      return null;
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+export async function requestDesktopNotificationPermission(): Promise<DesktopNotificationPermissionResult> {
+  try {
+    const requestPermission = window.desktopBridge?.requestNotificationPermission;
+    if (!requestPermission) return "unsupported";
+    const result = await requestPermission();
+    return result === "granted" || result === "denied" || result === "unsupported"
+      ? result
+      : "failed";
+  } catch {
+    return "failed";
+  }
+}
+
+export async function openDesktopNotificationSettings(): Promise<boolean> {
+  try {
+    const openSettings = window.desktopBridge?.openNotificationSettings;
+    if (!openSettings) return false;
+    return Boolean(await openSettings());
+  } catch {
+    return false;
+  }
 }
 
 export function useDesktopNotificationResult() {

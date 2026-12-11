@@ -20,7 +20,15 @@ import { observeVisualizationOwner } from "./visualizationOwner";
 const decodePrepare = Schema.decodeUnknownSync(McpAppPrepareResult);
 const decodeReply = Schema.decodeUnknownSync(McpAppReply);
 const MAX_WAITING = 8;
-type Consent = { operationId: string; method: string; name?: string; deadline: number };
+type Consent = {
+  operationId: string;
+  method: string;
+  name?: string;
+  deadline: number;
+  clock: "monotonic" | "wall";
+};
+const nowForClock = (clock: Consent["clock"]) =>
+  clock === "monotonic" ? performance.now() : Date.now();
 
 /**
  * The App protocol uses an exact browser frame and a short server-owned action
@@ -131,14 +139,24 @@ export function InlineMcpAppBridge({
         } else {
           // Browser execution is not suspended or falsely declared safe. The
           // server independently fences this one finite pending operation.
-          if (result.expiresAtMs <= Date.now()) throw new Error("App permission expired.");
-          pending = { ...result, deadline: result.expiresAtMs };
-          setRemaining(Math.max(0, Math.ceil((result.expiresAtMs - Date.now()) / 1000)));
+          // Prefer server-computed relative `ttlMs` on a monotonic local clock
+          // so wall-clock skew between remote hosts and clients cannot spuriously
+          // expire a fresh consent prompt.
+          const useMonotonic = result.ttlMs !== undefined;
+          if (useMonotonic ? result.ttlMs! <= 0 : result.expiresAtMs <= Date.now())
+            throw new Error("App permission expired.");
+          const clock: Consent["clock"] = useMonotonic ? "monotonic" : "wall";
+          const deadline = useMonotonic ? performance.now() + result.ttlMs! : result.expiresAtMs;
+          pending = { ...result, deadline, clock };
+          setRemaining(Math.max(0, Math.ceil((deadline - nowForClock(clock)) / 1000)));
           // Only a pending one-use permission needs a countdown. Ordinary
           // initialized Apps have no extra polling timer or execution limit.
           timer = setInterval(() => {
             if (!pending || !live()) return;
-            const seconds = Math.max(0, Math.ceil((pending.deadline - Date.now()) / 1000));
+            const seconds = Math.max(
+              0,
+              Math.ceil((pending.deadline - nowForClock(pending.clock)) / 1000),
+            );
             setRemaining(seconds);
             if (!seconds) close();
           }, 1_000);
@@ -174,7 +192,7 @@ export function InlineMcpAppBridge({
     resolve.current = (decision) => {
       const operation = pending;
       if (!operation || busy || !live()) return;
-      if (Date.now() >= operation.deadline) {
+      if (nowForClock(operation.clock) >= operation.deadline) {
         close();
         return;
       }
@@ -186,7 +204,12 @@ export function InlineMcpAppBridge({
           const reply = decodeReply(
             await owner.api!.mcpApps!.resolve({ operationId: operation.operationId, decision }),
           );
-          if (!live() || pending !== operation || Date.now() >= operation.deadline) return;
+          if (
+            !live() ||
+            pending !== operation ||
+            nowForClock(operation.clock) >= operation.deadline
+          )
+            return;
           pending = null;
           clearInterval(timer);
           timer = undefined;

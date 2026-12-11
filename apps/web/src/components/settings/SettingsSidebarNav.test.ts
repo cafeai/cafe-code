@@ -1,33 +1,54 @@
 import { describe, expect, it } from "vitest";
 
-import { SETTINGS_NAV_GROUPS } from "./SettingsSidebarNav";
+import {
+  isSettingsNavItemActive,
+  SETTINGS_FOOTER_ITEMS,
+  SETTINGS_NAV_GROUPS,
+  SETTINGS_USAGE_ITEM,
+} from "./SettingsSidebarNav";
 
 describe("SettingsSidebarNav", () => {
-  it("groups related pages and preserves active legacy destinations", () => {
+  it("groups pages by what they configure and keeps legacy destinations active", () => {
+    expect(SETTINGS_NAV_GROUPS.map((group) => group.label)).toEqual(["App", "Agents", "Access"]);
     const items = SETTINGS_NAV_GROUPS.flatMap((group) => group.items);
-    expect(items).toHaveLength(13);
-    expect(items.find((item) => item.label === "General")?.activePaths).toEqual([
-      "/settings/files",
-      "/settings/system",
+    expect(items.map((item) => item.label)).toEqual([
+      "General",
+      "Appearance",
+      "Chats & tabs",
+      "Chat history",
+      "Notifications",
+      "Keyboard",
+      "Agents",
+      "Voice",
+      "Git",
+      "Remote access",
     ]);
-    expect(items.find((item) => item.label === "Appearance")?.activePaths).toEqual([
-      "/settings/ambiance",
-    ]);
-    expect(items.find((item) => item.label === "History")?.activePaths).toEqual([
-      "/settings/recently-deleted",
-    ]);
-    expect(items.find((item) => item.to === "/settings/connections")?.label).toBe("Connections");
+    const general = items.find((item) => item.to === "/settings/general")!;
+    expect(isSettingsNavItemActive(general, "/settings/files")).toBe(true);
+    expect(isSettingsNavItemActive(general, "/settings/system")).toBe(true);
+    const appearance = items.find((item) => item.to === "/settings/appearance")!;
+    expect(isSettingsNavItemActive(appearance, "/settings/ambiance")).toBe(true);
+    // Archive and Trash are two tabs of one Chat history page.
+    const history = items.find((item) => item.to === "/settings/archived")!;
+    expect(isSettingsNavItemActive(history, "/settings/recently-deleted")).toBe(true);
   });
-  it("places Dictation in the AI and integrations settings group", () => {
-    const integrations = SETTINGS_NAV_GROUPS.find((group) => group.label === "AI & Integrations");
 
-    expect(integrations?.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          label: "Dictation",
-          to: "/settings/dictation",
-        }),
-      ]),
+  it("highlights Agents for the former Cafe tools page and account detail pages", () => {
+    const agents = SETTINGS_NAV_GROUPS.flatMap((group) => group.items).find(
+      (item) => item.to === "/settings/providers",
+    )!;
+    expect(isSettingsNavItemActive(agents, "/settings/mcp")).toBe(true);
+    expect(isSettingsNavItemActive(agents, "/settings/providers/codex_work")).toBe(true);
+    expect(isSettingsNavItemActive(agents, "/settings/provider")).toBe(false);
+  });
+
+  it("keeps Usage and diagnostics reachable outside the groups", () => {
+    expect(SETTINGS_USAGE_ITEM.to).toBe("/settings/stats");
+    expect(SETTINGS_FOOTER_ITEMS.map((item) => item.to)).toEqual(["/settings/diagnostics"]);
+    const grouped = new Set(
+      SETTINGS_NAV_GROUPS.flatMap((group) => group.items).map((item) => item.to),
     );
+    for (const item of [SETTINGS_USAGE_ITEM, ...SETTINGS_FOOTER_ITEMS])
+      expect(grouped.has(item.to)).toBe(false);
   });
 });

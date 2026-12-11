@@ -9,10 +9,17 @@ Codex's separate [context-window override](codex-context-window.md) uses the sam
 chat-before-account inheritance and safe pending-change presentation. It does not
 change subagent limits or replace Codex's reported context meter.
 
-Provider settings also offer a **Default subagent limit**. New and existing chats
+Settings → Agents offers one **Subagents at once** field per account (Defaults).
+It shows the account default, or the older runtime `maxConcurrentSubagents`
+value when only that is stored; Advanced no longer lists the runtime key.
+Editing the field saves the account default and removes the runtime key in the
+same update, so the two can no longer disagree. Removing that key changes the
+account's runtime configuration and reloads it once; the field warns before that
+first migration, and reading never writes. New and existing chats
 without a saved override inherit this setting from their selected account. Editing
 the account default updates their saved-limit display immediately; native changes
-wait for the next safe idle send, never an account restart on save. An explicit
+wait for the next safe idle send; saving never restarts the account except for the
+one-time legacy migration above. An explicit
 per-chat override takes precedence. A numeric override or inherited account
 default is applied only when the configured runtime confirms support. If support
 is unavailable or unconfirmed, the message still runs with the current provider
@@ -63,7 +70,7 @@ unqualified failures do not gain that fallback. No active chat is restarted or
 input automatically repeated. See [the transport decision](decisions/provider-reconfiguration-refusal-transport.md).
 
 Resolution is the selected driver's chat override, then the exact selected
-account's Default subagent limit, then its existing legacy runtime override,
+account's Subagents at once default, then its existing legacy runtime override,
 then native configuration/environment. New chats do not copy the default into an
 override, so later account edits remain inherited. Older releases copied defaults
 into numeric per-chat values without recording their origin. Those values remain

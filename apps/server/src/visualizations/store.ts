@@ -921,7 +921,8 @@ export const makeVisualizationArtifactService = () =>
             return yield* failure();
           const frameId = randomUUID();
           const ticket = randomBytes(32).toString("hex");
-          const expiresAtMs = DateTime.toEpochMillis(DateTime.nowUnsafe()) + 30_000;
+          const ttlMs = 30_000;
+          const expiresAtMs = DateTime.toEpochMillis(DateTime.nowUnsafe()) + ttlMs;
           const result = decodeInline({
             ...input,
             purpose: row.kind,
@@ -930,6 +931,7 @@ export const makeVisualizationArtifactService = () =>
             frameId,
             ticket,
             expiresAtMs,
+            ttlMs,
           });
           if (Result.isFailure(result)) return yield* failure();
           inlineFrames.set(frameId, {
@@ -972,13 +974,15 @@ export const makeVisualizationArtifactService = () =>
             }),
           );
           if (findInlineFrame(lookup) !== frame) return yield* failure();
-          frame.expiresAtMs = DateTime.toEpochMillis(DateTime.nowUnsafe()) + 30_000;
+          const ttlMs = 30_000;
+          frame.expiresAtMs = DateTime.toEpochMillis(DateTime.nowUnsafe()) + ttlMs;
           return {
             threadId: owned.threadId,
             artifactId: owned.artifactId,
             revisionId: owned.revisionId,
             frameId: frame.frameId,
             expiresAtMs: frame.expiresAtMs,
+            ttlMs,
           };
         }),
       );

@@ -40,6 +40,12 @@ import { formatShortcutLabel } from "../../keybindings";
 import { cn } from "../../lib/utils";
 import { ensureWorkspaceApi } from "../../environments/workspaceApi";
 import { getLocalShellCapabilities } from "../../localCapabilities";
+import {
+  removeDeviceKeybinding,
+  upsertDeviceKeybinding,
+  useDeviceKeybindings,
+  useDeviceKeybindingsConfigPath,
+} from "../../hooks/deviceKeybindingsState";
 import { useServerKeybindings, useServerKeybindingsConfigPath } from "../../rpc/serverState";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription } from "../ui/empty";
@@ -1197,8 +1203,16 @@ export function KeybindingsSettingsPanel() {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
-  const keybindings = useServerKeybindings();
-  const keybindingsConfigPath = useServerKeybindingsConfigPath();
+  const hasDesktopLegacyOnlyStub =
+    typeof window !== "undefined" &&
+    window.desktopBridge !== undefined &&
+    typeof window.desktopBridge.getDeviceKeybindings !== "function";
+  const deviceKeybindings = useDeviceKeybindings();
+  const deviceConfigPath = useDeviceKeybindingsConfigPath();
+  const serverKeybindings = useServerKeybindings();
+  const serverConfigPath = useServerKeybindingsConfigPath();
+  const keybindings = hasDesktopLegacyOnlyStub ? serverKeybindings : deviceKeybindings;
+  const keybindingsConfigPath = deviceConfigPath ?? serverConfigPath;
   const nativeEnvironmentId = useWorkspaceEnvironmentId();
   const canOpenLocalEditor = getLocalShellCapabilities(nativeEnvironmentId).canOpenLocalEditor;
   const [query, setQuery] = useState("");
@@ -1290,8 +1304,10 @@ export function KeybindingsSettingsPanel() {
         ...(input.when?.trim() ? { when: input.when.trim() } : {}),
         ...(input.replace ? { replace: input.replace } : {}),
       };
-      void ensureWorkspaceApi()
-        .server.upsertKeybinding(payload)
+      const savePromise = hasDesktopLegacyOnlyStub
+        ? ensureWorkspaceApi().server.upsertKeybinding(payload)
+        : upsertDeviceKeybinding(payload);
+      void savePromise
         .then(() => {
           setIsAddingBinding(false);
         })
@@ -1315,8 +1331,10 @@ export function KeybindingsSettingsPanel() {
   const removeKeybinding = useCallback(
     (row: KeybindingRow) => {
       setSavingCommand(row.command);
-      void ensureWorkspaceApi()
-        .server.removeKeybinding(rowKeybindingTarget(row))
+      const removePromise = hasDesktopLegacyOnlyStub
+        ? ensureWorkspaceApi().server.removeKeybinding(rowKeybindingTarget(row))
+        : removeDeviceKeybinding(rowKeybindingTarget(row));
+      void removePromise
         .catch((error: unknown) => {
           toastManager.add({
             title: uiText("Unable to remove keybinding", undefined, undefined, uiLocale),
@@ -1361,10 +1379,7 @@ export function KeybindingsSettingsPanel() {
   );
 
   return (
-    <SettingsPageContainer
-      title={uiText("Keybindings", undefined, undefined, uiLocale)}
-      width="wide"
-    >
+    <SettingsPageContainer title={uiText("Keyboard", undefined, undefined, uiLocale)} width="wide">
       <SettingsSection
         headerAction={
           <div className="flex items-center gap-1.5">

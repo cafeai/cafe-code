@@ -20,14 +20,14 @@ const NAV_ITEMS: readonly SettingsSearchNavItem[] = [
   { to: "/settings/chat-threads" },
   { to: "/settings/notifications" },
   { to: "/settings/keybindings" },
-  { to: "/settings/providers" },
-  { to: "/settings/mcp" },
+  { to: "/settings/providers", activePaths: ["/settings/mcp"] },
   { to: "/settings/dictation" },
   { to: "/settings/source-control" },
   { to: "/settings/connections" },
   { to: "/settings/stats" },
-  { to: "/settings/archived", activePaths: ["/settings/recently-deleted"] },
   { to: "/settings/diagnostics" },
+  { to: "/settings/archived" },
+  { to: "/settings/recently-deleted" },
 ];
 
 const ALL_AVAILABLE: SettingsSearchAvailability = {
@@ -72,18 +72,16 @@ describe("settings search ranking", () => {
   });
 
   it("groups title matches under the page that owns them", () => {
-    const groups = search("color");
+    const groups = search("stars");
     expect(groups.map((group) => group.navPath)).toEqual(["/settings/appearance"]);
     expect(groups[0]?.results.map((result) => result.entry.id)).toEqual([
+      "appearance.sidebarStarMotion",
+      // "stars" is an Accent synonym; synonyms rank below titles.
       "appearance.accentColor",
-      "appearance.weatherColor",
-      "appearance.atriumColor",
-      // "color scheme" is a Theme synonym; synonyms rank below titles.
-      "appearance.theme",
     ]);
-    const accent = groups[0]?.results[0];
-    expect(accent?.title.slice(accent.titleRanges[0]?.start, accent.titleRanges[0]?.end)).toBe(
-      "color",
+    const stars = groups[0]?.results[0];
+    expect(stars?.title.slice(stars.titleRanges[0]?.start, stars.titleRanges[0]?.end)).toBe(
+      "stars",
     );
   });
 
@@ -97,7 +95,7 @@ describe("settings search ranking", () => {
 
   it("bolds a section name only when it explains the match", () => {
     const results = search("sidebar").flatMap((group) => group.results);
-    const titleMatch = results.find((result) => result.entry.id === "appearance.sidebarSearch");
+    const titleMatch = results.find((result) => result.entry.id === "appearance.sidebarStarMotion");
     const sectionOnly = results.find((result) => result.entry.id === "appearance.brandingPrefix");
     expect(titleMatch?.titleRanges.length).toBeGreaterThan(0);
     expect(titleMatch?.sectionRanges).toEqual([]);
@@ -117,7 +115,9 @@ describe("settings search ranking", () => {
   });
 
   it("puts an exact page name first", () => {
-    expect(ids("providers")[0]).toBe("page:providers");
+    expect(ids("agents")[0]).toBe("page:providers");
+    // The old page name still finds it as a synonym.
+    expect(ids("providers")).toContain("page:providers");
     expect(ids("diagnostics")[0]).toBe("page:diagnostics");
   });
 

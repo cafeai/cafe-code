@@ -79,7 +79,7 @@ launch. Do not restart the user's existing app to install relay configuration.
 
 ### Settings flow
 
-On the host, open **Settings → Connections → Relay** and turn the switch on.
+On the host, open **Settings → Remote access → Relay** and turn the switch on.
 Fresh profiles start with hosting off. The Cafe network's pinned public trust
 anchor and three HTTPS bootstrap endpoints are bundled; users do not need an
 operator token, a tunnel, or a private configuration file. The backend generates
@@ -214,7 +214,7 @@ requires exact private ownership, 0700/0600 modes and held no-follow identities;
 Windows uses the qualified profile's inherited user ACLs with held namespace
 checks. Native Windows hosting remains a separate host-qualification boundary.
 
-On that host, open Settings → Connections → Relay. An owner can create a
+On that host, open Settings → Remote access → Relay. An owner can create a
 client or owner invitation and revoke an unused invitation. Share the complete
 private link out of band. It includes a 256-bit single-use pairing secret in the
 fragment, the expected host key, the chosen network root/minimum revision, and a
@@ -319,6 +319,52 @@ application commands. Existing durable command receipts retain their semantics.
 For an alternative network, both host and invitation explicitly select that
 network's root, bootstrap URLs and enrollment. It can run independently of these
 VPSs. There is no automatic fallback to the official network on failure.
+
+## Direct peer-to-peer WebRTC upgrade
+
+Once an initial relay session is paired and authenticated, compatible desktop/server
+hosts (`cafe-webrtc-helper`, built in `apps/server/native/cafe-webrtc-helper` on
+`webrtc-rs` `0.21.3` with `ring` cryptography) and browser/WebView clients can
+automatically promote the session to a direct peer-to-peer WebRTC `RTCDataChannel`
+(`cafe-noise-v1`) using make-before-break handoff:
+
+1. **Relay-first guarantee:** Initial connection, device pairing, second-factor
+   checks, and authentication always run over the encrypted relay circuit. P2P
+   attempts run in the background only after the session is authenticated and do
+   not block initial usability.
+2. **In-session signaling:** The viewer opens an authenticated RPC signaling stream
+   (`/_cafe_relay/p2p/v1`, protocol `p2p-v1`, nested direct signaling forbidden) over
+   the existing Noise XX relay session. The host accepts with its derived STUN URLs
+   (`stun:<relay-host>:3478` from the verified `NetworkDescriptor`) and a fresh
+   `directNonce`, and exchanges SDP offers/answers and trickled ICE candidates as
+   bounded strict-schema NDJSON lines.
+3. **End-to-end Noise pinning over ICE/DTLS:** After ICE and DTLS open the ordered,
+   reliable `cafe-noise-v1` DataChannel, the peers run a full fresh Noise XX handshake
+   (`DirectCircuit`) pinned to the same host and device identities and bound to
+   `directNonce`, `viewerNonce`, and the active `admissionPublicKey`. They then
+   resume the Cafe application session (`operation: "resume"`) without repeating
+   initial pairing.
+4. **Make-before-break handover & seamless fallback:** Only after direct session
+   authentication succeeds does the client promote `ActiveRelay` (`transportMode:
+"direct"`), persist refreshed transport resume tickets, close active
+   `RelayWebSocket`s cleanly with WebSocket code `1001` so RPC reconnects onto the
+   direct session, and drain/close the superseded relay circuit after 2 seconds. Any
+   helper unavailability, unsupported browser environment, ICE failure, timeout, or
+   mid-session direct drop leaves the session running on—or falls immediately back
+   to—the encrypted relay with exponential retry backoff reset on `online` /
+   network change events.
+5. **Process isolation & owner controls:** `cafe-webrtc-helper` runs as an isolated
+   child process verified by no-follow/regular-file metadata and `--probe`
+   (`cafe-webrtc-helper-v1\n`), spawns lazily with a 60 s idle exit, enforces a
+   30 s crash cooldown, caps peer/handshake counts and per-peer buffers, and
+   gracefully omits from portable npm tarballs. Owners can enable or disable direct
+   P2P via `ServerSettings.relayP2pEnabled` or the Settings toggle (`POST /api/relay`
+   `{ p2pEnabled }`); turning it off immediately retires active direct sessions
+   while keeping relayed sessions healthy.
+6. **Optional first-party UDP STUN:** `apps/relay` optionally serves a bounded,
+   stateless RFC 5389 UDP Binding responder on `--stun-listen` / `stun` config
+   (default UDP `3478` when configured), emitting only mapped address attributes
+   (`XOR-MAPPED-ADDRESS` / `MAPPED-ADDRESS`) under per-prefix rate limits.
 
 ## Operations and rollback
 

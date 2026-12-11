@@ -12,6 +12,7 @@ import {
   ProviderDaemonRpcResultByMethod,
   ProviderDaemonSessionReconfigurationRefusal,
   ProviderDaemonFailedRootRetirementRefusal,
+  type ProviderDaemonStartupFailureCategory,
   type ThreadId,
   type ProviderInstanceId,
   type ProviderRuntimeEvent,
@@ -27,6 +28,7 @@ import {
   streamProviderDaemonNdjson,
 } from "@cafecode/shared/providerDaemonHttp";
 import { PROVIDER_PIPELINE_POLICY } from "@cafecode/shared/providerPipelinePolicy";
+import { readProviderStartupFailureCategory } from "@cafecode/shared/providerStartupFailure";
 import {
   addProviderBackendBridgeDiagnostics,
   setProviderBackendBridgeDiagnostics,
@@ -148,12 +150,14 @@ export class ProviderDaemonRpcResponseError extends Error {
   readonly remoteErrorTag: string;
   readonly sessionReconfigurationRefusal?: ProviderDaemonSessionReconfigurationRefusal;
   readonly failedRootRetirementRefusal?: ProviderDaemonFailedRootRetirementRefusal;
+  readonly startupFailureCategory?: ProviderDaemonStartupFailureCategory;
 
   constructor(
     remoteErrorTag: string,
     message: string,
     sessionReconfigurationRefusal?: ProviderDaemonSessionReconfigurationRefusal,
     failedRootRetirementRefusal?: ProviderDaemonFailedRootRetirementRefusal,
+    startupFailureCategory?: ProviderDaemonStartupFailureCategory,
   ) {
     super(message);
     this.name = "ProviderDaemonRpcResponseError";
@@ -163,6 +167,9 @@ export class ProviderDaemonRpcResponseError extends Error {
     }
     if (failedRootRetirementRefusal !== undefined) {
       this.failedRootRetirementRefusal = failedRootRetirementRefusal;
+    }
+    if (startupFailureCategory !== undefined) {
+      this.startupFailureCategory = startupFailureCategory;
     }
   }
 }
@@ -289,6 +296,19 @@ export function toRemoteRequestError(
     Schema.is(ProviderDaemonSessionReconfigurationRefusal)(remoteErrorTag)
       ? "ProviderAdapterRequestError"
       : remoteErrorTag;
+  const startupCategoryDescriptor =
+    cause instanceof ProviderDaemonRpcResponseError
+      ? Object.getOwnPropertyDescriptor(cause, "startupFailureCategory")
+      : undefined;
+  const startupFailureCategory =
+    (method === "startSession" || method === "sendTurn") &&
+    cause instanceof ProviderDaemonRpcResponseError &&
+    (remoteErrorTag === "ProviderAdapterProcessError" ||
+      remoteErrorTag === "ProviderAdapterRequestError") &&
+    startupCategoryDescriptor !== undefined &&
+    "value" in startupCategoryDescriptor
+      ? readProviderStartupFailureCategory(startupCategoryDescriptor.value)
+      : undefined;
   return new ProviderAdapterRequestError({
     provider: "provider-daemon",
     method,
@@ -297,6 +317,7 @@ export function toRemoteRequestError(
       ? { remoteErrorTag: sessionReconfigurationRefusal ?? genericRemoteErrorTag }
       : {}),
     ...(failedRootRetirementRefusal === undefined ? {} : { failedRootRetirementRefusal }),
+    ...(startupFailureCategory === undefined ? {} : { startupFailureCategory }),
     cause,
   });
 }
@@ -559,6 +580,7 @@ const rpc = <M extends ProviderDaemonRpcRequest["method"]>(
             : `${envelope.error.tag}: ${envelope.error.message}; caused by ${rootCause.message}`,
           envelope.error.sessionReconfigurationRefusal,
           envelope.error.failedRootRetirementRefusal,
+          envelope.error.startupFailureCategory,
         );
       }
       if (isVoidProviderDaemonRpcMethod(request.method)) {

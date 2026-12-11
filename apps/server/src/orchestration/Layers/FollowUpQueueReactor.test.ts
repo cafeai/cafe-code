@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerConfig } from "../../config.ts";
@@ -794,5 +795,41 @@ describe("FollowUpQueueReactor", () => {
           "attachments-unavailable",
         );
       }).pipe(Effect.scoped, Effect.provide(makeReactorTestLayer())),
+  );
+
+  it.effect(
+    "expires stale follow-up edit holds after 60 seconds and reports foreign holds accurately",
+    () =>
+      Effect.gen(function* () {
+        const reactor = yield* FollowUpQueueReactor;
+        const threadId = ThreadId.make("reactor-hold-ttl");
+        const itemId = FollowUpQueueItemId.make("fu-hold-ttl-1");
+
+        // Connection A acquires an edit hold on itemId.
+        const hasForeignEditHold = reactor.hasForeignEditHold!;
+        yield* reactor.setEditHold("conn-a", threadId, itemId);
+        assert.equal(yield* hasForeignEditHold("conn-a", threadId, itemId), false);
+        assert.equal(yield* hasForeignEditHold("conn-b", threadId, itemId), true);
+
+        // Renewing within 60s keeps the hold alive.
+        yield* TestClock.adjust("40 seconds");
+        assert.equal(yield* hasForeignEditHold("conn-b", threadId, itemId), true);
+        yield* reactor.setEditHold("conn-a", threadId, itemId);
+        yield* TestClock.adjust("40 seconds");
+        assert.equal(yield* hasForeignEditHold("conn-b", threadId, itemId), true);
+
+        // Failing to renew past 60s expires the hold automatically.
+        yield* TestClock.adjust("61 seconds");
+        assert.equal(yield* hasForeignEditHold("conn-b", threadId, itemId), false);
+
+        // Explicit release clears immediately.
+        yield* reactor.setEditHold("conn-a", threadId, itemId);
+        assert.equal(yield* hasForeignEditHold("conn-b", threadId, itemId), true);
+        yield* reactor.setEditHold("conn-a", threadId, null);
+        assert.equal(yield* hasForeignEditHold("conn-b", threadId, itemId), false);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.merge(makeReactorTestLayer(), TestClock.layer())),
+      ),
   );
 });

@@ -18,12 +18,10 @@ import {
 import { restrictToVerticalAxis, restrictToFirstScrollableAncestor } from "@dnd-kit/modifiers";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  ChevronDownIcon,
   GripVerticalIcon,
-  PencilIcon,
   PlusIcon,
   RefreshCcwIcon,
-  ServerIcon,
-  TrashIcon,
   TriangleAlertIcon,
   UnplugIcon,
 } from "lucide-react";
@@ -44,6 +42,7 @@ import {
   savedEnvironmentEditFields,
   type SavedEnvironmentEdit,
 } from "~/environments/runtime/savedEnvironmentEdit";
+import { cn } from "~/lib/utils";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -54,22 +53,17 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
-import {
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-} from "../ui/dialog";
 import { Input } from "../ui/input";
 import { SegmentedControl } from "../ui/segmented-control";
 import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { BusyButtonLabel, SettingsSection } from "./settingsLayout";
-
-const ITEM_ROW_CLASSNAME = "border-t border-border-subtle px-4 py-4 first:border-t-0 sm:px-5";
+import {
+  BusyButtonLabel,
+  SettingsReveal,
+  SettingsSavedIndicator,
+  SettingsSection,
+  useSavedFlash,
+} from "./settingsLayout";
 
 export interface SavedEnvironmentActions {
   readonly add: typeof import("~/environments/runtime/service").addSavedEnvironment;
@@ -104,41 +98,22 @@ function safeSavedEnvironmentHost(httpBaseUrl: string): string {
   }
 }
 
-function SavedEnvironmentStatus({
-  label,
-  dotClassName,
-  connecting,
-}: {
-  label: string;
-  dotClassName: string;
-  connecting: boolean;
-}) {
+function StatusDot({ className, connecting }: { className: string; connecting: boolean }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              aria-label={label}
-              className="relative flex size-3 cursor-help items-center justify-center rounded-full outline-hidden"
-            />
-          }
-        >
-          {connecting ? (
-            <span
-              className={`absolute inline-flex size-2 animate-ping rounded-full ${dotClassName}`}
-            />
-          ) : null}
-          <span className={`relative inline-flex size-2 rounded-full ${dotClassName}`} />
-        </TooltipTrigger>
-        <TooltipPopup>{label}</TooltipPopup>
-      </Tooltip>
-      {label}
+    <span aria-hidden className="relative flex size-3 shrink-0 items-center justify-center">
+      {connecting ? (
+        <span className={cn("absolute inline-flex size-2 animate-ping rounded-full", className)} />
+      ) : null}
+      <span className={cn("relative inline-flex size-2 rounded-full", className)} />
     </span>
   );
 }
 
+/**
+ * One saved server: a compact row (status, name, address) that unfolds in
+ * place to edit or remove it. Certificate warnings stay visible on the row
+ * itself, because they block the connection until the owner reviews them.
+ */
 function SavedEnvironmentRow({
   record,
   runtime,
@@ -156,9 +131,11 @@ function SavedEnvironmentRow({
   >(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isRemoveDialogOpen, setIsRemoveDialogOpen] = useState(false);
-  const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [edit, setEdit] = useState<SavedEnvironmentEdit>({ label: "", host: "", port: "" });
+  const [saved, flashSaved] = useSavedFlash();
   const editId = useId();
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
   const {
     attributes,
     listeners,
@@ -169,8 +146,12 @@ function SavedEnvironmentRow({
     isDragging,
   } = useSortable({
     id: record.environmentId,
-    disabled: pendingAction !== null || isEditDialogOpen,
+    disabled: pendingAction !== null || expanded,
   });
+
+  useEffect(() => {
+    if (expanded) nameInputRef.current?.focus();
+  }, [expanded]);
 
   const certificateStatus = runtime?.certificateStatus;
   const isRetrying =
@@ -185,6 +166,10 @@ function SavedEnvironmentRow({
   const actionsDisabled = pendingAction !== null;
   const displayLabel =
     record.label.trim() || uiText("Unnamed environment", undefined, undefined, uiLocale);
+  const hostLabel =
+    record.transport === "relay"
+      ? uiText("Relay connection", undefined, undefined, uiLocale)
+      : uiPresentation.safeSavedEnvironmentHost(record.httpBaseUrl);
 
   let statusText = uiText("Disconnected", undefined, undefined, uiLocale);
   let dotColor = "bg-muted-foreground";
@@ -228,7 +213,7 @@ function SavedEnvironmentRow({
       } else {
         await actions.remove(record.environmentId);
         setIsRemoveDialogOpen(false);
-        setIsEditDialogOpen(false);
+        setExpanded(false);
       }
     } catch (error) {
       setActionError(
@@ -261,6 +246,21 @@ function SavedEnvironmentRow({
     }
   };
 
+  const toggleExpanded = () => {
+    if (actionsDisabled) return;
+    setActionError(null);
+    if (expanded) {
+      setExpanded(false);
+      return;
+    }
+    try {
+      setEdit(savedEnvironmentEditFields(record));
+    } catch {
+      setEdit({ label: record.label, host: "", port: "" });
+    }
+    setExpanded(true);
+  };
+
   const saveEdit = async (event: FormEvent) => {
     event.preventDefault();
     if (actionsDisabled) return;
@@ -281,7 +281,8 @@ function SavedEnvironmentRow({
     setPendingAction("update");
     try {
       await actions.update(record.environmentId, edit);
-      setIsEditDialogOpen(false);
+      setExpanded(false);
+      flashSaved();
     } catch {
       setActionError(
         uiText("Could not save this environment. Try again.", undefined, undefined, uiLocale),
@@ -309,142 +310,118 @@ function SavedEnvironmentRow({
           )
         : null;
 
+  const detailsId = `${editId}-details`;
+  const nameId = `${editId}-label`;
+  const summaryId = `${editId}-summary`;
+
   return (
     <li
       ref={setNodeRef}
-      className={`${ITEM_ROW_CLASSNAME} relative ${isDragging ? "z-10 bg-muted" : ""}`}
+      data-environment-id={record.environmentId}
+      className={cn(
+        "relative border-t border-border-subtle px-2 py-2 first:border-t-0 sm:px-3",
+        isDragging && "z-10 bg-muted",
+      )}
       style={{ transform: CSS.Translate.toString(transform), transition }}
     >
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 flex-1 items-start gap-3">
-          <Button
-            ref={setActivatorNodeRef}
-            variant="ghost"
-            size="icon"
-            className="shrink-0 cursor-grab touch-none text-muted-foreground active:cursor-grabbing"
-            disabled={actionsDisabled || isEditDialogOpen}
-            {...attributes}
-            {...listeners}
-            aria-label={uiText("Reorder {value0}", { value0: displayLabel }, undefined, uiLocale)}
-          >
-            <GripVerticalIcon className="size-4" />
-          </Button>
-          <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-muted text-muted-foreground">
-            <ServerIcon className="size-4" />
-          </div>
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="min-w-0 break-words text-ui font-medium">{displayLabel}</span>
-              <SavedEnvironmentStatus
-                label={statusText}
-                dotClassName={dotColor}
-                connecting={isConnecting}
-              />
-            </div>
-            <span className="break-all text-xs text-muted-foreground">
-              {record.transport === "relay"
-                ? uiText("Relay connection")
-                : uiPresentation.safeSavedEnvironmentHost(record.httpBaseUrl)}
+      <div className="flex items-center gap-1">
+        <Button
+          ref={setActivatorNodeRef}
+          variant="ghost"
+          size="icon-sm"
+          className="shrink-0 cursor-grab touch-none text-muted-foreground active:cursor-grabbing"
+          disabled={actionsDisabled || expanded}
+          {...attributes}
+          {...listeners}
+          aria-label={uiText("Reorder {value0}", { value0: displayLabel }, undefined, uiLocale)}
+        >
+          <GripVerticalIcon className="size-4" />
+        </Button>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          aria-labelledby={nameId}
+          aria-describedby={summaryId}
+          disabled={actionsDisabled}
+          onClick={toggleExpanded}
+          className="focus-ring flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors duration-(--duration-fast) hover:bg-accent/40 disabled:cursor-default disabled:hover:bg-transparent"
+        >
+          <StatusDot className={dotColor} connecting={isConnecting} />
+          <span className="min-w-0 flex-1">
+            <span id={nameId} className="block truncate text-ui font-medium text-foreground">
+              {displayLabel}
             </span>
-            {versionMismatch ? (
-              <span className="flex items-start gap-1.5 text-xs text-warning-foreground">
-                <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-                <span className="break-all">
-                  <UiMessage
-                    message="Client <slot1></slot1>, server <slot3></slot3>"
-                    slots={{
-                      slot1: versionMismatch.clientVersion,
-                      slot3: versionMismatch.serverVersion,
-                    }}
-                  />
-                </span>
-              </span>
-            ) : null}
-            {runtimeError ? (
-              <span className="text-xs text-destructive-foreground">{runtimeError}</span>
-            ) : null}
-            {actionError && !isEditDialogOpen ? (
-              <span className="text-xs text-destructive-foreground">{actionError}</span>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="flex h-8 shrink-0 items-center justify-end gap-1">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="outline"
-                  size="icon"
-                  disabled={
-                    actionsDisabled ||
-                    isConnecting ||
-                    certificateStatus === "changed" ||
-                    certificateStatus === "untrusted"
-                  }
-                  aria-label={
-                    isConnected
-                      ? uiText("Disconnect {value0}", { value0: displayLabel }, undefined, uiLocale)
-                      : uiText("Reconnect {value0}", { value0: displayLabel }, undefined, uiLocale)
-                  }
-                  onClick={() => void runAction(isConnected ? "disconnect" : "reconnect")}
-                />
-              }
-            >
-              {pendingAction === "reconnect" || pendingAction === "disconnect" || isConnecting ? (
-                <Spinner className="size-4" />
-              ) : isConnected ? (
-                <UnplugIcon className="size-4" />
-              ) : (
-                <RefreshCcwIcon className="size-4" />
-              )}
-            </TooltipTrigger>
-            <TooltipPopup>
-              {isConnected
-                ? uiText("Disconnect", undefined, undefined, uiLocale)
-                : uiText("Reconnect", undefined, undefined, uiLocale)}
-            </TooltipPopup>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="text-muted-foreground"
-                  disabled={actionsDisabled}
-                  aria-label={uiText(
-                    "Edit {value0}",
-                    { value0: displayLabel },
-                    undefined,
-                    uiLocale,
-                  )}
-                  onClick={() => {
-                    setActionError(null);
-                    try {
-                      setEdit(savedEnvironmentEditFields(record));
-                    } catch {
-                      setEdit({ label: record.label, host: "", port: "" });
-                    }
-                    setIsEditDialogOpen(true);
-                  }}
-                />
-              }
-            >
-              <PencilIcon className="size-4" />
-            </TooltipTrigger>
-            <TooltipPopup>
-              {uiText("Edit saved environment", undefined, undefined, uiLocale)}
-            </TooltipPopup>
-          </Tooltip>
-        </div>
+            <span id={summaryId} className="block truncate text-xs text-muted-foreground">
+              <span className="break-all">{hostLabel}</span>
+              {" · "}
+              <span data-slot="saved-environment-status">{statusText}</span>
+            </span>
+          </span>
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "size-4 shrink-0 text-muted-foreground transition-transform duration-(--duration-base) motion-reduce:transition-none",
+              expanded && "rotate-180",
+            )}
+          />
+        </button>
+        <SettingsSavedIndicator show={saved} />
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="shrink-0 text-muted-foreground"
+                disabled={
+                  actionsDisabled ||
+                  isConnecting ||
+                  certificateStatus === "changed" ||
+                  certificateStatus === "untrusted"
+                }
+                aria-label={
+                  isConnected
+                    ? uiText("Disconnect {value0}", { value0: displayLabel }, undefined, uiLocale)
+                    : uiText("Reconnect {value0}", { value0: displayLabel }, undefined, uiLocale)
+                }
+                onClick={() => void runAction(isConnected ? "disconnect" : "reconnect")}
+              />
+            }
+          >
+            {pendingAction === "reconnect" || pendingAction === "disconnect" || isConnecting ? (
+              <Spinner className="size-4" />
+            ) : isConnected ? (
+              <UnplugIcon className="size-4" />
+            ) : (
+              <RefreshCcwIcon className="size-4" />
+            )}
+          </TooltipTrigger>
+          <TooltipPopup>
+            {isConnected
+              ? uiText("Disconnect", undefined, undefined, uiLocale)
+              : uiText("Reconnect", undefined, undefined, uiLocale)}
+          </TooltipPopup>
+        </Tooltip>
       </div>
+
+      {!expanded && (runtimeError || actionError) ? (
+        <div className="space-y-1 pt-1 pr-2 pb-1 pl-17">
+          {runtimeError ? (
+            <p className="text-xs text-destructive-foreground">{runtimeError}</p>
+          ) : null}
+          {actionError ? (
+            <p role="alert" className="text-xs text-destructive-foreground">
+              {actionError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       {certificateStatus ? (
         <div
           role="alert"
-          className="mt-3 space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive-foreground"
+          className="mx-2 mt-2 mb-1 space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive-foreground"
         >
           <p className="flex items-start gap-2 font-medium">
             <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
@@ -509,171 +486,189 @@ function SavedEnvironmentRow({
         </div>
       ) : null}
 
-      <Dialog
-        open={isEditDialogOpen}
-        onOpenChange={(open) => {
-          if (!actionsDisabled) setIsEditDialogOpen(open);
-        }}
-      >
-        <DialogPopup showCloseButton={!actionsDisabled}>
-          <form onSubmit={(event) => void saveEdit(event)} className="flex min-h-0 flex-col">
-            <DialogHeader>
-              <DialogTitle>
-                {uiText("Edit saved environment", undefined, undefined, uiLocale)}
-              </DialogTitle>
-              <DialogDescription>
-                {record.transport === "relay"
-                  ? uiText(
-                      "Update this environment's name on this device.",
-                      undefined,
-                      undefined,
-                      uiLocale,
-                    )
-                  : uiText(
-                      "Update this environment's name and server address on this device.",
-                      undefined,
-                      undefined,
-                      uiLocale,
-                    )}
-              </DialogDescription>
-            </DialogHeader>
-            <DialogPanel className="space-y-4">
-              <div className="space-y-1.5">
-                <label htmlFor={`${editId}-name`} className="text-xs font-medium">
-                  {uiText("Name", undefined, undefined, uiLocale)}
-                </label>
-                <Input
-                  id={`${editId}-name`}
-                  value={edit.label}
-                  onChange={(event) => setEdit({ ...edit, label: event.target.value })}
-                  required
-                  disabled={actionsDisabled}
-                />
-              </div>
-              {record.transport !== "relay" ? (
-                <div className="flex gap-3">
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <label htmlFor={`${editId}-host`} className="text-xs font-medium">
-                      {uiText("IP address or hostname", undefined, undefined, uiLocale)}
-                    </label>
-                    <Input
-                      id={`${editId}-host`}
-                      value={edit.host}
-                      onChange={(event) => setEdit({ ...edit, host: event.target.value })}
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      required
-                      disabled={actionsDisabled}
+      <div id={detailsId}>
+        <SettingsReveal open={expanded}>
+          {expanded ? (
+            <form
+              onSubmit={(event) => void saveEdit(event)}
+              aria-label={uiText("Edit {value0}", { value0: displayLabel }, undefined, uiLocale)}
+              className="space-y-3 px-2 pt-2 pb-2 sm:pl-12"
+            >
+              {versionMismatch ? (
+                <p className="flex items-start gap-1.5 text-xs text-warning-foreground">
+                  <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+                  <span className="break-all">
+                    <UiMessage
+                      message="Client <slot1></slot1>, server <slot3></slot3>"
+                      slots={{
+                        slot1: versionMismatch.clientVersion,
+                        slot3: versionMismatch.serverVersion,
+                      }}
                     />
-                  </div>
-                  <div className="w-24 space-y-1.5">
-                    <label htmlFor={`${editId}-port`} className="text-xs font-medium">
-                      {uiText("Port", undefined, undefined, uiLocale)}
-                    </label>
-                    <Input
-                      id={`${editId}-port`}
-                      type="number"
-                      inputMode="numeric"
-                      min={1}
-                      max={65535}
-                      step={1}
-                      value={edit.port}
-                      onChange={(event) => setEdit({ ...edit, port: event.target.value })}
-                      required
-                      disabled={actionsDisabled}
-                    />
-                  </div>
-                </div>
+                  </span>
+                </p>
               ) : null}
+              {runtimeError ? (
+                <p className="text-xs text-destructive-foreground">{runtimeError}</p>
+              ) : null}
+              <div className="flex flex-col gap-3 sm:flex-row">
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <label htmlFor={`${editId}-name`} className="text-xs font-medium">
+                    {uiText("Name", undefined, undefined, uiLocale)}
+                  </label>
+                  <Input
+                    ref={nameInputRef}
+                    id={`${editId}-name`}
+                    value={edit.label}
+                    onChange={(event) => setEdit({ ...edit, label: event.target.value })}
+                    required
+                    disabled={actionsDisabled}
+                  />
+                </div>
+                {record.transport !== "relay" ? (
+                  <div className="flex min-w-0 flex-[1.4] gap-3">
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <label htmlFor={`${editId}-host`} className="text-xs font-medium">
+                        {uiText("IP address or hostname", undefined, undefined, uiLocale)}
+                      </label>
+                      <Input
+                        id={`${editId}-host`}
+                        value={edit.host}
+                        onChange={(event) => setEdit({ ...edit, host: event.target.value })}
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        required
+                        disabled={actionsDisabled}
+                      />
+                    </div>
+                    <div className="w-24 space-y-1.5">
+                      <label htmlFor={`${editId}-port`} className="text-xs font-medium">
+                        {uiText("Port", undefined, undefined, uiLocale)}
+                      </label>
+                      <Input
+                        id={`${editId}-port`}
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={65535}
+                        step={1}
+                        value={edit.port}
+                        onChange={(event) => setEdit({ ...edit, port: event.target.value })}
+                        required
+                        disabled={actionsDisabled}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </div>
               {actionError ? (
                 <p role="alert" className="text-xs text-destructive-foreground">
                   {actionError}
                 </p>
               ) : null}
-            </DialogPanel>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="destructive"
-                className="sm:mr-auto"
-                disabled={actionsDisabled}
-                onClick={() => setIsRemoveDialogOpen(true)}
-              >
-                <TrashIcon className="size-4" />
-                {uiText("Delete", undefined, undefined, uiLocale)}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={actionsDisabled}
-                onClick={() => setIsEditDialogOpen(false)}
-              >
-                {uiText("Cancel", undefined, undefined, uiLocale)}
-              </Button>
-              <Button
-                type="submit"
-                disabled={actionsDisabled}
-                aria-busy={pendingAction === "update" || undefined}
-              >
-                <BusyButtonLabel busy={pendingAction === "update"}>
-                  {uiText("Save", undefined, undefined, uiLocale)}
-                </BusyButtonLabel>
-              </Button>
-            </DialogFooter>
-          </form>
-          <AlertDialog
-            open={isRemoveDialogOpen}
-            onOpenChange={(open) => {
-              if (pendingAction !== "remove") setIsRemoveDialogOpen(open);
-            }}
-          >
-            <AlertDialogPopup>
-              <AlertDialogHeader>
-                <AlertDialogTitle>
-                  {uiText("Remove saved environment?", undefined, undefined, uiLocale)}
-                </AlertDialogTitle>
-                <AlertDialogDescription>
-                  <UiMessage
-                    message="This removes <slot1></slot1> and its saved credential from this client."
-                    slots={{ slot1: displayLabel }}
-                  />
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              {actionError ? (
-                <p role="alert" className="px-6 text-xs text-destructive-foreground">
-                  {actionError}
-                </p>
-              ) : null}
-              <AlertDialogFooter>
-                <AlertDialogClose
-                  render={<Button variant="outline" disabled={pendingAction !== null} />}
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive-outline"
+                  className="mr-auto"
+                  disabled={actionsDisabled}
+                  onClick={() => {
+                    setActionError(null);
+                    setIsRemoveDialogOpen(true);
+                  }}
+                >
+                  {uiText("Remove", undefined, undefined, uiLocale)}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={actionsDisabled}
+                  onClick={toggleExpanded}
                 >
                   {uiText("Cancel", undefined, undefined, uiLocale)}
-                </AlertDialogClose>
+                </Button>
                 <Button
-                  variant="destructive"
-                  disabled={pendingAction !== null}
-                  aria-busy={pendingAction === "remove" || undefined}
-                  onClick={() => void runAction("remove")}
+                  type="submit"
+                  size="sm"
+                  disabled={actionsDisabled}
+                  aria-busy={pendingAction === "update" || undefined}
                 >
-                  <BusyButtonLabel busy={pendingAction === "remove"}>
-                    {uiText("Remove", undefined, undefined, uiLocale)}
+                  <BusyButtonLabel busy={pendingAction === "update"}>
+                    {uiText("Save", undefined, undefined, uiLocale)}
                   </BusyButtonLabel>
                 </Button>
-              </AlertDialogFooter>
-            </AlertDialogPopup>
-          </AlertDialog>
-        </DialogPopup>
-      </Dialog>
+              </div>
+            </form>
+          ) : null}
+        </SettingsReveal>
+      </div>
+
+      <AlertDialog
+        open={isRemoveDialogOpen}
+        onOpenChange={(open) => {
+          if (pendingAction !== "remove") setIsRemoveDialogOpen(open);
+        }}
+      >
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {uiText("Remove saved environment?", undefined, undefined, uiLocale)}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              <UiMessage
+                message="This removes <slot1></slot1> and its saved credential from this client."
+                slots={{ slot1: displayLabel }}
+              />
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {actionError && pendingAction === null ? (
+            <p role="alert" className="px-6 text-xs text-destructive-foreground">
+              {actionError}
+            </p>
+          ) : null}
+          <AlertDialogFooter>
+            <AlertDialogClose
+              render={<Button variant="outline" disabled={pendingAction !== null} />}
+            >
+              {uiText("Cancel", undefined, undefined, uiLocale)}
+            </AlertDialogClose>
+            <Button
+              variant="destructive"
+              disabled={pendingAction !== null}
+              aria-busy={pendingAction === "remove" || undefined}
+              onClick={() => void runAction("remove")}
+            >
+              <BusyButtonLabel busy={pendingAction === "remove"}>
+                {uiText("Remove", undefined, undefined, uiLocale)}
+              </BusyButtonLabel>
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
     </li>
   );
 }
 
-function AddSavedEnvironmentDialog({ actions }: { actions: SavedEnvironmentActions }) {
+/**
+ * Inline "Add server" form. It is mounted only while open, so the one-time
+ * pairing URL, pairing code, admin password and second-factor code live in
+ * this component's state alone: they are cleared before the request is
+ * awaited, when the method changes, and discarded with the component when the
+ * form closes. Unmounting aborts any pending attempt and its second-factor
+ * prompt. Nothing here is persisted or retried automatically.
+ */
+function AddServerForm({
+  actions,
+  onClose,
+}: {
+  actions: SavedEnvironmentActions;
+  onClose: () => void;
+}) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
 
-  const [isOpen, setIsOpen] = useState(false);
   const [tab, setTab] = useState<"url" | "code" | "login">("url");
   const [connectionType, setConnectionType] = useState<"direct" | "relay">("direct");
   const [label, setLabel] = useState("");
@@ -685,31 +680,22 @@ function AddSavedEnvironmentDialog({ actions }: { actions: SavedEnvironmentActio
   const [factorReason, setFactorReason] = useState<SecondFactorReason | null>(null);
   const pendingFactor = useRef<((code: string | undefined) => void) | undefined>(undefined);
   const attempt = useRef<AbortController | undefined>(undefined);
+  const mounted = useRef(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const firstFieldRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    firstFieldRef.current?.focus();
+    return () => {
+      mounted.current = false;
       const held = attempt.current;
       attempt.current = undefined;
       held?.abort();
       pendingFactor.current?.(undefined);
-    },
-    [],
-  );
-
-  const resetForm = () => {
-    setTab("url");
-    setConnectionType("direct");
-    setLabel("");
-    setPairingUrl("");
-    setHost("");
-    setPairingCode("");
-    setPassword("");
-    setSecondFactor("");
-    setFactorReason(null);
-    setError(null);
-  };
+    };
+  }, []);
 
   const changeTab = (next: typeof tab) => {
     setTab(next);
@@ -722,8 +708,10 @@ function AddSavedEnvironmentDialog({ actions }: { actions: SavedEnvironmentActio
     setError(null);
   };
 
-  const handleOpenChange = (open: boolean) => {
-    if (!open && isSubmitting) {
+  const requestClose = () => {
+    if (isSubmitting) {
+      // An in-flight exchange can only be abandoned while it waits for a
+      // second factor; otherwise its result must be observed first.
       if (!pendingFactor.current) return;
       const held = attempt.current;
       attempt.current = undefined;
@@ -731,8 +719,11 @@ function AddSavedEnvironmentDialog({ actions }: { actions: SavedEnvironmentActio
       pendingFactor.current?.(undefined);
       setIsSubmitting(false);
     }
-    setIsOpen(open);
-    if (!open) resetForm();
+    setPairingUrl("");
+    setPairingCode("");
+    setPassword("");
+    setSecondFactor("");
+    onClose();
   };
 
   const handleSubmit = async (event: FormEvent) => {
@@ -772,7 +763,7 @@ function AddSavedEnvironmentDialog({ actions }: { actions: SavedEnvironmentActio
           const settle = (code: string | undefined) => {
             signal.removeEventListener("abort", abort);
             if (pendingFactor.current === settle) pendingFactor.current = undefined;
-            if (attempt.current === held) setFactorReason(null);
+            if (attempt.current === held && mounted.current) setFactorReason(null);
             resolve(code);
           };
           const abort = () => settle(undefined);
@@ -810,8 +801,8 @@ function AddSavedEnvironmentDialog({ actions }: { actions: SavedEnvironmentActio
         });
       }
       if (attempt.current === held) {
-        resetForm();
-        setIsOpen(false);
+        attempt.current = undefined;
+        onClose();
       }
     } catch (error) {
       if (attempt.current !== held) return;
@@ -837,229 +828,232 @@ function AddSavedEnvironmentDialog({ actions }: { actions: SavedEnvironmentActio
       if (attempt.current === held) {
         attempt.current = undefined;
         pendingFactor.current?.(undefined);
-        setFactorReason(null);
-        setIsSubmitting(false);
+        if (mounted.current) {
+          setFactorReason(null);
+          setIsSubmitting(false);
+        }
       }
     }
   };
 
-  return (
-    <Dialog open={isOpen} onOpenChange={handleOpenChange}>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={uiText("Add environment", undefined, undefined, uiLocale)}
-              onClick={() => setIsOpen(true)}
-            />
-          }
-        >
-          <PlusIcon className="size-4" />
-        </TooltipTrigger>
-        <TooltipPopup>{uiText("Add environment", undefined, undefined, uiLocale)}</TooltipPopup>
-      </Tooltip>
-      <DialogPopup
-        showCloseButton={!isSubmitting || factorReason !== null}
-        className="max-h-[calc(100dvh-3rem)]"
-      >
-        <DialogHeader className="shrink-0">
-          <DialogTitle>
-            {uiText("Add saved environment", undefined, undefined, uiLocale)}
-          </DialogTitle>
-          <DialogDescription>
-            {uiText("Remote Cafe Code server", undefined, undefined, uiLocale)}
-          </DialogDescription>
-        </DialogHeader>
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-col">
-          <DialogPanel className="flex flex-col gap-4">
-            <SegmentedControl
-              aria-label={uiText("Connection type")}
-              value={connectionType}
-              onValueChange={(value) => {
-                setConnectionType(value);
-                changeTab("url");
-              }}
-              options={[
-                { value: "direct", label: uiText("Direct"), disabled: isSubmitting },
-                { value: "relay", label: uiText("Relay host"), disabled: isSubmitting },
-              ]}
-            />
-            {connectionType === "direct" ? (
-              <SegmentedControl
-                aria-label={uiText("Connection method", undefined, undefined, uiLocale)}
-                value={tab}
-                onValueChange={changeTab}
-                options={[
-                  {
-                    value: "url",
-                    label: uiText("Pairing URL", undefined, undefined, uiLocale),
-                    disabled: isSubmitting,
-                  },
-                  {
-                    value: "code",
-                    label: uiText("Host + code", undefined, undefined, uiLocale),
-                    disabled: isSubmitting,
-                  },
-                  {
-                    value: "login",
-                    label: uiText("Host + password", undefined, undefined, uiLocale),
-                    disabled: isSubmitting,
-                  },
-                ]}
-              />
-            ) : null}
+  const fieldsLocked = isSubmitting;
+  const submitBusy = isSubmitting && factorReason === null;
 
-            <div className="flex flex-col gap-2">
-              <label htmlFor="env-label" className="text-sm font-medium">
-                {uiText("Label (optional)", undefined, undefined, uiLocale)}
+  return (
+    <form
+      onSubmit={(event) => void handleSubmit(event)}
+      aria-label={uiText("Add server", undefined, undefined, uiLocale)}
+      className="space-y-4 border-b border-border-subtle px-4 py-4 sm:px-5"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <SegmentedControl
+          aria-label={uiText("Connection type", undefined, undefined, uiLocale)}
+          value={connectionType}
+          onValueChange={(value) => {
+            setConnectionType(value);
+            changeTab("url");
+          }}
+          options={[
+            {
+              value: "direct",
+              label: uiText("Direct", undefined, undefined, uiLocale),
+              disabled: fieldsLocked,
+            },
+            {
+              value: "relay",
+              label: uiText("Relay host", undefined, undefined, uiLocale),
+              disabled: fieldsLocked,
+            },
+          ]}
+        />
+        {connectionType === "direct" ? (
+          <SegmentedControl
+            aria-label={uiText("Connection method", undefined, undefined, uiLocale)}
+            value={tab}
+            onValueChange={changeTab}
+            options={[
+              {
+                value: "url",
+                label: uiText("Pairing URL", undefined, undefined, uiLocale),
+                disabled: fieldsLocked,
+              },
+              {
+                value: "code",
+                label: uiText("Host + code", undefined, undefined, uiLocale),
+                disabled: fieldsLocked,
+              },
+              {
+                value: "login",
+                label: uiText("Host + password", undefined, undefined, uiLocale),
+                disabled: fieldsLocked,
+              },
+            ]}
+          />
+        ) : null}
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        {connectionType === "relay" || tab === "url" ? (
+          <div className="flex flex-col gap-1.5 sm:col-span-2">
+            <label htmlFor="env-url" className="text-xs font-medium">
+              {connectionType === "relay"
+                ? uiText("Relay invitation link", undefined, undefined, uiLocale)
+                : uiText("Pairing URL", undefined, undefined, uiLocale)}
+            </label>
+            <Input
+              ref={firstFieldRef}
+              id="env-url"
+              value={pairingUrl}
+              onChange={(event) => setPairingUrl(event.target.value)}
+              placeholder={
+                connectionType === "relay"
+                  ? "https://relay.cafecode.sh/relay/connect#..."
+                  : "https://server.example/pair#token=..."
+              }
+              required
+              disabled={fieldsLocked}
+              autoComplete="off"
+            />
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="env-host" className="text-xs font-medium">
+                {uiText("Host", undefined, undefined, uiLocale)}
               </label>
               <Input
-                id="env-label"
-                value={label}
-                onChange={(event) => setLabel(event.target.value)}
-                placeholder={uiText("Production server", undefined, undefined, uiLocale)}
-                disabled={isSubmitting}
+                ref={firstFieldRef}
+                id="env-host"
+                value={host}
+                onChange={(event) => setHost(event.target.value)}
+                placeholder={uiText("server.example:3000", undefined, undefined, uiLocale)}
+                required
+                disabled={fieldsLocked}
               />
             </div>
-
-            {connectionType === "relay" || tab === "url" ? (
-              <div className="flex flex-col gap-2">
-                <label htmlFor="env-url" className="text-sm font-medium">
-                  {connectionType === "relay"
-                    ? uiText("Relay invitation link")
-                    : uiText("Pairing URL", undefined, undefined, uiLocale)}
+            {tab === "login" ? (
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="env-password" className="text-xs font-medium">
+                  {uiText("Admin password", undefined, undefined, uiLocale)}
                 </label>
                 <Input
-                  id="env-url"
-                  value={pairingUrl}
-                  onChange={(event) => setPairingUrl(event.target.value)}
-                  placeholder={
-                    connectionType === "relay"
-                      ? "https://relay.cafecode.sh/relay/connect#..."
-                      : "https://server.example/pair#token=..."
-                  }
+                  id="env-password"
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  autoComplete="current-password"
                   required
-                  disabled={isSubmitting}
-                  autoComplete="off"
+                  disabled={fieldsLocked}
                 />
               </div>
             ) : (
-              <>
-                <div className="flex flex-col gap-2">
-                  <label htmlFor="env-host" className="text-sm font-medium">
-                    {uiText("Host", undefined, undefined, uiLocale)}
-                  </label>
-                  <Input
-                    id="env-host"
-                    value={host}
-                    onChange={(event) => setHost(event.target.value)}
-                    placeholder={uiText("server.example:3000", undefined, undefined, uiLocale)}
-                    required
-                    disabled={isSubmitting}
-                  />
-                </div>
-                {tab === "login" ? (
-                  <>
-                    <div className="flex flex-col gap-2">
-                      <label htmlFor="env-password" className="text-sm font-medium">
-                        {uiText("Admin password", undefined, undefined, uiLocale)}
-                      </label>
-                      <Input
-                        id="env-password"
-                        type="password"
-                        value={password}
-                        onChange={(event) => setPassword(event.target.value)}
-                        autoComplete="current-password"
-                        required
-                        disabled={isSubmitting}
-                      />
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex flex-col gap-2">
-                    <label htmlFor="env-code" className="text-sm font-medium">
-                      {uiText("Pairing code", undefined, undefined, uiLocale)}
-                    </label>
-                    <Input
-                      id="env-code"
-                      value={pairingCode}
-                      onChange={(event) => setPairingCode(event.target.value)}
-                      placeholder={uiText("Pairing code", undefined, undefined, uiLocale)}
-                      required
-                      disabled={isSubmitting}
-                      autoComplete="off"
-                    />
-                  </div>
-                )}
-              </>
-            )}
-
-            {connectionType === "relay" ? (
-              <p className="text-xs text-muted-foreground">
-                {uiText(
-                  "On the host, turn on Relay in Connections and create an invitation. Paste that private link here.",
-                )}
-              </p>
-            ) : null}
-            {factorReason !== null ? (
-              <>
-                <SecondFactorInput
-                  id="env-second-factor"
-                  value={secondFactor}
-                  onChange={setSecondFactor}
-                  autoFocus
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="env-code" className="text-xs font-medium">
+                  {uiText("Pairing code", undefined, undefined, uiLocale)}
+                </label>
+                <Input
+                  id="env-code"
+                  value={pairingCode}
+                  onChange={(event) => setPairingCode(event.target.value)}
+                  placeholder={uiText("Pairing code", undefined, undefined, uiLocale)}
                   required
+                  disabled={fieldsLocked}
+                  autoComplete="off"
                 />
-                <p
-                  role={factorReason === "required" ? "status" : "alert"}
-                  data-tone={factorReason === "required" ? "info" : "error"}
-                  className={
-                    factorReason === "required"
-                      ? "text-xs text-muted-foreground"
-                      : "text-xs text-destructive-foreground"
-                  }
-                >
-                  {factorReason === "locked"
-                    ? uiText("Authenticator codes are locked. Use an unused recovery code.")
-                    : factorReason === "invalid"
-                      ? uiText(
-                          "That code was not accepted. Enter a new authenticator code or an unused recovery code.",
-                        )
-                      : uiText(
-                          "This server requires two-factor authentication. Enter an authenticator code or an unused recovery code.",
-                        )}
-                </p>
-              </>
-            ) : null}
-            {error ? <p className="text-sm text-destructive-foreground">{error}</p> : null}
-          </DialogPanel>
+              </div>
+            )}
+          </>
+        )}
+        <div className="flex flex-col gap-1.5 sm:col-span-2">
+          <label htmlFor="env-label" className="text-xs font-medium">
+            {uiText("Name (optional)", undefined, undefined, uiLocale)}
+          </label>
+          <Input
+            id="env-label"
+            value={label}
+            onChange={(event) => setLabel(event.target.value)}
+            placeholder={uiText("Production server", undefined, undefined, uiLocale)}
+            disabled={fieldsLocked}
+          />
+        </div>
+      </div>
 
-          <DialogFooter className="shrink-0">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => handleOpenChange(false)}
-              disabled={isSubmitting && factorReason === null}
-            >
-              {uiText("Cancel", undefined, undefined, uiLocale)}
-            </Button>
-            <Button
-              type="submit"
-              disabled={isSubmitting && factorReason === null}
-              aria-busy={(isSubmitting && factorReason === null) || undefined}
-            >
-              <BusyButtonLabel busy={isSubmitting && factorReason === null}>
-                {factorReason !== null
-                  ? uiText("Verify and connect")
-                  : uiText("Add environment", undefined, undefined, uiLocale)}
-              </BusyButtonLabel>
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogPopup>
-    </Dialog>
+      {connectionType === "relay" ? (
+        <p className="text-xs text-muted-foreground">
+          {uiText(
+            "Paste the private invitation link created under Relay in the host's Remote access settings.",
+            undefined,
+            undefined,
+            uiLocale,
+          )}
+        </p>
+      ) : null}
+      {factorReason !== null ? (
+        <div className="space-y-1.5">
+          <SecondFactorInput
+            id="env-second-factor"
+            value={secondFactor}
+            onChange={setSecondFactor}
+            autoFocus
+            required
+          />
+          <p
+            role={factorReason === "required" ? "status" : "alert"}
+            data-tone={factorReason === "required" ? "info" : "error"}
+            className={
+              factorReason === "required"
+                ? "text-xs text-muted-foreground"
+                : "text-xs text-destructive-foreground"
+            }
+          >
+            {factorReason === "locked"
+              ? uiText(
+                  "Authenticator codes are locked. Use an unused recovery code.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )
+              : factorReason === "invalid"
+                ? uiText(
+                    "That code was not accepted. Enter a new authenticator code or an unused recovery code.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )
+                : uiText(
+                    "This server requires two-factor authentication. Enter an authenticator code or an unused recovery code.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )}
+          </p>
+        </div>
+      ) : null}
+      {error ? (
+        <p role="alert" className="text-xs text-destructive-foreground">
+          {error}
+        </p>
+      ) : null}
+
+      <div className="flex items-center justify-end gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={requestClose}
+          disabled={submitBusy}
+        >
+          {uiText("Cancel", undefined, undefined, uiLocale)}
+        </Button>
+        <Button type="submit" size="sm" disabled={submitBusy} aria-busy={submitBusy || undefined}>
+          <BusyButtonLabel busy={submitBusy}>
+            {factorReason !== null
+              ? uiText("Verify and connect", undefined, undefined, uiLocale)
+              : uiText("Connect", undefined, undefined, uiLocale)}
+          </BusyButtonLabel>
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -1078,17 +1072,42 @@ export function SavedEnvironmentsSettings({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
   const records = useMemo(() => Object.values(registryById), [registryById]);
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wasAddOpen = useRef(false);
+
+  // Return focus to "Add server" after the inline form closes.
+  useEffect(() => {
+    if (wasAddOpen.current && !isAddOpen) addButtonRef.current?.focus();
+    wasAddOpen.current = isAddOpen;
+  }, [isAddOpen]);
 
   return (
     <SettingsSection
       searchId="connections.savedEnvironments"
-      title={uiText("Saved environments", undefined, undefined, uiLocale)}
-      headerAction={<AddSavedEnvironmentDialog actions={actions} />}
+      title={uiText("Servers you connect to", undefined, undefined, uiLocale)}
+      headerAction={
+        <Button
+          ref={addButtonRef}
+          size="xs"
+          variant="ghost"
+          aria-expanded={isAddOpen}
+          onClick={() => setIsAddOpen(true)}
+        >
+          <PlusIcon aria-hidden className="size-3.5" />
+          {uiText("Add server", undefined, undefined, uiLocale)}
+        </Button>
+      }
     >
+      <SettingsReveal open={isAddOpen}>
+        {isAddOpen ? <AddServerForm actions={actions} onClose={() => setIsAddOpen(false)} /> : null}
+      </SettingsReveal>
       {records.length === 0 ? (
-        <p className="px-4 py-3.5 text-xs text-muted-foreground sm:px-5">
-          {uiText("No remote servers paired.", undefined, undefined, uiLocale)}
-        </p>
+        isAddOpen ? null : (
+          <p className="px-4 py-3.5 text-xs text-muted-foreground sm:px-5">
+            {uiText("No remote servers paired.", undefined, undefined, uiLocale)}
+          </p>
+        )
       ) : (
         <DndContext
           sensors={sensors}

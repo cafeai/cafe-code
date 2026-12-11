@@ -108,6 +108,8 @@ const SERVER_NATIVE_BINARY_NAMES = new Set([
   "cafe-mcp-bridge",
   "cafe-process-monitor",
   "cafe-process-monitor.exe",
+  "cafe-webrtc-helper",
+  "cafe-webrtc-helper.exe",
 ]);
 
 function outputFile(
@@ -553,7 +555,9 @@ export function verifyApplicationBuildVersionManifest(
 export type ServerNativeHelperFileName =
   | "cafe-mcp-bridge"
   | "cafe-process-monitor"
-  | "cafe-process-monitor.exe";
+  | "cafe-process-monitor.exe"
+  | "cafe-webrtc-helper"
+  | "cafe-webrtc-helper.exe";
 
 /** Rebind only one target-architecture native server helper binary (or omit it
  * when removed for cross-target packaging) in a staged server build manifest.

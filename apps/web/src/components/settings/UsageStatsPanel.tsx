@@ -17,10 +17,8 @@ import { InfoTip } from "../ui/info-tip";
 import { Skeleton } from "../ui/skeleton";
 import { Switch } from "../ui/switch";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
-import { UsageCostSection } from "./UsageCostSection";
+import { UsageCostContent, UsageKpiCard } from "./UsageCostSection";
 import { formatGeneratingTime } from "./usageStatsPresentation";
-
-const integerFormat = new Intl.NumberFormat("en-US");
 
 /** Combine a selected range with the latest server observation of today's time. */
 function useLiveTotals(
@@ -69,7 +67,6 @@ function useLiveTotals(
   );
   displayedTimeFloor.current.value = generatingMs;
   return {
-    outputTokens: snapshot.totals.outputTokens,
     userMessages: snapshot.totals.userMessages,
     generatingMs,
     todayGeneratingMs,
@@ -78,39 +75,9 @@ function useLiveTotals(
   };
 }
 
-const STAT_TILE_CLASS =
-  "flex min-w-0 flex-col items-center gap-1.5 px-2 py-5 text-center @min-[40rem]/usage-page:px-3 @min-[40rem]/usage-page:py-6";
-const STAT_GRID_CLASS =
-  "grid grid-cols-1 divide-x divide-y divide-border-subtle @min-[40rem]/usage-page:grid-cols-3 @min-[40rem]/usage-page:divide-y-0";
-
-function StatTile({ label, value }: { label: string; value: string }) {
-  return (
-    <div className={STAT_TILE_CLASS}>
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="max-w-full break-words text-xl font-semibold leading-tight tracking-tight text-foreground tabular-nums [overflow-wrap:anywhere] @min-[40rem]/usage-page:text-2xl @min-[64rem]/usage-page:text-3xl">
-        {value}
-      </span>
-    </div>
-  );
-}
-
-/**
- * First-load placeholder for the headline tiles. It reserves the loaded
- * layout but stays invisible until the wait is noticeable (docs/style-guide.md
- * §9), so fast loads never flash a skeleton.
- */
-function StatTilesSkeleton({ visible }: { visible: boolean }) {
-  return (
-    <div aria-hidden="true" className={cn(STAT_GRID_CLASS, !visible && "invisible")}>
-      {[0, 1, 2].map((column) => (
-        <div key={column} className={STAT_TILE_CLASS}>
-          <Skeleton className="h-4 w-24" />
-          <Skeleton className="h-7 w-28 @min-[40rem]/usage-page:h-8" />
-        </div>
-      ))}
-    </div>
-  );
-}
+/** Matches the dashboard's other KPI values (UsageCostSection KPI_VALUE_CLASS). */
+const TIME_VALUE_CLASS =
+  "max-w-full break-words text-xl font-semibold leading-tight tracking-tight tabular-nums text-foreground [overflow-wrap:anywhere] @min-[40rem]/usage-cost:text-2xl";
 
 export function UsageStatsPanel() {
   const uiLocale = useUiLocale();
@@ -155,9 +122,50 @@ export function UsageStatsPanel() {
 
   const totals = useLiveTotals(selected, snapshot, range);
   const generating = (totals?.activeSessionCount ?? 0) > 0 && (totals?.collectionEnabled ?? false);
-  // One delayed flag for the whole first load: nothing appears for fast loads,
-  // and once shown the skeleton stays briefly so it never flashes.
+  // One delayed flag for the Activity placeholder: nothing appears for fast
+  // loads, and once shown the skeleton stays briefly so it never flashes. The
+  // dashboard above owns its own matching placeholder.
   const showSkeleton = useDelayedFlag(initial === null && !loadError);
+
+  const generatingIndicator = generating ? (
+    <span className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+      <span className="relative flex size-2">
+        <span className="absolute inline-flex size-full animate-ping rounded-full bg-status-running/60 motion-reduce:hidden" />
+        <span className="relative inline-flex size-2 rounded-full bg-status-running" />
+      </span>
+      {totals && totals.activeSessionCount > 1
+        ? uiText(
+            "{value0} chats generating",
+            { value0: totals.activeSessionCount },
+            undefined,
+            uiLocale,
+          )
+        : uiText("Generating", undefined, undefined, uiLocale)}
+    </span>
+  ) : null;
+
+  // Time combines the detailed response with the live stream (useLiveTotals),
+  // so the page owns this card and hands it to the shared dashboard.
+  const timeCard = totals ? (
+    <UsageKpiCard
+      label={uiText("Time generating", undefined, undefined, uiLocale)}
+      value={
+        <div className={TIME_VALUE_CLASS} data-usage-overview="time">
+          {uiPresentation.formatGeneratingTime(totals.generatingMs)}
+        </div>
+      }
+      sub={
+        <span data-usage-overview="chats">
+          {uiText(
+            "{count, plural, one {# chat sent} other {# chats sent}}",
+            { count: totals.userMessages },
+            undefined,
+            uiLocale,
+          )}
+        </span>
+      }
+    />
+  ) : null;
 
   return (
     // Usage is a dashboard, so it uses the wide page width. Its own container
@@ -166,33 +174,20 @@ export function UsageStatsPanel() {
       width="wide"
       title={uiText("Usage", undefined, undefined, uiLocale)}
       className="@container/usage-page min-w-0"
-    >
-      <SettingsSection
-        className="[&>div:first-child]:flex-wrap [&>div:first-child]:gap-2 [&>div:first-child>div]:h-auto"
-        headerAction={
+      actions={
+        // Nothing to filter until a response arrives.
+        loadError ? null : (
           <div className="flex flex-wrap items-center justify-end gap-3">
-            {generating ? (
-              <span className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
-                <span className="relative flex size-2">
-                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-status-running/60 motion-reduce:hidden" />
-                  <span className="relative inline-flex size-2 rounded-full bg-status-running" />
-                </span>
-                {totals && totals.activeSessionCount > 1
-                  ? uiText(
-                      "{value0} chats generating",
-                      { value0: totals.activeSessionCount },
-                      undefined,
-                      uiLocale,
-                    )
-                  : uiText("Generating", undefined, undefined, uiLocale)}
-              </span>
-            ) : null}
-            {/* Nothing to filter until a response arrives. */}
-            {loadError ? null : <UsageRangeSelector value={range} onChange={setRange} />}
+            {generatingIndicator}
+            <UsageRangeSelector value={range} onChange={setRange} />
           </div>
-        }
-      >
-        {loadError ? (
+        )
+      }
+    >
+      {loadError ? (
+        // Without a first response there is nothing to chart; this is the one
+        // place that says so.
+        <SettingsSection>
           <p className="px-4 py-8 text-center text-xs text-muted-foreground">
             {uiText(
               "Usage is unavailable right now. Reconnect to the server and try again.",
@@ -201,30 +196,13 @@ export function UsageStatsPanel() {
               uiLocale,
             )}
           </p>
-        ) : totals && !showSkeleton ? (
-          <div className={STAT_GRID_CLASS}>
-            <StatTile
-              label={uiText("Tokens generated", undefined, undefined, uiLocale)}
-              value={integerFormat.format(totals.outputTokens)}
-            />
-            <StatTile
-              label={uiText("Chats sent", undefined, undefined, uiLocale)}
-              value={integerFormat.format(totals.userMessages)}
-            />
-            <StatTile
-              label={uiText("Time spent generating", undefined, undefined, uiLocale)}
-              value={uiPresentation.formatGeneratingTime(totals.generatingMs)}
-            />
-          </div>
-        ) : (
-          <StatTilesSkeleton visible={showSkeleton} />
-        )}
-      </SettingsSection>
+        </SettingsSection>
+      ) : (
+        <UsageCostContent usage={initial} range={range} layout="settings" timeCard={timeCard} />
+      )}
 
-      {/* Without a first response there is nothing to chart; the error above
-          is the one place that says so. */}
-      {loadError ? null : <UsageCostSection usage={initial} range={range} />}
-
+      {/* Activity is lifetime history: it ignores the date range above and
+          stays fully visible on this page. */}
       {loadError ? null : (
         <SettingsSection
           searchId="usage.activity"
@@ -250,7 +228,7 @@ export function UsageStatsPanel() {
         </SettingsSection>
       )}
 
-      <SettingsSection title={uiText("Data collection", undefined, undefined, uiLocale)}>
+      <SettingsSection>
         <SettingsRow
           searchId="usage.collect"
           title={
@@ -274,7 +252,7 @@ export function UsageStatsPanel() {
               />
             </span>
           }
-          description={uiText("Data stays on this machine.", undefined, undefined, uiLocale)}
+          description={uiText("Stays on this computer.", undefined, undefined, uiLocale)}
           control={
             <Switch
               checked={settings.usageStatsEnabled}

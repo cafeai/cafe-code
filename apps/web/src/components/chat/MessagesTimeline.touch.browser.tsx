@@ -181,36 +181,14 @@ it("exposes hide options through genuine touch without replacing the primary scr
       </div>,
     );
     const primary = page.getByRole("button", { name: "Scroll to bottom", exact: true });
-    const options = page.getByRole("button", { name: "Scroll to bottom options", exact: true });
+    expect(document.querySelector("[data-scroll-to-bottom-options]")).toBeNull();
     expect(document.querySelector("[data-scroll-to-bottom-popup]")).toBeNull();
     await tap(primary.element());
     await expect.poll(() => scroll.mock.calls.length).toBe(1);
     expect(hide).not.toHaveBeenCalled();
     await expect.poll(() => document.querySelector("[data-scroll-to-bottom-popup]")).toBeNull();
-
-    await tap(options.element());
-    const hideAction = page.getByRole("button", { name: "Hide until bottom", exact: true });
-    await expect.element(hideAction).toBeVisible();
-    const popup = document.querySelector<HTMLElement>("[data-scroll-to-bottom-popup]")!;
-    const popupRect = popup.getBoundingClientRect();
-    expect(popupRect.left).toBeGreaterThanOrEqual(0);
-    expect(popupRect.right).toBeLessThanOrEqual(window.innerWidth);
-    expect(popupRect.top).toBeGreaterThanOrEqual(0);
-    expect(popupRect.bottom).toBeLessThanOrEqual(
-      document
-        .querySelector<HTMLElement>("[data-scroll-to-bottom-control]")!
-        .getBoundingClientRect().top + 1,
-    );
-    expect(scroll).toHaveBeenCalledOnce();
-    expect(hide).not.toHaveBeenCalled();
-    await tap(hideAction.element());
-    await expect.poll(() => hide.mock.calls.length).toBe(1);
-    expect(scroll).toHaveBeenCalledOnce();
-    await expect.poll(() => document.querySelector("[data-scroll-to-bottom-popup]")).toBeNull();
-    expect(touchTargets).toHaveLength(3);
+    expect(touchTargets).toHaveLength(1);
     expect(touchTargets[0]!.closest("[data-scroll-to-bottom-primary]")).toBe(primary.element());
-    expect(touchTargets[1]!.closest("[data-scroll-to-bottom-options]")).toBe(options.element());
-    expect(touchTargets[2]!.closest("[data-scroll-to-bottom-hide]")).not.toBeNull();
   } finally {
     document.removeEventListener("pointerdown", observeTouch, { capture: true });
     await view?.unmount();

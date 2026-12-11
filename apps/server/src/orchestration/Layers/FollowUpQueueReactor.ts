@@ -13,7 +13,9 @@ import {
 } from "@cafecode/shared/cafeSecrets";
 import { makeDrainableWorker } from "@cafecode/shared/DrainableWorker";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -56,6 +58,14 @@ function safeFileAttachmentStoragePaths(
   }
 }
 
+const FOLLOW_UP_EDIT_HOLD_TTL_MS = 60_000;
+const FOLLOW_UP_EDIT_HOLD_REAP_INTERVAL = Duration.seconds(15);
+
+interface FollowUpEditHoldLease {
+  readonly itemId: FollowUpQueueItemId;
+  readonly expiresAtMs: number;
+}
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const orchestrationEngine = yield* OrchestrationEngineService;
@@ -64,19 +74,59 @@ const make = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
 
-  // In-memory edit holds keyed by connectionId -> (threadId -> itemId).
-  // Releasing or disconnecting a hold wakes the thread's evaluation worker.
-  const editHoldsByConnection = new Map<string, Map<ThreadId, FollowUpQueueItemId>>();
+  // In-memory edit hold leases keyed by connectionId -> (threadId -> lease).
+  // Releasing, expiring, or disconnecting a hold wakes the thread's worker.
+  const editHoldsByConnection = new Map<string, Map<ThreadId, FollowUpEditHoldLease>>();
   const queuedThreadIds = new Set<ThreadId>();
 
-  const hasActiveEditHold = (threadId: ThreadId, itemId: FollowUpQueueItemId): boolean => {
+  const pruneExpiredEditHolds = (nowMs: number): ReadonlyArray<ThreadId> => {
+    const woken = new Set<ThreadId>();
+    for (const [connectionId, threadHolds] of editHoldsByConnection) {
+      for (const [threadId, lease] of threadHolds) {
+        if (lease.expiresAtMs <= nowMs) {
+          threadHolds.delete(threadId);
+          woken.add(threadId);
+        }
+      }
+      if (threadHolds.size === 0) {
+        editHoldsByConnection.delete(connectionId);
+      }
+    }
+    return [...woken];
+  };
+
+  const hasActiveEditHold = (
+    threadId: ThreadId,
+    itemId: FollowUpQueueItemId,
+    nowMs: number,
+  ): boolean => {
+    pruneExpiredEditHolds(nowMs);
     for (const threadHolds of editHoldsByConnection.values()) {
-      if (threadHolds.get(threadId) === itemId) {
+      const lease = threadHolds.get(threadId);
+      if (lease && lease.itemId === itemId && lease.expiresAtMs > nowMs) {
         return true;
       }
     }
     return false;
   };
+
+  const hasForeignEditHold: NonNullable<FollowUpQueueReactorShape["hasForeignEditHold"]> = (
+    connectionId,
+    threadId,
+    itemId,
+  ) =>
+    Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
+      pruneExpiredEditHolds(nowMs);
+      for (const [holderConnectionId, threadHolds] of editHoldsByConnection) {
+        if (holderConnectionId === connectionId) continue;
+        const lease = threadHolds.get(threadId);
+        if (lease && lease.itemId === itemId && lease.expiresAtMs > nowMs) {
+          return true;
+        }
+      }
+      return false;
+    });
 
   const blockHeadItem = Effect.fn("FollowUpQueueReactor.blockHeadItem")(function* (input: {
     readonly threadId: ThreadId;
@@ -249,7 +299,8 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    if (hasActiveEditHold(threadId, head.id)) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (hasActiveEditHold(threadId, head.id, nowMs)) {
       return;
     }
 
@@ -334,8 +385,9 @@ const make = Effect.gen(function* () {
 
   const setEditHold: FollowUpQueueReactorShape["setEditHold"] = (connectionId, threadId, itemId) =>
     Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
       let threadHolds = editHoldsByConnection.get(connectionId);
-      const previousItemId = threadHolds?.get(threadId) ?? null;
+      const previousItemId = threadHolds?.get(threadId)?.itemId ?? null;
 
       if (itemId === null) {
         if (threadHolds) {
@@ -349,7 +401,10 @@ const make = Effect.gen(function* () {
           threadHolds = new Map();
           editHoldsByConnection.set(connectionId, threadHolds);
         }
-        threadHolds.set(threadId, itemId);
+        threadHolds.set(threadId, {
+          itemId,
+          expiresAtMs: nowMs + FOLLOW_UP_EDIT_HOLD_TTL_MS,
+        });
       }
 
       if (previousItemId !== null && previousItemId !== itemId) {
@@ -442,6 +497,22 @@ const make = Effect.gen(function* () {
       { startImmediately: true },
     );
 
+    yield* Effect.forkScoped(
+      Effect.forever(
+        Effect.sleep(FOLLOW_UP_EDIT_HOLD_REAP_INTERVAL).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const nowMs = yield* Clock.currentTimeMillis;
+              const expiredThreads = pruneExpiredEditHolds(nowMs);
+              for (const threadId of expiredThreads) {
+                yield* enqueueThread(threadId);
+              }
+            }),
+          ),
+        ),
+      ),
+    );
+
     const pendingThreads = yield* sql<{ readonly threadId: ThreadId }>`
       SELECT DISTINCT f.thread_id AS "threadId"
       FROM projection_thread_follow_ups f
@@ -465,6 +536,7 @@ const make = Effect.gen(function* () {
     setEditHold,
     releaseConnectionEditHolds,
     clearThreadEditHolds,
+    hasForeignEditHold,
   } satisfies FollowUpQueueReactorShape;
 });
 

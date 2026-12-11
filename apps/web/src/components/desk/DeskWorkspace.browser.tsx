@@ -135,8 +135,8 @@ vi.mock("../../localApi", () => ({
 }));
 vi.mock("../../hooks/useThreadActions", () => ({
   useThreadActions: () => ({
-    archiveThread: mocks.archive,
-    confirmAndDeleteThread: mocks.recycle,
+    archiveThreadWithUndo: mocks.archive,
+    moveThreadToTrash: mocks.recycle,
     deleteThread: mocks.delete,
     hardDeleteThread: mocks.hardDelete,
     duplicateThread: mocks.duplicate,

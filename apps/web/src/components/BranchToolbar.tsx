@@ -10,7 +10,7 @@ import {
   FolderIcon,
   MonitorIcon,
 } from "lucide-react";
-import { memo, useMemo } from "react";
+import { memo, useMemo, useState } from "react";
 
 import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
 import { useIsMobile } from "../hooks/useMediaQuery";
@@ -29,14 +29,21 @@ import { BranchToolbarEnvironmentSelector } from "./BranchToolbarEnvironmentSele
 import { BranchToolbarEnvModeSelector } from "./BranchToolbarEnvModeSelector";
 import { Button } from "./ui/button";
 import {
+  Drawer,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerPanel,
+  DrawerPopup,
+  DrawerTitle,
+  DrawerTrigger,
+} from "./ui/drawer";
+import {
   Menu,
   MenuGroup,
   MenuGroupLabel,
-  MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
   MenuSeparator,
-  MenuTrigger,
 } from "./ui/menu";
 import { Separator } from "./ui/separator";
 
@@ -80,6 +87,7 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
 }: MobileRunContextSelectorProps) {
   const uiLocale = useUiLocale();
   const uiPresentation = useUiPresentation(UI_PRESENTATION_SOURCES);
+  const [open, setOpen] = useState(false);
 
   const activeEnvironment = useMemo(
     () => availableEnvironments?.find((env) => env.environmentId === environmentId) ?? null,
@@ -128,73 +136,106 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
   }
 
   return (
-    <Menu>
-      <MenuTrigger
-        render={<Button variant="ghost" size="xs" />}
-        className="min-w-0 max-w-[48%] flex-1 justify-start text-muted-foreground hover:text-foreground md:hidden"
+    <Drawer side="bottom" open={open} onOpenChange={setOpen}>
+      <DrawerTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="xs"
+            className="min-w-0 max-w-[48%] flex-1 justify-start text-muted-foreground hover:text-foreground md:hidden"
+          />
+        }
       >
         {triggerContent}
         <ChevronDownIcon className="size-3 shrink-0 opacity-50" />
-      </MenuTrigger>
-      <MenuPopup align="start" side="top" className="w-64">
-        {showEnvironmentPicker && availableEnvironments && onEnvironmentChange ? (
-          <>
-            <MenuGroup>
-              <MenuGroupLabel>{uiText("Run on", undefined, undefined, uiLocale)}</MenuGroupLabel>
-              <MenuRadioGroup
-                value={environmentId}
-                onValueChange={(value) => onEnvironmentChange(value as EnvironmentId)}
-              >
-                {availableEnvironments.map((env) => {
-                  const Icon = env.isPrimary ? MonitorIcon : CloudIcon;
-                  return (
-                    <MenuRadioItem
-                      key={env.environmentId}
-                      disabled={envLocked}
-                      value={env.environmentId}
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <Icon className="size-3" />
-                        <span className="min-w-0 truncate">{env.label}</span>
-                      </span>
-                    </MenuRadioItem>
-                  );
-                })}
-              </MenuRadioGroup>
-            </MenuGroup>
-            <MenuSeparator />
-          </>
-        ) : null}
-        <MenuGroup>
-          <MenuGroupLabel>{uiText("Workspace", undefined, undefined, uiLocale)}</MenuGroupLabel>
-          <MenuRadioGroup
-            value={effectiveEnvMode}
-            onValueChange={(value) => onEnvModeChange(value as EnvMode)}
+      </DrawerTrigger>
+      <DrawerPopup side="bottom" showCloseButton={false} className="pb-safe">
+        <DrawerHeader className="sr-only">
+          <DrawerTitle>{uiText("Workspace", undefined, undefined, uiLocale)}</DrawerTitle>
+          <DrawerDescription>
+            {uiText("Select environment and workspace mode.", undefined, undefined, uiLocale)}
+          </DrawerDescription>
+        </DrawerHeader>
+        <DrawerPanel className="px-3 pt-1 pb-4">
+          <Menu
+            open={open}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setOpen(false);
+            }}
+            modal={false}
           >
-            <MenuRadioItem disabled={envModeLocked} value="local">
-              <span className="flex min-w-0 items-center gap-1.5">
-                {activeWorktreePath ? (
-                  <FolderGitIcon className="size-3" />
-                ) : (
-                  <FolderIcon className="size-3" />
-                )}
-                <span className="min-w-0 truncate">
-                  {uiPresentation.resolveCurrentWorkspaceLabel(activeWorktreePath)}
-                </span>
-              </span>
-            </MenuRadioItem>
-            <MenuRadioItem disabled={envModeLocked} value="worktree">
-              <span className="flex min-w-0 items-center gap-1.5">
-                <FolderGit2Icon className="size-3" />
-                <span className="min-w-0 truncate">
-                  {uiPresentation.resolveEnvModeLabel("worktree")}
-                </span>
-              </span>
-            </MenuRadioItem>
-          </MenuRadioGroup>
-        </MenuGroup>
-      </MenuPopup>
-    </Menu>
+            <div className="space-y-0.5 [&_[role='menuitemradio']]:min-h-11 [&_[role='menuitemradio']]:text-sm">
+              {showEnvironmentPicker && availableEnvironments && onEnvironmentChange ? (
+                <>
+                  <MenuGroup>
+                    <MenuGroupLabel>
+                      {uiText("Run on", undefined, undefined, uiLocale)}
+                    </MenuGroupLabel>
+                    <MenuRadioGroup
+                      value={environmentId}
+                      onValueChange={(value) => {
+                        onEnvironmentChange(value as EnvironmentId);
+                        setOpen(false);
+                      }}
+                    >
+                      {availableEnvironments.map((env) => {
+                        const Icon = env.isPrimary ? MonitorIcon : CloudIcon;
+                        return (
+                          <MenuRadioItem
+                            key={env.environmentId}
+                            disabled={envLocked}
+                            value={env.environmentId}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <Icon className="size-3.5" />
+                              <span className="min-w-0 truncate">{env.label}</span>
+                            </span>
+                          </MenuRadioItem>
+                        );
+                      })}
+                    </MenuRadioGroup>
+                  </MenuGroup>
+                  <MenuSeparator />
+                </>
+              ) : null}
+              <MenuGroup>
+                <MenuGroupLabel>
+                  {uiText("Workspace", undefined, undefined, uiLocale)}
+                </MenuGroupLabel>
+                <MenuRadioGroup
+                  value={effectiveEnvMode}
+                  onValueChange={(value) => {
+                    onEnvModeChange(value as EnvMode);
+                    setOpen(false);
+                  }}
+                >
+                  <MenuRadioItem disabled={envModeLocked} value="local">
+                    <span className="flex min-w-0 items-center gap-2">
+                      {activeWorktreePath ? (
+                        <FolderGitIcon className="size-3.5" />
+                      ) : (
+                        <FolderIcon className="size-3.5" />
+                      )}
+                      <span className="min-w-0 truncate">
+                        {uiPresentation.resolveCurrentWorkspaceLabel(activeWorktreePath)}
+                      </span>
+                    </span>
+                  </MenuRadioItem>
+                  <MenuRadioItem disabled={envModeLocked} value="worktree">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <FolderGit2Icon className="size-3.5" />
+                      <span className="min-w-0 truncate">
+                        {uiPresentation.resolveEnvModeLabel("worktree")}
+                      </span>
+                    </span>
+                  </MenuRadioItem>
+                </MenuRadioGroup>
+              </MenuGroup>
+            </div>
+          </Menu>
+        </DrawerPanel>
+      </DrawerPopup>
+    </Drawer>
   );
 });
 

@@ -1,5 +1,5 @@
 import {
-  type KeybindingRule,
+  KeybindingRule,
   type KeybindingShortcut,
   type KeybindingWhenNode,
   MAX_KEYBINDINGS_COUNT,
@@ -7,8 +7,13 @@ import {
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
   type ResolvedKeybindingRule,
   type ResolvedKeybindingsConfig,
+  type ServerConfigIssue,
+  type ServerRemoveKeybindingInput,
+  type ServerUpsertKeybindingInput,
   THREAD_JUMP_KEYBINDING_COMMANDS,
 } from "@cafecode/contracts";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 
 type WhenToken =
   | { type: "identifier"; value: string }
@@ -278,3 +283,139 @@ export function compileResolvedKeybindingsConfig(
 }
 
 export const DEFAULT_RESOLVED_KEYBINDINGS = compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS);
+
+const decodeKeybindingRule = Schema.decodeUnknownResult(KeybindingRule);
+
+function isSameKeybindingRule(left: KeybindingRule, right: KeybindingRule): boolean {
+  return (
+    left.command === right.command &&
+    left.key === right.key &&
+    (left.when ?? undefined) === (right.when ?? undefined)
+  );
+}
+
+function isRemovedDiffToggleEntry(entry: unknown): boolean {
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    "command" in entry &&
+    (entry as { readonly command?: unknown }).command === "diff.toggle"
+  );
+}
+
+export function mergeWithDefaultKeybindings(
+  custom: ResolvedKeybindingsConfig,
+): ResolvedKeybindingsConfig {
+  if (custom.length === 0) {
+    return [...DEFAULT_RESOLVED_KEYBINDINGS];
+  }
+  const overriddenCommands = new Set(custom.map((binding) => binding.command));
+  const retainedDefaults = DEFAULT_RESOLVED_KEYBINDINGS.filter(
+    (binding) => !overriddenCommands.has(binding.command),
+  );
+  const merged = [...retainedDefaults, ...custom];
+  return merged.length <= MAX_KEYBINDINGS_COUNT ? merged : merged.slice(-MAX_KEYBINDINGS_COUNT);
+}
+
+export function applyUpsertKeybindingRule(
+  existingRules: ReadonlyArray<KeybindingRule>,
+  input: ServerUpsertKeybindingInput,
+): ReadonlyArray<KeybindingRule> {
+  const rule: KeybindingRule =
+    input.when === undefined
+      ? { key: input.key, command: input.command }
+      : { key: input.key, command: input.command, when: input.when };
+  const replaceTarget: KeybindingRule | null = input.replace
+    ? input.replace.when === undefined
+      ? { key: input.replace.key, command: input.replace.command }
+      : { key: input.replace.key, command: input.replace.command, when: input.replace.when }
+    : null;
+  const nextRules = [
+    ...existingRules.filter((entry) =>
+      replaceTarget
+        ? !isSameKeybindingRule(entry, replaceTarget)
+        : !isSameKeybindingRule(entry, rule),
+    ),
+    rule,
+  ];
+  return nextRules.length > MAX_KEYBINDINGS_COUNT
+    ? nextRules.slice(-MAX_KEYBINDINGS_COUNT)
+    : nextRules;
+}
+
+export function applyRemoveKeybindingRule(
+  existingRules: ReadonlyArray<KeybindingRule>,
+  input: ServerRemoveKeybindingInput,
+): ReadonlyArray<KeybindingRule> {
+  const target: KeybindingRule =
+    input.when === undefined
+      ? { key: input.key, command: input.command }
+      : { key: input.key, command: input.command, when: input.when };
+  return existingRules.filter((entry) => !isSameKeybindingRule(entry, target));
+}
+
+export function parseKeybindingsDocument(raw: string): {
+  readonly rules: ReadonlyArray<KeybindingRule>;
+  readonly keybindings: ResolvedKeybindingsConfig;
+  readonly issues: ReadonlyArray<ServerConfigIssue>;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {
+      rules: [],
+      keybindings: [...DEFAULT_RESOLVED_KEYBINDINGS],
+      issues: [
+        {
+          kind: "keybindings.malformed-config",
+          message: "Keybindings configuration is not valid JSON.",
+        },
+      ],
+    };
+  }
+  if (!Array.isArray(parsed)) {
+    return {
+      rules: [],
+      keybindings: [...DEFAULT_RESOLVED_KEYBINDINGS],
+      issues: [
+        {
+          kind: "keybindings.malformed-config",
+          message: "Keybindings configuration must be a JSON array.",
+        },
+      ],
+    };
+  }
+  const rules: KeybindingRule[] = [];
+  const compiled: ResolvedKeybindingRule[] = [];
+  const issues: ServerConfigIssue[] = [];
+  for (let index = 0; index < parsed.length; index += 1) {
+    const entry = parsed[index];
+    if (isRemovedDiffToggleEntry(entry)) continue;
+    const decoded = decodeKeybindingRule(entry);
+    if (Result.isFailure(decoded)) {
+      issues.push({
+        kind: "keybindings.invalid-entry",
+        index,
+        message: `Invalid keybinding entry at index ${index}.`,
+      });
+      continue;
+    }
+    const resolved = compileResolvedKeybindingRule(decoded.success);
+    if (!resolved) {
+      issues.push({
+        kind: "keybindings.invalid-entry",
+        index,
+        message: `Invalid shortcut or when-expression at index ${index}.`,
+      });
+      continue;
+    }
+    rules.push(decoded.success);
+    compiled.push(resolved);
+  }
+  return {
+    rules,
+    keybindings: mergeWithDefaultKeybindings(compiled),
+    issues,
+  };
+}

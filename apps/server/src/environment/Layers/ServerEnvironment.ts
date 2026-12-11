@@ -89,6 +89,11 @@ export const makeServerEnvironment = Effect.fn("makeServerEnvironment")(function
       standaloneChats: true,
       fullAccessChats: true,
       serverFollowUpQueue: true,
+      workspaceState: true,
+      serverDesk: true,
+      serverSystemPrompt: true,
+      serverReadState: true,
+      clientPresence: true,
     },
   };
 

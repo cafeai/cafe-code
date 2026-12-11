@@ -541,7 +541,10 @@ const decideFollowUpQueueCommand = Effect.fn("decideFollowUpQueueCommand")(funct
         });
       }
       const existingItems = targetThread.queuedFollowUps ?? [];
-      if (existingItems.some((item) => item.id === command.itemId)) {
+      if (
+        existingItems.some((item) => item.id === command.itemId) ||
+        targetThread.messages.some((message) => String(message.id) === String(command.itemId))
+      ) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
           detail: `Queued follow-up '${command.itemId}' already exists.`,
@@ -1973,6 +1976,12 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.turn.start": {
+      if (Object.hasOwn(command, "codexReview")) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Native Codex review has been removed.",
+        });
+      }
       const targetThread = yield* requireThread({
         readModel,
         command,
@@ -2099,26 +2108,6 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       }
       const boundProviderInstanceId =
         targetThread.session?.providerInstanceId ?? targetThread.session?.providerName;
-      // Native reviews are explicit idle-only operations, never normal text
-      // that can be recovered as a steer or unattended continuation.
-      if (
-        command.codexReview !== undefined &&
-        (threadHasUnsettledTurnStart(targetThread) ||
-          command.message.attachments.length > 0 ||
-          command.runtimeMode !== targetThread.runtimeMode ||
-          command.interactionMode !== targetThread.interactionMode ||
-          (command.modelSelection !== undefined &&
-            !isDeepStrictEqual(command.modelSelection, targetThread.modelSelection)) ||
-          command.runtimeRecovery !== undefined ||
-          command.scheduledFollowUp !== undefined ||
-          command.sourceProposedPlan !== undefined)
-      ) {
-        return yield* new OrchestrationCommandInvariantError({
-          commandType: command.type,
-          detail:
-            "Native review requires an idle chat and cannot include attachments or automatic continuation.",
-        });
-      }
       const requestsProviderInstanceSwitch =
         command.modelSelection !== undefined &&
         boundProviderInstanceId !== undefined &&
@@ -2319,7 +2308,6 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           ...(command.deliveryPriority !== undefined
             ? { deliveryPriority: command.deliveryPriority }
             : {}),
-          ...(command.codexReview !== undefined ? { codexReview: command.codexReview } : {}),
           messageId: command.message.messageId,
           ...(command.modelSelection !== undefined
             ? { modelSelection: command.modelSelection }

@@ -85,6 +85,8 @@ describe("OrchestrationReactor", () => {
             saveSubscription: () => Effect.void,
             updateSubscriptionLocale: () => Effect.void,
             removeSubscription: () => Effect.void,
+            notifyThreadDirect: () => Effect.void,
+            startSessionReconciliation: () => Effect.void,
             start: () => {
               started.push("web-push-notifications");
               return Effect.void;

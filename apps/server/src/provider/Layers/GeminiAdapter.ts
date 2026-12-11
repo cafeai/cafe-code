@@ -49,7 +49,10 @@ import {
 } from "../../attachmentStore.ts";
 import { APPLICATION_VERSION } from "../../applicationVersion.ts";
 import { ServerConfig } from "../../config.ts";
-import { makeManagementMcpSession } from "../../mcp/sessionConnection.ts";
+import {
+  makeManagementMcpSession,
+  toMcpAttachmentProcessError,
+} from "../../mcp/sessionConnection.ts";
 import { buildCafeInstructions } from "../CafeInstructions.ts";
 import {
   ProviderAdapterProcessError,
@@ -1184,6 +1187,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
             "The Gemini conversation belongs to another native provider home.",
           );
         const previous = sessions.get(input.threadId);
+        const workspaceChanged = previous !== undefined && cwd !== previous.session.cwd;
         if (previous) {
           if (
             !owns(previous) ||
@@ -1195,18 +1199,30 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           )
             return yield* invalid(
               "startSession",
-              "Gemini permissions can change only while the chat is idle.",
+              workspaceChanged
+                ? "Gemini workspace can change only while the chat is idle."
+                : "Gemini permissions can change only while the chat is idle.",
             );
-          if (
-            previous.session.runtimeMode === input.runtimeMode &&
-            previous.session.interactionMode === interactionMode
-          )
-            return yield* invalid("startSession", "This chat already owns a Gemini session.");
-          if (resume?.sessionId !== previous.nativeId || cwd !== previous.session.cwd)
-            return yield* invalid(
-              "startSession",
-              "Changing Gemini permissions requires the exact resumable conversation.",
-            );
+          if (workspaceChanged) {
+            // A Gemini conversation is bound to its initial workspace. Replacing
+            // an idle session after a thread moves requires a fresh opening.
+            if (resume !== undefined)
+              return yield* invalid(
+                "startSession",
+                "The Gemini resume cursor belongs to another chat or workspace.",
+              );
+          } else {
+            if (
+              previous.session.runtimeMode === input.runtimeMode &&
+              previous.session.interactionMode === interactionMode
+            )
+              return yield* invalid("startSession", "This chat already owns a Gemini session.");
+            if (resume?.sessionId !== previous.nativeId)
+              return yield* invalid(
+                "startSession",
+                "Changing Gemini permissions requires the exact resumable conversation.",
+              );
+          }
         }
         const qualified = yield* qualifyGeminiCli(
           settings.binaryPath,
@@ -1218,18 +1234,22 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           Effect.mapError((error) => invalid("startSession", error.message)),
         );
         // The same per-chat lock covers both lifetimes. Join the exact idle
-        // native process before starting a different permission owner, even
-        // where both modes project the same ACP selector value.
+        // native process before starting a different permission or workspace
+        // owner, even where both modes project the same ACP selector value.
         if (previous) {
           if (
             !owns(previous) ||
+            previous.session.status !== "ready" ||
+            previous.session.activeTurnId ||
             previous.approvals.size > 0 ||
             previous.questions.size > 0 ||
             hasDetachedTools(previous)
           ) {
             return yield* invalid(
               "startSession",
-              "Gemini background work is still active under the current permission mode.",
+              workspaceChanged
+                ? "Gemini background work is still active in the previous workspace."
+                : "Gemini background work is still active under the current permission mode.",
             );
           }
           yield* retire(previous, false, { suppressExitEvent: true });
@@ -1248,13 +1268,14 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
             providerInstanceId: instanceId,
           }).pipe(
             Effect.provideService(ServerConfig, config),
-            Effect.mapError(
-              () =>
-                new ProviderAdapterProcessError({
-                  provider: PROVIDER,
-                  threadId: input.threadId,
-                  detail: "Could not attach Cafe management tools.",
-                }),
+            Effect.mapError((cause) =>
+              toMcpAttachmentProcessError({
+                provider: PROVIDER,
+                threadId: input.threadId,
+                cause,
+                fallbackDetail: "Could not attach Cafe management tools.",
+                fallbackCategory: "management-tools-attach",
+              }),
             ),
           ),
           (binding) => binding?.dispose ?? Effect.void,

@@ -1,15 +1,17 @@
 import {
+  ClientOrchestrationCommand,
   CommandId,
   MessageId,
   ProviderInstanceId,
+  ProviderSendTurnInput,
   ThreadId,
-  TurnId,
-  type CodexReviewTarget,
+  ThreadTurnStartCommand,
+  ThreadTurnStartRequestedPayload,
   type OrchestrationReadModel,
   type OrchestrationThread,
-  type ThreadTurnStartCommand,
 } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vitest";
 import { decideOrchestrationCommand } from "./decider.ts";
 
@@ -42,85 +44,74 @@ function makeThread(): OrchestrationThread {
     session: null,
   };
 }
-function command(
-  target: CodexReviewTarget = { type: "uncommittedChanges" },
-): typeof ThreadTurnStartCommand.Type {
-  return {
-    type: "thread.turn.start",
-    commandId: CommandId.make("review-command"),
-    threadId,
-    message: {
-      messageId: MessageId.make("review-message"),
-      role: "user",
-      text: "Native review",
-      attachments: [],
-    },
-    codexReview: target,
-    modelSelection: selection,
-    runtimeMode: "approval-required",
-    interactionMode: "default",
-    createdAt: now,
-  };
-}
-async function decide(input = command(), thread = makeThread()) {
+const ordinaryCommand: typeof ThreadTurnStartCommand.Type = {
+  type: "thread.turn.start",
+  commandId: CommandId.make("review-command"),
+  threadId,
+  message: {
+    messageId: MessageId.make("review-message"),
+    role: "user",
+    text: "Review the changes.",
+    attachments: [],
+  },
+  modelSelection: selection,
+  runtimeMode: "approval-required",
+  interactionMode: "default",
+  createdAt: now,
+};
+
+async function decide(command: typeof ThreadTurnStartCommand.Type) {
   const readModel: OrchestrationReadModel = {
     snapshotSequence: 1,
     projects: [],
-    threads: [thread],
+    threads: [makeThread()],
     updatedAt: now,
   };
-  const result = await Effect.runPromise(decideOrchestrationCommand({ command: input, readModel }));
+  const result = await Effect.runPromise(decideOrchestrationCommand({ command, readModel }));
   return Array.isArray(result) ? result : [result];
 }
-describe("native review durable admission", () => {
-  it.each<CodexReviewTarget>([
-    { type: "uncommittedChanges" },
-    { type: "baseBranch", branch: "origin/main" },
-    { type: "commit", sha: "abcdef1234567" },
-    { type: "custom", instructions: "Inspect concurrency" },
-  ])("persists an explicit $type operation without parsing its display text", async (target) => {
-    const events = await decide(command(target));
+describe("retired native Codex review", () => {
+  const target = { type: "custom", instructions: "Inspect concurrency." } as const;
+
+  it("rejects the retired field at command decoding and direct dispatch", async () => {
+    const legacyCommand = { ...ordinaryCommand, codexReview: target };
+    for (const schema of [ClientOrchestrationCommand, ThreadTurnStartCommand]) {
+      const decode = Schema.decodeUnknownExit(schema);
+      expect(decode(ordinaryCommand)._tag).toBe("Success");
+      expect(decode(legacyCommand)._tag).toBe("Failure");
+    }
+    await expect(
+      decide(legacyCommand as unknown as typeof ThreadTurnStartCommand.Type),
+    ).rejects.toThrow("Native Codex review has been removed.");
+  });
+
+  it("rejects a legacy daemon request before it can become a provider prompt", () => {
+    const decode = Schema.decodeUnknownExit(ProviderSendTurnInput);
+    const request = { threadId, input: ordinaryCommand.message.text };
+    expect(decode(request)._tag).toBe("Success");
+    expect(decode({ ...request, codexReview: target })._tag).toBe("Failure");
+    expect(decode({ ...request, codexReview: null })._tag).toBe("Failure");
+  });
+
+  it("retains the target when decoding a recorded review intent", () => {
+    const decode = Schema.decodeUnknownSync(ThreadTurnStartRequestedPayload);
+    expect(
+      decode({
+        threadId,
+        messageId: ordinaryCommand.message.messageId,
+        createdAt: now,
+        codexReview: target,
+      }),
+    ).toHaveProperty("codexReview", target);
+  });
+
+  it("still accepts an ordinary message asking for a code review", async () => {
+    const events = await decide(ordinaryCommand);
     expect(events.map((event) => event.type)).toEqual([
       "thread.message-sent",
       "thread.turn-start-requested",
     ]);
-    expect(events[1]?.payload).toMatchObject({ codexReview: target, modelSelection: selection });
-  });
-  it.each(["starting", "running"] as const)(
-    "rejects %s rather than silently steering",
-    async (status) => {
-      const thread: OrchestrationThread = {
-        ...makeThread(),
-        session: {
-          threadId,
-          status,
-          providerName: "codex",
-          providerInstanceId: selection.instanceId,
-          runtimeMode: "approval-required",
-          activeTurnId: status === "running" ? TurnId.make("active") : null,
-          lastError: null,
-          updatedAt: now,
-        },
-      };
-      await expect(decide(command(), thread)).rejects.toThrow(
-        "Native review requires an idle chat",
-      );
-    },
-  );
-  it("rejects stale account and permission changes rather than choosing who pays", async () => {
-    await expect(
-      decide({
-        ...command(),
-        modelSelection: { ...selection, instanceId: ProviderInstanceId.make("codex-other") },
-      }),
-    ).rejects.toThrow("Native review requires");
-    await expect(decide({ ...command(), runtimeMode: "full-access" })).rejects.toThrow(
-      "Native review requires",
-    );
-  });
-  it("does not recognize native review authority in ordinary model prose", async () => {
-    const { codexReview: _review, ...ordinary } = command();
-    const events = await decide(ordinary);
+    expect(events[0]?.payload).toMatchObject({ text: ordinaryCommand.message.text });
     expect(events[1]?.payload).not.toHaveProperty("codexReview");
   });
 });

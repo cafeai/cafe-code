@@ -4160,65 +4160,6 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
     }),
   );
 
-  it.effect("preserves explicit native review targets and prohibits active-turn fallback", () =>
-    Effect.gen(function* () {
-      const adapter = yield* CodexAdapter;
-      const threadId = asThreadId("native-review-routing");
-      yield* adapter.startSession({
-        provider: ProviderDriverKind.make("codex"),
-        threadId,
-        runtimeMode: "approval-required",
-      });
-      const runtime = sessionRuntimeFactory.lastRuntime;
-      assert.ok(runtime);
-      runtime.sendTurnImpl.mockClear();
-      const codexReview = { type: "baseBranch" as const, branch: "origin/main" };
-      yield* adapter.sendTurn({
-        threadId,
-        input: "Display-only review description",
-        codexReview,
-        modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-6.1-sol", [
-          { id: "serviceTier", value: "not-advertised" },
-          { id: "cyberAccessProgram", value: "not-advertised" },
-          { id: "reasoningEffort", value: "ultra" },
-        ]),
-        interactionMode: "plan",
-        allowActiveTurnSteerFallback: true,
-        attachments: [],
-      });
-      assert.equal(runtime.sendTurnImpl.mock.calls.length, 1);
-      assert.deepStrictEqual(runtime.sendTurnImpl.mock.calls[0]?.[0]?.codexReview, codexReview);
-      assert.equal(runtime.sendTurnImpl.mock.calls[0]?.[0]?.allowActiveTurnSteerFallback, false);
-      assert.equal(runtime.sendTurnImpl.mock.calls[0]?.[0]?.model, undefined);
-      assert.equal(runtime.sendTurnImpl.mock.calls[0]?.[0]?.effort, undefined);
-      assert.equal(runtime.sendTurnImpl.mock.calls[0]?.[0]?.serviceTier, undefined);
-      assert.equal(Object.hasOwn(runtime.sendTurnImpl.mock.calls[0]![0], "serviceTier"), false);
-      assert.equal(runtime.sendTurnImpl.mock.calls[0]?.[0]?.cyberAccessProgram, undefined);
-      assert.equal(runtime.sendTurnImpl.mock.calls[0]?.[0]?.interactionMode, undefined);
-      yield* adapter.sendTurn({
-        threadId,
-        input: "Review the retained native settings",
-        codexReview,
-      });
-      assert.equal(runtime.sendTurnImpl.mock.calls.length, 2);
-      assert.equal(Object.hasOwn(runtime.sendTurnImpl.mock.calls[1]![0], "serviceTier"), false);
-
-      const invalid = yield* Effect.exit(
-        adapter.sendTurn({
-          threadId,
-          input: "Native review",
-          codexReview,
-          modelSelection: createModelSelection(
-            ProviderInstanceId.make("different-account"),
-            "gpt-6.1-sol",
-          ),
-        }),
-      );
-      assert.equal(invalid._tag, "Failure");
-      assert.equal(runtime.sendTurnImpl.mock.calls.length, 2);
-    }),
-  );
-
   it.effect("maps codex model options before sending a turn", () =>
     Effect.gen(function* () {
       const adapter = yield* CodexAdapter;

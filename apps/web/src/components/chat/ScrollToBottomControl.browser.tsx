@@ -100,7 +100,7 @@ it.each([
       expect(revealedPill.width).toBe(initialPill.width);
       expect(primary()).toBe(scroll.element());
       expect(primary()!.querySelector("button")).toBeNull();
-      expect(options()!.querySelector("button")).toBeNull();
+      expect(options()).toBeNull();
 
       // The native safe-hover corridor connects the pill to its portal. Moving
       // into and clicking the real action must not activate the scroll button.
@@ -279,12 +279,13 @@ it("exposes the action on keyboard focus, preserves the ring and keeps Escape di
     expect(onScrollToBottom).not.toHaveBeenCalled();
     expect(onHideUntilBottom).not.toHaveBeenCalled();
 
+    // Moving focus away clears the Escape suppression so focusing the pill
+    // again opens the popout cleanly for keyboard activation.
+    const after = page.getByRole("button", { name: "After control", exact: true });
     await userEvent.keyboard("{Tab}");
-    const disclosure = page.getByRole("button", {
-      name: "Scroll to bottom options",
-      exact: true,
-    });
-    await expect.element(disclosure).toHaveFocus();
+    await expect.element(after).toHaveFocus();
+    await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+    await expect.element(scroll).toHaveFocus();
     await expect.element(hide).toBeVisible();
     await userEvent.keyboard("{Tab}");
     await expect.element(hide).toHaveFocus();
@@ -292,29 +293,25 @@ it("exposes the action on keyboard focus, preserves the ring and keeps Escape di
     expect(onHideUntilBottom).toHaveBeenCalledOnce();
     expect(onScrollToBottom).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(popup()).toBeNull());
-    await expect.element(disclosure).toHaveFocus();
+    await expect.element(scroll).toHaveFocus();
   } finally {
     await view.unmount();
     setUiLocale(previousLocale);
   }
 });
 
-it("pins an explicit options press until outside dismissal without consuming the outside action", async () => {
+it("dismisses a focus-revealed popout on outside click without consuming the outside action", async () => {
   const previousLocale = getUiLocale();
   setUiLocale("en");
   const { view, onScrollToBottom, onHideUntilBottom } = await mountControl();
   try {
-    const disclosure = page.getByRole("button", {
-      name: "Scroll to bottom options",
-      exact: true,
-    });
+    expect(options()).toBeNull();
     const before = page.getByRole("button", { name: "Before control", exact: true });
-    await disclosure.click();
-    await expect
-      .element(page.getByRole("button", { name: "Hide until bottom", exact: true }))
-      .toBeVisible();
-    await before.hover();
-    expect(disclosure.element().getAttribute("aria-expanded")).toBe("true");
+    const scroll = page.getByRole("button", { name: "Scroll to bottom", exact: true });
+    await before.click();
+    await expect.element(before).toHaveFocus();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(scroll).toHaveFocus();
     await expect
       .element(page.getByRole("button", { name: "Hide until bottom", exact: true }))
       .toBeVisible();
@@ -335,8 +332,14 @@ it("retranslates the retained control and open action without dispatching or rep
   const { view, onScrollToBottom, onHideUntilBottom } = await mountControl();
   try {
     const originalPrimary = primary()!;
-    const originalOptions = options()!;
-    await page.getByRole("button", { name: "Scroll to bottom options", exact: true }).click();
+    expect(options()).toBeNull();
+    const before = page.getByRole("button", { name: "Before control", exact: true });
+    await before.click();
+    await expect.element(before).toHaveFocus();
+    await userEvent.keyboard("{Tab}");
+    await expect
+      .element(page.getByRole("button", { name: "Scroll to bottom", exact: true }))
+      .toHaveFocus();
     await expect
       .element(page.getByRole("button", { name: "Hide until bottom", exact: true }))
       .toBeVisible();
@@ -359,11 +362,11 @@ it("retranslates the retained control and open action without dispatching or rep
           }),
         )
         .toBeVisible();
-      expect(originalOptions.getAttribute("aria-label")).toBe(
+      expect(originalPopup.getAttribute("aria-label")).toBe(
         uiText("Scroll to bottom options", undefined, undefined, locale),
       );
       expect(primary()).toBe(originalPrimary);
-      expect(options()).toBe(originalOptions);
+      expect(options()).toBeNull();
       expect(popup()).toBe(originalPopup);
     }
     expect(onScrollToBottom).not.toHaveBeenCalled();

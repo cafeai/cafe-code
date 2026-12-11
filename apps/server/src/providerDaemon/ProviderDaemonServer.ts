@@ -88,11 +88,13 @@ import * as Option from "effect/Option";
 import {
   isProviderSubagentDetailReadFailureReason,
   makeProviderSubagentDetailReadError,
+  ProviderAdapterProcessError,
   ProviderAdapterRequestError,
   ProviderValidationError,
   type ProviderServiceError,
   type ProviderSubagentDetailReadFailureReason,
 } from "../provider/Errors.ts";
+import { readProviderStartupFailureCategory } from "@cafecode/shared/providerStartupFailure";
 import {
   ProviderService,
   type ProviderServiceShape,
@@ -1021,6 +1023,18 @@ function toRpcError(
     Schema.is(ProviderDaemonFailedRootRetirementRefusal)(retirementDescriptor.value)
       ? retirementDescriptor.value
       : undefined;
+  // Only the exact local adapter error classes may emit a closed startup failure category.
+  // @effect-diagnostics-next-line instanceOfSchema:off
+  const startupFailureDescriptor =
+    error instanceof ProviderAdapterProcessError || error instanceof ProviderAdapterRequestError
+      ? Object.getOwnPropertyDescriptor(error, "startupFailureCategory")
+      : undefined;
+  const startupFailureCategory =
+    (request?.method === "startSession" || request?.method === "sendTurn") &&
+    startupFailureDescriptor !== undefined &&
+    "value" in startupFailureDescriptor
+      ? readProviderStartupFailureCategory(startupFailureDescriptor.value)
+      : undefined;
   return {
     ok: false,
     error: {
@@ -1033,6 +1047,7 @@ function toRpcError(
       diagnostics,
       ...(refusal !== undefined ? { sessionReconfigurationRefusal: refusal } : {}),
       ...(failedRootRetirementRefusal === undefined ? {} : { failedRootRetirementRefusal }),
+      ...(startupFailureCategory === undefined ? {} : { startupFailureCategory }),
     },
   };
 }

@@ -8,6 +8,7 @@ import { formatQuotaObservedTime } from "../lib/quotaResetTime";
 import { cn } from "../lib/utils";
 import { scrollViewportOnEndKey } from "../lib/viewportKeyboardScroll";
 import { CLAUDE_QUOTA_STALE_AFTER_MS, formatClaudeSessionQuota } from "../lib/claudeSessionQuota";
+import { useWorkspaceEnvironmentId } from "../environments/workspace";
 import { useUiStateStore } from "../uiStateStore";
 import type { ProviderQuotaState } from "./chat/useProviderQuota";
 import { useGeminiQuotaRefresh, type GeminiQuotaTarget } from "./chat/useGeminiQuotaRefresh";
@@ -48,7 +49,9 @@ function ClaudeQuotaMeterRow({
       {layout === "panel" ? (
         <UsageMeterBar percent={meter.remainingPercent} testId={`claude-${meter.id}`} />
       ) : null}
-      {meter.reset ? <p className="min-w-0 max-w-full">{meter.reset}</p> : null}
+      {meter.reset ? (
+        <p className="min-w-0 max-w-full text-subtle-foreground">{meter.reset}</p>
+      ) : null}
     </section>
   );
 }
@@ -83,12 +86,16 @@ export function ProviderAccountQuotaDetails(props: {
   readonly action?: ReactNode;
 }) {
   const uiLocale = useUiLocale();
+  const workspaceEnvironmentId = useWorkspaceEnvironmentId();
   const containerRef = useRef<HTMLDivElement>(null);
   useGeminiQuotaRefresh(containerRef, props.geminiQuotaTarget);
   const collapsedQuotaBucketIds = useUiStateStore(
     (state) => state.collapsedQuotaBucketIds ?? EMPTY_COLLAPSED_QUOTA_BUCKET_IDS,
   );
   const setQuotaBucketCollapsed = useUiStateStore((state) => state.setQuotaBucketCollapsed);
+  const quotaBucketScopePrefix = props.geminiQuotaTarget
+    ? `${props.geminiQuotaTarget.environmentId}:${props.geminiQuotaTarget.instanceId}`
+    : workspaceEnvironmentId;
 
   const presentation = props.presentation;
   const layout = props.layout ?? "compact";
@@ -246,7 +253,13 @@ export function ProviderAccountQuotaDetails(props: {
           {(() => {
             const isCollapsible = legacy.buckets.length > 1;
             return legacy.buckets.map((bucket) => {
-              const isCollapsed = isCollapsible && collapsedQuotaBucketIds.includes(bucket.id);
+              const scopedBucketId = quotaBucketScopePrefix
+                ? `${quotaBucketScopePrefix}:${bucket.id}`
+                : bucket.id;
+              const isCollapsed =
+                isCollapsible &&
+                (collapsedQuotaBucketIds.includes(scopedBucketId) ||
+                  collapsedQuotaBucketIds.includes(bucket.id));
               return (
                 <section
                   key={bucket.id}
@@ -258,7 +271,11 @@ export function ProviderAccountQuotaDetails(props: {
                   )}
                   data-account-quota-bucket={bucket.id}
                   data-account-quota-bucket-collapsed={isCollapsed ? "true" : "false"}
-                  className="min-w-0 space-y-1.5"
+                  className={cn(
+                    "min-w-0 space-y-2",
+                    isCollapsible &&
+                      "not-first:border-t not-first:border-border-subtle not-first:pt-2.5",
+                  )}
                 >
                   {isCollapsible ? (
                     <button
@@ -266,7 +283,12 @@ export function ProviderAccountQuotaDetails(props: {
                       className="focus-ring flex w-full min-w-0 items-center gap-1 rounded-sm text-left font-medium text-foreground hover:text-foreground/85"
                       aria-expanded={!isCollapsed}
                       data-account-quota-bucket-toggle={bucket.id}
-                      onClick={() => setQuotaBucketCollapsed?.(bucket.id, !isCollapsed)}
+                      onClick={() => {
+                        if (isCollapsed && collapsedQuotaBucketIds.includes(bucket.id)) {
+                          setQuotaBucketCollapsed?.(bucket.id, false);
+                        }
+                        setQuotaBucketCollapsed?.(scopedBucketId, !isCollapsed);
+                      }}
                     >
                       {isCollapsed ? (
                         <ChevronRightIcon
@@ -313,8 +335,8 @@ export function ProviderAccountQuotaDetails(props: {
                                   {/* Same shape as the Claude rows: name and what is
                                       left on one line, then the bar, then the reset. */}
                                   <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3">
-                                    <span>{window.label}</span>
-                                    <span className="font-medium text-foreground tabular-nums">
+                                    <span className="text-muted-foreground">{window.label}</span>
+                                    <span className="text-right font-medium text-foreground tabular-nums">
                                       {window.value}
                                     </span>
                                   </div>
@@ -348,7 +370,7 @@ export function ProviderAccountQuotaDetails(props: {
                                 className={
                                   layout === "settings"
                                     ? cn("min-w-0 max-w-full", !window && "w-full")
-                                    : undefined
+                                    : "text-subtle-foreground"
                                 }
                               >
                                 {reset}

@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -737,6 +737,100 @@ it.live(
       });
       yield* Deferred.await(completed);
       assert.deepEqual(deltas, ["Received Purple and Apple, Pear."]);
+      yield* adapter.stopSession(threadId);
+    }).pipe(Effect.provide(configLayer)),
+);
+
+it.live(
+  "replaces an idle Gemini session in a new workspace while rejecting busy moves and stale cursors",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const movedCwd = path.join(config.stateDir, "moved-gemini-workspace");
+      yield* Effect.promise(() => mkdir(movedCwd, { recursive: true }));
+      const { adapter, threadId, modelSelection, start } = yield* makeFixtureAdapter();
+
+      const approval = yield* Deferred.make<ApprovalRequestId>();
+      const firstCompleted = yield* Deferred.make<void>();
+      const movedCompleted = yield* Deferred.make<void>();
+      let completedCount = 0;
+      const startedEvents: unknown[] = [];
+      yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        Effect.gen(function* () {
+          if (event.type === "session.started") {
+            startedEvents.push(event.payload.resume);
+          }
+          if (event.type === "request.opened" && event.requestId) {
+            yield* Deferred.succeed(approval, ApprovalRequestId.make(event.requestId));
+          }
+          if (event.type === "turn.completed" && event.payload.state === "completed") {
+            completedCount += 1;
+            if (completedCount === 1) {
+              yield* Deferred.succeed(firstCompleted, undefined);
+            } else if (completedCount === 2) {
+              yield* Deferred.succeed(movedCompleted, undefined);
+            }
+          }
+        }),
+      ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+      const opened = yield* adapter.startSession(start);
+      assert.equal(opened.cwd, start.cwd);
+      assert.isDefined(opened.resumeCursor);
+
+      // Mismatched workspace cursor must still fail closed.
+      const cursorMismatch = yield* adapter
+        .startSession({
+          ...start,
+          cwd: movedCwd,
+          resumeCursor: opened.resumeCursor,
+        })
+        .pipe(Effect.flip);
+      assert.equal(cursorMismatch._tag, "ProviderAdapterValidationError");
+      if (cursorMismatch._tag === "ProviderAdapterValidationError") {
+        assert.equal(
+          cursorMismatch.issue,
+          "The Gemini resume cursor belongs to another chat or workspace.",
+        );
+      }
+
+      // Same-workspace duplicate open with unchanged permissions must still fail.
+      const sameWorkspace = yield* adapter.startSession(start).pipe(Effect.flip);
+      assert.equal(sameWorkspace._tag, "ProviderAdapterValidationError");
+      if (sameWorkspace._tag === "ProviderAdapterValidationError") {
+        assert.equal(sameWorkspace.issue, "This chat already owns a Gemini session.");
+      }
+
+      // Active turn in the old workspace blocks workspace replacement until idle.
+      yield* adapter.sendTurn({ threadId, input: "Hello Gemini", modelSelection });
+      const requestId = yield* Deferred.await(approval);
+      const busyReplace = yield* adapter
+        .startSession({ ...start, cwd: movedCwd })
+        .pipe(Effect.flip);
+      assert.equal(busyReplace._tag, "ProviderAdapterValidationError");
+      if (busyReplace._tag === "ProviderAdapterValidationError") {
+        assert.equal(busyReplace.issue, "Gemini workspace can change only while the chat is idle.");
+      }
+
+      yield* adapter.respondToRequest(threadId, requestId, "accept");
+      yield* Deferred.await(firstCompleted);
+
+      // Once idle, a fresh start (no resume cursor) replaces the old session in the new cwd.
+      const moved = yield* adapter.startSession({ ...start, cwd: movedCwd });
+      assert.equal(moved.cwd, movedCwd);
+      assert.notEqual(moved.subagentRuntimeId, opened.subagentRuntimeId);
+      assert.deepInclude(moved.resumeCursor as Record<string, unknown>, { cwd: movedCwd });
+      assert.deepEqual(startedEvents, [{ resumed: false }, { resumed: false }]);
+
+      const movedApproval = yield* Deferred.make<ApprovalRequestId>();
+      yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        event.type === "request.opened" && event.requestId
+          ? Deferred.succeed(movedApproval, ApprovalRequestId.make(event.requestId))
+          : Effect.void,
+      ).pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* adapter.sendTurn({ threadId, input: "Hello Gemini", modelSelection });
+      yield* adapter.respondToRequest(threadId, yield* Deferred.await(movedApproval), "accept");
+      yield* Deferred.await(movedCompleted);
       yield* adapter.stopSession(threadId);
     }).pipe(Effect.provide(configLayer)),
 );

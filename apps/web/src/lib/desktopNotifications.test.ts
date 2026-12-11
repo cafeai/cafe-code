@@ -1,8 +1,11 @@
-import { EnvironmentId, ThreadId } from "@cafecode/contracts";
+import { EnvironmentId, ThreadId, type DesktopNotificationDiagnostics } from "@cafecode/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   desktopThreadNotificationTag,
+  getDesktopNotificationDiagnostics,
   hasNativeNotificationBridge,
+  openDesktopNotificationSettings,
+  requestDesktopNotificationPermission,
   sendDesktopNotification,
 } from "./desktopNotifications";
 
@@ -57,4 +60,88 @@ it("routes native notifications through window.cafeAndroidBridge when present", 
     body: "Done",
     tag: "thread-tag",
   });
+});
+
+it("returns validated notification diagnostics or null for missing, malformed, or failing bridges", async () => {
+  vi.stubGlobal("window", {});
+  expect(await getDesktopNotificationDiagnostics()).toBeNull();
+
+  vi.stubGlobal("window", { desktopBridge: {} });
+  expect(await getDesktopNotificationDiagnostics()).toBeNull();
+
+  const sample: DesktopNotificationDiagnostics = {
+    platform: "darwin",
+    supported: true,
+    canOpenSystemSettings: true,
+    issue: "permission-denied",
+    appDisplayName: "Cafe Code (Debug)",
+    bundleIdentifier: "com.cafeai.cafecode.debug.runtime.123",
+    macOS: {
+      centerAvailable: true,
+      codeSignature: "valid-adhoc",
+      authorizationStatus: "denied",
+      alertStyle: "banner",
+      alertSetting: "enabled",
+      notificationCenterSetting: "enabled",
+      lockScreenSetting: "enabled",
+      soundSetting: "enabled",
+      scheduledDeliverySetting: "not-supported",
+      deliveredCount: 0,
+    },
+  };
+  const getNotificationDiagnostics = vi.fn().mockResolvedValue(sample);
+  vi.stubGlobal("window", { desktopBridge: { getNotificationDiagnostics } });
+  expect(await getDesktopNotificationDiagnostics()).toEqual(sample);
+
+  getNotificationDiagnostics.mockResolvedValueOnce([]);
+  expect(await getDesktopNotificationDiagnostics()).toBeNull();
+
+  getNotificationDiagnostics.mockResolvedValueOnce("bad-payload");
+  expect(await getDesktopNotificationDiagnostics()).toBeNull();
+
+  const toStringBomb = {
+    toString: vi.fn(() => {
+      throw new Error("should not coerce rejection");
+    }),
+  };
+  getNotificationDiagnostics.mockRejectedValueOnce(toStringBomb);
+  expect(await getDesktopNotificationDiagnostics()).toBeNull();
+  expect(toStringBomb.toString).not.toHaveBeenCalled();
+});
+
+it("normalizes notification permission requests and rejects malformed or throwing responses", async () => {
+  vi.stubGlobal("window", {});
+  expect(await requestDesktopNotificationPermission()).toBe("unsupported");
+
+  const requestNotificationPermission = vi.fn().mockResolvedValue("granted");
+  vi.stubGlobal("window", { desktopBridge: { requestNotificationPermission } });
+  expect(await requestDesktopNotificationPermission()).toBe("granted");
+
+  requestNotificationPermission.mockResolvedValueOnce("denied");
+  expect(await requestDesktopNotificationPermission()).toBe("denied");
+
+  requestNotificationPermission.mockResolvedValueOnce("bogus-status");
+  expect(await requestDesktopNotificationPermission()).toBe("failed");
+
+  const toStringBomb = {
+    toString: vi.fn(() => {
+      throw new Error("should not coerce rejection");
+    }),
+  };
+  requestNotificationPermission.mockRejectedValueOnce(toStringBomb);
+  expect(await requestDesktopNotificationPermission()).toBe("failed");
+  expect(toStringBomb.toString).not.toHaveBeenCalled();
+});
+
+it("forwards system notification settings requests and swallows bridge failures", async () => {
+  vi.stubGlobal("window", {});
+  expect(await openDesktopNotificationSettings()).toBe(false);
+
+  const openNotificationSettings = vi.fn().mockResolvedValue(true);
+  vi.stubGlobal("window", { desktopBridge: { openNotificationSettings } });
+  expect(await openDesktopNotificationSettings()).toBe(true);
+  expect(openNotificationSettings).toHaveBeenCalledOnce();
+
+  openNotificationSettings.mockRejectedValueOnce(new Error("boom"));
+  expect(await openDesktopNotificationSettings()).toBe(false);
 });

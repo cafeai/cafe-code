@@ -10,15 +10,16 @@ import {
   CopyIcon,
   DownloadIcon,
   LogInIcon,
+  MoreHorizontalIcon,
   PinIcon,
   PlusIcon,
   RotateCcwIcon,
-  Settings2Icon,
   Trash2Icon,
   UserPlusIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
+import { Tabs } from "@base-ui/react/tabs";
 import {
   isProviderDriverKind,
   validCodexContextWindowOverride,
@@ -46,12 +47,16 @@ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 import { useServerConfig } from "../../rpc/serverState";
 import { subagentLimitKey, validSubagentLimit } from "../../subagentConcurrency";
+import {
+  buildAccountSubagentLimitUpdate,
+  resolveAccountSubagentLimitField,
+  type AccountSubagentLimitField,
+} from "./providerAccountSubagentLimit";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
-import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { DraftInput } from "../ui/draft-input";
 import { InfoTip } from "../ui/info-tip";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { ScrollArea } from "../ui/scroll-area";
@@ -60,12 +65,7 @@ import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { DriverOption } from "./providerDriverMeta";
-import {
-  ProviderSettingsForm,
-  deriveProviderSettingsFields,
-  isProviderSettingCustomized,
-  readProviderConfigString,
-} from "./ProviderSettingsForm";
+import { ProviderSettingsForm, readProviderConfigString } from "./ProviderSettingsForm";
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import { ProviderUpdateFailureDetails } from "./ProviderUpdateFailureDetails";
 import { GrokSandboxSettings } from "./GrokSandboxSettings";
@@ -581,7 +581,7 @@ function ProviderInstanceDefaultsSection(props: {
   readonly defaultModel: string | undefined;
   readonly defaultModelOptions: ReadonlyArray<ProviderInstanceDefaultOption>;
   readonly driver: ProviderDriverKind | null;
-  readonly defaultMaxConcurrentSubagents: number | undefined;
+  readonly subagentLimit: AccountSubagentLimitField;
   readonly defaultCodexContextWindowOverride: number | undefined;
   readonly onContextDefaultChange: (value: number | undefined) => void;
   readonly onConcurrencyDefaultChange: (limit: number | undefined) => void;
@@ -664,20 +664,15 @@ function ProviderInstanceDefaultsSection(props: {
   const accountSubagentControl =
     props.driver && subagentLimitKey(props.driver) ? (
       <div className="grid gap-1.5 border-t border-border-subtle pt-3">
-        <span className="text-xs font-medium text-foreground">
-          {uiText("Account defaults", undefined, undefined, uiLocale)}
-        </span>
         <div className="flex min-w-0 items-center gap-1">
           <label
             className="text-xs font-medium text-foreground"
             htmlFor={`provider-instance-${props.instanceId}-default-subagent-limit`}
           >
-            {uiText("Default subagent limit", undefined, undefined, uiLocale)}
+            {uiText("Subagents at once", undefined, undefined, uiLocale)}
           </label>
           {/* Outside the label so its button is not part of the input name. */}
-          <InfoTip
-            label={uiText("About the default subagent limit", undefined, undefined, uiLocale)}
-          >
+          <InfoTip label={uiText("About subagents at once", undefined, undefined, uiLocale)}>
             {uiText(
               "New and existing chats inherit this unless they have a per-chat override. Changing it doesn''t interrupt active work; inherited chats use the new setting at their next safe idle turn. The main agent isn''t counted.",
               undefined,
@@ -706,11 +701,7 @@ function ProviderInstanceDefaultsSection(props: {
           min={1}
           max={64}
           step={1}
-          value={
-            props.defaultMaxConcurrentSubagents === undefined
-              ? ""
-              : String(props.defaultMaxConcurrentSubagents)
-          }
+          value={props.subagentLimit.value === undefined ? "" : String(props.subagentLimit.value)}
           placeholder={uiText("Provider default", undefined, undefined, uiLocale)}
           onCommit={(value) => {
             if (value.trim() === "") props.onConcurrencyDefaultChange(undefined);
@@ -722,12 +713,14 @@ function ProviderInstanceDefaultsSection(props: {
           id={`provider-instance-${props.instanceId}-default-subagent-limit-description`}
           className="text-xs text-muted-foreground"
         >
-          {uiText(
-            "1–64. Inherited by new and existing chats without an override, at their next safe idle turn. Blank uses legacy runtime configuration or the provider default.",
-            undefined,
-            undefined,
-            uiLocale,
-          )}
+          {props.subagentLimit.legacyPresent
+            ? uiText(
+                "1–64. Blank lets the provider decide. Saving moves this out of the runtime settings, which reloads the account.",
+                undefined,
+                undefined,
+                uiLocale,
+              )
+            : uiText("1–64. Blank lets the provider decide.", undefined, undefined, uiLocale)}
         </span>
       </div>
     ) : null;
@@ -923,89 +916,35 @@ function ProviderInstanceDefaultsSection(props: {
   );
 }
 
-const DIALOG_SECTION_CLASS_NAME =
+const ACCOUNT_SECTION_CLASS_NAME =
   "border-t border-border-subtle px-4 py-3 first:border-t-0 sm:px-5";
-const RUNTIME_SOURCE_FIELD_KEYS: ReadonlySet<string> = new Set(["runtimeSource"]);
+const ACCOUNT_TAB_CLASS_NAME =
+  "focus-ring rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-muted-foreground hover:text-foreground data-active:bg-card data-active:text-foreground data-active:shadow-xs";
+const LEGACY_SUBAGENT_LIMIT_FIELD_KEY = "maxConcurrentSubagents";
 
 /**
  * Settings-form fields to hide for the current server. The bundled runtime is
  * Windows-only (AGENTS.md "Bundled mode is Windows-only"), so other servers
  * hide the Runtime choice; an unknown platform keeps it. A stored "bundled"
- * value stays visible so it can be switched back. Presentation only: hidden
- * fields keep their stored values.
+ * value stays visible so it can be switched back. The legacy runtime
+ * `maxConcurrentSubagents` key is always hidden: Defaults shows one merged
+ * "Subagents at once" field that reads it and migrates it on edit
+ * (providerAccountSubagentLimit.ts). Presentation only: hidden fields keep
+ * their stored values.
  */
 export function useHiddenProviderSettingsFieldKeys(
   config: unknown,
   hideHome = false,
-): ReadonlySet<string> | undefined {
+): ReadonlySet<string> {
   const serverOs = useServerConfig()?.environment.platform.os;
   const showRuntimeSource =
     serverOs === "windows" ||
     serverOs === "unknown" ||
     readProviderConfigString(config, "runtimeSource") === "bundled";
-  if (hideHome) return new Set(showRuntimeSource ? ["homePath"] : ["homePath", "runtimeSource"]);
-  return showRuntimeSource ? undefined : RUNTIME_SOURCE_FIELD_KEYS;
-}
-
-/**
- * Collapsed "Advanced" block for runtime identity (config fields and
- * environment). Saving any of these reloads the instance and can end its
- * sessions (AGENTS.md "Provider instance reconciliation"), so the warning is
- * one visible line inside the section.
- *
- * It starts collapsed. None of its fields render inline validation errors
- * (invalid numbers are rejected without saving), so collapsing cannot hide
- * one; the trigger instead shows how many values are customized.
- */
-function ProviderAdvancedSection(props: {
-  readonly customizedCount: number;
-  readonly reloadDetail?: string | undefined;
-  readonly children: ReactNode;
-}) {
-  const uiLocale = useUiLocale();
-
-  const [open, setOpen] = useState(false);
-  return (
-    <Collapsible open={open} onOpenChange={setOpen} className={DIALOG_SECTION_CLASS_NAME}>
-      <CollapsibleTrigger className="group focus-ring -mx-1 flex items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-xs font-medium text-foreground transition-colors duration-(--duration-fast) hover:bg-accent">
-        <ChevronRightIcon
-          aria-hidden="true"
-          className="size-3.5 text-muted-foreground transition-transform duration-(--duration-fast) ease-out group-data-[panel-open]:rotate-90"
-        />
-        {uiText("Advanced", undefined, undefined, uiLocale)}
-        {props.customizedCount > 0 ? (
-          <span className="font-normal text-subtle-foreground tabular-nums">
-            <UiMessage
-              message={"· <slot1></slot1> customized"}
-              slots={{ slot1: props.customizedCount }}
-            />
-          </span>
-        ) : null}
-      </CollapsibleTrigger>
-      {/* The panel clips its height animation; the horizontal and bottom
-          padding keeps input focus rings inside that clip. */}
-      <CollapsiblePanel className="-mx-1 px-1">
-        <div className="grid animate-enter-rise gap-4 pt-3 pb-1">
-          <div className="flex min-w-0 items-center gap-1">
-            <p className="text-xs text-muted-foreground">
-              {uiText(
-                "Saving these reloads the account and can end active chats.",
-                undefined,
-                undefined,
-                uiLocale,
-              )}
-            </p>
-            {props.reloadDetail ? (
-              <InfoTip label={uiText("About reloading", undefined, undefined, uiLocale)}>
-                {props.reloadDetail}
-              </InfoTip>
-            ) : null}
-          </div>
-          {props.children}
-        </div>
-      </CollapsiblePanel>
-    </Collapsible>
-  );
+  const hidden = new Set<string>([LEGACY_SUBAGENT_LIMIT_FIELD_KEY]);
+  if (hideHome) hidden.add("homePath");
+  if (!showRuntimeSource) hidden.add("runtimeSource");
+  return hidden;
 }
 
 interface ProviderInstanceCardProps {
@@ -1275,14 +1214,6 @@ export function ProviderInstanceCard({
       !(isDebugDataProfile && instance.debugStateSharing === true) &&
       !readProviderConfigString(instance.config, "homePath"),
   );
-  const settingsFields = useMemo(
-    () => (driverOption ? uiPresentation.deriveProviderSettingsFields(driverOption) : []),
-    [driverOption, uiPresentation],
-  );
-  // Advanced starts collapsed; this count keeps configured values discoverable.
-  const advancedCustomizedCount =
-    settingsFields.filter((field) => isProviderSettingCustomized(instance.config, field)).length +
-    (instance.environment?.length ?? 0);
 
   const titleIconNode = driverKind ? (
     <ProviderInstanceIcon
@@ -1313,10 +1244,31 @@ export function ProviderInstanceCard({
   const titleHeadNode = (
     <>
       {titleIconNode}
-      <h3 className="max-w-full truncate text-ui font-semibold text-foreground">{displayName}</h3>
+      {isSettingsOpen ? (
+        <h1 className="min-w-0 break-words text-lg font-semibold text-foreground">
+          <UiMessage message={"<slot0></slot0> settings"} slots={{ slot0: displayName }} />
+        </h1>
+      ) : (
+        <h3 aria-label={displayName} className="min-w-0 text-ui font-semibold text-foreground">
+          <button
+            type="button"
+            className="focus-ring inline-flex min-w-0 max-w-full items-center gap-1 rounded-sm text-left hover:text-primary"
+            aria-label={uiText(
+              "Open {value0} settings",
+              { value0: displayName },
+              undefined,
+              uiLocale,
+            )}
+            onClick={() => onSettingsOpenChange(true)}
+          >
+            <span className="min-w-0 truncate">{displayName}</span>
+            <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          </button>
+        </h3>
+      )}
       {/* An unnamed extra instance shares its driver's label, so its ID is the
           only thing telling two cards apart. Named instances show it in their
-          settings dialog instead. */}
+          account page instead. */}
       {String(instanceId) !== String(instance.driver) && !instance.displayName?.trim() ? (
         <code className="max-w-full truncate rounded-sm bg-muted px-1 py-0.5 font-mono text-2xs text-muted-foreground">
           {instanceId}
@@ -1326,43 +1278,6 @@ export function ProviderInstanceCard({
         <Badge variant="warning" size="sm" className="shrink-0">
           {driverOption.badgeLabel}
         </Badge>
-      ) : null}
-    </>
-  );
-
-  const titleTailNode = (
-    <>
-      {headerAction ? (
-        <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
-          {headerAction}
-        </span>
-      ) : null}
-      {onDelete ? (
-        <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  className="size-5 rounded-sm p-0 text-muted-foreground hover:text-destructive"
-                  onClick={onDelete}
-                  aria-label={uiText(
-                    "Delete provider instance {value0}",
-                    { value0: instanceId },
-                    undefined,
-                    uiLocale,
-                  )}
-                >
-                  <Trash2Icon className="size-3" />
-                </Button>
-              }
-            />
-            <TooltipPopup side="top">
-              {uiText("Delete", undefined, undefined, uiLocale)}
-            </TooltipPopup>
-          </Tooltip>
-        </span>
       ) : null}
     </>
   );
@@ -1525,7 +1440,12 @@ export function ProviderInstanceCard({
                 </PopoverPopup>
               </Popover>
             ) : null}
-            {titleTailNode}
+            {isDefaultProvider ? (
+              <Badge variant="secondary" size="sm">
+                {uiText("Default", undefined, undefined, uiLocale)}
+              </Badge>
+            ) : null}
+            {headerAction}
           </div>
           <div
             className="flex min-w-0 flex-wrap items-center justify-end gap-2"
@@ -1563,151 +1483,104 @@ export function ProviderInstanceCard({
                 request={(input) => ensureWorkspaceApi().server.usageReset(input)}
               />
             ) : null}
-            {onAddAccount ? (
-              <Tooltip>
-                <TooltipTrigger
+            {isSettingsOpen && onRestartRuntime ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={isRestartingRuntime}
+                onClick={onRestartRuntime}
+                aria-label={uiText(
+                  "Restart {value0} runtime",
+                  { value0: displayName },
+                  undefined,
+                  uiLocale,
+                )}
+              >
+                {isRestartingRuntime ? <Spinner aria-hidden /> : <RotateCcwIcon aria-hidden />}
+                {uiText("Restart", undefined, undefined, uiLocale)}
+              </Button>
+            ) : null}
+            {onAddAccount ||
+            onDelete ||
+            (!isSettingsOpen && onRestartRuntime) ||
+            isDefaultProvider ||
+            enabled ? (
+              <Menu>
+                <MenuTrigger
                   render={
                     <Button
-                      type="button"
                       size="icon-xs"
                       variant="ghost"
-                      className="size-7 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-                      onClick={onAddAccount}
                       aria-label={uiText(
-                        "Add another {value0} account",
-                        { value0: driverOption?.label ?? displayName },
+                        "More actions for {value0}",
+                        { value0: displayName },
                         undefined,
                         uiLocale,
                       )}
-                    >
-                      <UserPlusIcon className="size-3.5" />
-                    </Button>
+                    />
                   }
-                />
-                <TooltipPopup side="top">
-                  {uiText(
-                    "Add another {value0} account",
-                    { value0: driverOption?.label ?? displayName },
-                    undefined,
-                    uiLocale,
-                  )}
-                </TooltipPopup>
-              </Tooltip>
-            ) : null}
-            {onRestartRuntime ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      className="size-7 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-                      disabled={isRestartingRuntime}
-                      onClick={onRestartRuntime}
-                      aria-label={uiText(
+                >
+                  <MoreHorizontalIcon aria-hidden />
+                </MenuTrigger>
+                <MenuPopup align="end">
+                  {isDefaultProvider || enabled ? (
+                    <MenuItem onClick={() => onSetDefaultProvider(!isDefaultProvider)}>
+                      <PinIcon aria-hidden />
+                      {isDefaultProvider
+                        ? uiText(
+                            "Clear {value0} as default provider",
+                            { value0: displayName },
+                            undefined,
+                            uiLocale,
+                          )
+                        : uiText(
+                            "Set {value0} as default provider",
+                            { value0: displayName },
+                            undefined,
+                            uiLocale,
+                          )}
+                    </MenuItem>
+                  ) : null}
+                  {!isSettingsOpen && onRestartRuntime ? (
+                    <MenuItem disabled={isRestartingRuntime} onClick={onRestartRuntime}>
+                      <RotateCcwIcon aria-hidden />
+                      {uiText(
                         "Restart {value0} runtime",
                         { value0: displayName },
                         undefined,
                         uiLocale,
                       )}
-                    >
-                      {isRestartingRuntime ? (
-                        <Spinner aria-hidden="true" className="size-3.5" />
-                      ) : (
-                        <RotateCcwIcon className="size-3.5" />
-                      )}
-                    </Button>
-                  }
-                />
-                <TooltipPopup side="top">
-                  {uiText("Restart provider", undefined, undefined, uiLocale)}
-                </TooltipPopup>
-              </Tooltip>
-            ) : null}
-            {isDefaultProvider ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <button
-                      type="button"
-                      className="focus-ring inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-primary/10 px-1.5 text-2xs font-medium text-primary transition-colors duration-(--duration-fast) hover:bg-primary/15"
-                      onClick={() => onSetDefaultProvider(false)}
-                      aria-label={uiText(
-                        "Clear {value0} as default provider",
-                        {
-                          value0: displayName,
-                        },
+                    </MenuItem>
+                  ) : null}
+                  {onAddAccount ? (
+                    <MenuItem onClick={onAddAccount}>
+                      <UserPlusIcon aria-hidden />
+                      {uiText(
+                        "Add another {value0} account",
+                        { value0: driverOption?.label ?? displayName },
                         undefined,
                         uiLocale,
                       )}
-                    >
-                      <PinIcon className="size-3" aria-hidden />
-                      {uiText("Default", undefined, undefined, uiLocale)}
-                    </button>
-                  }
-                />
-                <TooltipPopup side="top">
-                  {uiText(
-                    "New chats start on this provider. Click to clear.",
-                    undefined,
-                    undefined,
-                    uiLocale,
-                  )}
-                </TooltipPopup>
-              </Tooltip>
-            ) : enabled ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      className="size-7 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-                      onClick={() => onSetDefaultProvider(true)}
+                    </MenuItem>
+                  ) : null}
+                  {onDelete ? (
+                    <MenuItem
+                      variant="destructive"
                       aria-label={uiText(
-                        "Set {value0} as default provider",
-                        {
-                          value0: displayName,
-                        },
+                        "Delete provider instance {value0}",
+                        { value0: instanceId },
                         undefined,
                         uiLocale,
                       )}
+                      onClick={onDelete}
                     >
-                      <PinIcon className="size-3.5" />
-                    </Button>
-                  }
-                />
-                <TooltipPopup side="top">
-                  {uiText("Use for new chats by default", undefined, undefined, uiLocale)}
-                </TooltipPopup>
-              </Tooltip>
+                      <Trash2Icon aria-hidden />
+                      {uiText("Delete account", undefined, undefined, uiLocale)}
+                    </MenuItem>
+                  ) : null}
+                </MenuPopup>
+              </Menu>
             ) : null}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    className="size-7 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-                    onClick={() => onSettingsOpenChange(true)}
-                    aria-label={uiText(
-                      "Open {value0} settings",
-                      { value0: displayName },
-                      undefined,
-                      uiLocale,
-                    )}
-                  >
-                    <Settings2Icon className="size-3.5" />
-                  </Button>
-                }
-              />
-              <TooltipPopup side="top">
-                {uiText("Settings", undefined, undefined, uiLocale)}
-              </TooltipPopup>
-            </Tooltip>
             <Switch
               checked={enabled}
               onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
@@ -1740,7 +1613,7 @@ export function ProviderInstanceCard({
         </div>
       </div>
 
-      {driverKind === "grok" ? (
+      {driverKind === "grok" && !isSettingsOpen ? (
         <GrokSandboxSettings
           placement="card"
           instance={instance}
@@ -1750,245 +1623,260 @@ export function ProviderInstanceCard({
         />
       ) : null}
 
-      <Dialog open={isSettingsOpen} onOpenChange={onSettingsOpenChange}>
-        <DialogPopup className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-base">
-              {titleIconNode}
-              <span className="truncate">
-                <UiMessage message={"<slot0></slot0> settings"} slots={{ slot0: displayName }} />
-              </span>
-            </DialogTitle>
-            {String(instanceId) !== String(instance.driver) ? (
-              <p className="truncate font-mono text-2xs text-subtle-foreground">{instanceId}</p>
+      {isSettingsOpen ? (
+        <Tabs.Root defaultValue="defaults" className="border-t border-border-subtle">
+          <Tabs.List
+            aria-label={uiText("Account settings", undefined, undefined, uiLocale)}
+            className="mx-4 mt-3 flex w-fit flex-wrap gap-0.5 rounded-xl bg-muted p-0.5 sm:mx-5"
+          >
+            <Tabs.Tab value="defaults" className={ACCOUNT_TAB_CLASS_NAME}>
+              {uiText("Defaults", undefined, undefined, uiLocale)}
+            </Tabs.Tab>
+            <Tabs.Tab value="models" className={ACCOUNT_TAB_CLASS_NAME}>
+              {uiText("Models", undefined, undefined, uiLocale)}
+            </Tabs.Tab>
+            <Tabs.Tab value="advanced" className={ACCOUNT_TAB_CLASS_NAME}>
+              {uiText("Advanced", undefined, undefined, uiLocale)}
+            </Tabs.Tab>
+          </Tabs.List>
+          <Tabs.Panel value="defaults" keepMounted className="pb-2 outline-none">
+            <div className={ACCOUNT_SECTION_CLASS_NAME}>
+              <div className="grid gap-4">
+                <div className="grid gap-1.5">
+                  <label
+                    htmlFor={`provider-instance-${instanceId}-display-name`}
+                    className="text-xs font-medium text-foreground"
+                  >
+                    {uiText("Display name", undefined, undefined, uiLocale)}
+                  </label>
+                  <DraftInput
+                    id={`provider-instance-${instanceId}-display-name`}
+                    value={instance.displayName ?? ""}
+                    onCommit={updateDisplayName}
+                    placeholder={
+                      driverOption?.label ??
+                      uiText("Instance label", undefined, undefined, uiLocale)
+                    }
+                    spellCheck={false}
+                  />
+                </div>
+                <ProviderAccentColorPicker
+                  label={uiText("Accent color", undefined, undefined, uiLocale)}
+                  customColorLabel={`Custom accent color for ${displayName}`}
+                  value={accentColor}
+                  onCommit={updateAccentColor}
+                />
+              </div>
+            </div>
+            {driverOption !== undefined ? (
+              <div className={ACCOUNT_SECTION_CLASS_NAME}>
+                <ProviderInstanceDefaultsSection
+                  instanceId={instanceId}
+                  models={modelsForDisplay}
+                  hiddenModels={hiddenModels}
+                  defaultModel={instance.defaultModel}
+                  defaultModelOptions={instance.defaultModelOptions ?? []}
+                  driver={driverKind}
+                  subagentLimit={resolveAccountSubagentLimitField(instance)}
+                  defaultCodexContextWindowOverride={instance.defaultCodexContextWindowOverride}
+                  onContextDefaultChange={(value) => {
+                    const { defaultCodexContextWindowOverride: _previous, ...rest } = instance;
+                    onUpdate({
+                      ...rest,
+                      ...(value !== undefined ? { defaultCodexContextWindowOverride: value } : {}),
+                    });
+                  }}
+                  onConcurrencyDefaultChange={(limit) => {
+                    // Also migrates (removes) a legacy runtime value, so the
+                    // two stored limits can no longer disagree.
+                    onUpdate(buildAccountSubagentLimitUpdate(instance, limit));
+                  }}
+                  onChange={updateNewChatDefaults}
+                />
+              </div>
             ) : null}
-          </DialogHeader>
-          <DialogPanel className="px-0 pb-4">
-            <div>
-              {nativeHome || isDebugDataProfile ? (
-                <div className={DIALOG_SECTION_CLASS_NAME}>
-                  {nativeHome ? (
-                    <div className="mb-3 space-y-1 text-xs">
-                      <p className="font-medium">
-                        {isDebugDataProfile
-                          ? uiText("Private Debug native home", undefined, undefined, uiLocale)
-                          : uiText("Private provider home", undefined, undefined, uiLocale)}
-                      </p>
-                      <code className="block break-all text-muted-foreground">{nativeHome}</code>
-                      <p className="text-muted-foreground">
-                        {driverKind === "codex"
+          </Tabs.Panel>
+          <Tabs.Panel value="models" keepMounted className="mt-3 pb-2 outline-none">
+            {driverOption !== undefined ? (
+              <ProviderModelsSection
+                instanceId={instanceId}
+                driverKind={driverKind}
+                models={modelsForDisplay}
+                customModels={customModels}
+                hiddenModels={hiddenModels}
+                favoriteModels={favoriteModels}
+                modelOrder={modelOrder}
+                onChange={updateCustomModels}
+                onHiddenModelsChange={onHiddenModelsChange}
+                onFavoriteModelsChange={onFavoriteModelsChange}
+                onModelOrderChange={onModelOrderChange}
+              />
+            ) : (
+              <div className={ACCOUNT_SECTION_CLASS_NAME}>
+                <p className="text-xs text-muted-foreground">
+                  <UiMessage
+                    message={
+                      "This provider (<slot1></slot1>) isn''t in this version of Cafe Code. Its settings are kept but can''t be edited here."
+                    }
+                    slots={{
+                      slot1: <code className="text-foreground">{String(instance.driver)}</code>,
+                    }}
+                  />
+                </p>
+              </div>
+            )}
+          </Tabs.Panel>
+          <Tabs.Panel value="advanced" keepMounted className="pb-2 outline-none">
+            {nativeHome || isDebugDataProfile ? (
+              <div className={ACCOUNT_SECTION_CLASS_NAME}>
+                {nativeHome ? (
+                  <div className="mb-3 space-y-1 text-xs">
+                    <p className="font-medium">
+                      {isDebugDataProfile
+                        ? uiText("Private Debug native home", undefined, undefined, uiLocale)
+                        : uiText("Private provider home", undefined, undefined, uiLocale)}
+                    </p>
+                    <code className="block break-all text-muted-foreground">{nativeHome}</code>
+                    <p className="text-muted-foreground">
+                      {driverKind === "codex"
+                        ? uiText(
+                            "For manual sign-in, set CODEX_HOME to this folder when running codex login. Cafe creates the private home only after you enable the provider.",
+                            undefined,
+                            undefined,
+                            uiLocale,
+                          )
+                        : driverKind === "claudeAgent"
                           ? uiText(
-                              "For manual sign-in, set CODEX_HOME to this folder when running codex login. Cafe creates the private home only after you enable the provider.",
+                              "For manual sign-in, set HOME to this folder and CLAUDE_CONFIG_DIR to its .claude subfolder. Cafe does not reuse your default terminal login. Enable the provider first to create its private home.",
                               undefined,
                               undefined,
                               uiLocale,
                             )
-                          : driverKind === "claudeAgent"
+                          : driverKind === "gemini"
                             ? uiText(
-                                "For manual sign-in, set HOME to this folder and CLAUDE_CONFIG_DIR to its .claude subfolder. Cafe does not reuse your default terminal login. Enable the provider first to create its private home.",
+                                "Use Log in on this provider to sign in to its private home.",
                                 undefined,
                                 undefined,
                                 uiLocale,
                               )
-                            : driverKind === "gemini"
-                              ? uiText(
-                                  "Use Log in on this provider to sign in to its private home.",
-                                  undefined,
-                                  undefined,
-                                  uiLocale,
-                                )
-                              : uiText(
-                                  "Use Log in on this provider, or set GROK_HOME to this folder when running grok login. Enable the provider first to create its private home.",
-                                  undefined,
-                                  undefined,
-                                  uiLocale,
-                                )}
-                      </p>
-                    </div>
-                  ) : null}
-                  {isDebugDataProfile ? (
-                    <>
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="space-y-1">
-                          <label
-                            htmlFor={`provider-instance-${instanceId}-debug-sharing`}
-                            className="text-xs font-medium text-foreground"
-                          >
-                            {uiText(
-                              "Allow shared native provider state",
-                              undefined,
-                              undefined,
-                              uiLocale,
-                            )}
-                          </label>
-                          <p className="text-xs text-muted-foreground">
-                            {uiText(
-                              "Debug-only opt-in: this provider may use external or Production sign-in, configuration and history. The same online account still shares quota. Changing this setting reloads the provider and can end its active sessions.",
-                              undefined,
-                              undefined,
-                              uiLocale,
-                            )}
-                          </p>
-                        </div>
-                        <Switch
-                          id={`provider-instance-${instanceId}-debug-sharing`}
-                          aria-label={uiText(
+                            : uiText(
+                                "Use Log in on this provider, or set GROK_HOME to this folder when running grok login. Enable the provider first to create its private home.",
+                                undefined,
+                                undefined,
+                                uiLocale,
+                              )}
+                    </p>
+                  </div>
+                ) : null}
+                {isDebugDataProfile ? (
+                  <>
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="space-y-1">
+                        <label
+                          htmlFor={`provider-instance-${instanceId}-debug-sharing`}
+                          className="text-xs font-medium text-foreground"
+                        >
+                          {uiText(
                             "Allow shared native provider state",
                             undefined,
                             undefined,
                             uiLocale,
                           )}
-                          checked={instance.debugStateSharing === true}
-                          onCheckedChange={(checked) =>
-                            onUpdate({ ...instance, debugStateSharing: Boolean(checked) })
-                          }
-                        />
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          {uiText(
+                            "Debug-only opt-in: this provider may use external or Production sign-in, configuration and history. The same online account still shares quota. Changing this setting reloads the provider and can end its active sessions.",
+                            undefined,
+                            undefined,
+                            uiLocale,
+                          )}
+                        </p>
                       </div>
-                      <p className="mt-2 text-xs text-muted-foreground">
-                        {uiText(
-                          "Leave this off to use a private Debug home on supported providers. Provider executable updates can affect installations shared with Production.",
+                      <Switch
+                        id={`provider-instance-${instanceId}-debug-sharing`}
+                        aria-label={uiText(
+                          "Allow shared native provider state",
                           undefined,
                           undefined,
                           uiLocale,
                         )}
-                      </p>
-                    </>
-                  ) : null}
-                </div>
-              ) : null}
-              <div className={DIALOG_SECTION_CLASS_NAME}>
-                <div className="grid gap-4">
-                  <div className="grid gap-1.5">
-                    <label
-                      htmlFor={`provider-instance-${instanceId}-display-name`}
-                      className="text-xs font-medium text-foreground"
-                    >
-                      {uiText("Display name", undefined, undefined, uiLocale)}
-                    </label>
-                    <DraftInput
-                      id={`provider-instance-${instanceId}-display-name`}
-                      value={instance.displayName ?? ""}
-                      onCommit={updateDisplayName}
-                      placeholder={
-                        driverOption?.label ??
-                        uiText("Instance label", undefined, undefined, uiLocale)
-                      }
-                      spellCheck={false}
-                    />
-                  </div>
-                  <ProviderAccentColorPicker
-                    label={uiText("Accent color", undefined, undefined, uiLocale)}
-                    customColorLabel={`Custom accent color for ${displayName}`}
-                    value={accentColor}
-                    onCommit={updateAccentColor}
-                  />
-                </div>
+                        checked={instance.debugStateSharing === true}
+                        onCheckedChange={(checked) =>
+                          onUpdate({ ...instance, debugStateSharing: Boolean(checked) })
+                        }
+                      />
+                    </div>
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      {uiText(
+                        "Leave this off to use a private Debug home on supported providers. Provider executable updates can affect installations shared with Production.",
+                        undefined,
+                        undefined,
+                        uiLocale,
+                      )}
+                    </p>
+                  </>
+                ) : null}
               </div>
-
-              {driverOption !== undefined ? (
-                <div className={DIALOG_SECTION_CLASS_NAME}>
-                  <ProviderInstanceDefaultsSection
-                    instanceId={instanceId}
-                    models={modelsForDisplay}
-                    hiddenModels={hiddenModels}
-                    defaultModel={instance.defaultModel}
-                    defaultModelOptions={instance.defaultModelOptions ?? []}
-                    driver={driverKind}
-                    defaultMaxConcurrentSubagents={instance.defaultMaxConcurrentSubagents}
-                    defaultCodexContextWindowOverride={instance.defaultCodexContextWindowOverride}
-                    onContextDefaultChange={(value) => {
-                      const { defaultCodexContextWindowOverride: _previous, ...rest } = instance;
-                      onUpdate({
-                        ...rest,
-                        ...(value !== undefined
-                          ? { defaultCodexContextWindowOverride: value }
-                          : {}),
-                      });
-                    }}
-                    onConcurrencyDefaultChange={(limit) => {
-                      const { defaultMaxConcurrentSubagents: _previous, ...rest } = instance;
-                      onUpdate({
-                        ...rest,
-                        ...(limit !== undefined ? { defaultMaxConcurrentSubagents: limit } : {}),
-                      });
-                    }}
-                    onChange={updateNewChatDefaults}
-                  />
-                </div>
+            ) : null}
+            <div className={cn(ACCOUNT_SECTION_CLASS_NAME, "grid gap-4")}>
+              <div className="flex min-w-0 items-center gap-1">
+                <p className="text-xs text-muted-foreground">
+                  {uiText(
+                    "Saving these reloads the account and can end active chats.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )}
+                </p>
+                {driverKind && subagentLimitKey(driverKind) ? (
+                  <InfoTip label={uiText("About reloading", undefined, undefined, uiLocale)}>
+                    {uiText(
+                      "Change the subagent limit in Defaults or in the chat. It takes effect at the next safe idle turn.",
+                      undefined,
+                      undefined,
+                      uiLocale,
+                    )}
+                  </InfoTip>
+                ) : null}
+              </div>
+              {String(instanceId) !== String(instance.driver) ? (
+                <code className="break-all font-mono text-2xs text-subtle-foreground">
+                  {instanceId}
+                </code>
               ) : null}
-
-              {driverOption !== undefined ? (
-                <ProviderModelsSection
-                  instanceId={instanceId}
-                  driverKind={driverKind}
-                  models={modelsForDisplay}
-                  customModels={customModels}
-                  hiddenModels={hiddenModels}
-                  favoriteModels={favoriteModels}
-                  modelOrder={modelOrder}
-                  onChange={updateCustomModels}
-                  onHiddenModelsChange={onHiddenModelsChange}
-                  onFavoriteModelsChange={onFavoriteModelsChange}
-                  onModelOrderChange={onModelOrderChange}
+              {driverOption ? (
+                <ProviderSettingsForm
+                  definition={driverOption}
+                  value={instance.config}
+                  idPrefix={`provider-instance-${instanceId}`}
+                  variant="card"
+                  hiddenFieldKeys={hiddenSettingsFieldKeys}
+                  onChange={updateConfig}
                 />
-              ) : (
-                <div className={DIALOG_SECTION_CLASS_NAME}>
-                  <p className="text-xs text-muted-foreground">
-                    <UiMessage
-                      message={
-                        "This provider (<slot1></slot1>) isn''t in this version of Cafe Code. Its settings are kept but can''t be edited here."
-                      }
-                      slots={{
-                        slot1: <code className="text-foreground">{String(instance.driver)}</code>,
-                      }}
-                    />
-                  </p>
-                </div>
-              )}
-
-              <ProviderAdvancedSection
-                customizedCount={advancedCustomizedCount}
-                reloadDetail={
-                  driverKind && subagentLimitKey(driverKind)
-                    ? "To change the subagent limit without interrupting active work, use the account subagent limit above or the per-chat control; it applies at the next safe idle turn."
-                    : undefined
-                }
-              >
-                {driverOption ? (
-                  <ProviderSettingsForm
-                    definition={driverOption}
-                    value={instance.config}
-                    idPrefix={`provider-instance-${instanceId}`}
-                    variant="card"
-                    hiddenFieldKeys={hiddenSettingsFieldKeys}
-                    onChange={updateConfig}
-                  />
-                ) : null}
-                <ProviderEnvironmentSection
-                  environment={instance.environment ?? []}
-                  onChange={updateEnvironment}
+              ) : null}
+              <ProviderEnvironmentSection
+                environment={instance.environment ?? []}
+                onChange={updateEnvironment}
+              />
+              {driverKind === "grok" ? (
+                <GrokSandboxSettings
+                  placement="dialog"
+                  instance={instance}
+                  displayName={displayName}
+                  sandbox={liveProvider?.sandbox}
+                  onUpdate={onUpdate}
                 />
-                {driverKind === "grok" ? (
-                  <GrokSandboxSettings
-                    placement="dialog"
-                    instance={instance}
-                    displayName={displayName}
-                    sandbox={liveProvider?.sandbox}
-                    onUpdate={onUpdate}
-                  />
-                ) : null}
-              </ProviderAdvancedSection>
+              ) : null}
             </div>
-          </DialogPanel>
-        </DialogPopup>
-      </Dialog>
+          </Tabs.Panel>
+        </Tabs.Root>
+      ) : null}
     </div>
   );
 }
 
 // Finite source-owned labels/helpers only; no received or user data.
 const UI_PRESENTATION_SOURCES = {
-  deriveProviderSettingsFields,
   formatCodexRateLimitPresentation,
   getProviderSummary,
   getProviderCredentialExpiryPresentation,

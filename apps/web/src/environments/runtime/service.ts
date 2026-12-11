@@ -1235,6 +1235,17 @@ export function coalesceOrchestrationUiEvents(
   return coalesced;
 }
 
+function readHydratedEnvironmentIds(): ReadonlySet<EnvironmentId> {
+  const byId = useStore.getState().environmentStateById;
+  const hydrated = new Set<EnvironmentId>();
+  for (const [envId, envState] of Object.entries(byId)) {
+    if (envState?.bootstrapComplete) {
+      hydrated.add(envId as EnvironmentId);
+    }
+  }
+  return hydrated;
+}
+
 function syncProjectUiFromStore() {
   const projects = selectProjectsAcrossEnvironments(useStore.getState());
   const clientSettings = getClientSettings();
@@ -1243,7 +1254,9 @@ function syncProjectUiFromStore() {
       key: derivePhysicalProjectKey(project),
       logicalKey: deriveLogicalProjectKeyFromSettings(project, clientSettings),
       cwd: project.cwd,
+      environmentId: project.environmentId,
     })),
+    readHydratedEnvironmentIds(),
   );
 }
 
@@ -1252,8 +1265,13 @@ function syncThreadUiStateFromStore() {
   useUiStateStore.getState().syncThreads(
     threads.map((thread) => ({
       key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-      seedVisitedAt: thread.updatedAt ?? thread.createdAt,
+      // Environments with server-authoritative read cursors (`lastReadAt`) do
+      // not seed local `threadLastVisitedAtById` timestamps.
+      ...(thread.lastReadAt === undefined
+        ? { seedVisitedAt: thread.updatedAt ?? thread.createdAt }
+        : {}),
     })),
+    readHydratedEnvironmentIds(),
   );
   return threads;
 }
@@ -1294,15 +1312,7 @@ function applyRecoveredEventBatch(
 
   useStore.getState().applyOrchestrationEvents(uiEvents, environmentId);
   if (needsProjectUiSync) {
-    const projects = selectProjectsAcrossEnvironments(useStore.getState());
-    const clientSettings = getClientSettings();
-    useUiStateStore.getState().syncProjects(
-      projects.map((project) => ({
-        key: derivePhysicalProjectKey(project),
-        logicalKey: deriveLogicalProjectKeyFromSettings(project, clientSettings),
-        cwd: project.cwd,
-      })),
-    );
+    syncProjectUiFromStore();
   }
 
   const needsThreadUiSync = events.some(
@@ -1345,6 +1355,11 @@ export function applyEnvironmentThreadDetailEvent(
 }
 
 function applyShellEvent(event: OrchestrationShellStreamEvent, environmentId: EnvironmentId) {
+  if (event.kind === "thread-read-updated") {
+    useStore.getState().applyShellEvent(event, environmentId);
+    return;
+  }
+
   if (
     !shouldApplyProjectionEvent({
       current: readLastAppliedProjectionVersion(environmentId),
@@ -1874,6 +1889,40 @@ async function ensureSavedEnvironmentConnection(
             if (current)
               store.patch(activeRecord.environmentId, {
                 serverConfig: projectServerConfigSettings(current, payload),
+              });
+          },
+          onClientSettingsUpdated: (payload) => {
+            if (pendingEntry.cancelled) return;
+            const store = useSavedEnvironmentRuntimeStore.getState();
+            const current = store.byId[activeRecord.environmentId]?.serverConfig;
+            if (current)
+              store.patch(activeRecord.environmentId, {
+                serverConfig: { ...current, clientSettings: payload.clientSettings },
+              });
+          },
+          onKeybindingsUpdated: (payload) => {
+            if (pendingEntry.cancelled) return;
+            const store = useSavedEnvironmentRuntimeStore.getState();
+            const current = store.byId[activeRecord.environmentId]?.serverConfig;
+            if (current)
+              store.patch(activeRecord.environmentId, {
+                serverConfig: {
+                  ...current,
+                  keybindings: payload.keybindings,
+                  issues: payload.issues,
+                },
+              });
+          },
+          onWorkspaceStateUpdated: (payload) => {
+            if (pendingEntry.cancelled) return;
+            const store = useSavedEnvironmentRuntimeStore.getState();
+            const current = store.byId[activeRecord.environmentId]?.serverConfig;
+            if (current)
+              store.patch(activeRecord.environmentId, {
+                serverConfig: {
+                  ...current,
+                  workspaceState: payload.workspaceState,
+                },
               });
           },
           onProviderStatuses: (payload) => {

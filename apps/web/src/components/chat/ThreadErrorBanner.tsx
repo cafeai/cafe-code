@@ -9,7 +9,7 @@ import { Button } from "../ui/button";
 import { CircleAlertIcon, XIcon } from "lucide-react";
 
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
-import { getClientSettingsSnapshot } from "../../hooks/clientSettingsState";
+import { getWorkspaceServerConfig } from "../../environments/workspaceApi";
 import { useStore } from "../../store";
 import { shouldShowThreadErrorBanner } from "../../providerErrorPresentation";
 import {
@@ -49,8 +49,10 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
   const [dismissedErrorsByScope, setDismissedErrorsByScope] = useState<
     Readonly<Record<string, { error: string; occurrence: TaskAtriumErrorDismissal | null }>>
   >({});
-  const dismissedTaskAtriumErrors = useSettings((settings) => settings.dismissedTaskAtriumErrors);
-  const { updateSettings } = useUpdateSettings();
+  const dismissedTaskAtriumErrors = useSettings((settings) => settings.dismissedTaskAtriumErrors, {
+    environmentId,
+  });
+  const { updateSettings } = useUpdateSettings({ environmentId });
   const summary = useStore(
     (state) => state.environmentStateById[environmentId]?.sidebarThreadSummaryById[threadId],
   );
@@ -125,13 +127,24 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
     // dismissing them must not acknowledge an unrelated provider failure.
     if (!occurrence || !isProviderFailure) return;
     const copies = collectCodexAppServerExitDismissals(useStore.getState(), environmentId, error);
+    const liveDismissals =
+      getWorkspaceServerConfig(environmentId)?.clientSettings.dismissedTaskAtriumErrors ??
+      dismissedTaskAtriumErrors;
     updateSettings({
-      dismissedTaskAtriumErrors: mergeTaskAtriumErrorDismissals(
-        getClientSettingsSnapshot().dismissedTaskAtriumErrors,
-        [...copies, occurrence],
-      ),
+      dismissedTaskAtriumErrors: mergeTaskAtriumErrorDismissals(liveDismissals, [
+        ...copies,
+        occurrence,
+      ]),
     });
-  }, [environmentId, error, isProviderFailure, occurrence, scopeKey, updateSettings]);
+  }, [
+    dismissedTaskAtriumErrors,
+    environmentId,
+    error,
+    isProviderFailure,
+    occurrence,
+    scopeKey,
+    updateSettings,
+  ]);
 
   // Switching servers remounts this banner. Read the same bounded persisted
   // occurrence watermarks that dismissal already writes for the Atrium, so a
