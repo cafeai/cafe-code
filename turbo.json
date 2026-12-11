@@ -69,6 +69,7 @@
     },
     "test": {
       "cache": false,
+      "passThroughEnv": ["CARGO", "CARGO_HOME", "RUSTC", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
       "outputs": []
     }
   }

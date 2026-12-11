@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   clearWebRtcHelperProbeCacheForTests,
   resolveVerifiedWebRtcHelperPath,
@@ -22,6 +22,27 @@ function writeExecutableScript(dir: string, name: string, source: string): strin
 describe("WebRtcHelperClient", () => {
   const tempDirs: string[] = [];
   const clients: WebRtcHelperClient[] = [];
+  let nativeHelperRoot: string | undefined;
+  let compiledBinary: string | null = null;
+
+  beforeAll(async () => {
+    nativeHelperRoot = mkdtempSync(join(tmpdir(), "cafe-webrtc-helper-test-"));
+    const outputPath = join(
+      nativeHelperRoot,
+      process.platform === "win32" ? "cafe-webrtc-helper.exe" : "cafe-webrtc-helper",
+    );
+    const { ensureNativeWebRtcHelper } =
+      await import("../../scripts/build-native-webrtc-helper.mjs");
+    compiledBinary = ensureNativeWebRtcHelper({ outputPath, optional: false });
+  }, 120_000);
+
+  afterAll(() => {
+    clearWebRtcHelperProbeCacheForTests();
+    if (nativeHelperRoot) {
+      rmSync(nativeHelperRoot, { recursive: true, force: true });
+      nativeHelperRoot = undefined;
+    }
+  });
 
   afterEach(async () => {
     clearWebRtcHelperProbeCacheForTests();
@@ -61,9 +82,10 @@ describe("WebRtcHelperClient", () => {
   });
 
   it("probes the built native cafe-webrtc-helper binary and cleanly rejects invalid SDP", async () => {
-    const verified = resolveVerifiedWebRtcHelperPath();
+    expect(compiledBinary).not.toBeNull();
+    const verified = resolveVerifiedWebRtcHelperPath({ candidatePath: compiledBinary! });
     if (!verified) {
-      throw new Error("Expected built cafe-webrtc-helper binary in apps/server/dist.");
+      throw new Error("Expected compiled cafe-webrtc-helper binary to verify cleanly.");
     }
 
     const client = new WebRtcHelperClient({ candidatePath: verified });
