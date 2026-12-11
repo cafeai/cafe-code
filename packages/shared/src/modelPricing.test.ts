@@ -295,6 +295,7 @@ describe("resolveModelRate", () => {
   });
 
   it.each([
+    ["gpt-6.3-astra", { input: 8, cachedInput: 0.4, cacheWrite: 10, output: 40 }],
     ["gpt-6.2-astra", { input: 8, cachedInput: 0.4, cacheWrite: 10, output: 40 }],
     ["gpt-6.2-sol", { input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10 }],
     ["gpt-6.1-sol", { input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10 }],
@@ -492,6 +493,7 @@ describe("rollUpCost", () => {
 
   it.each([
     ["gpt-6-astra", 10.35, 4.65],
+    ["gpt-6.3-astra", 8.04, 3.96],
     ["gpt-6.2-astra", 8.04, 3.96],
     ["gpt-6.2-sol", 2.01, 0.99],
   ] as const)(

@@ -43,6 +43,7 @@ const cachedRateLimitsSchema = quotaSchema.extend({
         individualLimit: z
           .object({
             limit: z.string(),
+            unit: z.enum(["credit", "usd"]).optional(),
             used: z.string(),
             remainingPercent: z.number().finite(),
             resetsAtEpochSeconds: nullableQuotaNumber,
@@ -165,6 +166,9 @@ function cachedRateLimits(provider: ServerProvider) {
         individualLimit: snapshot?.individualLimit
           ? {
               limit: snapshot.individualLimit.limit,
+              ...(snapshot.individualLimit.unit !== undefined
+                ? { unit: snapshot.individualLimit.unit }
+                : {}),
               used: snapshot.individualLimit.used,
               remainingPercent: snapshot.individualLimit.remainingPercent,
               resetsAtEpochSeconds: snapshot.individualLimit.resetsAt,

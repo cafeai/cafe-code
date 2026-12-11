@@ -304,6 +304,17 @@ function formatCreditValue(
   );
 }
 
+function formatSpendAmount(
+  amount: string,
+  unit: NonNullable<ServerProviderAccountRateLimitSnapshot["individualLimit"]>["unit"],
+): string {
+  if (unit !== "usd") return amount;
+  // Keep the reported decimal precision, including values beyond floating-point
+  // precision. Leave a nondecimal provider label exactly as reported.
+  const usd = /^([+-]?)(\d+(?:\.\d+)?)$/u.exec(amount);
+  return usd ? `${usd[1]}$${usd[2]}` : amount;
+}
+
 function formatSnapshot(
   snapshot: ServerProviderAccountRateLimitSnapshot,
   options: FormatOptions,
@@ -349,18 +360,23 @@ function formatSnapshot(
   }
   const individual = snapshot.individualLimit;
   if (individual) {
-    // One row for one limit: amount, remaining share and reset together.
-    const remaining = Number.isFinite(individual.remainingPercent)
-      ? uiText(" ({percent} left)", { percent: formatPercentage(individual.remainingPercent) })
-      : "";
+    // Codex reports 100% for uncapped budgets for wire compatibility. Only a
+    // finite cap has a meaningful remaining percentage.
+    const unlimited = individual.limit === "unlimited";
+    const remaining =
+      !unlimited && Number.isFinite(individual.remainingPercent)
+        ? uiText(" ({percent} left)", { percent: formatPercentage(individual.remainingPercent) })
+        : "";
     const reset = formatResetTime(individual.resetsAt, options);
     append(
       uiText("Individual spend limit"),
       uiText(
         "{used} used of {limit}{remaining}{resetKnown, select, yes {, resets {reset}} other {}}",
         {
-          used: individual.used,
-          limit: individual.limit,
+          used: formatSpendAmount(individual.used, individual.unit),
+          limit: unlimited
+            ? uiText("Unlimited")
+            : formatSpendAmount(individual.limit, individual.unit),
           remaining,
           resetKnown: reset ? "yes" : "no",
           reset: reset ?? "",

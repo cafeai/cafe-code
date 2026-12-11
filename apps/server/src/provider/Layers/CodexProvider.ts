@@ -97,6 +97,7 @@ const REASONING_EFFORT_LABELS: Readonly<Record<string, string>> = {
   xhigh: "Extra High",
   max: "Max",
   ultra: "Ultra",
+  persistent: "Persistent",
 };
 
 function reasoningEffortLabel(reasoningEffort: string): string {
@@ -479,7 +480,16 @@ function mapRawSpendControlLimit(
   ) {
     return undefined;
   }
-  return { limit, remainingPercent, resetsAt, used };
+  const unit = record.unit;
+  return {
+    limit,
+    remainingPercent,
+    resetsAt,
+    // The raw usage endpoint can return new or malformed unit metadata. Only
+    // the documented unit values can identify a currency in the renderer.
+    ...(unit === "credit" || unit === "usd" ? { unit } : {}),
+    used,
+  };
 }
 
 function mapRawRateLimitReachedType(value: unknown): string | null | undefined {
@@ -930,11 +940,20 @@ function inheritedCodexReasoningCapabilities(): ModelCapabilities {
   });
 }
 
-// The current native Codex guide explicitly lists both GPT-6.2 IDs. Its
+// The current native Codex guide lists GPT-6.3 Astra and both GPT-6.2 IDs. Its
 // account/client-selected effort is intentionally not taken from API defaults:
 // https://learn.chatgpt.com/docs/models
 // Fallback presence is discovery metadata, not fresh entitlement. The exact
 // account's live model/list still owns visibility and all reported controls.
+const ASTRA_63_CODEX_MODEL: ServerProviderModel = {
+  slug: "gpt-6.3-astra",
+  name: "GPT-6.3-Astra",
+  isCustom: false,
+  capabilities: {
+    ...inheritedCodexReasoningCapabilities(),
+    inputModalities: ["text", "image"],
+  },
+};
 const ASTRA_62_CODEX_MODEL: ServerProviderModel = {
   slug: "gpt-6.2-astra",
   name: "GPT-6.2-Astra",
@@ -1023,6 +1042,7 @@ const LUNA_CODEX_MODEL: ServerProviderModel = {
 };
 const KNOWN_CUSTOM_CODEX_MODELS: ReadonlyMap<string, ServerProviderModel> = new Map([
   [ASTRA_CODEX_MODEL.slug, { ...ASTRA_CODEX_MODEL, isCustom: true }],
+  [ASTRA_63_CODEX_MODEL.slug, { ...ASTRA_63_CODEX_MODEL, isCustom: true }],
   [ASTRA_62_CODEX_MODEL.slug, { ...ASTRA_62_CODEX_MODEL, isCustom: true }],
   [SOL_62_CODEX_MODEL.slug, { ...SOL_62_CODEX_MODEL, isCustom: true }],
   [SOL_61_CODEX_MODEL.slug, { ...SOL_61_CODEX_MODEL, isCustom: true }],
@@ -1036,6 +1056,7 @@ const KNOWN_CUSTOM_CODEX_MODELS: ReadonlyMap<string, ServerProviderModel> = new 
 // models before the full app-server diagnostic path has ever populated cache.
 const STATIC_CODEX_MODELS: ReadonlyArray<ServerProviderModel> = [
   { ...SOL_62_CODEX_MODEL, isDefault: true },
+  ASTRA_63_CODEX_MODEL,
   ASTRA_62_CODEX_MODEL,
   ASTRA_CODEX_MODEL,
   SOL_61_CODEX_MODEL,

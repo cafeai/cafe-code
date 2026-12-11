@@ -1586,6 +1586,7 @@ describe("Cafe Code MCP server", () => {
                 spendControlReached: true,
                 individualLimit: {
                   limit: "100.00",
+                  unit: "usd",
                   used: "75.00",
                   remainingPercent: 25,
                   resetsAt: 1_793_900_000,
@@ -1624,6 +1625,7 @@ describe("Cafe Code MCP server", () => {
       spendControlReached: true,
       individualLimit: {
         limit: "100.00",
+        unit: "usd",
         used: "75.00",
         remainingPercent: 25,
         resetsAtEpochSeconds: 1_793_900_000,

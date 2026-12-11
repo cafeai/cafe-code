@@ -3054,7 +3054,8 @@ export const CODEX_SUMMARY_HISTORY_PAGE_TURN_LIMIT = 16;
 export const CODEX_SUMMARY_HISTORY_MAX_PAGES = 16;
 export const CODEX_SUMMARY_HISTORY_MAX_TURNS = 200;
 
-type CodexSummaryHistoryTurn = EffectCodexSchema.V2ThreadTurnsListResponse__Turn;
+// The stable response field survives changes to the generated nested type name.
+type CodexSummaryHistoryTurn = EffectCodexSchema.V2ThreadTurnsListResponse["data"][number];
 
 /**
  * Read the newest bounded window of summarized turns and restore chronological
@@ -3249,12 +3250,15 @@ export function isCodexPrivateMetadataNotification(method: string): boolean {
   // logging and child ownership can treat it as ordinary conversation work.
   // 0.172 adds provisional search results with conversation metadata and
   // snippets. Cafe never requests partial search, so those rows stay private.
+  // 0.177 streams separate thread/sample requests by RPC ID. Cafe does not
+  // initiate samples, and their provisional text is never transcript output.
   return (
     method === "thread/attachment/updated" ||
     method === "account/gatewayOAuth/changed" ||
     method === "thread/section/changed" ||
     method === "thread/prediction/updated" ||
-    method === "thread/search/partial"
+    method === "thread/search/partial" ||
+    method === "thread/sample/textDelta"
   );
 }
 
@@ -5325,7 +5329,8 @@ export function sanitizeCodexProtocolDiagnosticPayload(input: {
     method === "thread/prediction/updated" ||
     method === "thread/attachment/updated" ||
     method === "thread/section/changed" ||
-    method === "thread/search/partial"
+    method === "thread/search/partial" ||
+    method === "thread/sample/textDelta"
   ) {
     // This defense also covers typed-client decode failures, whose schema
     // issue can embed private attachment values or speculative text before the

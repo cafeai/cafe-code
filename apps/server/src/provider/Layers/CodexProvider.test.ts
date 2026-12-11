@@ -869,18 +869,17 @@ describe("Codex picker model/list refresh", () => {
   );
 
   it.each([
-    ["gpt-6.1-terra", "GPT-6.1-Terra"],
-    ["gpt-6.2-astra", "GPT-6.2-Astra"],
-    ["gpt-6.2-sol", "GPT-6.2-Sol"],
-  ])("offers %s without inventing a default effort or paid tier", (slug, name) => {
+    ["gpt-6.1-terra", "GPT-6.1-Terra", undefined],
+    ["gpt-6.2-astra", "GPT-6.2-Astra", ["text", "image"]],
+    ["gpt-6.2-sol", "GPT-6.2-Sol", ["text", "image"]],
+    ["gpt-6.3-astra", "GPT-6.3-Astra", ["text", "image"]],
+  ])("offers %s without inventing a default effort or paid tier", (slug, name, inputModalities) => {
     const models = fallbackCodexModelsFromSettings(decodeCodexSettings({ customModels: [slug] }));
     const matching = models.filter((model) => model.slug === slug);
     expect(matching).toHaveLength(1);
     const row = matching[0]!;
     expect(row).toMatchObject({ slug, name, isCustom: false });
-    if (slug.startsWith("gpt-6.2-")) {
-      expect(row.capabilities?.inputModalities).toEqual(["text", "image"]);
-    }
+    expect(row.capabilities?.inputModalities).toEqual(inputModalities);
     const descriptors = row.capabilities?.optionDescriptors ?? [];
     expect(descriptors).toMatchObject([
       {
@@ -966,6 +965,48 @@ describe("Codex picker model/list refresh", () => {
         },
       ],
     });
+  });
+
+  it("offers Persistent for Astra only when the native catalog advertises it", async () => {
+    const slug = "gpt-6.3-astra";
+    const client = makeModelListClient(() =>
+      Effect.succeed({
+        data: [
+          {
+            ...makeModel(slug),
+            inputModalities: ["text", "image", "audio"],
+            supportedReasoningEfforts: [
+              { reasoningEffort: "medium", description: "Balanced effort" },
+              { reasoningEffort: "persistent", description: "Sustained work" },
+            ],
+          },
+        ],
+      }),
+    );
+    const models = await Effect.runPromise(requestAllCodexModelsWithClient(client));
+    expect(models[0]?.capabilities).toMatchObject({
+      inputModalities: ["text", "image"],
+      optionDescriptors: expect.arrayContaining([
+        expect.objectContaining({
+          id: "reasoningEffort",
+          currentValue: "medium",
+          options: [
+            { id: "medium", label: "Medium", isDefault: true },
+            { id: "persistent", label: "Persistent" },
+          ],
+        }),
+      ]),
+    });
+    const fallback = fallbackCodexModelsFromSettings(decodeCodexSettings({})).find(
+      (model) => model.slug === slug,
+    );
+    const effort = fallback?.capabilities?.optionDescriptors?.find(
+      (descriptor) => descriptor.id === "reasoningEffort",
+    );
+    expect(effort?.type).toBe("select");
+    expect(effort?.type === "select" && effort.options.some(({ id }) => id === "persistent")).toBe(
+      false,
+    );
   });
 
   it("keeps live Sol 6.1 defaults and narrower backend controls authoritative", async () => {

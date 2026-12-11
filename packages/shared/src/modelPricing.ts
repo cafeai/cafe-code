@@ -91,6 +91,9 @@ const BUNDLED_RATES: ReadonlyArray<readonly [prefix: string, rate: ModelRate]> =
   ["claude-fable", { input: 10, cachedInput: 1, cacheWrite: 12.5, output: 50 }],
   ["claude", { input: 3, cachedInput: 0.3, cacheWrite: 3.75, output: 15 }],
   // OpenAI
+  // Astra 6.3 uses the standard short-context, 30-minute cache-write rates.
+  // https://developers.openai.com/api/docs/models/gpt-6.3-astra
+  ["gpt-6.3-astra", { input: 8, cachedInput: 0.4, cacheWrite: 10, output: 40 }],
   // Verified 2026-11-18 against the separate official model pages:
   // https://developers.openai.com/api/docs/models/gpt-6.2-astra
   // https://developers.openai.com/api/docs/models/gpt-6.2-sol

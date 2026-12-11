@@ -4364,6 +4364,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
                 expected: { spendControlReached: false, individualLimit: expectedLimit },
               },
               {
+                label: "native USD spend retains its explicit unit",
+                payload: {
+                  spend_control: { individual_limit: { ...nativeLimit, unit: "usd" } },
+                },
+                expected: { individualLimit: { ...expectedLimit, unit: "usd" } },
+              },
+              {
+                label: "unknown spend units do not change the reported amounts",
+                payload: {
+                  spend_control: { individual_limit: { ...nativeLimit, unit: "other" } },
+                },
+                expected: { individualLimit: expectedLimit },
+              },
+              {
                 label: "null native container overrides stale flattened fields",
                 payload: {
                   spend_control: null,

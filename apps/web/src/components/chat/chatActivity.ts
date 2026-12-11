@@ -78,16 +78,19 @@ export function deriveChatActivityPresentation(input: {
     };
   if (input.connecting) return { ...base, label: uiText("Connecting…"), canInspect: false };
   if (input.preparing) return { ...base, label: uiText("Preparing workspace…"), canInspect: false };
+  const latestItemType = (foreground.at(-1)?.payload as Record<string, unknown> | undefined)
+    ?.itemType;
+  // A native rest can begin while an earlier text item still appears to be
+  // streaming. The latest exact foreground item owns the resting status.
+  if (latestItemType === "sleep") return { ...base, label: uiText("Resting…") };
   if (input.running && input.streaming) return { ...base, label: uiText("Working…") };
   if (input.running && foreground.length) {
-    const latest = foreground.at(-1)!;
-    const itemType = (latest.payload as Record<string, unknown> | null)?.itemType;
     return {
       ...base,
       label:
-        itemType === "command_execution"
+        latestItemType === "command_execution"
           ? uiText("Running command…")
-          : itemType === "context_compaction"
+          : latestItemType === "context_compaction"
             ? uiText("Compacting context…")
             : uiText("Waiting for a tool…"),
     };

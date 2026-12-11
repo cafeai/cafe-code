@@ -3665,6 +3665,32 @@ function mapItemLifecycle(
   if (!item || !payload) {
     return undefined;
   }
+  if (item.type === "sleep") {
+    // A native rest belongs to its exact foreground item and turn. Child
+    // notifications can be routed to the same Cafe turn but cannot mark its
+    // root as resting. Native start/completion own the lifetime, so retain
+    // no predicted deadline or requested duration in presentation events.
+    if (
+      !isProviderTaskOwner(event.taskOwner) ||
+      event.taskOwner.type !== "root" ||
+      !event.turnId ||
+      event.itemId !== item.id ||
+      lifecycle === "item.updated" ||
+      !(lifecycle === "item.started"
+        ? readPayload(EffectCodexSchema.V2ItemStartedNotification, event.payload)
+        : readPayload(EffectCodexSchema.V2ItemCompletedNotification, event.payload))
+    )
+      return undefined;
+    return {
+      ...runtimeEventBase(event, canonicalThreadId, { rawPayload: { itemType: "sleep" } }),
+      type: lifecycle,
+      payload: {
+        itemType: "sleep",
+        status: lifecycle === "item.started" ? "inProgress" : "completed",
+        taskOwner: event.taskOwner,
+      },
+    };
+  }
   const itemType = toCanonicalItemType(item.type);
   if (itemType === "unknown" && lifecycle !== "item.updated") {
     return undefined;

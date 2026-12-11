@@ -5,6 +5,7 @@ import {
   type OrchestrationThreadActivity,
 } from "@cafecode/contracts";
 import { describe, expect, it } from "vitest";
+import { deriveWorkLogEntries, workLogDisplayLabel } from "../../session-logic";
 import { deriveChatActivityPresentation } from "./chatActivity";
 
 const runtimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000001");
@@ -79,5 +80,46 @@ describe("composer activity presentation", () => {
         ?.label,
     ).toBe("Working…");
     expect(deriveChatActivityPresentation({ ...base, activities: [started] })).toBeNull();
+  });
+
+  it("shows a rest until the exact running turn's native item completes", () => {
+    const started: OrchestrationThreadActivity = {
+      id: EventId.make("rest-start"),
+      turnId,
+      kind: "tool.started",
+      tone: "tool",
+      summary: "Resting",
+      createdAt: "2026-12-12T00:00:00.000Z",
+      sequence: 1,
+      payload: { itemId: "rest-item", itemType: "sleep", status: "inProgress" },
+    };
+    const completed: OrchestrationThreadActivity = {
+      ...started,
+      id: EventId.make("rest-end"),
+      kind: "tool.completed",
+      summary: "Rest finished",
+      sequence: 2,
+      payload: { itemId: "rest-item", itemType: "sleep", status: "completed" },
+    };
+    const running = { ...base, running: true };
+    expect(deriveChatActivityPresentation({ ...running, activities: [started] })?.label).toBe(
+      "Resting…",
+    );
+    expect(
+      deriveChatActivityPresentation({ ...running, activities: [started], streaming: true })?.label,
+    ).toBe("Resting…");
+    const foreignCompletion = { ...completed, turnId: TurnId.make("other-turn") };
+    expect(
+      deriveChatActivityPresentation({ ...running, activities: [started, foreignCompletion] })
+        ?.label,
+    ).toBe("Resting…");
+    expect(
+      deriveChatActivityPresentation({ ...running, activities: [completed, started] })?.label,
+    ).toBe("Working…");
+    expect(deriveChatActivityPresentation({ ...base, activities: [started] })).toBeNull();
+    expect(deriveWorkLogEntries([started], turnId).map(workLogDisplayLabel)).toEqual(["Resting"]);
+    expect(deriveWorkLogEntries([started, completed], turnId).map(workLogDisplayLabel)).toEqual([
+      "Rest finished",
+    ]);
   });
 });

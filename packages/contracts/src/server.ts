@@ -121,6 +121,8 @@ export const ServerProviderAccountSpendControlLimit = Schema.Struct({
   limit: TrimmedNonEmptyString,
   remainingPercent: Schema.Number,
   resetsAt: NonNegativeInt,
+  // Older snapshots omit the unit. Keep the exact provider amounts as strings.
+  unit: Schema.optionalKey(Schema.Literals(["credit", "usd"])),
   used: TrimmedNonEmptyString,
 });
 export type ServerProviderAccountSpendControlLimit =

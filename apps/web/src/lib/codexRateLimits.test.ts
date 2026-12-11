@@ -464,6 +464,30 @@ describe("codexRateLimits", () => {
     ]);
   });
 
+  it.each([
+    ["100000000000000000.00", "$100000000000000000.00 (100% left)"],
+    ["unlimited", "Unlimited"],
+  ])("renders known USD spend exactly for a %s cap", (limit, displayedLimit) => {
+    const summary = formatCodexRateLimitSummary(
+      {
+        checkedAt: "2026-09-29T00:00:00.000Z",
+        rateLimits: {
+          individualLimit: {
+            used: "9007199254740993.030",
+            limit,
+            unit: "usd",
+            remainingPercent: 100,
+            resetsAt: 1_780_172_059,
+          },
+        },
+      },
+      { locale: "en-US", timeZone: "UTC" },
+    );
+    expect(summary?.details[0]?.value).toContain(
+      `$9007199254740993.030 used of ${displayedLimit}, resets `,
+    );
+  });
+
   it("does not interpret an unknown reason or infer exhaustion from absent fields", () => {
     const summary = formatCodexRateLimitSummary({
       checkedAt: "2026-09-29T00:00:00.000Z",

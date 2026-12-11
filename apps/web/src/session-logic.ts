@@ -911,6 +911,7 @@ export function deriveWorkLogEntries(
       (activity) =>
         activity.kind !== "tool.started" ||
         isContextCompactionActivity(activity) ||
+        asRecord(activity.payload)?.itemType === "sleep" ||
         readClaudeCommandInspection(activity.payload) !== undefined,
     )
     // Reject malformed/future summary contracts instead of falling through to

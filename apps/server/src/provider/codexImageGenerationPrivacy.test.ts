@@ -11,6 +11,7 @@ const privateFields = {
   inputImages: [
     { path: "/private/image-input-sentinel.png", sha256: "private-image-digest-sentinel" },
   ],
+  imageMetadata: { upstream: "private-image-metadata-sentinel" },
 };
 
 it.each([
@@ -30,6 +31,7 @@ it.each([
       ...reference,
       generationId: privateFields.generationId,
       inputImages: privateFields.inputImages,
+      imageMetadata: privateFields.imageMetadata,
     };
     const before = encodeJson(original);
     const projected = redactCodexImageGenerationMetadata(original);
@@ -72,6 +74,7 @@ it("redacts own image occurrences in arbitrary nested protocol/history container
   expect(image).toHaveProperty("fileId", privateFields.fileId);
   expect(image).toHaveProperty("generationId", privateFields.generationId);
   expect(image).toHaveProperty("inputImages", privateFields.inputImages);
+  expect(image).toHaveProperty("imageMetadata", privateFields.imageMetadata);
 });
 
 it("preserves safe non-image JSON and its identity", () => {
@@ -187,7 +190,7 @@ it("never invokes accessors or string/JSON coercion during refusal", () => {
   expect(redactCodexImageGenerationMetadata(accessor)).toBe(OMITTED);
   expect(redactCodexImageGenerationMetadata(nested)).toBe(OMITTED);
   expect(encodeJson(redactCodexImageGenerationMetadata(coercible))).not.toContain("private-image-");
-  for (const key of ["inputImages", "fileId", "generationId"]) {
+  for (const key of ["inputImages", "fileId", "generationId", "imageMetadata"]) {
     const omittedAccessor = Object.defineProperty({ type: "imageGeneration", id: "image-1" }, key, {
       get: () => {
         reads += 1;

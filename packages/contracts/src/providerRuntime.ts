@@ -135,6 +135,7 @@ export const TOOL_LIFECYCLE_ITEM_TYPES = [
   "image_view",
   "image_generation",
   "context_compaction",
+  "sleep",
 ] as const;
 
 export const ToolLifecycleItemType = Schema.Literals(TOOL_LIFECYCLE_ITEM_TYPES);

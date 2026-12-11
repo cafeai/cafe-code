@@ -4809,6 +4809,100 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
       }),
   );
 
+  it.effect("projects only the admitted root rest's exact native start and completion", () =>
+    Effect.gen(function* () {
+      const { adapter, runtime } = yield* startLifecycleRuntime();
+      const barrierId = asEventId("rest-lifecycle-barrier");
+      const eventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.eventId === barrierId),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      const base = {
+        kind: "notification" as const,
+        provider: ProviderDriverKind.make("codex"),
+        threadId: asThreadId("thread-1"),
+        createdAt: "2026-12-12T00:00:00.000Z",
+      };
+      const native = {
+        threadId: "native-thread",
+        turnId: "native-turn",
+        item: { type: "sleep" as const, id: "rest-item", durationMs: 120_000 },
+      };
+      const started = {
+        ...base,
+        id: asEventId("rest-started"),
+        method: "item/started",
+        turnId: asTurnId("cafe-turn"),
+        itemId: asItemId(native.item.id),
+        taskOwner: { type: "root" as const },
+        payload: { ...native, startedAtMs: 1 },
+      };
+      yield* runtime.emit({
+        ...started,
+        id: asEventId("child-rest-started"),
+        taskOwner: { type: "child", id: "child-thread" },
+      });
+      yield* runtime.emit({
+        ...started,
+        id: asEventId("wrong-rest-item"),
+        itemId: asItemId("other"),
+      });
+      yield* runtime.emit({
+        ...started,
+        id: asEventId("wrong-rest-lifecycle"),
+        payload: { ...native, completedAtMs: 2 },
+      });
+      yield* runtime.emit(started);
+      const completed = {
+        ...started,
+        id: asEventId("rest-completed"),
+        method: "item/completed",
+        payload: { ...native, completedAtMs: 2 },
+      };
+      yield* runtime.emit(completed);
+      yield* runtime.emit({ ...base, id: barrierId, method: "warning", message: "Rest barrier" });
+
+      const events = Array.from(yield* Fiber.join(eventsFiber)).filter(
+        (event) => event.eventId !== barrierId,
+      );
+      assert.deepEqual(
+        events.map((event) => [
+          event.eventId,
+          event.type,
+          event.turnId,
+          event.itemId,
+          event.payload,
+        ]),
+        [
+          [
+            started.id,
+            "item.started",
+            started.turnId,
+            started.itemId,
+            {
+              itemType: "sleep",
+              status: "inProgress",
+              taskOwner: started.taskOwner,
+            },
+          ],
+          [
+            completed.id,
+            "item.completed",
+            completed.turnId,
+            completed.itemId,
+            {
+              itemType: "sleep",
+              status: "completed",
+              taskOwner: completed.taskOwner,
+            },
+          ],
+        ],
+      );
+      assert.equal(runtime.sendTurnImpl.mock.calls.length, 0);
+    }),
+  );
+
   it.effect(
     "retains exact child ownership on compaction without adopting its native target data",
     () =>

@@ -517,6 +517,70 @@ async function waitForTabEntrance() {
 }
 
 describe("provider-specific composer menu actions", () => {
+  it("sends the selected Persistent mode for Astra 6.3", async (context) => {
+    const owner = createComposerOwner(context, "composer-controls");
+    await owner.run(async () => {
+      const instanceId = ProviderInstanceId.make("codex");
+      const slug = "gpt-6.3-astra";
+      const selection = createModelSelection(instanceId, slug);
+      const codex: ServerProvider = {
+        ...provider("codex", instanceId, "Codex personal"),
+        codexModelCatalogSource: "native",
+        models: [
+          {
+            slug,
+            name: "GPT-6.3-Astra",
+            isCustom: false,
+            capabilities: createModelCapabilities({
+              optionDescriptors: [
+                {
+                  id: "reasoningEffort",
+                  label: "Reasoning",
+                  type: "select",
+                  currentValue: "medium",
+                  options: [
+                    { id: "medium", label: "Medium", isDefault: true },
+                    { id: "persistent", label: "Persistent" },
+                  ],
+                },
+              ],
+            }),
+          },
+        ],
+      };
+      const onSend = vi.fn<ChatComposerProps["onSend"]>();
+      await using fixture = await mountComposer(
+        1100,
+        {
+          activeThread: { ...thread(), modelSelection: selection },
+          activeThreadModelSelection: selection,
+          providerStatuses: [codex],
+          onSend,
+        },
+        owner,
+      );
+      const submitSelection = vi.fn();
+      onSend.mockImplementation((event) => {
+        event?.preventDefault();
+        submitSelection(fixture.composerRef.current?.getSendContext().selectedModelSelection);
+      });
+
+      await owner.observe("controls", () =>
+        page.getByRole("button", { name: "More composer controls", exact: true }).click(),
+      );
+      await owner.observe("controls", () =>
+        page.getByRole("menuitemradio", { name: "Persistent", exact: true }).click(),
+      );
+      await closeComposerControlsWithKeyboard(owner);
+      await owner.observe("controls", () =>
+        page.getByRole("button", { name: "Send message", exact: true }).click(),
+      );
+      expect(submitSelection).toHaveBeenCalledExactlyOnceWith(
+        createModelSelection(instanceId, slug, [{ id: "reasoningEffort", value: "persistent" }]),
+      );
+    });
+  });
+
   it("sends the saved Codex model and options before the live catalog arrives", async (context) => {
     const owner = createComposerOwner(context, "composer-controls");
     await owner.run(async () => {

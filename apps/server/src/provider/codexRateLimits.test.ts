@@ -17,6 +17,16 @@ describe("codexAppServerRateLimitsToServer", () => {
         credits: { hasCredits: true, unlimited: false, balance: "9.99" },
       },
       rateLimitsByLimitId: {
+        gateway: {
+          limitId: "gateway",
+          individualLimit: {
+            limit: "unlimited",
+            remainingPercent: 100,
+            resetsAt: 1_786_400_000,
+            unit: "usd",
+            used: "9007199254740993.030",
+          },
+        },
         reserve: {
           limitId: "reserve",
           limitName: "Reserve quota",
@@ -43,12 +53,20 @@ describe("codexAppServerRateLimitsToServer", () => {
 
 describe("parseCodexRateLimitUpdate", () => {
   it("maps the documented sparse rolling notification into the canonical Codex bucket", () => {
+    const individualLimit = {
+      limit: "12.50",
+      remainingPercent: 80,
+      resetsAt: 1_786_400_000,
+      unit: "credit",
+      used: "2.50",
+    };
     expect(
       parseCodexRateLimitUpdate({
         rateLimits: {
           limitId: "codex",
           planType: "pro",
           normalModelSlug: "gpt-6-astra",
+          individualLimit,
           primary: {
             usedPercent: 1,
             windowDurationMins: 10_080,
@@ -63,6 +81,7 @@ describe("parseCodexRateLimitUpdate", () => {
         limitId: "codex",
         planType: "pro",
         normalModelSlug: "gpt-6-astra",
+        individualLimit,
         primary: {
           usedPercent: 1,
           windowDurationMins: 10_080,

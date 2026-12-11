@@ -15,6 +15,8 @@ const MAX_ENTRIES = 50_000;
  * is Cafe filesystem/download authority. Codex 0.166 also adds an opaque
  * generationId, which Cafe does not consume: keep it out of observations rather
  * than retaining a new correlation identifier in history or diagnostics.
+ * Codex 0.177 also allows backend-selected per-image metadata. Treat that
+ * opaque object as provider-private just like input image references.
  * Preserve the existing presentation,
  * including savedPath, while keeping these new private fields out of public
  * activity, retained history and logs. The projected value is deliberately
@@ -80,7 +82,11 @@ export function redactCodexImageGenerationMetadata(value: unknown): unknown {
       for (const key of keys) {
         if (typeof key !== "string") return OMITTED;
         if (
-          (image && (key === "fileId" || key === "generationId" || key === "inputImages")) ||
+          (image &&
+            (key === "fileId" ||
+              key === "generationId" ||
+              key === "inputImages" ||
+              key === "imageMetadata")) ||
           (agentMessage && key === "moderation")
         ) {
           // Even an accessor in an omitted field stays unread. No attachment

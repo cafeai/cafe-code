@@ -268,6 +268,7 @@ const claudeCaps: ModelCapabilities = createModelCapabilities({
 describe("normalizeModelSlug", () => {
   it("maps known aliases to canonical slugs", () => {
     const claude = ProviderDriverKind.make("claudeAgent");
+    expect(normalizeModelSlug("6.3-astra")).toBe("gpt-6.3-astra");
     expect(normalizeModelSlug("6.2-astra")).toBe("gpt-6.2-astra");
     expect(normalizeModelSlug("6.2-sol")).toBe("gpt-6.2-sol");
     expect(normalizeModelSlug("gpt-6-astra")).toBe("gpt-6-astra");

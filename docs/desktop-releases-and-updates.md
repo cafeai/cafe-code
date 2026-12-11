@@ -220,11 +220,12 @@ preferences remain intact. Failures return nonzero to NSIS and preserve the prio
 and recovery records. An interrupted preparation child cannot activate its files.
 
 Each managed provider download is limited to 200 MiB and checked against its pinned
-SHA-512 before decompression. Archives normally have a 512 MiB expanded limit.
-The reviewed Codex `0.172.0` x64 archive needs exactly 548,597,248 decoded bytes,
-including tar headers and padding. Its manifest entry pins that length alongside the
-digest. The extractor uses the exact length as its decompression limit and checks the
-result before writing any entry. Reviewed lengths have an absolute 544 MiB ceiling.
+SHA-512 before decompression. The Codex `0.177.1` Windows archives expand to
+491,684,352 bytes on x64 and 424,519,168 bytes on ARM64, including tar headers and
+padding. Both fit the ordinary 512 MiB expanded limit. For larger archives, a
+reviewed manifest entry may pin an exact length alongside the digest. The extractor
+uses that length as its decompression limit and checks the result before writing any
+entry. Reviewed lengths have an absolute 544 MiB ceiling.
 Record a new length only after verifying the full archive and counting the decoded
 bytes. Keep the ordinary extraction, inventory, and native runtime version checks.
 

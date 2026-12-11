@@ -350,7 +350,14 @@ export function cafeWorkLogDisplayLabel(activity: OrchestrationThreadActivity): 
     return undefined;
   }
   if (activity.kind === "tool.started" || activity.kind === "tool.completed") {
-    if (ownString(activity.payload, "itemType") === "context_compaction") {
+    const itemType = ownString(activity.payload, "itemType");
+    if (itemType === "sleep") {
+      if (activity.kind === "tool.started" && activity.summary === "Resting")
+        return uiText("Resting");
+      if (activity.kind === "tool.completed" && activity.summary === "Rest finished")
+        return uiText("Rest finished");
+    }
+    if (itemType === "context_compaction") {
       return contextCompactionDisplayLabel(activity.summary);
     }
     const title = ownString(activity.payload, "title");

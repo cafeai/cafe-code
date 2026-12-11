@@ -415,17 +415,15 @@ function itemLifecycleActivitySummary(
   payload: ProviderRuntimeEvent["payload"],
   lifecycle: "started" | "completed",
 ): string {
-  if (
-    typeof payload === "object" &&
-    payload !== null &&
-    "itemType" in payload &&
-    payload.itemType === "context_compaction"
-  ) {
-    if (lifecycle === "started") return "Context compaction started";
-    if ("status" in payload && payload.status === "failed") return "Context compaction failed";
-    if ("status" in payload && payload.status === "declined")
-      return "Context compaction interrupted";
-    return "Context compacted";
+  if (typeof payload === "object" && payload !== null && "itemType" in payload) {
+    if (payload.itemType === "sleep") return lifecycle === "started" ? "Resting" : "Rest finished";
+    if (payload.itemType === "context_compaction") {
+      if (lifecycle === "started") return "Context compaction started";
+      if ("status" in payload && payload.status === "failed") return "Context compaction failed";
+      if ("status" in payload && payload.status === "declined")
+        return "Context compaction interrupted";
+      return "Context compacted";
+    }
   }
 
   if (

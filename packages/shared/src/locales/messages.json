@@ -25,7 +25,7 @@
   },
   " ({percent} left)": {
     "message": " ({percent} left)",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:354"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:368"]
   },
   " Code": {
     "message": " Code",
@@ -1437,7 +1437,7 @@
   },
   "Background work running{tasks, plural, =0 {} one { · # task} other { · # tasks}}{agents, plural, =0 {} one { · # agent} other { · # agents}}": {
     "message": "Background work running{tasks, plural, =0 {} one { · # task} other { · # tasks}}{agents, plural, =0 {} one { · # agent} other { · # agents}}",
-    "locations": ["apps/web/src/components/chat/chatActivity.ts:114"]
+    "locations": ["apps/web/src/components/chat/chatActivity.ts:117"]
   },
   "Backspace": {
     "message": "Backspace",
@@ -2836,11 +2836,11 @@
   },
   "Compacting context": {
     "message": "Compacting context",
-    "locations": ["apps/web/src/workLogPresentation.ts:388"]
+    "locations": ["apps/web/src/workLogPresentation.ts:395"]
   },
   "Compacting context…": {
     "message": "Compacting context…",
-    "locations": ["apps/web/src/components/chat/chatActivity.ts:91"]
+    "locations": ["apps/web/src/components/chat/chatActivity.ts:94"]
   },
   "Compaction could not be requested.": {
     "message": "Compaction could not be requested.",
@@ -2907,7 +2907,7 @@
       "apps/web/src/components/chat/ScheduledFollowups.tsx:118",
       "apps/web/src/components/chat/SubagentDetailView.tsx:142",
       "apps/web/src/components/chat/taskProgressPresentation.ts:32",
-      "apps/web/src/session-logic.ts:1162"
+      "apps/web/src/session-logic.ts:1163"
     ]
   },
   "Completing Google sign-in…": {
@@ -3119,20 +3119,20 @@
     "message": "Context compacted",
     "locations": [
       "apps/web/src/workLogPresentation.ts:183",
-      "apps/web/src/workLogPresentation.ts:396"
+      "apps/web/src/workLogPresentation.ts:403"
     ]
   },
   "Context compaction failed": {
     "message": "Context compaction failed",
-    "locations": ["apps/web/src/workLogPresentation.ts:392"]
+    "locations": ["apps/web/src/workLogPresentation.ts:399"]
   },
   "Context compaction interrupted": {
     "message": "Context compaction interrupted",
-    "locations": ["apps/web/src/workLogPresentation.ts:394"]
+    "locations": ["apps/web/src/workLogPresentation.ts:401"]
   },
   "Context compaction started": {
     "message": "Context compaction started",
-    "locations": ["apps/web/src/workLogPresentation.ts:390"]
+    "locations": ["apps/web/src/workLogPresentation.ts:397"]
   },
   "Context override: {current} → {next} when idle": {
     "message": "Context override: {current} → {next} when idle",
@@ -4177,7 +4177,7 @@
   },
   "Credits": {
     "message": "Credits",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:348"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:359"]
   },
   "Ctrl": {
     "message": "Ctrl",
@@ -5760,7 +5760,7 @@
       "apps/web/src/components/chat/WorkflowTasks.tsx:24",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1959",
       "apps/web/src/components/subagents/SubagentRosterRow.tsx:26",
-      "apps/web/src/session-logic.ts:1157"
+      "apps/web/src/session-logic.ts:1158"
     ]
   },
   "Failed RPC calls to the provider daemon.": {
@@ -6797,7 +6797,7 @@
   },
   "Individual spend limit": {
     "message": "Individual spend limit",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:358"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:372"]
   },
   "Individual task controls": {
     "message": "Individual task controls",
@@ -7283,8 +7283,8 @@
   "Limit reached": {
     "message": "Limit reached",
     "locations": [
-      "apps/web/src/lib/codexRateLimits.ts:374",
-      "apps/web/src/lib/codexRateLimits.ts:387"
+      "apps/web/src/lib/codexRateLimits.ts:390",
+      "apps/web/src/lib/codexRateLimits.ts:403"
     ]
   },
   "Limited": {
@@ -9020,7 +9020,7 @@
   },
   "Opened web page": {
     "message": "Opened web page",
-    "locations": ["apps/web/src/session-logic.ts:1642", "apps/web/src/session-logic.ts:1660"]
+    "locations": ["apps/web/src/session-logic.ts:1643", "apps/web/src/session-logic.ts:1661"]
   },
   "Opening Cafe…": {
     "message": "Opening Cafe…",
@@ -9616,7 +9616,7 @@
   },
   "Primary": {
     "message": "Primary",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:326"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:337"]
   },
   "Primary directory": {
     "message": "Primary directory",
@@ -9624,7 +9624,7 @@
   },
   "Primary window": {
     "message": "Primary window",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:314"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:325"]
   },
   "Private Debug native home": {
     "message": "Private Debug native home",
@@ -9972,7 +9972,7 @@
   },
   "Provider turn start failed": {
     "message": "Provider turn start failed",
-    "locations": ["apps/web/src/session-logic.ts:971", "apps/web/src/workLogPresentation.ts:211"]
+    "locations": ["apps/web/src/session-logic.ts:972", "apps/web/src/workLogPresentation.ts:211"]
   },
   "Provider turn start interrupted": {
     "message": "Provider turn start interrupted",
@@ -10868,6 +10868,10 @@
     "message": "Response stopped",
     "locations": ["apps/web/src/workLogPresentation.ts:233"]
   },
+  "Rest finished": {
+    "message": "Rest finished",
+    "locations": ["apps/web/src/workLogPresentation.ts:358"]
+  },
   "Restart": {
     "message": "Restart",
     "locations": [
@@ -10915,6 +10919,14 @@
   "Restart {value0}? Running turns may be interrupted.": {
     "message": "Restart {value0}? Running turns may be interrupted.",
     "locations": ["apps/web/src/components/settings/AgentsSettings.tsx:675"]
+  },
+  "Resting": {
+    "message": "Resting",
+    "locations": ["apps/web/src/workLogPresentation.ts:356"]
+  },
+  "Resting…": {
+    "message": "Resting…",
+    "locations": ["apps/web/src/components/chat/chatActivity.ts:85"]
   },
   "Restore": {
     "message": "Restore",
@@ -11199,7 +11211,7 @@
     "message": "Running command…",
     "locations": [
       "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:250",
-      "apps/web/src/components/chat/chatActivity.ts:89"
+      "apps/web/src/components/chat/chatActivity.ts:92"
     ]
   },
   "Running provider update command.": {
@@ -11652,7 +11664,7 @@
   },
   "Searched the web": {
     "message": "Searched the web",
-    "locations": ["apps/web/src/session-logic.ts:1640", "apps/web/src/session-logic.ts:1655"]
+    "locations": ["apps/web/src/session-logic.ts:1641", "apps/web/src/session-logic.ts:1656"]
   },
   "Searching workspace files…": {
     "message": "Searching workspace files…",
@@ -11664,11 +11676,11 @@
   },
   "Secondary": {
     "message": "Secondary",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:334"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:345"]
   },
   "Secondary window": {
     "message": "Secondary window",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:319"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:330"]
   },
   "Secret icon unlocked.": {
     "message": "Secret icon unlocked.",
@@ -12513,7 +12525,7 @@
   },
   "Spend control": {
     "message": "Spend control",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:374"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:390"]
   },
   "Split below": {
     "message": "Split below",
@@ -12608,7 +12620,7 @@
       "apps/web/src/components/chat/SubagentDetailView.tsx:148",
       "apps/web/src/components/chat/WorkflowTasks.tsx:30",
       "apps/web/src/components/subagents/SubagentRosterRow.tsx:30",
-      "apps/web/src/session-logic.ts:1161"
+      "apps/web/src/session-logic.ts:1162"
     ]
   },
   "Status unconfirmed": {
@@ -12625,11 +12637,11 @@
   },
   "Steer accepted": {
     "message": "Steer accepted",
-    "locations": ["apps/web/src/workLogPresentation.ts:417"]
+    "locations": ["apps/web/src/workLogPresentation.ts:424"]
   },
   "Steer delivery attempted": {
     "message": "Steer delivery attempted",
-    "locations": ["apps/web/src/workLogPresentation.ts:413"]
+    "locations": ["apps/web/src/workLogPresentation.ts:420"]
   },
   "Steer delivery paused": {
     "message": "Steer delivery paused",
@@ -12725,7 +12737,7 @@
       "apps/web/src/components/chat/SubagentDetailView.tsx:146",
       "apps/web/src/components/chat/WorkflowTasks.tsx:27",
       "apps/web/src/components/subagents/SubagentRosterRow.tsx:28",
-      "apps/web/src/session-logic.ts:1159"
+      "apps/web/src/session-logic.ts:1160"
     ]
   },
   "Stopped after repeated denials": {
@@ -14200,7 +14212,7 @@
   },
   "Tool": {
     "message": "Tool",
-    "locations": ["apps/web/src/workLogPresentation.ts:358"]
+    "locations": ["apps/web/src/workLogPresentation.ts:365"]
   },
   "Tool calls": {
     "message": "Tool calls",
@@ -14208,11 +14220,11 @@
   },
   "Tool started": {
     "message": "Tool started",
-    "locations": ["apps/web/src/workLogPresentation.ts:357"]
+    "locations": ["apps/web/src/workLogPresentation.ts:364"]
   },
   "Tool updated": {
     "message": "Tool updated",
-    "locations": ["apps/web/src/workLogPresentation.ts:371"]
+    "locations": ["apps/web/src/workLogPresentation.ts:378"]
   },
   "Tool use": {
     "message": "Tool use",
@@ -14329,7 +14341,7 @@
   },
   "Turn accepted · {settings}": {
     "message": "Turn accepted · {settings}",
-    "locations": ["apps/web/src/session-logic.ts:1611"]
+    "locations": ["apps/web/src/session-logic.ts:1612"]
   },
   "Turn start retried as active steer": {
     "message": "Turn start retried as active steer",
@@ -14590,7 +14602,10 @@
   },
   "Unlimited": {
     "message": "Unlimited",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:284"]
+    "locations": [
+      "apps/web/src/lib/codexRateLimits.ts:284",
+      "apps/web/src/lib/codexRateLimits.ts:378"
+    ]
   },
   "Unlimited (balance: {balance})": {
     "message": "Unlimited (balance: {balance})",
@@ -14902,7 +14917,7 @@
   "Usage limit reached": {
     "message": "Usage limit reached",
     "locations": [
-      "apps/web/src/lib/codexRateLimits.ts:381",
+      "apps/web/src/lib/codexRateLimits.ts:397",
       "apps/web/src/providerDiagnostic.ts:232"
     ]
   },
@@ -15291,7 +15306,7 @@
       "apps/web/src/components/chat/SubagentDetailView.tsx:138",
       "apps/web/src/components/chat/WorkflowTasks.tsx:15",
       "apps/web/src/components/subagents/SubagentRosterRow.tsx:22",
-      "apps/web/src/session-logic.ts:1153"
+      "apps/web/src/session-logic.ts:1154"
     ]
   },
   "Waiting for Antigravity CLI to finish sign-in…": {
@@ -15316,7 +15331,7 @@
   },
   "Waiting for a tool…": {
     "message": "Waiting for a tool…",
-    "locations": ["apps/web/src/components/chat/chatActivity.ts:92"]
+    "locations": ["apps/web/src/components/chat/chatActivity.ts:95"]
   },
   "Waiting for approval": {
     "message": "Waiting for approval",
@@ -15383,11 +15398,11 @@
   },
   "Waiting for {count, plural, one {# agent} other {# agents}}…": {
     "message": "Waiting for {count, plural, one {# agent} other {# agents}}…",
-    "locations": ["apps/web/src/components/chat/chatActivity.ts:98"]
+    "locations": ["apps/web/src/components/chat/chatActivity.ts:101"]
   },
   "Waiting for {count, plural, one {# background task} other {# background tasks}}…": {
     "message": "Waiting for {count, plural, one {# background task} other {# background tasks}}…",
-    "locations": ["apps/web/src/components/chat/chatActivity.ts:105"]
+    "locations": ["apps/web/src/components/chat/chatActivity.ts:108"]
   },
   "Web search": {
     "message": "Web search",
@@ -15534,7 +15549,7 @@
       "apps/web/src/components/chat/SubagentDetailView.tsx:140",
       "apps/web/src/components/chat/WorkflowTasks.tsx:18",
       "apps/web/src/components/subagents/SubagentRosterRow.tsx:24",
-      "apps/web/src/session-logic.ts:1155",
+      "apps/web/src/session-logic.ts:1156",
       "apps/web/src/subagent-activity.ts:607"
     ]
   },
@@ -15554,8 +15569,8 @@
     "message": "Working…",
     "locations": [
       "apps/web/src/components/chat/MessagesTimeline.tsx:2928",
-      "apps/web/src/components/chat/chatActivity.ts:110",
-      "apps/web/src/components/chat/chatActivity.ts:81"
+      "apps/web/src/components/chat/chatActivity.ts:113",
+      "apps/web/src/components/chat/chatActivity.ts:86"
     ]
   },
   "Workspace": {
@@ -15573,19 +15588,19 @@
   },
   "Workspace member credits depleted": {
     "message": "Workspace member credits depleted",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:383"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:399"]
   },
   "Workspace member usage limit reached": {
     "message": "Workspace member usage limit reached",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:385"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:401"]
   },
   "Workspace owner credits depleted": {
     "message": "Workspace owner credits depleted",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:382"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:398"]
   },
   "Workspace owner usage limit reached": {
     "message": "Workspace owner usage limit reached",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:384"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:400"]
   },
   "Workspace path": {
     "message": "Workspace path",
@@ -16940,11 +16955,11 @@
   },
   "{count, plural, one {{formatted} file} other {{formatted} files}}{suffix}": {
     "message": "{count, plural, one {{formatted} file} other {{formatted} files}}{suffix}",
-    "locations": ["apps/web/src/session-logic.ts:2328"]
+    "locations": ["apps/web/src/session-logic.ts:2329"]
   },
   "{count, plural, one {{formatted} line} other {{formatted} lines}}": {
     "message": "{count, plural, one {{formatted} line} other {{formatted} lines}}",
-    "locations": ["apps/web/src/session-logic.ts:2310"]
+    "locations": ["apps/web/src/session-logic.ts:2311"]
   },
   "{count, plural, one {{formatted} token} other {{formatted} tokens}}": {
     "message": "{count, plural, one {{formatted} token} other {{formatted} tokens}}",
@@ -17124,8 +17139,8 @@
     "locations": [
       "apps/web/src/components/chat/schedulePresentation.ts:164",
       "apps/web/src/lib/codexRateLimits.ts:175",
-      "apps/web/src/lib/codexRateLimits.ts:344",
-      "apps/web/src/lib/codexRateLimits.ts:463"
+      "apps/web/src/lib/codexRateLimits.ts:355",
+      "apps/web/src/lib/codexRateLimits.ts:479"
     ]
   },
   "{label}{isDefault, select, yes { (default)} other {}}": {
@@ -17174,7 +17189,7 @@
   },
   "{name} started": {
     "message": "{name} started",
-    "locations": ["apps/web/src/workLogPresentation.ts:374"]
+    "locations": ["apps/web/src/workLogPresentation.ts:381"]
   },
   "{name} — New": {
     "message": "{name} — New",
@@ -17537,7 +17552,7 @@
   },
   "{title} started": {
     "message": "{title} started",
-    "locations": ["apps/web/src/workLogPresentation.ts:364"]
+    "locations": ["apps/web/src/workLogPresentation.ts:371"]
   },
   "{tokens} tokens used so far": {
     "message": "{tokens} tokens used so far",
@@ -17545,7 +17560,7 @@
   },
   "{type} task started": {
     "message": "{type} task started",
-    "locations": ["apps/web/src/workLogPresentation.ts:379"]
+    "locations": ["apps/web/src/workLogPresentation.ts:386"]
   },
   "{unit, select, day {{value, plural, one {# day} other {# days}}} hour {{value, plural, one {# hour} other {# hours}}} other {{value, plural, one {# minute} other {# minutes}}}}": {
     "message": "{unit, select, day {{value, plural, one {# day} other {# days}}} hour {{value, plural, one {# hour} other {# hours}}} other {{value, plural, one {# minute} other {# minutes}}}}",
@@ -17553,7 +17568,7 @@
   },
   "{used} used of {limit}{remaining}{resetKnown, select, yes {, resets {reset}} other {}}": {
     "message": "{used} used of {limit}{remaining}{resetKnown, select, yes {, resets {reset}} other {}}",
-    "locations": ["apps/web/src/lib/codexRateLimits.ts:359"]
+    "locations": ["apps/web/src/lib/codexRateLimits.ts:373"]
   },
   "{value0} (Enter)": {
     "message": "{value0} (Enter)",
@@ -17779,8 +17794,8 @@
   "{window} reset: {time}": {
     "message": "{window} reset: {time}",
     "locations": [
-      "apps/web/src/lib/codexRateLimits.ts:328",
-      "apps/web/src/lib/codexRateLimits.ts:336"
+      "apps/web/src/lib/codexRateLimits.ts:339",
+      "apps/web/src/lib/codexRateLimits.ts:347"
     ]
   },
   "—": {

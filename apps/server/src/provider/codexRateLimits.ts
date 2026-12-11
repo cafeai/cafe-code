@@ -56,6 +56,7 @@ function mapSpendControlLimit(
     limit: limit.limit,
     remainingPercent: limit.remainingPercent,
     resetsAt: limit.resetsAt,
+    ...(limit.unit !== undefined ? { unit: limit.unit } : {}),
     used: limit.used,
   };
 }
