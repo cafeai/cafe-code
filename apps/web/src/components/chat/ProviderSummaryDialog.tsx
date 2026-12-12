@@ -103,21 +103,9 @@ function ProviderSummaryDialogBody(props: { readonly summary: ProviderPublicSumm
           >
             {summary.text}
           </p>
-          {summary.truncated ? (
+          {!thinking && summary.truncated ? (
             <p className="mt-3 text-2xs text-muted-foreground">
-              {thinking
-                ? uiText(
-                    "Thinking truncated to the retained preview.",
-                    undefined,
-                    undefined,
-                    uiLocale,
-                  )
-                : uiText(
-                    "Summary truncated to the retained preview.",
-                    undefined,
-                    undefined,
-                    uiLocale,
-                  )}
+              {uiText("Summary truncated to the retained preview.", undefined, undefined, uiLocale)}
             </p>
           ) : null}
         </div>

@@ -2917,7 +2917,6 @@
   "These tools have owner access to Cafe. Turning them off blocks new requests; it doesn't undo work already started. Chat scheduling stays available separately and still requires approval in Tasks. Cafe connects them automatically when it starts Codex, Claude, Grok or a local OpenCode chat, without changing agent configuration files. Axiom and external OpenCode servers do not support this connection.": "이 도구에는 Cafe 소유자 권한이 있습니다. 끄면 새 요청이 차단되지만 이미 시작된 작업은 되돌리지 않습니다. 대화 예약은 별도로 계속 사용할 수 있으며 작업에서 승인이 필요합니다. Cafe는 Codex, Claude, Grok 또는 로컬 OpenCode 대화를 시작할 때 에이전트 구성 파일을 변경하지 않고 자동으로 연결합니다. Axiom과 외부 OpenCode 서버는 이 연결을 지원하지 않습니다.",
   "They need a new pairing link to reconnect.": "다시 연결하려면 새 페어링 링크가 필요합니다.",
   "Thinking": "생각 중",
-  "Thinking truncated to the retained preview.": "사고 과정이 보관된 미리보기 범위로 잘렸습니다.",
   "This Android build cannot send notifications.": "이 Android 빌드에서는 알림을 보낼 수 없습니다.",
   "This Cafe connection is not allowed to start dictation.": "이 Cafe 연결에는 받아쓰기를 시작할 권한이 없습니다.",
   "This Codex runtime can’t apply an override. Reset can still clear this chat’s saved choice.": "이 Codex 런타임은 재정의를 적용할 수 없습니다. 재설정으로 이 대화에 저장된 선택을 지울 수 있습니다.",

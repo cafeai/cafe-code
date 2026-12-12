@@ -232,12 +232,13 @@ describe("inspectable received Claude operation text", () => {
   });
 
   it("labels OpenCode thinking separately and keeps an interrupted trace visibly partial", async () => {
+    const trace = "The failing test mocks the clock.\nCheck the fixture first.";
     mounted = await render(
       <div style={{ width: 430 }}>
         <ProviderSummaryWorkEntry
           summary={{
             provider: "opencode",
-            text: "The failing test mocks the clock.\nCheck the fixture first.",
+            text: trace,
             truncated: true,
             status: "failed",
           }}
@@ -251,16 +252,13 @@ describe("inspectable received Claude operation text", () => {
     expect(document.querySelector("[data-summary-text]")).toBeNull();
     await page.getByRole("button", { name: /OpenCode thinking/ }).click();
     await expect
-      .element(page.getByText("Thinking truncated to the retained preview.", { exact: true }))
-      .toBeVisible();
-    expect(
-      document
-        .querySelector("[data-provider-public-summary]")
-        ?.getAttribute("data-provider-public-summary"),
-    ).toBe("opencode");
-    expect(document.querySelector("[data-summary-text]")?.textContent).toBe(
-      "The failing test mocks the clock.\nCheck the fixture first.",
-    );
+      .poll(
+        () =>
+          document.querySelector(
+            '[data-provider-public-summary="opencode"] [data-slot="collapsible-panel"]',
+          )?.textContent,
+      )
+      .toBe(trace);
     // The trace is inert text: only the disclosure trigger, no editor or action.
     expect(document.querySelectorAll("[data-provider-public-summary] button")).toHaveLength(1);
     const screenshotDirectory = import.meta.env.VITE_CLAUDE_OPERATION_SCREENSHOT_DIR;
@@ -353,11 +351,13 @@ describe("inspectable received Claude operation text", () => {
     const updatedSummary: ProviderPublicSummary = {
       ...initialSummary,
       text: [...lines, "Thinking line 31", "Thinking line 32"].join("\n"),
+      truncated: true,
     };
     await mounted.rerender(<Harness summary={updatedSummary} />);
     await expect
       .element(dialog.getByText("Thinking line 32", { exact: false }))
       .toBeInTheDocument();
+    expect(dialogScroll.textContent).toBe(updatedSummary.text);
     expect(dialogScroll.scrollTop).toBe(0);
 
     // Clicking "Jump to latest" snaps back to the live tail.

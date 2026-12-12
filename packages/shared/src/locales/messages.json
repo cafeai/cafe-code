@@ -2767,9 +2767,9 @@
     "locations": [
       "apps/web/src/components/ProjectScriptsControl.tsx:469",
       "apps/web/src/components/chat/AxiomMcpControl.tsx:286",
-      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:266",
-      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:294",
-      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:295",
+      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:254",
+      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:282",
+      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:283",
       "apps/web/src/components/chat/SubagentDetailView.tsx:82",
       "apps/web/src/components/global-dictation/GlobalDictationOverlay.tsx:971",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1283",
@@ -2801,7 +2801,7 @@
   },
   "Command not recorded.": {
     "message": "Command not recorded.",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:304"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:292"]
   },
   "Command output is unavailable because the update timed out.": {
     "message": "Command output is unavailable because the update timed out.",
@@ -2820,7 +2820,7 @@
   },
   "Command truncated to the retained preview.": {
     "message": "Command truncated to the retained preview.",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:308"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:296"]
   },
   "Commands": {
     "message": "Commands",
@@ -2903,7 +2903,7 @@
     "locations": [
       "apps/web/src/components/Sidebar.logic.ts:187",
       "apps/web/src/components/atrium/TaskAtrium.tsx:145",
-      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:240",
+      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:228",
       "apps/web/src/components/chat/ScheduledFollowups.tsx:118",
       "apps/web/src/components/chat/SubagentDetailView.tsx:142",
       "apps/web/src/components/chat/taskProgressPresentation.ts:32",
@@ -2916,7 +2916,7 @@
   },
   "Completion observed <slot1></slot1>": {
     "message": "Completion observed <slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:356"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:344"]
   },
   "Composer": {
     "message": "Composer",
@@ -4637,7 +4637,7 @@
   },
   "Description truncated to the retained preview.": {
     "message": "Description truncated to the retained preview.",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:291"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:279"]
   },
   "Desk": {
     "message": "Desk",
@@ -5754,7 +5754,7 @@
       "apps/web/src/components/Sidebar.logic.ts:189",
       "apps/web/src/components/atrium/TaskAtrium.tsx:147",
       "apps/web/src/components/atrium/TaskAtrium.tsx:691",
-      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:242",
+      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:230",
       "apps/web/src/components/chat/ScheduledFollowups.tsx:121",
       "apps/web/src/components/chat/SubagentDetailView.tsx:144",
       "apps/web/src/components/chat/WorkflowTasks.tsx:24",
@@ -6840,7 +6840,7 @@
   },
   "Inspect command: {value0}": {
     "message": "Inspect command: {value0}",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:260"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:248"]
   },
   "Inspect provider diagnostic: {subject} · {event}": {
     "message": "Inspect provider diagnostic: {subject} · {event}",
@@ -7012,7 +7012,7 @@
   },
   "Jump to latest": {
     "message": "Jump to latest",
-    "locations": ["apps/web/src/components/chat/ProviderSummaryDialog.tsx:134"]
+    "locations": ["apps/web/src/components/chat/ProviderSummaryDialog.tsx:122"]
   },
   "Jun": {
     "message": "Jun",
@@ -8229,7 +8229,7 @@
   },
   "No displayable output retained.": {
     "message": "No displayable output retained.",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:321"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:309"]
   },
   "No earlier commands in this page.": {
     "message": "No earlier commands in this page.",
@@ -8330,7 +8330,7 @@
   },
   "No output received yet.": {
     "message": "No output received yet.",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:317"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:305"]
   },
   "No paired devices yet.": {
     "message": "No paired devices yet.",
@@ -8667,7 +8667,7 @@
   },
   "Observed duration <slot1></slot1>": {
     "message": "Observed duration <slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:364"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:352"]
   },
   "Oct": {
     "message": "Oct",
@@ -9117,11 +9117,11 @@
   },
   "Output not recorded.": {
     "message": "Output not recorded.",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:318"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:306"]
   },
   "Output truncated to the retained preview.": {
     "message": "Output truncated to the retained preview.",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:332"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:320"]
   },
   "Owner": {
     "message": "Owner",
@@ -10093,7 +10093,7 @@
   },
   "Ran command": {
     "message": "Ran command",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:251"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:239"]
   },
   "Rate limited": {
     "message": "Rate limited",
@@ -10146,8 +10146,8 @@
   "Received output": {
     "message": "Received output",
     "locations": [
-      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:312",
-      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:313"
+      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:300",
+      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:301"
     ]
   },
   "Received: {time}": {
@@ -11210,7 +11210,7 @@
   "Running command…": {
     "message": "Running command…",
     "locations": [
-      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:250",
+      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:238",
       "apps/web/src/components/chat/chatActivity.ts:92"
     ]
   },
@@ -11224,7 +11224,7 @@
   },
   "Running…": {
     "message": "Running…",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:238"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:226"]
   },
   "Runs in this chat while its Cafe server is online.<slot1></slot1>": {
     "message": "Runs in this chat while its Cafe server is online.<slot1></slot1>",
@@ -12580,7 +12580,7 @@
   },
   "Start observed <slot1></slot1>": {
     "message": "Start observed <slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:348"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:336"]
   },
   "Start voice style command": {
     "message": "Start voice style command",
@@ -12610,7 +12610,7 @@
   },
   "Status not recorded": {
     "message": "Status not recorded",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:243"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:231"]
   },
   "Status unavailable": {
     "message": "Status unavailable",
@@ -12900,8 +12900,8 @@
     "message": "Summary truncated to the retained preview.",
     "locations": [
       "apps/web/src/components/chat/MessagesTimeline.tsx:2126",
-      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:206",
-      "apps/web/src/components/chat/ProviderSummaryDialog.tsx:115"
+      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:199",
+      "apps/web/src/components/chat/ProviderSummaryDialog.tsx:108"
     ]
   },
   "Sun": {
@@ -13681,13 +13681,6 @@
     "message": "Thinking",
     "locations": ["apps/web/src/components/settings/ProviderModelsSection.tsx:240"]
   },
-  "Thinking truncated to the retained preview.": {
-    "message": "Thinking truncated to the retained preview.",
-    "locations": [
-      "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:200",
-      "apps/web/src/components/chat/ProviderSummaryDialog.tsx:109"
-    ]
-  },
   "This Android build cannot send notifications.": {
     "message": "This Android build cannot send notifications.",
     "locations": ["apps/web/src/components/settings/NotificationsSettingsPanel.tsx:505"]
@@ -14139,7 +14132,7 @@
   },
   "Timing not recorded.": {
     "message": "Timing not recorded.",
-    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:371"]
+    "locations": ["apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:359"]
   },
   "To enable Insert, allow Cafe Code Accessibility in macOS System Settings. You can still Copy or Save.": {
     "message": "To enable Insert, allow Cafe Code Accessibility in macOS System Settings. You can still Copy or Save.",
