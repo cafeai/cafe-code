@@ -3189,6 +3189,69 @@ describe("ProviderRuntimeIngestion", () => {
     ]);
   });
 
+  it("keeps observed Gemini team worker status independent of the root turn's status", async () => {
+    const harness = await createHarness();
+    const threadId = asThreadId("thread-1");
+    const turnId = asTurnId("gemini-team-origin");
+    const runtimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000026");
+    const providerInstanceId = ProviderInstanceId.make("gemini");
+    const createdAt = "2026-01-01T00:00:01.000Z";
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("gemini-team-parent"),
+        threadId,
+        session: {
+          threadId,
+          providerName: "gemini",
+          providerInstanceId,
+          subagentRuntimeId: runtimeId,
+          runtimeMode: "full-access",
+          status: "running",
+          activeTurnId: turnId,
+          lastError: "Pending root confirmation",
+          updatedAt: createdAt,
+        },
+        createdAt,
+      }),
+    );
+    for (const status of ["idle", "unknown", "active"] as const) {
+      const eventId = asEventId(`gemini-team-worker-${status}`);
+      const observation = {
+        type: "task.progress",
+        eventId,
+        threadId,
+        turnId,
+        provider: ProviderDriverKind.make("gemini"),
+        providerInstanceId,
+        subagentRuntimeId: runtimeId,
+        createdAt: "2026-01-01T00:00:02.000Z",
+        payload: {
+          taskId: RuntimeTaskId.make("team-worker"),
+          description: "Inspect tests",
+          subagent: {
+            threadId: "team-worker",
+            runtimeId,
+            status,
+            source: "gemini-subagent-record",
+          },
+        },
+      } satisfies ProviderRuntimeEvent;
+      harness.emit(decodeProviderRuntimeEventJson(encodeProviderRuntimeEventJson(observation)));
+      const thread = await waitForThread(harness.readModel, (entry) =>
+        entry.activities.some((row) => row.id === eventId),
+      );
+      expect(thread.session).toMatchObject({
+        activeTurnId: turnId,
+        lastError: "Pending root confirmation",
+        updatedAt: createdAt,
+      });
+      expect(thread.activities.find((row) => row.id === eventId)?.payload).toMatchObject({
+        subagent: { threadId: "team-worker", runtimeId, status, source: "gemini-subagent-record" },
+      });
+    }
+  });
+
   it("keeps an owned Gemini background reply in the transcript without replacing the active turn", async () => {
     const harness = await createHarness({ serverSettings: { enableAssistantStreaming: true } });
     const threadId = asThreadId("thread-1");

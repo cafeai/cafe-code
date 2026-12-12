@@ -184,7 +184,7 @@ describe("ChatView full app (composer)", () => {
   registerChatViewBrowserHooks();
 
   for (const busy of [false, true]) {
-    it(`keeps a failed input's work log anchored and resends exact content only on request (busy=${busy})`, async (context) => {
+    it(`keeps a failed response's work log anchored and resends exact content only on request (busy=${busy})`, async (context) => {
       let release!: () => void;
       const ack = new Promise<{ sequence: number }>((resolve) => {
         release = () => resolve({ sequence: 20 });
@@ -306,19 +306,38 @@ describe("ChatView full app (composer)", () => {
         await owner.own("draft", () =>
           page.getByTestId("composer-editor").fill("Keep my unsent draft"),
         );
-        const resend = page.getByRole("button", { name: "Resend", exact: true });
+        // The message reached the agent; only its response failed. The failure
+        // belongs to a response row after the turn's work, not to the bubble.
+        await owner.own("controls", () =>
+          vi.waitFor(() =>
+            expect(
+              document.querySelector(`[data-response-failure-turn-id="${failedTurn}"] button`),
+            ).not.toBeNull(),
+          ),
+        );
+        const resend = page.elementLocator(
+          document.querySelector<HTMLElement>(
+            `[data-response-failure-turn-id="${failedTurn}"] button`,
+          )!,
+        );
         await owner.own("controls", () => expect.element(resend).toBeVisible());
         expect(resend.element().checkVisibility({ checkOpacity: true })).toBe(true);
-        expect(resend.element().textContent).toBe("");
-        const failedBubble = document.querySelector<HTMLElement>(
-          `[data-message-id="${failedId}"] [data-message-send-failed="true"]`,
-        );
-        expect(failedBubble).not.toBeNull();
+        expect(resend.element().textContent).toBe("Retry");
+        expect(document.body.textContent).toContain("Response stopped with an error");
+        expect(
+          document.querySelector(`[data-message-id="${failedId}"] [data-message-send-failed]`),
+        ).toBeNull();
+        expect(
+          document.querySelector(`[data-message-id="${failedId}"] [data-message-delivery-status]`),
+        ).toBeNull();
         const ids = Array.from(
           document.querySelectorAll<HTMLElement>("[data-timeline-row-id]"),
         ).map((row) => row.dataset.timelineRowId);
         expect(ids.indexOf(`historical-work:${failedTurn}`)).toBeGreaterThan(ids.indexOf(failedId));
-        expect(ids.indexOf(`historical-work:${failedTurn}`)).toBeLessThan(ids.indexOf(later.id));
+        expect(ids.indexOf(`response-failure:${failedTurn}`)).toBeGreaterThan(
+          ids.indexOf(`historical-work:${failedTurn}`),
+        );
+        expect(ids.indexOf(`response-failure:${failedTurn}`)).toBeLessThan(ids.indexOf(later.id));
         const sends = () =>
           wsRequests.filter(
             (request) =>
@@ -355,9 +374,18 @@ describe("ChatView full app (composer)", () => {
         });
         expect(sends()[0]).not.toMatchObject({ message: { messageId: failedId } });
         expect(acknowledged).toBe(false);
-        await owner.own("controls", () => expect.element(resend).toBeDisabled());
+        // The saved message stays in history; its failure row now points at
+        // the new copy and offers no second retry.
+        const failureRow = () =>
+          document.querySelector<HTMLElement>(`[data-response-failure-turn-id="${failedTurn}"]`);
         await owner.own("controls", () =>
-          expect.element(resend).toHaveAttribute("aria-busy", "true"),
+          vi.waitFor(() => {
+            expect(failureRow()?.textContent).toContain("Sent again below");
+            expect(failureRow()?.querySelector("button")).toBeNull();
+            expect(
+              document.querySelector('[data-message-delivery-status="muted"]')?.textContent,
+            ).toContain("Sending…");
+          }),
         );
         expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
           "Keep my unsent draft",
@@ -1020,15 +1048,21 @@ describe("ChatView full app (composer)", () => {
 
         // A rejected new manual send remains a separate, visible occurrence
         // even while the failed provider root still has a pending recovery.
+        // The unsent message owns it; the provider failure is left untouched.
         useComposerDraftStore.getState().setPrompt(THREAD_REF, "A new manual direction");
         (await waitForSendButton()).click();
         await vi.waitFor(() => {
-          expect(findSendFailureToastTitle()).not.toBeNull();
-          expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.error).toBe(
-            "Failed to send message.",
+          const status = document.querySelector<HTMLElement>(
+            '[data-message-delivery-status="error"]',
           );
-          expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.errorOrigin).toBe("local");
-          expect(document.querySelector('button[aria-label="Dismiss error"]')).not.toBeNull();
+          expect(status?.textContent).toContain("Not sent");
+          expect(findSendFailureToastTitle()).toBeNull();
+          expect(errorBanner()).toBeNull();
+          expect(
+            Array.from(document.querySelectorAll<HTMLElement>('[data-slot="alert"]')).some(
+              (element) => element.textContent?.includes("Failed to send message."),
+            ),
+          ).toBe(false);
         });
         expect(
           selectThreadByRef(useStore.getState(), THREAD_REF)?.activities.some(
@@ -4441,13 +4475,13 @@ describe("ChatView full app (composer)", () => {
     }
   });
 
-  it("restores rejected direct sends and reports every delivery attempt before a successful retry", async () => {
+  it("keeps one rejected direct message in place and retries it there until it is sent", async () => {
     const messageText = "Retry this exact direct message";
     const privateRequestId = "synthetic-private-provider-receipt";
     const repeatedFailure = `stream disconnected before completion: request ID ${privateRequestId}`;
     let turnStartAttempts = 0;
     const dispatchedMessageTexts: string[] = [];
-    const closeToastSpy = vi.spyOn(toastManager, "close");
+    const toastSpy = vi.spyOn(toastManager, "add");
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,
       snapshot: createSnapshotForTargetUser({
@@ -4483,6 +4517,10 @@ describe("ChatView full app (composer)", () => {
       Array.from(document.querySelectorAll<HTMLElement>('[data-message-role="user"]')).filter(
         (element) => element.textContent?.includes(messageText),
       );
+    const deliveryStatus = () =>
+      document.querySelector<HTMLElement>('[data-message-delivery-status="error"]');
+    const composerText = () =>
+      document.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.textContent ?? "";
 
     try {
       useComposerDraftStore.getState().setPrompt(THREAD_REF, messageText);
@@ -4494,14 +4532,15 @@ describe("ChatView full app (composer)", () => {
           expect(turnStartAttempts).toBe(1);
           expect(findOptimisticMessage()).toHaveLength(1);
           expect(document.querySelectorAll('[data-message-send-failed="true"]')).toHaveLength(1);
-          expect(
-            document.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.textContent,
-          ).toBe(messageText);
-          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
-            messageText,
+          expect(deliveryStatus()?.textContent).toContain("Not sent");
+          // The bubble owns the failure: no restored duplicate draft, no
+          // banner and no toast repeat it.
+          expect(composerText()).toBe("");
+          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe(
+            "",
           );
-          expect(document.body.textContent).toContain("Failed to send message.");
-          expect(findSendFailureToastTitle()).not.toBeNull();
+          expect(document.querySelector('button[aria-label="Dismiss error"]')).toBeNull();
+          expect(findSendFailureToastTitle()).toBeNull();
           expect(document.body.textContent).not.toContain(privateRequestId);
           expect(
             [...document.querySelectorAll("[title]")].some((element) =>
@@ -4512,76 +4551,114 @@ describe("ChatView full app (composer)", () => {
         { timeout: 8_000, interval: 16 },
       );
 
-      // Dismiss both presentations from the first occurrence. The stable
-      // thread banner intentionally remembers this exact error, while the
-      // notification is occurrence-based and must return for the next press.
-      document.querySelector<HTMLButtonElement>('button[aria-label="Dismiss error"]')?.click();
-      document
-        .querySelector<HTMLButtonElement>('button[aria-label="Dismiss notification"]')
-        ?.click();
-      await vi.waitFor(
-        () => {
-          expect(document.querySelector('button[aria-label="Dismiss error"]')).toBeNull();
-          expect(findSendFailureToastTitle()).toBeNull();
-        },
-        { timeout: 8_000, interval: 16 },
-      );
-
-      (await waitForSendButton()).click();
+      // Retry happens on the same bubble and counts attempts instead of
+      // adding another failed copy.
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
       await vi.waitFor(
         () => {
           expect(turnStartAttempts).toBe(2);
-          expect(findSendFailureToastTitle()).not.toBeNull();
-          // The dismissed banner remains suppressed, proving the new toast
-          // is what makes an identical second rejection visible.
-          expect(document.querySelector('button[aria-label="Dismiss error"]')).toBeNull();
-          expect(findOptimisticMessage()).toHaveLength(2);
-          expect(document.querySelectorAll('[data-message-send-failed="true"]')).toHaveLength(2);
-          expect(
-            document.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.textContent,
-          ).toBe(messageText);
-          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
-            messageText,
-          );
+          expect(findOptimisticMessage()).toHaveLength(1);
+          expect(document.querySelectorAll('[data-message-send-failed="true"]')).toHaveLength(1);
+          expect(deliveryStatus()?.textContent).toContain("2 attempts");
+          expect(composerText()).toBe("");
         },
         { timeout: 8_000, interval: 16 },
       );
 
-      // Resend is explicit new input. It preserves a different draft while
-      // retaining both failed attempts and submitting one fresh message.
+      // Retrying is explicit input for this message only; a new draft stays.
       await page.getByTestId("composer-editor").fill("Keep my new draft");
       await vi.waitFor(() =>
         expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
           "Keep my new draft",
         ),
       );
-      const closeCountBeforeSuccessfulRetry = closeToastSpy.mock.calls.length;
-      await page.getByRole("button", { name: "Resend", exact: true }).first().click();
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
       await vi.waitFor(
         () => {
           expect(turnStartAttempts).toBe(3);
-          expect(closeToastSpy.mock.calls).toHaveLength(closeCountBeforeSuccessfulRetry + 1);
-          expect(findOptimisticMessage()).toHaveLength(3);
-          expect(
-            document.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.textContent ??
-              "",
-          ).toBe("Keep my new draft");
-          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe(
+          expect(dispatchedMessageTexts).toEqual([messageText, messageText, messageText]);
+          expect(findOptimisticMessage()).toHaveLength(1);
+          expect(document.querySelector('[data-message-send-failed="true"]')).toBeNull();
+          expect(document.querySelector("[data-message-delivery-status]")).toBeNull();
+          expect(composerText()).toBe("Keep my new draft");
+          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
             "Keep my new draft",
           );
-          expect(dispatchedMessageTexts).toEqual([messageText, messageText, messageText]);
-          expect(findSendFailureToastTitle()).toBeNull();
-          expect(document.querySelector('button[aria-label="Dismiss error"]')).toBeNull();
-          expect(document.body.textContent).not.toContain("Failed to send message.");
         },
-        // The toast manager's normal auto-dismiss is much longer than this
-        // bound. Passing here therefore proves the successful dispatch
-        // closed the stale failure notification instead of merely waiting
-        // for its timer to expire.
-        { timeout: 2_000, interval: 16 },
+        { timeout: 8_000, interval: 16 },
+      );
+      expect(toastSpy).not.toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Message was not sent" }),
       );
     } finally {
-      closeToastSpy.mockRestore();
+      toastSpy.mockRestore();
+      await mounted.cleanup();
+    }
+  });
+
+  it("edits or deletes an unsent direct message without sending it", async () => {
+    const messageText = "Unsent direct message to edit";
+    let turnStartAttempts = 0;
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: "msg-user-direct-send-edit" as MessageId,
+        targetText: "direct send edit target",
+      }),
+      resolveRpc: (body) => {
+        if (
+          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+          body.type === "thread.turn.start"
+        ) {
+          turnStartAttempts += 1;
+          return failBrowserWsRpc(
+            new OrchestrationDispatchCommandError({ message: "Synthetic rejection" }),
+          );
+        }
+        return undefined;
+      },
+    });
+    const failedRows = () => document.querySelectorAll('[data-message-send-failed="true"]');
+    const composerText = () =>
+      document.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.textContent ?? "";
+    try {
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, messageText);
+      await waitForLayout();
+      (await waitForSendButton()).click();
+      await vi.waitFor(() => expect(failedRows()).toHaveLength(1), {
+        timeout: 8_000,
+        interval: 16,
+      });
+
+      // Edit waits for an empty composer so it never overwrites a new draft.
+      await page.getByTestId("composer-editor").fill("Another draft");
+      const edit = page.getByRole("button", { name: "Edit", exact: true });
+      await expect.element(edit).toBeDisabled();
+      await page.getByTestId("composer-editor").fill("");
+      await expect.element(edit).toBeEnabled();
+      await edit.click();
+      await vi.waitFor(
+        () => {
+          expect(failedRows()).toHaveLength(0);
+          expect(composerText()).toBe(messageText);
+        },
+        { timeout: 8_000, interval: 16 },
+      );
+      expect(turnStartAttempts).toBe(1);
+
+      (await waitForSendButton()).click();
+      await vi.waitFor(() => expect(failedRows()).toHaveLength(1), {
+        timeout: 8_000,
+        interval: 16,
+      });
+      await page.getByRole("button", { name: "Delete", exact: true }).click();
+      await vi.waitFor(() => expect(failedRows()).toHaveLength(0), {
+        timeout: 8_000,
+        interval: 16,
+      });
+      expect(composerText()).toBe("");
+      expect(turnStartAttempts).toBe(2);
+    } finally {
       await mounted.cleanup();
     }
   });
@@ -5908,7 +5985,7 @@ describe("ChatView full app (composer)", () => {
         () => document.querySelector('[data-cafe-followup-queue="true"]'),
         "Uncertain queue row was not restored.",
       );
-      expect(shelf.textContent).toContain("Delivery status is unknown");
+      expect(shelf.textContent).toContain("may already have been delivered");
       expect(shelf.textContent).toContain("notes.pdf");
       expect(queuedSendButtons()[0]?.disabled).toBe(true);
       expect(editButton()).toBeNull();

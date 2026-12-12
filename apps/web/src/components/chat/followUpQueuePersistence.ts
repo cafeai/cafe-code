@@ -145,7 +145,7 @@ function getINVALID_QUEUE() {
 }
 function getCLAIMED_MESSAGE() {
   return uiText(
-    "Delivery status is unknown after reload. Inspect the timeline before removing this queued message.",
+    "After reload, this may already have been delivered. Check the chat before sending or removing it.",
   );
 }
 function getQUEUE_CHANGED() {

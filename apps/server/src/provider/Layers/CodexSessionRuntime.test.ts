@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { readFileSync } from "node:fs";
 import { makeCodexChildUsageAccounting } from "../codexChildUsageAccounting.ts";
+import { computerUseRegistration } from "../codexComputerUse.ts";
 import {
   observeCodexServiceTier,
   resolveCodexServiceTier,
@@ -9395,6 +9396,77 @@ describe("openCodexThread", () => {
         }),
         "priority",
       );
+    },
+  );
+
+  it("keeps native Computer Use contents out of protocol diagnostics", () => {
+    const item = {
+      type: "mcpToolCall",
+      server: "cua_repl",
+      tool: "js",
+      arguments: { code: "private-script" },
+      result: { content: [{ type: "image", data: "private-image" }] },
+    };
+    for (const params of [{ item }, { thread: { turns: [{ items: [item] }] } }]) {
+      const diagnostic = sanitizeCodexProtocolDiagnosticPayload({
+        direction: "incoming",
+        stage: "decoded",
+        payload: { method: "item/completed", params },
+      });
+      assert.doesNotMatch(encodeProviderJsonString(diagnostic), /private-(script|image)/);
+    }
+  });
+
+  it.each(["thread/start", "thread/resume"] as const)(
+    "only registers Computer Use for opted-in Full access during %s",
+    async (method) => {
+      const registration = computerUseRegistration({
+        resources: "/private-app",
+        helper: "/private-helper",
+        supportHome: "/private-home",
+      });
+      for (const runtimeMode of ["full-access", "auto-accept-edits"] as const) {
+        for (const enabled of [true, false]) {
+          const calls: unknown[] = [];
+          await Effect.runPromise(
+            openCodexThread({
+              client: {
+                raw: {
+                  request: (rpc, params) => {
+                    calls.push({ method: rpc, params });
+                    return Effect.succeed(makeThreadOpenResponse("native-root"));
+                  },
+                },
+              },
+              threadId: ThreadId.make("cafe-thread"),
+              runtimeMode,
+              cwd: process.cwd(),
+              requestedModel: undefined,
+              serviceTier: undefined,
+              resumeThreadId: method === "thread/resume" ? "native-root" : undefined,
+              computerUse: enabled ? registration : undefined,
+            }),
+          );
+          assert.equal(calls.length, 1);
+          if (enabled && runtimeMode === "full-access") {
+            assert.partialDeepStrictEqual(calls[0], {
+              method,
+              params: {
+                config: { mcp_servers: { cua_repl: registration } },
+                approvalPolicy: "never",
+              },
+            });
+          } else {
+            assert.doesNotMatch(encodeProviderJsonString(calls), /cua_repl/);
+          }
+          const diagnostic = sanitizeCodexProtocolDiagnosticPayload({
+            direction: "outgoing",
+            stage: "decoded",
+            payload: calls[0],
+          });
+          assert.doesNotMatch(encodeProviderJsonString(diagnostic), /private-(app|helper|home)/);
+        }
+      }
     },
   );
 

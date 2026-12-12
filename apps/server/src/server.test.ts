@@ -4513,7 +4513,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       }).pipe(Effect.provide(makeProductionHttpServerTestLayer())),
   );
 
-  it.effect("rejects management MCP toggling from a paired non-owner", () =>
+  it.effect("rejects management MCP and Computer Use changes from a paired non-owner", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest();
       const pairing = yield* HttpClient.post("/api/auth/pairing-token", {
@@ -4530,6 +4530,15 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           Effect.gen(function* () {
             const status = yield* client[WS_METHODS.serverGetMcpStatus]({});
             assert.isFalse(status.canManage);
+            assert.isUndefined(status.computerUse);
+            assert.equal(
+              (yield* Effect.exit(
+                client[WS_METHODS.serverUpdateSettings]({
+                  patch: { codexComputerUseEnabled: true },
+                }),
+              ))._tag,
+              "Failure",
+            );
             assert.equal(
               (yield* Effect.exit(
                 client[WS_METHODS.serverUpdateSettings]({ patch: { mcpEnabled: false } }),

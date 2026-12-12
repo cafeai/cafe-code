@@ -36,8 +36,9 @@ Dispatch failure presenters use fixed operation feedback instead of arbitrary
 RPC/provider error text, including send, steer, compaction, goal, interrupt,
 approval/input and implementation-thread actions. Explicit Cafe-authored local
 validation crossing asynchronous preparation uses a renderer-owned error class,
-not an upstream message pattern or serialized tag. Draft restoration, scoped
-local send-failure feedback and existing Stop/queue ownership remain unchanged.
+not an upstream message pattern or serialized tag. Existing Stop/queue ownership
+remains unchanged. A rejected direct send is now reported only on its own
+message row; see `docs/send-failure-presentation.md`.
 
 ## Security, compatibility and verification boundary
 

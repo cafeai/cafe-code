@@ -6,8 +6,17 @@ import {
   type OrchestrationThreadActivity,
 } from "@cafecode/contracts";
 
-import { deriveSubagentActivities, type SubagentRuntimeContext } from "./subagent-activity";
-import { deriveActiveSubagentWorkEntries, deriveHistoricalWorkLogSummaries } from "./session-logic";
+import {
+  deriveSubagentActivities,
+  hasSubagentElapsedTime,
+  type SubagentRuntimeContext,
+} from "./subagent-activity";
+import {
+  deriveActiveSubagentWorkEntries,
+  deriveHistoricalWorkLogSummaries,
+  deriveSubagentWorkEntries,
+} from "./session-logic";
+import { mergeHistoricalSubagentEntries } from "./components/chat/MessagesTimeline.logic";
 import { deriveLiveWorkObservations } from "@cafecode/shared/liveWork";
 
 const oldTurn = TurnId.make("older-parent-turn");
@@ -48,6 +57,68 @@ function activity(
 }
 
 describe("subagent native runtime liveness overlay", () => {
+  it("keeps one idle worker in history through assignments, uncertainty and explicit shutdown", () => {
+    const runtimeId = "00000000-0000-4000-8000-000000000214";
+    const session = { ...runtimeSession, subagentRuntimeId: runtimeId };
+    const rows: OrchestrationThreadActivity[] = [];
+    const statuses = ["idle", "active", "waiting", "unknown", "active", "idle"] as const;
+    for (const [index, status] of statuses.entries()) {
+      const edge = activity(index === 0 ? "task.started" : "task.progress", index + 1, runtimeId);
+      rows.push({
+        ...edge,
+        payload: {
+          ...edge.payload,
+          subagent: { ...edge.payload.subagent, status, source: "gemini-subagent-record" },
+        },
+      });
+      const history = deriveSubagentActivities(rows, { runtimeSession: session });
+      expect(history).toHaveLength(1);
+      expect(history[0]).toMatchObject({
+        status,
+        rowId: rows[0]!.id,
+        startedAt: rows[0]!.createdAt,
+      });
+      expect(history[0]?.completedAt).toBeUndefined();
+      expect(hasSubagentElapsedTime(history[0]!)).toBe(false);
+      const live = status === "active" || status === "waiting";
+      expect(deriveActiveSubagentWorkEntries(rows, null, { runtimeSession: session })).toHaveLength(
+        live ? 1 : 0,
+      );
+      expect(deriveLiveWorkObservations(rows, session)).toHaveLength(live ? 1 : 0);
+    }
+    expect(deriveSubagentActivities(rows, { runtimeSession: null })[0]?.status).toBe("unknown");
+
+    const stopped = activity("task.completed", 7, runtimeId);
+    rows.push({
+      ...stopped,
+      payload: { taskId: "exact-child", status: "stopped", nativeWorkRuntimeId: runtimeId },
+    });
+    const history = deriveSubagentWorkEntries(rows, oldTurn, { runtimeSession: session });
+    expect(history[0]?.subagent).toMatchObject({
+      status: "stopped",
+      completedAt: stopped.createdAt,
+    });
+    expect(hasSubagentElapsedTime(history[0]!.subagent!)).toBe(false);
+    expect(deriveActiveSubagentWorkEntries(rows, null, { runtimeSession: session })).toEqual([]);
+
+    // A separate page starting at a later observation may have a later display
+    // clock. Only an explicit later start can reopen the saved terminal worker.
+    for (const status of ["idle", "unknown", "active"] as const) {
+      const progress = activity("task.progress", 8, runtimeId);
+      const payload = { ...progress.payload, subagent: { ...progress.payload.subagent, status } };
+      const page = (kind: "task.progress" | "task.started") =>
+        deriveSubagentWorkEntries([{ ...progress, kind, payload }], oldTurn, {
+          runtimeSession: session,
+        });
+      expect(
+        mergeHistoricalSubagentEntries(history, page("task.progress"))[0]?.subagent.status,
+      ).toBe("stopped");
+      expect(
+        mergeHistoricalSubagentEntries(history, page("task.started"))[0]?.subagent.status,
+      ).toBe(status);
+    }
+  });
+
   it("does not revive a completed native owner from an unsequenced future-clock start", () => {
     const runtimeId = "00000000-0000-4000-8000-000000000213";
     const session = { subagentRuntimeId: runtimeId, orchestrationStatus: "ready" as const };

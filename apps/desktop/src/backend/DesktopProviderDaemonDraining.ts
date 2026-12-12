@@ -21,6 +21,7 @@ import {
   ProviderDaemonLeaseRequest,
   ProviderDaemonLeaseResponse,
   ProviderDaemonMarker,
+  type DrainingProviderDaemonClientConfig,
   type ProviderDaemonClientConfig,
   type ProviderDaemonHealth as ProviderDaemonHealthValue,
   type ProviderDaemonLeaseResponse as ProviderDaemonLeaseResponseValue,
@@ -28,9 +29,9 @@ import {
 } from "@cafecode/contracts";
 import { requestProviderDaemonJson } from "@cafecode/shared/providerDaemonHttp";
 
+import { observeProviderDaemonProcess } from "@cafecode/shared/providerDaemonProcess";
 import {
   captureProviderDaemonStartupRetirementEvidence,
-  observeProviderDaemonProcess,
   providerDaemonRetirementRequest,
   readPrivateFile,
   retireProviderDaemonForStartup,
@@ -58,7 +59,7 @@ export interface TrackedDrainingDaemon {
   readonly markerPath: string;
   readonly credentialPath: string;
   readonly rootEndpoint: ProviderDaemonClientConfig;
-  readonly backendEndpoint: ProviderDaemonClientConfig;
+  readonly backendEndpoint: DrainingProviderDaemonClientConfig;
   readonly lastHealth?: ProviderDaemonHealthValue;
 }
 
@@ -492,10 +493,15 @@ export async function discoverDrainingProviderDaemons(
         continue;
       }
       const lease = await issueLease(rootEndpoint, input.signal);
-      const backendEndpoint: ProviderDaemonClientConfig = {
+      const backendEndpoint: DrainingProviderDaemonClientConfig = {
         ...rootEndpoint,
         token: lease.token,
         leaseId: lease.leaseId,
+        // Only the authenticated process matching this private marker can
+        // identify the owner whose eventual absence the backend may observe.
+        ...(marker.draining === true && health.draining === true && health.transport === "ipc"
+          ? { drainingPid: health.pid }
+          : {}),
       };
       tracked.push({
         daemonId,

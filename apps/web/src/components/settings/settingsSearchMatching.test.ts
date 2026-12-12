@@ -34,6 +34,7 @@ const ALL_AVAILABLE: SettingsSearchAvailability = {
   keepAwake: true,
   desktop: true,
   macDesktop: true,
+  macProviderHost: true,
 };
 
 const ENTRIES = [
@@ -45,7 +46,11 @@ const ENTRIES = [
   ]),
 ];
 
-function search(query: string, locale: "en" | "ja" | "ko" = "en", entries = ENTRIES) {
+function search(
+  query: string,
+  locale: "en" | "ja" | "ko" = "en",
+  entries: readonly SettingsSearchEntry[] = ENTRIES,
+) {
   return searchSettings({ entries, query, locale, navItems: NAV_ITEMS });
 }
 
@@ -164,6 +169,21 @@ describe("settings search ranking", () => {
     expect(webIds).not.toContain("general.keepAwake");
     expect(webIds).not.toContain("connections.https");
     expect(webIds).not.toContain("dictation.global");
+    expect(webIds).not.toContain("mcp.computerUse");
     expect(webIds).toContain("appearance.theme");
+  });
+
+  it("finds Computer Use by its native name on a Mac provider host from a web client", () => {
+    const entries = settingsSearchStaticEntries({
+      keepAwake: false,
+      desktop: false,
+      macDesktop: false,
+      macProviderHost: true,
+    });
+    expect(
+      search("cua_repl", "en", entries).flatMap((group) =>
+        group.results.map((result) => result.entry.id),
+      ),
+    ).toEqual(["mcp.computerUse"]);
   });
 });

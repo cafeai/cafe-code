@@ -13,13 +13,40 @@ import { compareActivityWindowOrder } from "./activityOrder";
 const isTaskControlCapability = Schema.is(ProviderTaskControlCapability);
 const isRuntimeSubagentPresentation = Schema.is(RuntimeSubagentPresentation);
 
-export type SubagentRunStatus =
-  | "waiting"
-  | "active"
-  | "completed"
-  | "failed"
-  | "stopped"
-  | "unknown";
+export type SubagentRunStatus = NonNullable<RuntimeSubagentPresentation["status"]>;
+
+export function isTerminalSubagentStatus(status: SubagentRunStatus | undefined): boolean {
+  return status === "completed" || status === "failed" || status === "stopped";
+}
+
+export function hasSubagentElapsedTime(
+  subagent: Pick<DerivedSubagentActivity, "status" | "source">,
+): boolean {
+  return (
+    subagent.source !== "gemini-subagent-record" &&
+    subagent.status !== "idle" &&
+    subagent.status !== "unknown"
+  );
+}
+
+export function subagentStatusLabel(status: SubagentRunStatus): string {
+  switch (status) {
+    case "waiting":
+      return uiText("Waiting");
+    case "active":
+      return uiText("Working");
+    case "idle":
+      return uiText("Idle");
+    case "unknown":
+      return uiText("Status unavailable");
+    case "failed":
+      return uiText("Failed");
+    case "stopped":
+      return uiText("Stopped");
+    case "completed":
+      return uiText("Done");
+  }
+}
 
 /** Provider-process evidence, independent of the renderer's WebSocket connection. */
 export interface SubagentRuntimeContext {
@@ -56,6 +83,9 @@ export interface DerivedSubagentActivity {
   displayDescription?: string;
   status: SubagentRunStatus;
   startedAt: string;
+  source?: NonNullable<RuntimeSubagentPresentation["source"]>;
+  /** Only an explicit provider start can reopen a terminal child across separately loaded pages. */
+  observedStart?: Pick<OrchestrationThreadActivity, "createdAt" | "sequence">;
   updatedAt: string;
   /**
    * Durable provider-neutral invalidation token for the latest lifecycle edge.
@@ -189,6 +219,8 @@ function structuredStatus(
   if (
     value === "waiting" ||
     value === "active" ||
+    value === "idle" ||
+    value === "unknown" ||
     value === "completed" ||
     value === "failed" ||
     value === "stopped"
@@ -280,10 +312,7 @@ function upsertStructuredSubagent(
   const key = subagentMapKey(activity, id, runtimeId);
   const previous = byId.get(key);
   const explicitStartedAt = safeLine(presentation.startedAt, 80);
-  const previousTerminal =
-    previous?.status === "completed" ||
-    previous?.status === "failed" ||
-    previous?.status === "stopped";
+  const previousTerminal = previous !== undefined && isTerminalSubagentStatus(previous.status);
   const freshCurrentRuntime =
     typeof currentRuntimeId === "string" &&
     runtimeId === currentRuntimeId &&
@@ -292,7 +321,10 @@ function upsertStructuredSubagent(
   const currentRuntimeReconfirmation =
     freshCurrentRuntime &&
     (activity.kind === "task.progress" || activity.kind === "task.started") &&
-    (presentation.status === "active" || presentation.status === "waiting");
+    (presentation.status === "active" ||
+      presentation.status === "waiting" ||
+      presentation.status === "idle" ||
+      presentation.status === "unknown");
   const isRestart =
     (previousTerminal && activity.kind === "task.started") || currentRuntimeReconfirmation;
   // Durable provider order is authoritative. A delayed/replayed progress edge
@@ -323,11 +355,16 @@ function upsertStructuredSubagent(
     structuredStatus(presentation.status, activity.kind),
   );
   const objective = safeLine(presentation.objective) ?? previous?.objective;
+  const isGeminiRecord =
+    presentation.source === "gemini-subagent-record" ||
+    (!isRestart &&
+      previous?.runtimeId === runtimeId &&
+      previous?.source === "gemini-subagent-record");
   // NULL-turn native activity supplies current roster evidence only. The
   // history/control transports require an exact canonical turn; neither a
   // native history id nor a received capability may manufacture that owner.
   const historyId =
-    activity.turnId !== null
+    activity.turnId !== null && !isGeminiRecord
       ? (exactOpaqueIdentity(presentation.historyId) ?? previous?.historyId)
       : undefined;
   const detail = safeLine(payload.detail);
@@ -348,7 +385,16 @@ function upsertStructuredSubagent(
       : activity.kind === "task.started" && explicitStartedAt
         ? explicitStartedAt
         : previous.startedAt;
-  const terminal = status === "completed" || status === "failed" || status === "stopped";
+  const terminal = isTerminalSubagentStatus(status);
+  const observedStart =
+    activity.kind === "task.started"
+      ? {
+          createdAt: activity.createdAt,
+          ...(activity.sequence === undefined ? {} : { sequence: activity.sequence }),
+        }
+      : isRestart
+        ? undefined
+        : previous?.observedStart;
 
   byId.set(key, {
     id,
@@ -362,11 +408,16 @@ function upsertStructuredSubagent(
     ...(nextDescription ? { description: nextDescription } : {}),
     status,
     startedAt,
+    ...(isGeminiRecord ? { source: "gemini-subagent-record" } : {}),
+    ...(observedStart ? { observedStart } : {}),
     updatedAt: activity.createdAt,
     lifecycleRevision: lifecycleRevision(activity),
     ...(historyId ? { historyId } : {}),
     ...(runtimeId ? { runtimeId } : {}),
-    ...(!terminal && activity.turnId !== null && isTaskControlCapability(presentation.taskControl)
+    ...(!isGeminiRecord &&
+    (status === "active" || status === "waiting") &&
+    activity.turnId !== null &&
+    isTaskControlCapability(presentation.taskControl)
       ? { taskControl: presentation.taskControl }
       : {}),
     ...(terminal
@@ -525,10 +576,7 @@ export function deriveSubagentActivities(
         if (previous?.runtimeId === observation.runtimeId && (terminalStatus || ambient)) {
           if (ambient) {
             byId.delete(key);
-          } else if (
-            terminalStatus &&
-            (previous.status === "active" || previous.status === "waiting")
-          ) {
+          } else if (terminalStatus && !isTerminalSubagentStatus(previous.status)) {
             // The old exact history binding remains read-only history after
             // completion; its live mutation capability must not survive.
             const { taskControl: _retiredControl, ...retained } = previous;
@@ -576,7 +624,8 @@ export function deriveSubagentActivities(
   for (const subagent of byId.values()) {
     if (
       options.runtimeSession === undefined ||
-      (subagent.status !== "active" && subagent.status !== "waiting")
+      subagent.status === "unknown" ||
+      isTerminalSubagentStatus(subagent.status)
     ) {
       rows.push(subagent);
       continue;

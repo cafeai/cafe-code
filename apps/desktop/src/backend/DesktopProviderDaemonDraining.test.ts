@@ -438,6 +438,8 @@ describe("DesktopProviderDaemonDraining", () => {
         assert.equal(firstDiscovered.length, 1);
         assert.equal(leaseCount, 1);
         assert.equal(firstDiscovered[0]?.backendEndpoint.token, LEASE_TOKEN);
+        // This legacy health fixture does not attest that it is draining.
+        assert.isUndefined(firstDiscovered[0]?.backendEndpoint.drainingPid);
 
         const existingMap = new Map(firstDiscovered.map((entry) => [entry.daemonId, entry]));
         const secondDiscovered = yield* Effect.promise(() =>

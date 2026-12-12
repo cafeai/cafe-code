@@ -268,6 +268,10 @@
       "types": "./src/providerDaemonHttp.ts",
       "import": "./src/providerDaemonHttp.ts"
     },
+    "./providerDaemonProcess": {
+      "types": "./src/providerDaemonProcess.ts",
+      "import": "./src/providerDaemonProcess.ts"
+    },
     "./providerPipelinePolicy": {
       "types": "./src/providerPipelinePolicy.ts",
       "import": "./src/providerPipelinePolicy.ts"

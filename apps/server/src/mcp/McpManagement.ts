@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import { ServerConfig } from "../config.ts";
 import { SessionCredentialService } from "../auth/Services/SessionCredentialService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { inspectCodexComputerUse } from "../provider/codexComputerUseInstallation.ts";
 import {
   removeLegacyMcpClientConfiguration,
   isManagedMcpEntry,
@@ -135,7 +136,27 @@ export const makeMcpManagement = Effect.gen(function* () {
   return McpManagement.of({
     status: (access) =>
       settings.getSettings.pipe(
-        Effect.map((settings) => ({ enabled: settings.mcpEnabled, canManage: access.canManage })),
+        Effect.flatMap((settings) =>
+          Effect.gen(function* () {
+            // Only the owner can inspect local installation state. Never send
+            // bundle paths, provider homes, window inventory or permissions.
+            const installation = access.canManage
+              ? yield* Effect.promise(() => inspectCodexComputerUse())
+              : undefined;
+            return {
+              enabled: settings.mcpEnabled,
+              canManage: access.canManage,
+              ...(installation
+                ? {
+                    computerUse: {
+                      enabled: settings.codexComputerUseEnabled,
+                      installation: installation.status,
+                    },
+                  }
+                : {}),
+            };
+          }),
+        ),
         Effect.mapError(
           () =>
             new CafeMcpError({

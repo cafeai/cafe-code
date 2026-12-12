@@ -1,16 +1,4 @@
-import remarkGfm from "remark-gfm";
-import remarkParse from "remark-parse";
-import { unified } from "unified";
-
-import { remarkChatMath } from "./remarkChatMath";
-
-// Match the renderer's block grammar when locating source that must remain
-// literal. The processor is immutable and reused; parsing retains no history.
-const mermaidSourceParser = unified()
-  .use(remarkParse)
-  .use(remarkGfm, { singleTilde: false })
-  .use(remarkChatMath)
-  .freeze();
+import { chatMarkdownSource } from "./chatMarkdownSource";
 
 interface SourceRange {
   start: number;
@@ -26,7 +14,7 @@ export function normalizeAroundMermaidFences(
   // their token-to-screen path just to discover that there is nothing to save.
   if (!source.includes("mermaid")) return normalize(source);
 
-  const tree = mermaidSourceParser.parse(source);
+  const tree = chatMarkdownSource.parse(source);
   const pending: Array<typeof tree | (typeof tree.children)[number]> = [tree];
   const ranges: SourceRange[] = [];
   while (pending.length > 0) {

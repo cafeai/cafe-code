@@ -54,3 +54,47 @@ export class ArchivedToolPayloadRedactor {
     return walk(value, 0) as T;
   }
 }
+
+/** Keep desktop scripts, screenshots and accessibility trees out of Cafe's
+ * logs and projections, including nested native history. Codex has already
+ * received the original result and retains its own independent history. */
+export function redactCodexDesktopToolPayload(value: unknown, depth = 0): unknown {
+  if (depth > 32) return "[Archived tool payload omitted]";
+  if (Array.isArray(value)) {
+    const copy = value.map((v) => redactCodexDesktopToolPayload(v, depth + 1));
+    return copy.every((v, index) => v === value[index]) ? value : copy;
+  }
+  if (!isRecord(value)) return value;
+  const item = value;
+  if (
+    item.type === "mcpToolCall" &&
+    typeof item.server === "string" &&
+    (item.server === "cua_repl" || isArchivedPrivateToolServer(item.server))
+  ) {
+    return {
+      id: item.id,
+      type: item.type,
+      server: item.server,
+      tool: item.tool,
+      status: item.status,
+      duration: item.duration,
+      arguments: {},
+      result: null,
+      error: item.error
+        ? { message: item.server === "cua_repl" ? "Computer Use failed." : "Archived tool failed." }
+        : null,
+    };
+  }
+  let changed = false;
+  const copy: Record<string, unknown> = { ...item };
+  for (const key of ["item", "items", "turn", "turns", "thread"])
+    if (key in copy) {
+      copy[key] = redactCodexDesktopToolPayload(copy[key], depth + 1);
+      changed ||= copy[key] !== item[key];
+    }
+  return changed ? copy : value;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

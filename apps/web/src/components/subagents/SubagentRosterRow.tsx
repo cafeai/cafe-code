@@ -4,6 +4,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 
 import { formatDuration, formatElapsed, type WorkLogEntry } from "../../session-logic";
+import { hasSubagentElapsedTime, subagentStatusLabel } from "../../subagent-activity";
 import { cn } from "~/lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SubagentAvatar } from "./SubagentAvatar";
@@ -14,23 +15,6 @@ export type SubagentRosterEntry = WorkLogEntry & {
 
 export function isLiveSubagentStatus(status: SubagentRosterEntry["subagent"]["status"]): boolean {
   return status === "active" || status === "waiting";
-}
-
-export function subagentStatusLabel(status: SubagentRosterEntry["subagent"]["status"]): string {
-  switch (status) {
-    case "waiting":
-      return uiText("Waiting");
-    case "active":
-      return uiText("Working");
-    case "failed":
-      return uiText("Failed");
-    case "stopped":
-      return uiText("Stopped");
-    case "unknown":
-      return uiText("Status unavailable");
-    default:
-      return uiText("Done");
-  }
 }
 
 /**
@@ -137,8 +121,9 @@ export const SubagentRosterRow = memo(function SubagentRosterRow(props: {
   const { subagent } = props.entry;
   const status = uiPresentation.subagentStatusLabel(subagent.status);
   const live = isLiveSubagentStatus(subagent.status);
+  const timed = hasSubagentElapsedTime(subagent);
   const terminalElapsed =
-    subagent.status !== "unknown" && subagent.completedAt
+    timed && !live && subagent.completedAt
       ? uiPresentation.formatElapsed(subagent.startedAt, subagent.completedAt)
       : null;
   const primaryDescription =
@@ -208,7 +193,7 @@ export const SubagentRosterRow = memo(function SubagentRosterRow(props: {
           <p className="text-2xs text-muted-foreground" data-subagent-status="true">
             {status}
           </p>
-          {live ? (
+          {live && timed ? (
             <LiveSubagentElapsed startedAt={subagent.startedAt} paused={props.paused ?? false} />
           ) : terminalElapsed ? (
             <p

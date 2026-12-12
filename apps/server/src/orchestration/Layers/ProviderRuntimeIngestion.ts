@@ -499,8 +499,9 @@ function runtimeEventCarriesActiveTurnWork(event: ProviderRuntimeEvent): boolean
   if (
     (event.type === "task.started" || event.type === "task.progress") &&
     event.payload.subagent !== undefined &&
-    !runtimeSubagentHasCurrentContextProof(event)
+    (event.provider === "gemini" || !runtimeSubagentHasCurrentContextProof(event))
   ) {
+    // Gemini team workers can change state independently of their root prompt.
     // Loading or renaming a saved child is metadata, even when the transport
     // itself belongs to the current native context. Only the adapter's exact
     // child observation may turn that metadata into proof of live work.

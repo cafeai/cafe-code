@@ -11850,7 +11850,7 @@ it.effect("finishes Codex retirement when revoked scheduling files cannot be cle
   ),
 );
 
-it.each(["cafe-desktop", "cafe-native-abcdefghijklmnopqrstuv"])(
+it.each(["cafe-desktop", "cafe-native-abcdefghijklmnopqrstuv", "cua_repl"])(
   "redacts %s input and images from item and nested thread snapshots",
   (server) => {
     const reference = {

@@ -1109,7 +1109,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         ? event.payload.subagent
         : undefined;
     const providerInstanceId = event.providerInstanceId;
-    if (subagent === undefined || event.turnId === undefined || providerInstanceId === undefined) {
+    if (
+      subagent === undefined ||
+      subagent.source === "gemini-subagent-record" ||
+      event.turnId === undefined ||
+      providerInstanceId === undefined
+    ) {
       return Effect.void;
     }
     const turnId = event.turnId;

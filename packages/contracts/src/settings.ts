@@ -1109,6 +1109,8 @@ export const ServerSettings = Schema.Struct({
   httpsCertificateNames: HttpsCertificateNames.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   // Cafe management MCP only; preserve its existing endpoint on upgrade.
   mcpEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // Separate owner opt-in for new Codex sessions on the provider host.
+  codexComputerUseEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   enableAssistantStreaming: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   automaticGitFetchInterval: Schema.DurationFromMillis.pipe(
     Schema.withDecodingDefault(
@@ -1246,6 +1248,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   httpsCertificateNames: Schema.optionalKey(HttpsCertificateNames),
   mcpEnabled: Schema.optionalKey(Schema.Boolean),
+  codexComputerUseEnabled: Schema.optionalKey(Schema.Boolean),
   // Server settings
   enableAssistantStreaming: Schema.optionalKey(Schema.Boolean),
   automaticGitFetchInterval: Schema.optionalKey(Schema.DurationFromMillis),

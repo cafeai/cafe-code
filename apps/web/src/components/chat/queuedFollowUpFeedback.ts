@@ -11,6 +11,12 @@ export type QueuedFollowUpFeedbackInput =
         | "review-before-send";
     };
 
+/**
+ * How a queue row's status line reads: red when sending failed, amber when the
+ * user has a decision to make, grey when the row is simply waiting or held.
+ */
+export type QueuedFollowUpStatusTone = "error" | "attention" | "muted";
+
 export interface QueuedFollowUpFeedbackState {
   /** Canonical English remains the queue's existing comparison/admission data. */
   readonly blockedReason: string;
@@ -38,29 +44,24 @@ function formatKnownFeedback(input: QueuedFollowUpFeedbackInput, locale: UiLocal
         locale,
       );
     case "stopped-before-send":
-      return uiText(
-        "Stopped before sending. Select this queued message to send it.",
-        undefined,
-        undefined,
-        locale,
-      );
+      return uiText("Held after Stop. Send it when you're ready.", undefined, undefined, locale);
     case "delivery-unknown":
       return uiText(
-        "Delivery status is unknown. Inspect the timeline before removing this queued message.",
+        "This may already have been delivered. Check the chat before sending or removing it.",
         undefined,
         undefined,
         locale,
       );
     case "delivery-paused":
       return uiText(
-        "Delivery paused. Your message and attachments are preserved. You can retry delivery.",
+        "Delivery paused. Your message and attachments are kept.",
         undefined,
         undefined,
         locale,
       );
     case "claimed-after-reload":
       return uiText(
-        "Delivery status is unknown after reload. Inspect the timeline before removing this queued message.",
+        "After reload, this may already have been delivered. Check the chat before sending or removing it.",
         undefined,
         undefined,
         locale,
@@ -116,4 +117,32 @@ export function formatQueuedFollowUpFeedback(
   const minted = feedbackByToken.get(blockedFeedback);
   if (minted === undefined || minted.originalReason !== blockedReason) return blockedReason;
   return formatKnownFeedback(minted.input, locale);
+}
+
+/**
+ * Tone for a blocked row. Only an exact locally minted descriptor has a known
+ * code; any other reason is an opaque send failure and reads as an error.
+ * Presentation only: it never clears a block or authorizes delivery.
+ */
+export function queuedFollowUpFeedbackTone(
+  blockedReason: string | null,
+  blockedFeedback: unknown,
+): QueuedFollowUpStatusTone {
+  if (blockedReason === null || typeof blockedFeedback !== "object" || blockedFeedback === null) {
+    return "error";
+  }
+  const minted = feedbackByToken.get(blockedFeedback);
+  // A replaced reason no longer describes the minted code (same rule as formatting).
+  if (minted === undefined || minted.originalReason !== blockedReason) return "error";
+  switch (minted.input.code) {
+    case "missing-attachments":
+      return "error";
+    case "stopped-before-send":
+      return "muted";
+    case "delivery-unknown":
+    case "delivery-paused":
+    case "claimed-after-reload":
+    case "review-before-send":
+      return "attention";
+  }
 }

@@ -14,6 +14,7 @@ import {
   SubagentRuntimeId,
   ThreadId,
   TurnId,
+  type DrainingProviderDaemonClientConfig,
   type ProviderDaemonClientConfig,
   type ProviderDaemonHealth,
   type ProviderSession,
@@ -21,6 +22,7 @@ import {
 } from "@cafecode/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { vi } from "vitest";
 import { ProviderDaemonHttpStatusError } from "@cafecode/shared/providerDaemonHttp";
 import {
   resetProviderPipelineDiagnosticsForTest,
@@ -32,8 +34,10 @@ import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
@@ -1459,9 +1463,21 @@ describe("RemoteProviderService", () => {
     assert.isTrue(isUnsupportedRemoteMethodError(badRequestError));
   });
 
-  it.effect(
-    "multiplexes primary and draining daemons across listSessions, RPC routing, idle start retirement, restart refresh, and clean ENOENT detach",
-    () =>
+  const handoffs = [
+    {
+      finish: "stop",
+      name: "multiplexes primary and draining daemons across listSessions, RPC routing, idle start retirement, restart refresh, and clean ENOENT detach",
+    },
+    { finish: "legacy", name: "keeps stale draining owners without desktop process evidence" },
+    { finish: "fresh", name: "starts a new chat after a silent drain exit on first lookup" },
+    { finish: "cached", name: "finds a replacement session after its cached owner exits" },
+    { finish: "list", name: "unblocks session inventory after a silent drain exit" },
+    { finish: "stream", name: "detaches an exited daemon in the background without another send" },
+    { finish: "pending", name: "ignores an old inventory reply arriving after drain exit" },
+  ] as const;
+  for (const { finish, name } of handoffs) {
+    if (finish !== "stop" && process.platform === "win32") continue;
+    it.effect(name, () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const outerScope = yield* Effect.scope;
@@ -1471,6 +1487,34 @@ describe("RemoteProviderService", () => {
         });
         const primaryId = "aaaaaaaaaaaaaaaa";
         const drainingId = "bbbbbbbbbbbbbbbb";
+        const drainingPid = 1_234_567;
+        const attested = finish !== "stop" && finish !== "legacy";
+        const streamFinished = yield* Deferred.make<void>();
+        const log = Logger.make<unknown, void>(({ message }) => {
+          if (
+            Array.isArray(message) &&
+            message[0] === "draining provider daemon event stream completed"
+          ) {
+            Deferred.doneUnsafe(streamFinished, Effect.void);
+          }
+        });
+        const heldReply = yield* Deferred.make<() => void>();
+        let holdInventory = false;
+        let processState: "present" | "unknown" | "exited" = "present";
+        if (attested) {
+          // The scope owns the observer until after the bridge fibers have joined.
+          const observe = yield* Effect.acquireRelease(
+            Effect.sync(() => vi.spyOn(process, "kill")),
+            (spy) => Effect.sync(() => spy.mockRestore()),
+          );
+          observe.mockImplementation((pid, signal) => {
+            if (pid !== drainingPid || signal !== 0) throw new Error("Unexpected process probe");
+            if (processState === "present") return true;
+            throw Object.assign(new Error("Synthetic process observation"), {
+              code: processState === "exited" ? "ESRCH" : "EPERM",
+            });
+          });
+        }
         const primarySocket = path.join(baseDir, `d-${primaryId}.sock`);
         const drainingSocket = path.join(baseDir, `d-${drainingId}.sock`);
         const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -1564,7 +1608,7 @@ describe("RemoteProviderService", () => {
                 mode: "provider-daemon",
                 daemonId: kind === "primary" ? primaryId : drainingId,
                 draining: kind === "draining",
-                pid: process.pid,
+                pid: kind === "primary" ? process.pid : drainingPid,
                 ppid: process.ppid,
                 version: "0.0.0-test",
                 startedAt: "2026-01-01T00:00:00.000Z",
@@ -1633,36 +1677,44 @@ describe("RemoteProviderService", () => {
                   };
                 }
                 response.writeHead(200, { "content-type": "application/json" });
-                response.end(JSON.stringify({ ok: true, value }));
+                const payload = JSON.stringify({ ok: true, value });
+                if (holdInventory && kind === "draining" && rpcReq.method === "listSessions") {
+                  holdInventory = false;
+                  Deferred.doneUnsafe(
+                    heldReply,
+                    Effect.succeed(() => response.end(payload)),
+                  );
+                  return;
+                }
+                response.end(payload);
               });
               return;
             }
             response.writeHead(404);
             response.end();
           });
-          return { server, socketPath };
+          let closing: Promise<void> | undefined;
+          const close = Effect.promise(
+            () =>
+              (closing ??= new Promise<void>((resolve) => {
+                server.close(() => resolve());
+                server.closeAllConnections();
+              })),
+          ).pipe(Effect.uninterruptible);
+          return { server, socketPath, close };
         };
 
         const primaryDaemon = makeFakeIpcDaemon("primary", primarySocket);
         const drainingDaemon = makeFakeIpcDaemon("draining", drainingSocket);
         for (const entry of [primaryDaemon, drainingDaemon]) {
-          yield* Scope.addFinalizer(
-            outerScope,
-            Effect.promise(
-              () =>
-                new Promise<void>((resolve) => {
-                  entry.server.closeAllConnections();
-                  entry.server.close(() => resolve());
-                }),
-            ),
-          );
+          yield* Scope.addFinalizer(outerScope, entry.close);
           yield* Effect.promise(
             () =>
               new Promise<void>((resolve, reject) => {
                 entry.server.once("error", reject);
                 entry.server.listen(entry.socketPath, resolve);
               }),
-          );
+          ).pipe(Effect.uninterruptible);
         }
 
         const primaryConfig: ProviderDaemonClientConfig = {
@@ -1672,8 +1724,9 @@ describe("RemoteProviderService", () => {
           socketPath: primarySocket,
           token,
         };
-        const drainingConfig: ProviderDaemonClientConfig = {
+        const drainingConfig: DrainingProviderDaemonClientConfig = {
           daemonId: drainingId,
+          ...(attested ? { drainingPid } : {}),
           httpBaseUrl: "http://provider-daemon.local",
           transport: "ipc",
           socketPath: drainingSocket,
@@ -1698,6 +1751,103 @@ describe("RemoteProviderService", () => {
           Layer.provide(configLayer),
           Layer.provide(SqlitePersistenceTest),
         );
+
+        if (finish !== "stop") {
+          return yield* Effect.gen(function* () {
+            const provider = yield* ProviderService;
+            const fresh = ThreadId.make("thread-rps-after-drain");
+            const cached = yield* provider.getSession!(threadDrainBusy);
+            assert.equal(Option.getOrThrow(cached).activeTurnId, TurnId.make("turn-busy-1"));
+
+            // A final inventory reply can still be in flight when the daemon
+            // reaps its sessions and unlinks the listener without session.exited.
+            if (finish === "pending") {
+              holdInventory = true;
+              const pending = yield* provider.listSessions().pipe(Effect.forkScoped);
+              const release = yield* Deferred.await(heldReply);
+              yield* Effect.gen(function* () {
+                yield* Effect.promise(() => fs.unlink(drainingSocket));
+                processState = "exited";
+                assert.isTrue(Option.isNone(yield* provider.getSession!(fresh)));
+              }).pipe(Effect.ensuring(Effect.sync(release)));
+              const late = yield* Fiber.join(pending);
+              assert.deepEqual(
+                late.map((session) => session.threadId),
+                [threadPrimary],
+              );
+            } else {
+              drainingSessions.clear();
+              yield* drainingDaemon.close;
+              // Socket absence cannot disown a live, uncertain or unverified process.
+              assert.isTrue(Exit.isFailure(yield* Effect.exit(provider.getSession!(fresh))));
+              processState = "unknown";
+              assert.isTrue(Exit.isFailure(yield* Effect.exit(provider.listSessions())));
+              // A failed mutation must never be redirected to the primary.
+              callOrder.length = 0;
+              const refused = yield* Effect.exit(
+                provider.sendTurn({
+                  threadId: threadDrainBusy,
+                  input: "cannot be replayed",
+                  attachments: [],
+                }),
+              );
+              assert.isTrue(Exit.isFailure(refused));
+              assert.deepEqual(callOrder, []);
+              processState = "exited";
+              if (finish === "legacy") {
+                assert.isTrue(
+                  Exit.isFailure(yield* Effect.exit(provider.getSession!(threadDrainBusy))),
+                );
+                return;
+              }
+              callOrder.length = 0;
+              if (finish === "stream") {
+                // Only the subscription is active. Require it to observe the
+                // exit by itself before any inventory call can help it.
+                yield* Deferred.await(streamFinished);
+                processState = "present";
+              } else if (finish === "cached") {
+                const replacement = {
+                  ...Option.getOrThrow(cached),
+                  activeTurnId: TurnId.make("replacement"),
+                };
+                primarySessions.set(threadDrainBusy, replacement);
+                assert.deepEqual(
+                  Option.getOrThrow(yield* provider.getSession!(threadDrainBusy)),
+                  replacement,
+                );
+                assert.deepEqual(callOrder, ["primary:getSession"]);
+              } else if (finish === "fresh") {
+                assert.isTrue(Option.isNone(yield* provider.getSession!(fresh)));
+                assert.deepEqual(callOrder, ["primary:getSession"]);
+              }
+            }
+            const remaining = yield* provider.listSessions();
+            assert.sameMembers(
+              remaining.map((session) => session.threadId),
+              finish === "cached" ? [threadPrimary, threadDrainBusy] : [threadPrimary],
+            );
+            callOrder.length = 0;
+            yield* provider.startSession(fresh, {
+              provider: ProviderDriverKind.make("codex"),
+              providerInstanceId: codexInstance,
+              threadId: fresh,
+              cwd: "/tmp/project",
+              runtimeMode: "full-access",
+            });
+            const turn = yield* provider.sendTurn({
+              threadId: fresh,
+              input: "first message",
+              attachments: [],
+            });
+            assert.equal(turn.turnId, TurnId.make("turn-primary"));
+            assert.deepEqual(callOrder, ["primary:startSession", "primary:sendTurn"]);
+          }).pipe(
+            Effect.provide(
+              Layer.provide(remoteLayer, Logger.layer([log], { mergeWithExisting: false })),
+            ),
+          );
+        }
 
         yield* Effect.gen(function* () {
           const provider = yield* ProviderService;
@@ -1784,22 +1934,16 @@ describe("RemoteProviderService", () => {
           assert.equal(otherTurn.turnId, TurnId.make("turn-draining"));
           assert.deepEqual(callOrder, ["draining:sendTurn"]);
 
-          // 5. Once draining stops its last session and unlinks its socket, ENOENT detaches cleanly.
+          // 5. Legacy clean disconnect after explicit Stop still detaches.
           yield* provider.stopSession({ threadId: threadDrainOther });
-          yield* Effect.promise(
-            () =>
-              new Promise<void>((resolve) => {
-                drainingDaemon.server.closeAllConnections();
-                drainingDaemon.server.close(() => resolve());
-              }),
-          );
-          yield* Effect.promise(() => fs.rm(drainingSocket, { force: true }));
+          yield* drainingDaemon.close;
           const remaining = yield* provider.listSessions();
           assert.sameMembers(
-            remaining.map((s) => s.threadId),
+            remaining.map((session) => session.threadId),
             [threadDrainIdle],
           );
         }).pipe(Effect.provide(remoteLayer));
       }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(NodeServices.layer)),
-  );
+    );
+  }
 });

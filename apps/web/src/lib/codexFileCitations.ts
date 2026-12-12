@@ -1,9 +1,5 @@
-import remarkGfm from "remark-gfm";
-import remarkParse from "remark-parse";
-import { unified } from "unified";
-
 import { formatMarkdownFileCitation } from "../markdown-links";
-import { remarkChatMath } from "./remarkChatMath";
+import { chatMarkdownSource } from "./chatMarkdownSource";
 
 const CITATION_PREFIX = /:{1,3}codex-file-citation\{/g;
 const MAX_ATTRIBUTES_LENGTH = 32_768;
@@ -12,11 +8,6 @@ const BARE_VALUE = /[^\s"'{}]+/y;
 const LITERAL_QUOTED_VALUE = /"([^"\r\n]*)"|'([^'\r\n]*)'/y;
 const ESCAPED_QUOTED_VALUE = /"((?:[^"\\\r\n]|\\(?!")|\\")*)"|'((?:[^'\\\r\n]|\\(?!')|\\')*)'/y;
 
-const sourceParser = unified()
-  .use(remarkParse)
-  .use(remarkGfm, { singleTilde: false })
-  .use(remarkChatMath)
-  .freeze();
 const LITERAL_NODE_TYPES = new Set([
   "code",
   "inlineCode",
@@ -70,7 +61,7 @@ function parseCitationAttributes(source: string, escapeQuotes: boolean) {
 }
 
 function literalSourceRanges(source: string): Array<{ start: number; end: number }> {
-  const root = sourceParser.parse(source);
+  const root = chatMarkdownSource.parse(source);
   const pending: Array<typeof root | (typeof root.children)[number]> = [root];
   const ranges: Array<{ start: number; end: number }> = [];
 

@@ -117,6 +117,42 @@ const snapshotLayer = it.layer(
 
 snapshotLayer("ProjectionSnapshotQuery current native agents", (it) => {
   it.effect(
+    "retains the explicit start for an idle team worker across reversible observations",
+    () =>
+      Effect.gen(function* () {
+        const { append, read } = yield* makeThread(ThreadId.make("idle-native-team-worker"));
+        const turn = "originating-root";
+        const worker = "team-worker";
+        const statuses = ["idle", "active", "unknown", "waiting", "idle", "stopped"] as const;
+        for (const [index, status] of statuses.entries()) {
+          const kind =
+            status === "stopped"
+              ? "task.completed"
+              : index === 0
+                ? "task.started"
+                : "task.progress";
+          yield* append(
+            turn,
+            kind,
+            {
+              taskId: worker,
+              subagent: { threadId: worker, runtimeId, status },
+              ...(status === "stopped" ? { status } : {}),
+            },
+            index + 1,
+          );
+          const detail = yield* read(
+            status === "active" || status === "waiting" ? [[worker, turn]] : [],
+          );
+          assert.include(
+            detail.activities.map((activity) => activity.id),
+            `idle-native-team-worker-activity-${index + 1}`,
+          );
+        }
+      }),
+  );
+
+  it.effect(
     "bounds completed native ownership payloads to the identities already retained by detail",
     () =>
       Effect.gen(function* () {

@@ -122,6 +122,60 @@ describe("FollowUpQueueShelf", () => {
     },
   );
 
+  it("gives each blocked row one status line in its tone and keeps its actions", async () => {
+    const onAction = vi.fn();
+    const row = (id: string, blockedReason: string, blockedTone?: "attention" | "muted") => ({
+      id,
+      preview: `Prompt ${id}`,
+      promptText: `Prompt ${id}`,
+      images: [],
+      queuedAt: "2026-09-09T00:00:00.000Z",
+      expanded: false,
+      canExpand: false,
+      blockedReason,
+      ...(blockedTone ? { blockedTone } : {}),
+    });
+    const screen = await render(
+      <div style={{ width: 280 }}>
+        <FollowUpQueueShelf
+          items={[
+            row("failed", "Selected provider is unavailable or disabled."),
+            row("review", "Review this queued follow-up before sending.", "attention"),
+            row("held", "Held after Stop. Send it when you're ready.", "muted"),
+          ]}
+          actionLabel="Send"
+          actionTitle="Send message"
+          onToggleExpanded={vi.fn()}
+          onAction={onAction}
+          onRemove={vi.fn()}
+          onClear={vi.fn()}
+          onExpandImage={vi.fn()}
+        />
+      </div>,
+    );
+    try {
+      await expect
+        .element(page.getByText("Held after Stop. Send it when you're ready.", { exact: true }))
+        .toBeVisible();
+      const statuses = [...document.querySelectorAll<HTMLElement>("[data-cafe-followup-status]")];
+      expect(statuses.map((status) => status.dataset.cafeFollowupStatus)).toEqual([
+        "error",
+        "attention",
+        "muted",
+      ]);
+      for (const item of document.querySelectorAll<HTMLElement>("[data-cafe-followup-item]")) {
+        expect(item.querySelectorAll("[data-cafe-followup-status]")).toHaveLength(1);
+        expect(item.scrollWidth).toBeLessThanOrEqual(item.clientWidth);
+      }
+      const sends = page.getByRole("button", { name: "Send", exact: true });
+      await expect.element(sends.nth(2)).toBeEnabled();
+      await sends.nth(2).click();
+      expect(onAction).toHaveBeenCalledExactlyOnceWith("held");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it.each([true, false])("exposes explicit paused retry with allowed=%s", async (allowed) => {
     const onAction = vi.fn();
     const screen = await render(

@@ -2351,6 +2351,7 @@ describe("DesktopProviderDaemonManager", () => {
           const drainedConfigs = yield* manager.currentDrainingConfigs!;
           assert.equal(drainedConfigs.length, 1);
           assert.equal(drainedConfigs[0]?.daemonId, blueDaemonId);
+          assert.equal(drainedConfigs[0]?.drainingPid, bluePid);
           assert.equal(drainedConfigs[0]?.socketPath, blueSocketPath);
           assert.equal(drainedConfigs[0]?.token, TEST_LEASE_TOKEN);
           assert.isTrue(yield* fileSystem.exists(`${drainingDir}/${blueDaemonId}.json`));

@@ -1280,9 +1280,66 @@ describe("deriveMessagesTimelineRows", () => {
     expect(rows.map((row) => row.id)).toEqual([
       "failed-input",
       "historical-work:failed-turn",
+      "response-failure:failed-turn",
       "later-input",
     ]);
+    expect(rows[2]).toMatchObject({
+      kind: "response-failure",
+      turnId,
+      userMessageId: "failed-input",
+    });
     expect(messages[0]?.turnId).toBeNull();
+  });
+
+  it("reports a failed response once after the turn's output, unless recovery owns it", () => {
+    const turnId = "failed-turn" as TurnId;
+    const userMessage = {
+      id: "failed-input" as MessageId,
+      role: "user" as const,
+      text: "Prompt",
+      turnId: null,
+      originatingTurn: { turnId, state: "error" as const },
+      createdAt: "2026-01-01T00:00:00Z",
+      streaming: false,
+    };
+    const steer = {
+      ...userMessage,
+      id: "steer-into-failed-turn" as MessageId,
+      originatingTurn: { turnId, state: "error" as const },
+      createdAt: "2026-01-01T00:00:02Z",
+    };
+    const assistant = {
+      id: "partial-answer" as MessageId,
+      role: "assistant" as const,
+      text: "Partial answer",
+      turnId,
+      createdAt: "2026-01-01T00:00:03Z",
+      streaming: false,
+    };
+    const entries = [userMessage, steer, assistant].map((message) => ({
+      kind: "message" as const,
+      id: message.id,
+      createdAt: message.createdAt,
+      message,
+    }));
+    const base = {
+      timelineEntries: entries,
+      completionDividerAfterEntryId: null,
+      isWorking: false,
+      activeTurnStartedAt: null,
+      revertTurnCountByUserMessageId: new Map(),
+    };
+    expect(deriveMessagesTimelineRows(base).map((row) => row.id)).toEqual([
+      "failed-input",
+      "steer-into-failed-turn",
+      "partial-answer",
+      "response-failure:failed-turn",
+    ]);
+    expect(
+      deriveMessagesTimelineRows({ ...base, suppressResponseFailureTurnId: turnId }).map(
+        (row) => row.kind,
+      ),
+    ).not.toContain("response-failure");
   });
 
   it("inserts collapsed historical work logs between a turn's user and assistant messages", () => {

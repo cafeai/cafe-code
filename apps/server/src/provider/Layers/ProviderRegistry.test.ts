@@ -27,6 +27,7 @@ import {
   ProviderInstanceId,
   ServerSettings,
   type ServerProvider,
+  type ServerProviderAccountRateLimitSnapshot,
   type ServerProviderSlashCommand,
   type ServerSettings as ContractServerSettings,
 } from "@cafecode/contracts";
@@ -4368,7 +4369,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
                 payload: {
                   spend_control: { individual_limit: { ...nativeLimit, unit: "usd" } },
                 },
-                expected: { individualLimit: { ...expectedLimit, unit: "usd" } },
+                expected: {
+                  individualLimit: { ...expectedLimit, unit: "usd" },
+                } satisfies ServerProviderAccountRateLimitSnapshot,
               },
               {
                 label: "unknown spend units do not change the reported amounts",

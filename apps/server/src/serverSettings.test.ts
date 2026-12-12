@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import { ServerConfig } from "./config.ts";
+import { computerUseOptedIn } from "./provider/codexComputerUseInstallation.ts";
 import { patchProviderEnvironment, patchProviderConfig } from "./mcp/providerSettings.ts";
 import {
   redactServerSettingsForClient,
@@ -56,6 +57,26 @@ const makeServerSettingsLayer = (dataProfile?: "production" | "debug") =>
   );
 
 it.layer(NodeServices.layer)("server settings", (it) => {
+  for (const profile of ["debug", "production"] as const) {
+    it.effect(
+      `publishes Computer Use consent to fresh ${profile} openings independently of management access`,
+      () =>
+        Effect.gen(function* () {
+          const service = yield* ServerSettingsService;
+          const { settingsPath } = yield* ServerConfig;
+          const optedIn = Effect.promise(() => computerUseOptedIn(settingsPath));
+          assert.isFalse(yield* optedIn);
+          yield* service.updateSettings({ codexComputerUseEnabled: true });
+          assert.isTrue(yield* optedIn);
+          yield* service.updateSettings({ mcpEnabled: false });
+          assert.isTrue(yield* optedIn);
+          const next = yield* service.updateSettings({ codexComputerUseEnabled: false });
+          assert.isFalse(next.mcpEnabled);
+          assert.isFalse(yield* optedIn);
+        }).pipe(Effect.provide(makeServerSettingsLayer(profile))),
+    );
+  }
+
   it.effect("defaults new Gemini, Claude and Grok instances to private native homes", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsService;

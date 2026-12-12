@@ -235,6 +235,7 @@ import {
 import {
   createQueuedFollowUpFeedback,
   formatQueuedFollowUpFeedback,
+  queuedFollowUpFeedbackTone,
 } from "./chat/queuedFollowUpFeedback";
 import {
   canAutoStartQueuedFollowUpTurn,
@@ -339,6 +340,7 @@ import {
   composerImagesFromQueuedFollowUp,
   filesFromQueuedFollowUp,
   formatServerFollowUpBlockedReason,
+  serverFollowUpBlockedTone,
   supportsServerFollowUpQueue,
 } from "../lib/serverFollowUpQueue";
 import {
@@ -346,6 +348,7 @@ import {
   LocalChatActionError,
   isIndeterminateTransportError,
   sanitizeThreadErrorMessage,
+  sendFailureHasDedicatedControl,
 } from "~/rpc/transportError";
 import { retainThreadDetailSubscription } from "../environments/runtime/service";
 import { requireEnvironmentConnection } from "../environments/runtime";
@@ -1176,7 +1179,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   // A Boolean selector changes only when eligibility changes, keeping ordinary
   // composer keystrokes off this large chat view's render path.
-  const shorterContinuationDraftEmpty = useComposerDraftStore((store) =>
+  const composerDraftEmpty = useComposerDraftStore((store) =>
     isClaudeContinuationDraftEmpty(store.getComposerDraft(composerDraftTarget)),
   );
   const localComposerRef = useRef<ChatComposerHandle | null>(null);
@@ -1289,9 +1292,13 @@ export default function ChatView(props: ChatViewProps) {
     sendInFlightByThread.set(threadId, gate);
     return gate;
   }, [sendInFlightByThread, threadId]);
-  const directSendFailureToastIdByThreadKeyRef = useRef<
-    Map<string, ReturnType<typeof toastManager.add>>
-  >(new Map());
+  // Exact composer content of each unsent direct-send row in this route, so
+  // Edit can move it back into the composer. Renderer-local and route-scoped;
+  // it never authorizes a send by itself.
+  const failedSendSnapshotByMessageIdRef = useRef<Map<MessageId, ComposerSendSnapshot>>(new Map());
+  // Saved (server) unsent messages already sent again in this route. Their
+  // history row stays, so mark it instead of offering a second retry.
+  const [resentMessageIds, setResentMessageIds] = useState<ReadonlySet<MessageId>>(() => new Set());
   const queueDispatchInFlightRef = useChatPaneResource(`${runtimeKey}queue-io`, () => ({
     current: false,
   }));
@@ -1380,16 +1387,12 @@ export default function ChatView(props: ChatViewProps) {
     };
   }, []);
   useEffect(() => {
-    // Toasts live in the root provider, while the IDs that let a successful
-    // retry retire them belong to this ChatView. Close the scoped occurrence
-    // when its route leaves so global toast state cannot outlive its owner or
-    // reappear when another environment later reuses the same ThreadId.
-    const failureToastIds = directSendFailureToastIdByThreadKeyRef.current;
+    // Unsent-row state belongs to the route's optimistic rows, which reset on
+    // every route change. Another environment may reuse the same ThreadId.
+    const snapshots = failedSendSnapshotByMessageIdRef.current;
     return () => {
-      const toastId = failureToastIds.get(routeThreadKey);
-      if (toastId === undefined) return;
-      failureToastIds.delete(routeThreadKey);
-      toastManager.close(toastId);
+      snapshots.clear();
+      setResentMessageIds((current) => (current.size === 0 ? current : new Set()));
     };
   }, [routeThreadKey]);
   const updatePendingSteerDispatches = useCallback(
@@ -3227,6 +3230,15 @@ export default function ChatView(props: ChatViewProps) {
     isServerFollowUpQueue,
     mappedServerFollowUpItems,
   ]);
+  // An automatic steer retry keeps its saved message in the timeline while the
+  // queue still owns delivery. Mark that bubble so it does not read as delivered.
+  const awaitingDeliveryMessageIds = useMemo<ReadonlySet<MessageId>>(() => {
+    const ids = new Set<MessageId>();
+    for (const item of activeFollowUpQueue) {
+      if (item.automaticSteerRetry) ids.add(item.automaticSteerRetry.sourceMessageId);
+    }
+    return ids;
+  }, [activeFollowUpQueue]);
   const retainedFollowUpThreadRefs = useMemo(() => {
     const refs: ScopedThreadRef[] = [];
     const seen = new Set<string>();
@@ -3408,6 +3420,9 @@ export default function ChatView(props: ChatViewProps) {
       blockedReason: serverFollowUpItemById.has(item.id)
         ? item.blockedReason
         : formatQueuedFollowUpFeedback(item.blockedReason, item.blockedFeedback, uiLocale),
+      blockedTone: serverFollowUpItemById.has(item.id)
+        ? serverFollowUpBlockedTone(serverFollowUpItemById.get(item.id)?.blockedCode ?? null)
+        : queuedFollowUpFeedbackTone(item.blockedReason, item.blockedFeedback),
       automaticSteerRetry: item.automaticSteerRetry === undefined ? null : item.automaticSteerRetry,
     }));
   }, [
@@ -4276,7 +4291,7 @@ export default function ChatView(props: ChatViewProps) {
     (environmentId === primaryEnvironmentId
       ? quotaConnectionStatus.phase === "connected"
       : savedRuntime?.connectionState === "connected") &&
-    shorterContinuationDraftEmpty &&
+    composerDraftEmpty &&
     activeFollowUpQueue.length === 0 &&
     activePendingApproval === null &&
     activePendingUserInput === null;
@@ -5152,7 +5167,7 @@ export default function ChatView(props: ChatViewProps) {
     }
   };
 
-  const restoreComposerSnapshotForRetry = (snapshot: ComposerSendSnapshot) => {
+  const restoreComposerSnapshotForRetry = (snapshot: ComposerSendSnapshot): boolean => {
     const retryComposerImages = snapshot.images.map(cloneComposerImageForRetry);
     const restored = restoreComposerDraftContentIfEmpty(composerDraftTarget, {
       prompt: snapshot.promptText,
@@ -5173,7 +5188,7 @@ export default function ChatView(props: ChatViewProps) {
     });
     if (!restored) {
       for (const image of retryComposerImages) revokeBlobPreviewUrl(image.previewUrl);
-      return;
+      return false;
     }
     promptRef.current = snapshot.promptText;
     composerImagesRef.current = retryComposerImages;
@@ -5183,6 +5198,33 @@ export default function ChatView(props: ChatViewProps) {
       detectTrigger: true,
     });
     scheduleComposerFocus();
+    return true;
+  };
+
+  /** Removes one local unsent row of this route; saved history is never touched. */
+  const removeLocalUnsentRow = (messageId: MessageId) => {
+    failedSendSnapshotByMessageIdRef.current.delete(messageId);
+    setOptimisticUserMessages((existing) => {
+      if (optimisticUserMessagesOwnerThreadKeyRef.current !== routeThreadKey) return existing;
+      const row = existing.find((message) => message.id === messageId);
+      if (!row || (row.sendFailed !== true && row.sendUncertain !== true)) return existing;
+      revokeUserMessagePreviewUrls(row);
+      return existing.filter((message) => message.id !== messageId);
+    });
+  };
+
+  // Edit moves an unsent message back into an empty composer and removes its
+  // row, so the same text never sits in both places.
+  const onEditFailedMessage = (messageId: MessageId) => {
+    if (resendInFlightRef.current?.messageId === messageId) return;
+    const snapshot = failedSendSnapshotByMessageIdRef.current.get(messageId);
+    if (!snapshot || !restoreComposerSnapshotForRetry(snapshot)) return;
+    removeLocalUnsentRow(messageId);
+  };
+
+  const onDeleteFailedMessage = (messageId: MessageId) => {
+    if (resendInFlightRef.current?.messageId === messageId) return;
+    removeLocalUnsentRow(messageId);
   };
 
   const enqueueFollowUpSnapshot = async (
@@ -5617,8 +5659,7 @@ export default function ChatView(props: ChatViewProps) {
     const wasStoppedDuringPreparation = () =>
       manualStopBarrierByThreadIdRef.current[item.threadId] !== undefined ||
       (manualStopGenerationByThreadIdRef.current[item.threadId] ?? 0) !== stopGeneration;
-    const stoppedBeforeSubmissionMessage =
-      "Stopped before sending. Select this queued message to send it.";
+    const stoppedBeforeSubmissionMessage = "Held after Stop. Send it when you're ready.";
     if (
       item.dispatchState === "claimed" ||
       (item.automaticSteerRetry && item.blockedReason !== null)
@@ -5745,7 +5786,7 @@ export default function ChatView(props: ChatViewProps) {
       }
       if (wasStoppedDuringPreparation()) {
         const stoppedDisplayMessage = uiText(
-          "Stopped before sending. Select this queued message to send it.",
+          "Held after Stop. Send it when you're ready.",
           undefined,
           undefined,
           uiLocale,
@@ -5920,9 +5961,12 @@ export default function ChatView(props: ChatViewProps) {
           ...(existing[item.threadId] ?? EMPTY_FOLLOW_UP_QUEUE),
         ],
       }));
-      // A user cancellation is a parked queue item, not a failed provider turn.
-      // Its visible row explains how to resume without adding an error banner.
-      if (!stoppedBeforeSubmission) setThreadError(item.threadId, queuedFollowUpError);
+      // The re-inserted queue row carries this explanation, so the chat banner
+      // is reserved for failures with their own recovery control. A user
+      // cancellation is a parked item, never a banner.
+      if (!stoppedBeforeSubmission && sendFailureHasDedicatedControl(queuedFollowUpError)) {
+        setThreadError(item.threadId, queuedFollowUpError);
+      }
       if (item.automaticSteerRetry) {
         recordFollowUpQueueDebugAttempt(
           "automatic-steer-retry",
@@ -6320,13 +6364,20 @@ export default function ChatView(props: ChatViewProps) {
       } else if (promptRef.current.length === 0 && composerImagesRef.current.length === 0) {
         restoreComposerSnapshotForRetry(snapshot);
       }
-      setThreadError(
-        activeThread.id,
-        uiPresentation.describeSendFailureMessage(
-          err,
-          uiText("Failed to steer turn.", undefined, undefined, uiLocale),
-        ),
+      const steerFailure = uiPresentation.describeSendFailureMessage(
+        err,
+        uiText("Failed to steer turn.", undefined, undefined, uiLocale),
       );
+      // A queue row that came back blocked already explains itself; repeating
+      // it in the chat banner only adds a second, distant copy. A specific
+      // Cafe-authored reason is not in the row's fixed copy, so it still shows.
+      const queueRowExplains =
+        options?.queuedItem !== undefined &&
+        (options.queuedItem.automaticSteerRetry !== undefined || claim !== null) &&
+        !(err instanceof LocalChatActionError);
+      if (!queueRowExplains || sendFailureHasDedicatedControl(steerFailure)) {
+        setThreadError(activeThread.id, steerFailure);
+      }
     } finally {
       setSendInFlight(false);
     }
@@ -6527,7 +6578,15 @@ export default function ChatView(props: ChatViewProps) {
 
   const onSend = async (
     e?: { preventDefault: () => void },
-    resend?: { snapshot: ComposerSendSnapshot; isCurrent: () => boolean; onAdmitted: () => void },
+    resend?: {
+      snapshot: ComposerSendSnapshot;
+      isCurrent: () => boolean;
+      onAdmitted: () => void;
+      /** Delivery attempts already spent on this content. */
+      previousAttempts: number;
+      /** A local unsent row this retry replaces in place. */
+      replacesMessageId?: MessageId;
+    },
   ) => {
     e?.preventDefault();
     if (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.queueEditingItemId)
@@ -6817,8 +6876,22 @@ export default function ChatView(props: ChatViewProps) {
         }
       }
       optimisticUserMessagesOwnerThreadKeyRef.current = sendAttemptThreadKey;
+      // A retry replaces its unsent row instead of adding a second copy of
+      // the same text. The retry carries a fresh message identity, so the old
+      // row is retired here rather than reused.
+      const replacedId = ownsExistingMessages ? resend?.replacesMessageId : undefined;
+      const kept =
+        replacedId === undefined
+          ? ownsExistingMessages
+            ? existing
+            : []
+          : existing.filter((message) => {
+              if (message.id !== replacedId) return true;
+              revokeUserMessagePreviewUrls(message);
+              return false;
+            });
       return [
-        ...(ownsExistingMessages ? existing : []),
+        ...kept,
         {
           id: messageIdForSend,
           role: "user",
@@ -6826,9 +6899,13 @@ export default function ChatView(props: ChatViewProps) {
           ...(optimisticAttachments.length > 0 ? { attachments: optimisticAttachments } : {}),
           createdAt: messageCreatedAt,
           streaming: false,
+          ...(resend ? { sendRetrying: true, sendAttempts: resend.previousAttempts + 1 } : {}),
         },
       ];
     });
+    if (resend?.replacesMessageId !== undefined) {
+      failedSendSnapshotByMessageIdRef.current.delete(resend.replacesMessageId);
+    }
 
     resend?.onAdmitted();
     setThreadError(threadIdForSend, null);
@@ -6978,16 +7055,17 @@ export default function ChatView(props: ChatViewProps) {
         createdAt: messageCreatedAt,
       });
 
-      // A successful direct retry supersedes the prior delivery failure.
-      // Remove the occurrence notification immediately instead of leaving
-      // stale failure feedback beside an optimistic message now admitted by
-      // the server. The route key is the same canonical environment/thread
-      // identity used when the failure toast was created below.
-      const previousFailureToastId =
-        directSendFailureToastIdByThreadKeyRef.current.get(sendAttemptThreadKey);
-      if (previousFailureToastId !== undefined) {
-        directSendFailureToastIdByThreadKeyRef.current.delete(sendAttemptThreadKey);
-        toastManager.close(previousFailureToastId);
+      // The server admitted this attempt: a retried row is no longer "Sending".
+      if (resend) {
+        setOptimisticUserMessages((existing) =>
+          existing.some((message) => message.id === messageIdForSend && message.sendRetrying)
+            ? existing.map((message) => {
+                if (message.id !== messageIdForSend) return message;
+                const { sendRetrying: _admitted, ...admitted } = message;
+                return admitted;
+              })
+            : existing,
+        );
       }
       setThreadError(threadIdForSend, null, sendAttemptThreadRef);
       if (isServerThread) {
@@ -6997,8 +7075,23 @@ export default function ChatView(props: ChatViewProps) {
       }
       turnStartSucceeded = true;
     })().catch((err: unknown) => {
-      const retryComposerImages = composerImagesSnapshot.map(cloneComposerImageForRetry);
+      // The unsent row is the single place this failure is reported: no
+      // toast, and no restored draft duplicating the row's text. A dropped
+      // connection is unknown delivery, not failure, so that row asks the user
+      // to check for a reply rather than inviting a silent duplicate.
+      const uncertain = isIndeterminateTransportError(err);
+      const failureIsCurrent =
+        chatViewMountedRef.current &&
+        currentRouteThreadKeyRef.current === sendAttemptThreadKey &&
+        optimisticUserMessagesOwnerThreadKeyRef.current === sendAttemptThreadKey;
+      // The route's optimistic rows are discarded on navigation. Only then is
+      // the content returned to that chat's composer, so it is never lost.
+      const retryComposerImages =
+        !failureIsCurrent && !resend && !turnStartSucceeded
+          ? composerImagesSnapshot.map(cloneComposerImageForRetry)
+          : [];
       const draftRestored =
+        !failureIsCurrent &&
         !resend &&
         !turnStartSucceeded &&
         restoreComposerDraftContentIfEmpty(sendAttemptComposerDraftTarget, {
@@ -7018,51 +7111,55 @@ export default function ChatView(props: ChatViewProps) {
             composerFileFromAttachment(sendAttemptThreadRef.environmentId, threadIdForSend, file),
           ),
         });
-      const restoredPreviewUrls = new Set(
-        draftRestored ? retryComposerImages.map((image) => image.previewUrl) : [],
-      );
-
-      // A conclusive rejection keeps an explicit failed row. Its previews
-      // have separate ownership from any restored draft. Unknown delivery
-      // retains the existing conservative transport recovery instead.
-      const failureIsCurrent =
-        chatViewMountedRef.current &&
-        currentRouteThreadKeyRef.current === sendAttemptThreadKey &&
-        optimisticUserMessagesOwnerThreadKeyRef.current === sendAttemptThreadKey;
-      const failedImages =
-        failureIsCurrent && !isIndeterminateTransportError(err)
-          ? composerImagesSnapshot.map(cloneComposerImageForRetry)
-          : [];
-      const keepFailedRow = failureIsCurrent && !isIndeterminateTransportError(err);
-      setOptimisticUserMessages((existing) => {
-        const removed = existing.filter((message) => message.id === messageIdForSend);
-        for (const message of removed) {
-          for (const previewUrl of collectUserMessageBlobPreviewUrls(message)) {
-            if (!restoredPreviewUrls.has(previewUrl)) {
-              revokeBlobPreviewUrl(previewUrl);
-            }
-          }
-        }
-        const next = keepFailedRow
-          ? existing.map((message) =>
-              message.id === messageIdForSend
-                ? {
-                    ...message,
-                    sendFailed: true,
-                    attachments: optimisticAttachmentsForSnapshot({
-                      ...snapshot,
-                      images: failedImages,
-                    }),
-                  }
-                : message,
-            )
-          : existing.filter((message) => message.id !== messageIdForSend);
-        return keepFailedRow ? next : next.length === existing.length ? existing : next;
-      });
       if (!draftRestored) {
-        for (const image of retryComposerImages) {
-          revokeBlobPreviewUrl(image.previewUrl);
+        for (const image of retryComposerImages) revokeBlobPreviewUrl(image.previewUrl);
+      }
+
+      // Row previews get their own copies: the originals belonged to the
+      // composer, which was cleared at admission.
+      const rowImages = failureIsCurrent
+        ? composerImagesSnapshot.map(cloneComposerImageForRetry)
+        : [];
+      const reason =
+        !uncertain && err instanceof LocalChatActionError && err.message.trim().length > 0
+          ? err.message.trim()
+          : undefined;
+      const attempts = (resend?.previousAttempts ?? 0) + 1;
+      // Updaters may run after this handler returns, so decide from the
+      // latest rendered rows rather than from a flag set inside the updater.
+      const rowKept =
+        failureIsCurrent &&
+        optimisticUserMessagesRef.current.some((message) => message.id === messageIdForSend);
+      setOptimisticUserMessages((existing) => {
+        const index = existing.findIndex((message) => message.id === messageIdForSend);
+        if (index === -1) {
+          // Revoking twice is harmless if React replays this updater.
+          for (const image of rowImages) revokeBlobPreviewUrl(image.previewUrl);
+          return existing;
         }
+        const { sendRetrying: _retrying, ...previous } = existing[index]!;
+        for (const previewUrl of collectUserMessageBlobPreviewUrls(previous)) {
+          revokeBlobPreviewUrl(previewUrl);
+        }
+        if (!failureIsCurrent) return existing.filter((message) => message.id !== messageIdForSend);
+        const next = [...existing];
+        next[index] = {
+          ...previous,
+          ...(uncertain ? { sendUncertain: true } : { sendFailed: true }),
+          ...(reason !== undefined ? { sendFailureReason: reason } : {}),
+          sendAttempts: attempts,
+          attachments: optimisticAttachmentsForSnapshot({ ...snapshot, images: rowImages }),
+        };
+        return next;
+      });
+      // A saved copy with this id may already have replaced the row (delivery
+      // succeeded, only the acknowledgement was lost); the updater above then
+      // discards the unused copies.
+      if (rowKept && !uncertain) {
+        failedSendSnapshotByMessageIdRef.current.set(messageIdForSend, {
+          ...snapshot,
+          images: composerImagesSnapshot,
+        });
       }
 
       const sendAttemptIsStillVisible =
@@ -7077,51 +7174,15 @@ export default function ChatView(props: ChatViewProps) {
         });
         scheduleComposerFocus();
       }
+      // The chat banner keeps only failures with their own recovery control,
+      // or a failure whose row is gone because the user navigated away.
       const sendFailureMessage = uiPresentation.describeSendFailureMessage(
         err,
         uiText("Failed to send message.", undefined, undefined, uiLocale),
       );
-      setThreadError(threadIdForSend, sendFailureMessage, sendAttemptThreadRef);
-
-      // Provider prose never belongs in a banner or toast. The fixed operation
-      // feedback above is separate: every local send press is a new
-      // delivery attempt, and silently restoring the draft can look exactly
-      // like the button did nothing when the same failure repeats. Emit an
-      // occurrence-based toast for each rejected turn/start while retaining
-      // the thread error above for durable context. Scope the toast to this
-      // thread so it cannot expose an operational failure after navigation.
-      const previousFailureToastId =
-        directSendFailureToastIdByThreadKeyRef.current.get(sendAttemptThreadKey);
-      if (previousFailureToastId !== undefined) {
-        directSendFailureToastIdByThreadKeyRef.current.delete(sendAttemptThreadKey);
-        toastManager.close(previousFailureToastId);
+      if (!failureIsCurrent || sendFailureHasDedicatedControl(sendFailureMessage)) {
+        setThreadError(threadIdForSend, sendFailureMessage, sendAttemptThreadRef);
       }
-
-      if (!sendAttemptIsStillVisible) return;
-
-      let failureToastId!: ReturnType<typeof toastManager.add>;
-      failureToastId = toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: uiText("Message was not sent", undefined, undefined, uiLocale),
-          description: sendFailureMessage,
-          data: {
-            // Use the route-owned canonical ref rather than rebuilding scope
-            // from projected thread data. Toast filtering and navigation both
-            // derive identity from this exact environment/thread pair.
-            threadRef: sendAttemptThreadRef,
-            onClose: () => {
-              if (
-                directSendFailureToastIdByThreadKeyRef.current.get(sendAttemptThreadKey) ===
-                failureToastId
-              ) {
-                directSendFailureToastIdByThreadKeyRef.current.delete(sendAttemptThreadKey);
-              }
-            },
-          },
-        }),
-      );
-      directSendFailureToastIdByThreadKeyRef.current.set(sendAttemptThreadKey, failureToastId);
     });
     setSendInFlight(false);
     if (!turnStartSucceeded) {
@@ -7145,7 +7206,7 @@ export default function ChatView(props: ChatViewProps) {
     )
       return;
     const attempt = { threadKey: routeThreadKey, messageId };
-    const readSource = () => {
+    const readThread = () => {
       if (!chatViewMountedRef.current || currentRouteThreadKeyRef.current !== attempt.threadKey)
         return null;
       const thread =
@@ -7159,6 +7220,11 @@ export default function ChatView(props: ChatViewProps) {
         thread.session?.status === "running"
       )
         return null;
+      return thread;
+    };
+    const readSource = () => {
+      const thread = readThread();
+      if (!thread) return null;
       const message =
         thread.messages.find((candidate) => candidate.id === messageId) ??
         (optimisticUserMessagesOwnerThreadKeyRef.current === attempt.threadKey
@@ -7166,9 +7232,10 @@ export default function ChatView(props: ChatViewProps) {
           : undefined);
       if (
         !message ||
-        !deriveFailedUserMessageIds({ messages: [message], activities: thread.activities }).has(
-          messageId,
-        )
+        (message.originatingTurn?.state !== "error" &&
+          !deriveFailedUserMessageIds({ messages: [message], activities: thread.activities }).has(
+            messageId,
+          ))
       )
         return null;
       return { thread, message };
@@ -7176,20 +7243,32 @@ export default function ChatView(props: ChatViewProps) {
     const source = readSource();
     const controls = readComposerSnapshotForDispatch();
     if (!source || !controls) return;
+    // Local unsent rows are replaced in place; saved rows remain in history.
+    const sourceIsLocalRow =
+      source.message.sendFailed === true || source.message.sendUncertain === true;
     const stopGeneration = manualStopGenerationByThreadIdRef.current[source.thread.id] ?? 0;
     const isCurrent = () => {
-      const current = readSource();
+      const thread = readThread();
+      if (
+        resendInFlightRef.current !== attempt ||
+        thread === null ||
+        (manualStopGenerationByThreadIdRef.current[source.thread.id] ?? 0) !== stopGeneration ||
+        thread.latestTurn?.turnId !== source.thread.latestTurn?.turnId ||
+        thread.session?.subagentRuntimeId !== source.thread.session?.subagentRuntimeId ||
+        thread.session?.providerInstanceId !== source.thread.session?.providerInstanceId
+      )
+        return false;
+      // This send retires a local unsent row itself, and the row cannot be
+      // edited or deleted while its retry is in flight, so the captured
+      // content stays authoritative. A saved message must still match.
+      if (sourceIsLocalRow) return true;
+      const current = thread.messages.find((candidate) => candidate.id === messageId);
       return (
-        resendInFlightRef.current === attempt &&
-        current !== null &&
-        (manualStopGenerationByThreadIdRef.current[source.thread.id] ?? 0) === stopGeneration &&
-        current.thread.latestTurn?.turnId === source.thread.latestTurn?.turnId &&
-        current.thread.session?.subagentRuntimeId === source.thread.session?.subagentRuntimeId &&
-        current.thread.session?.providerInstanceId === source.thread.session?.providerInstanceId &&
-        current.message.text === source.message.text &&
-        current.message.createdAt === source.message.createdAt &&
-        current.message.completedAt === source.message.completedAt &&
-        JSON.stringify(current.message.attachments ?? []) ===
+        current !== undefined &&
+        current.text === source.message.text &&
+        current.createdAt === source.message.createdAt &&
+        current.completedAt === source.message.completedAt &&
+        JSON.stringify(current.attachments ?? []) ===
           JSON.stringify(source.message.attachments ?? [])
       );
     };
@@ -7223,18 +7302,30 @@ export default function ChatView(props: ChatViewProps) {
         isCurrent,
         onAdmitted: () => {
           transferred = true;
+          // A saved row stays in history; mark it so it offers no second retry.
+          if (!sourceIsLocalRow) {
+            setResentMessageIds((current) => new Set(current).add(messageId));
+          }
         },
+        previousAttempts: source.message.sendAttempts ?? 1,
+        ...(sourceIsLocalRow ? { replacesMessageId: messageId } : {}),
       });
     } catch (error) {
-      if (isCurrent())
-        setThreadError(
-          source.thread.id,
-          uiPresentation.describeSendFailureMessage(
-            error,
-            uiText("Failed to resend message.", undefined, undefined, uiLocale),
+      if (!isCurrent()) return;
+      const failure = uiPresentation.describeSendFailureMessage(
+        error,
+        uiText("Failed to resend message.", undefined, undefined, uiLocale),
+      );
+      if (sourceIsLocalRow && !sendFailureHasDedicatedControl(failure)) {
+        // Keep the explanation on the row that is still unsent.
+        setOptimisticUserMessages((existing) =>
+          existing.map((message) =>
+            message.id === messageId ? { ...message, sendFailureReason: failure } : message,
           ),
-          routeThreadRef,
         );
+      } else {
+        setThreadError(source.thread.id, failure, routeThreadRef);
+      }
     } finally {
       if (!transferred) for (const image of images) revokeBlobPreviewUrl(image.previewUrl);
       if (resendInFlightRef.current === attempt) {
@@ -9834,6 +9925,14 @@ export default function ChatView(props: ChatViewProps) {
               onRevertUserMessage={onRevertUserMessage}
               failedUserMessageIds={failedUserMessageIds}
               onResendUserMessage={(messageId) => void onResendUserMessage(messageId)}
+              onEditFailedMessage={onEditFailedMessage}
+              onDeleteFailedMessage={onDeleteFailedMessage}
+              failedMessageEditDisabled={!composerDraftEmpty}
+              resentMessageIds={resentMessageIds}
+              awaitingDeliveryMessageIds={awaitingDeliveryMessageIds}
+              automaticRecoveryTurnId={
+                codexRecovery !== null ? (activeLatestTurn?.turnId ?? null) : null
+              }
               resendingMessageId={
                 resendInFlightRef.current?.threadKey === routeThreadKey ? resendingMessageId : null
               }

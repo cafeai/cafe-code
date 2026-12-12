@@ -18,7 +18,7 @@ import { useSettings } from "../../hooks/useSettings";
 import { useUiLocale } from "../../i18n";
 import { formatShortcutLabel } from "../../keybindings";
 import { isMacPlatform, cn } from "../../lib/utils";
-import { useServerProviders } from "../../rpc/serverState";
+import { useServerConfig, useServerProviders } from "../../rpc/serverState";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Kbd } from "../ui/kbd";
 import { SidebarGroup, SidebarGroupLabel, useSidebar } from "../ui/sidebar";
@@ -64,13 +64,14 @@ export interface SettingsSearchNavItem {
   readonly activePaths?: ReadonlyArray<string>;
 }
 
-function searchAvailability(): SettingsSearchAvailability {
+function searchAvailability(macProviderHost: boolean): SettingsSearchAvailability {
   const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
   const desktop = Boolean(bridge);
   return {
     keepAwake: typeof bridge?.setPowerSaveBlockerState === "function",
     desktop,
     macDesktop: desktop && isMacPlatform(navigator.platform),
+    macProviderHost,
     appIcon: typeof bridge?.setAppIcon === "function",
     macKeepAwake:
       typeof bridge?.getMacKeepAwakeState === "function" &&
@@ -80,6 +81,7 @@ function searchAvailability(): SettingsSearchAvailability {
 
 function useSettingsSearchEntries() {
   const serverProviders = useServerProviders();
+  const macProviderHost = useServerConfig()?.environment.platform.os === "darwin";
   const providerInstances = useSettings((settings) => settings.providerInstances);
   return useMemo(() => {
     const accounts = serverProviders
@@ -93,10 +95,10 @@ function useSettingsSearchEntries() {
         return { instanceId: String(provider.instanceId), name, driverLabel };
       });
     return [
-      ...settingsSearchStaticEntries(searchAvailability()),
+      ...settingsSearchStaticEntries(searchAvailability(macProviderHost)),
       ...settingsSearchProviderEntries(accounts),
     ];
-  }, [providerInstances, serverProviders]);
+  }, [macProviderHost, providerInstances, serverProviders]);
 }
 
 /**

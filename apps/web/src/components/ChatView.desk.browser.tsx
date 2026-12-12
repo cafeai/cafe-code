@@ -1560,7 +1560,7 @@ describe("ChatView full app (desk)", () => {
         expect(wsRequests.some((request) => request.type === "thread.turn.interrupt")).toBe(true),
       );
       release({ sequence: 2 });
-      await vi.waitFor(() => expect(document.body.textContent).toContain("Stopped before sending"));
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Held after Stop"));
       expect(wsRequests.some((request) => request.type === "thread.turn.start")).toBe(false);
       const persisted = queue.load(LOCAL_ENVIRONMENT_ID);
       expect(persisted.ok).toBe(true);

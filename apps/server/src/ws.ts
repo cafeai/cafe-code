@@ -2884,10 +2884,13 @@ const makeWsRpcLayer = (
                     detail: "The authenticated session is no longer active.",
                   }),
               );
-              if (patch.mcpEnabled !== undefined && !mcpAccess.canManage) {
+              if (
+                (patch.mcpEnabled !== undefined || patch.codexComputerUseEnabled !== undefined) &&
+                !mcpAccess.canManage
+              ) {
                 return yield* new ServerSettingsError({
                   settingsPath: "settings.json",
-                  detail: "Only an owner connection can change Cafe MCP access.",
+                  detail: "Only an owner connection can change agent access.",
                 });
               }
               if (patch.relayNetworks !== undefined) {

@@ -27,6 +27,9 @@ describe("Codex subscription presentation", () => {
     ["sci", "ChatGPT Academic Researchers Subscription"],
     ["sci_plus", "ChatGPT Academic Researchers Plus Subscription"],
     ["ent26", "ChatGPT Enterprise Subscription"],
+    ["hc_consumption", "ChatGPT Enterprise Subscription"],
+    ["law", "ChatGPT Enterprise Subscription"],
+    ["finserv", "ChatGPT Enterprise Subscription"],
   ])("formats the reported %s tier", (plan, label) => {
     expect(formatCodexSubscriptionLabel(plan)).toBe(label);
   });

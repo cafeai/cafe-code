@@ -38,7 +38,17 @@ Keep the active old `provider-daemon` ("blue") alive to finish its existing sess
    - `scheduling_session_active_runtimes` and `visualization_session_active_runtimes` (Migration `114`) key runtime rows by `daemon_id` and preserve `drainingDaemonIds` across primary startup.
    - Backend cursor persistence keys `projection_state` per daemon (`provider-daemon-runtime-events:<daemonId>`) and reads both primary and `drainingProviderDaemons` concurrently in `RemoteProviderService`.
 
-### 4. Quit, Updates & Documented Limits
+### 4. Releasing cached routes after the old daemon exits
+
+Idle reaping can close an adapter's event source before it delivers `session.exited`. The last durable event can be `turn.completed` even though the daemon subsequently reaped the idle session and exited. A cached thread used to keep the departed daemon in every inventory read, blocking even the first message of an unrelated chat.
+
+Desktop now carries an optional `drainingPid` in each private draining connection. It comes from the authenticated IPC health response for the same daemon ID, profile and PID as the private draining marker. Both the marker and the responding process must attest draining. The primary and supervisor use their unchanged connection schema.
+
+After an IPC ENOENT or clean stream end, the backend checks the socket path with `lstat` and observes only the supplied process with signal zero. Only a missing socket and ESRCH allow it to retire a handle with cached sessions. A live or reused PID, a permission error, a present socket, or an inconclusive observation keeps the handle. Legacy connections without a PID retain their empty-cache requirement. Authentication, timeout and decode failures cannot establish exit.
+
+The bridge drops only that handle's routes. It continues the usual reads against the primary and other draining daemons, including when a lookup started on a cached route. Late replies and buffered events cannot reinstall retired routes. Already admitted events still pass through ordered ingestion. This changes no native process, private recovery file, journal cursor or mutation receipt. Failed sends remain under user control.
+
+### 5. Quit, Updates & Documented Limits
 
 1. `resolveProviderDaemonQuitAction` aggregates active sessions across primary and live draining daemons (`refreshActiveSessionCount`).
 2. `prepareForUpdate` verifies `verifyDrainingDaemonUpdateReadiness` read-only without mutating files or calling `/retire`; `stop()` retires both primary and live draining daemons and confirms `ESRCH` exit before cleanup.

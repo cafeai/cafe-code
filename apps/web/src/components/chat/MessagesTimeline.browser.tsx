@@ -218,6 +218,73 @@ function createPublicSummaryFixture(
 
 const MESSAGE_CREATED_AT = "2026-04-13T12:00:00.000Z";
 
+it("renders and copies Computer Use outcomes without exposing live prefixes or interpreting the title", async (context) => {
+  const fixture = createPublicSummaryFixture(context, () => {
+    writeText.mockRestore();
+  });
+  const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  const props = buildProps();
+  const title = "Stopped opening VTube Studio";
+  const marker = `::browser-complete{title="${title}"}`;
+  const timeline = (text: string, streaming: boolean, provider = "codex") => (
+    <MessagesTimeline
+      {...props}
+      activeProvider={ProviderDriverKind.make(provider)}
+      timelineEntries={[
+        buildUserTimelineEntry(marker),
+        buildAssistantTimelineEntry({ text, streaming }),
+      ]}
+    />
+  );
+  await fixture.run(async () => {
+    const view = await fixture.render(timeline(marker.slice(0, -3), true));
+    const assistant = () =>
+      view.container.querySelector<HTMLElement>('[data-chat-copy-region="assistant"]')!;
+    expect(assistant().textContent).toBe("");
+    expect(document.querySelector("[data-user-message-body]")?.textContent).toContain(marker);
+    await fixture.own(() => view.rerender(timeline(marker, false)));
+    await fixture.own(() => expect.element(page.getByText(title, { exact: true })).toBeVisible());
+    expect(assistant().textContent).toContain("Computer Use");
+    expect(assistant().textContent).not.toContain("::");
+    await fixture.own(() => page.elementLocator(assistant()).hover());
+    const row = page.elementLocator(
+      assistant().closest<HTMLElement>('[data-message-role="assistant"]')!,
+    );
+    await fixture.own(() => row.getByRole("button", { name: "Copy message", exact: true }).click());
+    expect(writeText).toHaveBeenCalledWith(title);
+    const literal = "[report](./report.pdf) ![chart](/repo/chart.png)";
+    await fixture.own(() => view.rerender(timeline(marker.replace(title, literal), false)));
+    await fixture.own(() => expect.element(page.getByText(literal, { exact: true })).toBeVisible());
+    expect(assistant().querySelector("a, img, button")).toBeNull();
+    await fixture.own(() => view.rerender(timeline(marker, false, "claudeAgent")));
+    await fixture.own(() => vi.waitFor(() => expect(assistant().textContent).toBe(marker)));
+  });
+});
+
+it("renders template results as text while keeping surrounding Markdown and literal examples", async (context) => {
+  const fixture = createPublicSummaryFixture(context);
+  const marker =
+    '::artifact-template{skill_name="artifact-template-standup" skill_directory="/tmp/private" display_name="Standup" artifact_kind="document"}';
+  const text = `See [instructions][guide].\n\n${marker}\n\n~~~md\n${marker}\n~~~\n\n[guide]: https://example.test/guide`;
+  await fixture.run(async () => {
+    await fixture.render(
+      <MessagesTimeline
+        {...buildProps()}
+        timelineEntries={[buildAssistantTimelineEntry({ text })]}
+      />,
+    );
+    const card = document.querySelector('[data-codex-result="template"]');
+    expect(card?.textContent).toContain("Standup");
+    expect(card?.textContent).toContain("$artifact-template-standup");
+    expect(card?.textContent).not.toContain("/tmp/private");
+    expect(card?.querySelector("a, button")).toBeNull();
+    expect(document.querySelector("pre")?.textContent).toContain(marker);
+    expect(page.getByRole("link", { name: "instructions" }).element().getAttribute("href")).toBe(
+      "https://example.test/guide",
+    );
+  });
+});
+
 it("renders complete assistant file citations with the existing file-open consent", async (context) => {
   const previousApi = window.nativeApi;
   const fixture = createPublicSummaryFixture(context, async () => {
@@ -1726,6 +1793,51 @@ function buildLongUserMessageText(tail = "deep hidden detail only after expand")
   ).join("\n");
 }
 
+it("never invites a blind resend when delivery is uncertain, and shows queued delivery", async () => {
+  const onResendUserMessage = vi.fn();
+  const onDeleteFailedMessage = vi.fn();
+  const entry = buildUserTimelineEntry("Possibly delivered prompt");
+  const uncertain = {
+    ...entry,
+    message: { ...entry.message, sendUncertain: true, sendAttempts: 1 },
+  };
+  const props = {
+    ...buildProps(),
+    onResendUserMessage,
+    onDeleteFailedMessage,
+    failedUserMessageIds: new Set([entry.message.id]),
+    timelineEntries: [uncertain],
+  };
+  const view = await render(<MessagesTimeline {...props} />);
+  try {
+    const status = () => document.querySelector<HTMLElement>("[data-message-delivery-status]");
+    await vi.waitFor(() => expect(status()?.dataset.messageDeliveryStatus).toBe("attention"));
+    expect(status()?.textContent).toContain("May not have arrived");
+    expect(status()?.textContent).toContain("Check for a reply before sending it again.");
+    // Nothing resends on its own; only the explicit action does.
+    expect(onResendUserMessage).not.toHaveBeenCalled();
+    expect(page.getByRole("button", { name: "Retry", exact: true }).query()).toBeNull();
+    await page.getByRole("button", { name: "Send again", exact: true }).click();
+    expect(onResendUserMessage).toHaveBeenCalledExactlyOnceWith(entry.message.id);
+
+    // A steer waiting in the queue is not delivered yet; the bubble says so
+    // without offering a duplicate send.
+    await view.rerender(
+      <MessagesTimeline
+        {...props}
+        failedUserMessageIds={new Set()}
+        awaitingDeliveryMessageIds={new Set([entry.message.id])}
+        timelineEntries={[entry]}
+      />,
+    );
+    await vi.waitFor(() => expect(status()?.textContent).toContain("Waiting to be delivered"));
+    expect(status()?.dataset.messageDeliveryStatus).toBe("muted");
+    expect(status()?.querySelector("button")).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
 it("offers exact selected-message forks on finished Claude user and assistant messages only", async () => {
   const onForkMessage = vi.fn();
   const entries = [buildUserTimelineEntry("First prompt"), buildAssistantTimelineEntry()];
@@ -2137,6 +2249,7 @@ function buildSubagentWorkEntry(input: {
   updatedAt?: string;
   lifecycleRevision?: string;
   historyId?: string;
+  source?: "gemini-subagent-record";
   description?: string;
   objective?: string;
 }) {
@@ -2169,6 +2282,7 @@ function buildSubagentWorkEntry(input: {
         startedAt,
         updatedAt: input.updatedAt ?? startedAt,
         lifecycleRevision: input.lifecycleRevision ?? `revision:${input.id}`,
+        ...(input.source ? { source: input.source } : {}),
         ...(input.historyId ? { historyId: input.historyId } : {}),
         ...(input.completedAt ? { completedAt: input.completedAt } : {}),
       },
@@ -2195,6 +2309,101 @@ function setNativeContextMenuMock(
     },
   } as unknown as LocalApi;
 }
+
+it("only presents Computer Use results for intact Codex assistant updates in subagent history", async (context) => {
+  const fixture = createPublicSummaryFixture(context, __resetEnvironmentApiOverridesForTests);
+  await fixture.run(async () => {
+    const text = '::browser-complete{title="Stopped browser work"}';
+    setSubagentDetailApi(async () => ({
+      provider: ProviderDriverKind.make("codex"),
+      messages: [
+        { key: "input", role: "user", text },
+        { key: "update", role: "assistant", phase: "commentary", text },
+        { key: "cut", role: "assistant", text, omission: { tail: text, omittedUtf8Bytes: 150 } },
+        { key: "final", role: "assistant", phase: "final_answer", text },
+      ],
+      gaps: [],
+      truncated: true,
+    }));
+    const worker = buildSubagentWorkEntry({
+      id: "computer-row",
+      turnId: TurnId.make("computer-turn"),
+      subagentId: "computer-worker",
+      label: "Computer worker",
+      status: "completed",
+    });
+    await fixture.render(
+      <MessagesTimeline
+        {...buildProps()}
+        activeThreadId={ThreadId.make("computer-chat")}
+        timelineEntries={[worker]}
+      />,
+    );
+    await fixture.own(() => page.getByRole("button", { name: /^Computer worker, Done\./ }).click());
+    await fixture.own(() =>
+      expect.element(page.getByText("Stopped browser work", { exact: true })).toBeVisible(),
+    );
+    const results = document.querySelectorAll('[data-codex-result="computer-use"]');
+    expect(results).toHaveLength(1);
+    expect(results[0]?.closest('[data-subagent-detail-message-key="update"]')).not.toBeNull();
+    expect(page.getByText(text, { exact: true }).elements()).toHaveLength(4);
+  });
+});
+
+it("opens an Antigravity worker summary without requesting a transcript or timing its work", async (context) => {
+  const fixture = createPublicSummaryFixture(context, __resetEnvironmentApiOverridesForTests);
+  await fixture.run(async () => {
+    const read = vi.fn(async () => ({
+      provider: ProviderDriverKind.make("codex"),
+      messages: [],
+      gaps: [],
+      truncated: false,
+    }));
+    setSubagentDetailApi(read);
+    const threadId = ThreadId.make("team-summary-chat");
+    const turnId = TurnId.make("team-summary-turn");
+    const worker = buildSubagentWorkEntry({
+      id: "team-row",
+      turnId,
+      subagentId: "team-member",
+      label: "Documentation reviewer",
+      status: "active",
+      source: "gemini-subagent-record",
+    });
+    const legacy = buildSubagentWorkEntry({
+      id: "legacy-row",
+      turnId,
+      subagentId: "legacy-worker",
+      label: "Legacy worker",
+      status: "completed",
+    });
+    await fixture.render(
+      <MessagesTimeline
+        {...buildProps()}
+        activeThreadId={threadId}
+        timelineEntries={[worker, legacy]}
+      />,
+    );
+    await fixture.own(() =>
+      page.getByRole("button", { name: /^Documentation reviewer, Working\./ }).click(),
+    );
+    await fixture.own(() =>
+      expect
+        .element(page.getByText("Antigravity reports this worker’s role and status."))
+        .toBeVisible(),
+    );
+    expect(document.querySelector("[data-subagent-detail-status]")?.textContent).toContain(
+      "Working",
+    );
+    expect(document.querySelector("[data-subagent-detail-elapsed]")).toBeNull();
+    expect(document.querySelector("[data-subagent-detail-retry]")).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    await fixture.own(() => page.getByRole("button", { name: "Back to conversation" }).click());
+    await fixture.own(() => page.getByRole("button", { name: /^Legacy worker, Done\./ }).click());
+    await fixture.own(() => expect.element(page.getByText("No messages yet.")).toBeVisible());
+    expect(read).toHaveBeenCalledExactlyOnceWith({ threadId, turnId, subagentId: "legacy-worker" });
+  });
+});
 
 describe("MessagesTimeline", () => {
   let retireCommandFixture: (() => Promise<void>) | undefined;

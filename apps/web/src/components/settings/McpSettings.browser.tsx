@@ -25,7 +25,7 @@ import "../../index.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { page } from "vitest/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render } from "vitest-browser-react";
+import { ownNotificationFixture } from "../notificationFixture.test.fixture";
 import {
   DEFAULT_SERVER_SETTINGS,
   type CafeMcpStatus,
@@ -37,11 +37,15 @@ import { getUiLocale, setUiLocale } from "@cafecode/shared/i18n";
 
 const harness = vi.hoisted(() => ({
   getStatus: vi.fn(),
+  openExternal: vi.fn(),
   updateSettings: vi.fn(),
   applySettings: vi.fn(),
   settings: null as ServerSettings | null,
   backendUrl: "http://127.0.0.1:3774/",
   remote: false,
+}));
+vi.mock("~/localApi", () => ({
+  ensureLocalApi: () => ({ shell: { openExternal: harness.openExternal } }),
 }));
 
 vi.mock("~/environments/primary", () => ({
@@ -68,12 +72,13 @@ vi.mock("~/rpc/serverState", async () => {
 });
 
 const status: CafeMcpStatus = { enabled: true, canManage: true };
-let mounted: Awaited<ReturnType<typeof render>> | undefined;
+let fixture: ReturnType<typeof ownNotificationFixture>;
+let mounted: Awaited<ReturnType<typeof mount>> | undefined;
 const originalBridge = window.desktopBridge;
 const originalLocale = getUiLocale();
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  return fixture.mount(
     <QueryClientProvider client={client}>
       <AgentAccessSettingsSection />
     </QueryClientProvider>,
@@ -81,7 +86,8 @@ function mount() {
 }
 
 describe("MCP settings", () => {
-  beforeEach(() => {
+  beforeEach((context) => {
+    fixture = ownNotificationFixture(context);
     setUiLocale("en");
     vi.clearAllMocks();
     harness.settings = DEFAULT_SERVER_SETTINGS;
@@ -101,7 +107,7 @@ describe("MCP settings", () => {
     } as DesktopBridge;
   });
   afterEach(async () => {
-    await mounted?.unmount();
+    await fixture.cleanup();
     mounted = undefined;
     if (originalBridge) window.desktopBridge = originalBridge;
     else delete window.desktopBridge;
@@ -113,7 +119,7 @@ describe("MCP settings", () => {
     mounted = await mount();
     const toggle = page.getByRole("switch", { name: "Let agents manage Cafe" });
     await expect.element(toggle).toBeEnabled();
-    await toggle.click();
+    await fixture.run(() => toggle.click());
     await expect
       .element(page.getByRole("alert"))
       .toHaveTextContent("Could not change Cafe management access. Refresh and try again.");
@@ -140,7 +146,9 @@ describe("MCP settings", () => {
       await expect
         .element(page.getByRole("button", { name: /Install|Remove|Reinstall/ }))
         .not.toBeInTheDocument();
-      await page.getByRole("button", { name: "About letting agents manage Cafe" }).hover();
+      await fixture.run(() =>
+        page.getByRole("button", { name: "About letting agents manage Cafe" }).hover(),
+      );
       await expect
         .element(page.getByText(/Chat scheduling stays available separately/))
         .toBeVisible();
@@ -177,7 +185,7 @@ describe("MCP settings", () => {
       await expect
         .element(page.getByRole("switch", { name: "Let agents manage Cafe" }))
         .toBeEnabled();
-      await page.getByRole("switch", { name: "Let agents manage Cafe" }).click();
+      await fixture.run(() => page.getByRole("switch", { name: "Let agents manage Cafe" }).click());
       await vi.waitFor(() =>
         expect(harness.updateSettings).toHaveBeenCalledWith({ mcpEnabled: false }),
       );
@@ -185,4 +193,60 @@ describe("MCP settings", () => {
       else expect(harness.applySettings).not.toHaveBeenCalled();
     },
   );
+  it("rechecks setup and saves only the owner’s Codex Computer Use choice", async () => {
+    harness.getStatus
+      .mockImplementation(async () => ({
+        ...status,
+        computerUse: {
+          enabled: harness.settings?.codexComputerUseEnabled,
+          installation: "installed",
+        },
+      }))
+      .mockResolvedValueOnce({
+        ...status,
+        computerUse: { enabled: false, installation: "missing-helper" },
+      });
+    mounted = await mount();
+    const toggle = page.getByRole("switch", { name: "Computer Use with Codex" });
+    await expect.element(toggle).toBeDisabled();
+    await expect.element(page.getByText(/install Any App/)).toBeVisible();
+    await fixture.run(() => page.getByRole("button", { name: "Setup guide" }).click());
+    expect(harness.openExternal).toHaveBeenCalledWith(
+      "https://learn.chatgpt.com/docs/computer-use",
+    );
+    await fixture.run(() => page.getByRole("button", { name: "Check again" }).click());
+    await expect.element(toggle).toBeEnabled();
+    await expect.element(toggle).not.toBeChecked();
+    await expect.element(page.getByText(/without another prompt/)).toBeVisible();
+    expect(harness.updateSettings).not.toHaveBeenCalled();
+    await fixture.run(() => toggle.click());
+    await expect.element(toggle).toBeChecked();
+    expect(harness.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      codexComputerUseEnabled: true,
+    });
+    await expect
+      .element(page.getByRole("switch", { name: "Let agents manage Cafe" }))
+      .toBeChecked();
+  });
+  it("can turn off a saved preference when the app is gone and reports a failed write", async () => {
+    harness.getStatus.mockResolvedValue({
+      ...status,
+      computerUse: { enabled: true, installation: "missing-app" },
+    });
+    harness.updateSettings.mockRejectedValueOnce(new Error("private details"));
+    mounted = await mount();
+    const toggle = page.getByRole("switch", { name: "Computer Use with Codex" });
+    await expect.element(toggle).toBeChecked();
+    await fixture.run(() => page.getByRole("button", { name: "Download ChatGPT" }).click());
+    expect(harness.openExternal).toHaveBeenCalledWith("https://chatgpt.com/download/");
+    await fixture.run(() => toggle.click());
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("Could not change Computer Use. Refresh and try again.");
+    await expect.element(toggle).toBeChecked();
+    expect(harness.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      codexComputerUseEnabled: false,
+    });
+    expect(document.body.textContent).not.toContain("private details");
+  });
 });

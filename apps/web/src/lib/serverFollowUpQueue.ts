@@ -121,12 +121,7 @@ export function formatServerFollowUpBlockedReason(
   }
   switch (blockedCode) {
     case "stopped-before-send":
-      return uiText(
-        "Stopped before sending. Select this queued message to send it.",
-        undefined,
-        undefined,
-        locale,
-      );
+      return uiText("Held after Stop. Send it when you're ready.", undefined, undefined, locale);
     case "review-before-send":
       return uiText("Review this queued follow-up before sending.", undefined, undefined, locale);
     case "secrets-unavailable":
@@ -152,5 +147,23 @@ export function formatServerFollowUpBlockedReason(
       );
     case null:
       return blockedReason;
+  }
+}
+
+/** Status-line tone for a server queue block; presentation only. */
+export function serverFollowUpBlockedTone(
+  blockedCode: FollowUpQueueBlockedCode | null,
+): "error" | "attention" | "muted" {
+  switch (blockedCode) {
+    case "stopped-before-send":
+      return "muted";
+    case "review-before-send":
+      return "attention";
+    case "secrets-unavailable":
+    case "provider-unavailable":
+    case "attachments-unavailable":
+    case "delivery-failed":
+    case null:
+      return "error";
   }
 }

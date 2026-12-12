@@ -18,7 +18,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, vi } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
@@ -26,6 +28,11 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { ServerConfig } from "../../config.ts";
 import { fileAttachmentStoragePaths, storeFileAttachment } from "../../fileAttachmentStore.ts";
 import * as ManagementMcp from "../../mcp/sessionConnection.ts";
+import * as GeminiRecords from "../acp/GeminiSubagentRecords.ts";
+import {
+  updateGeminiSubagentFixtureStatus,
+  writeGeminiSubagentFixture,
+} from "../testUtils/geminiSubagentRecords.ts";
 import { makeGeminiAdapter } from "./GeminiAdapter.ts";
 
 const configLayer = ServerConfig.layerTest(process.cwd(), {
@@ -34,7 +41,10 @@ const configLayer = ServerConfig.layerTest(process.cwd(), {
 const fixtureFile = fileURLToPath(new URL("../testUtils/geminiAcpFixture.cjs", import.meta.url));
 const decodeJsonText = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
 
-const makeFixtureAdapter = Effect.fnUntraced(function* (environment: NodeJS.ProcessEnv = {}) {
+const makeFixtureAdapter = Effect.fnUntraced(function* (
+  environment: NodeJS.ProcessEnv = {},
+  nativeHome?: string,
+) {
   const config = yield* ServerConfig;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   // Exercise the real stdio transport even on Windows, without relying on
@@ -48,8 +58,8 @@ const makeFixtureAdapter = Effect.fnUntraced(function* (environment: NodeJS.Proc
         ...command.options,
         env: {
           ...command.options.env,
-          ...environment,
           CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.5.16",
+          ...environment,
         },
       }),
     );
@@ -63,7 +73,7 @@ const makeFixtureAdapter = Effect.fnUntraced(function* (environment: NodeJS.Proc
   };
   const adapter = yield* makeGeminiAdapter(
     Schema.decodeUnknownSync(GeminiSettings)({ enabled: true, binaryPath: process.execPath }),
-    { instanceId },
+    { instanceId, nativeHome },
   ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixtureSpawner));
   return {
     adapter,
@@ -347,6 +357,56 @@ it.live(
       }
       yield* adapter.stopSession(threadId);
     }).pipe(Effect.provide(configLayer)),
+);
+
+it.live("keeps an assistant message open across updates to a running Gemini tool", () =>
+  Effect.gen(function* () {
+    const { adapter, threadId, start } = yield* makeFixtureAdapter();
+    const events: ProviderRuntimeEvent[] = [];
+    const completed = yield* Deferred.make<void>();
+    yield* Stream.runForEach(adapter.streamEvents, (event) =>
+      Effect.gen(function* () {
+        events.push(event);
+        if (event.type === "turn.completed") yield* Deferred.succeed(completed, undefined);
+      }),
+    ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+    yield* adapter.startSession(start);
+    const { turnId } = yield* adapter.sendTurn({ threadId, input: "Stream while a command runs" });
+    yield* Deferred.await(completed);
+
+    const deltas = events
+      .filter((event) => event.type === "content.delta")
+      .filter((event) => event.turnId === turnId);
+    const [intro, ...reply] = deltas;
+    assert.equal(intro?.payload.delta, "I’ll check the pull request.");
+    assert.isDefined(intro?.itemId);
+    const replyId = reply[0]?.itemId;
+    assert.isDefined(replyId);
+    assert.notEqual(replyId, intro?.itemId);
+    assert.deepEqual(
+      reply.map((event) => event.itemId),
+      [replyId, replyId, replyId],
+    );
+    assert.equal(
+      reply.map((event) => event.payload.delta).join(""),
+      "Merged [PR #110](https://example.test/owner/repo/pull/110). Verified.",
+    );
+
+    const toolEvents = events.filter((event) => event.itemId === "fixture-streaming-command");
+    assert.deepEqual(
+      toolEvents.map((event) => event.type),
+      ["item.started", "item.completed"],
+    );
+    assert.isBelow(events.indexOf(toolEvents[0]!), events.indexOf(reply[0]!));
+    assert.isAbove(events.indexOf(toolEvents[1]!), events.indexOf(reply[1]!));
+    assert.isBelow(events.indexOf(toolEvents[1]!), events.indexOf(reply[2]!));
+    const replyCompletion = events.filter(
+      (event) => event.type === "item.completed" && event.itemId === replyId,
+    );
+    assert.lengthOf(replyCompletion, 1);
+    assert.isAbove(events.indexOf(replyCompletion[0]!), events.indexOf(reply[2]!));
+  }).pipe(Effect.provide(configLayer)),
 );
 
 it.live(
@@ -651,6 +711,263 @@ it.live("reaps only the exact Gemini owner after its detached workflow has ended
     assert.isTrue(yield* adapter.reapIdleSession(threadId, subagentRuntimeId));
     assert.isFalse(yield* adapter.hasSession(threadId));
   }).pipe(Effect.provide(configLayer)),
+);
+
+it.live(
+  "keeps confirmed Gemini children on their spawning turn across idle, wake, and resume",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const geminiDir = path.join(config.stateDir, "private-gemini");
+      const sessionId = "00000000-0000-4000-8000-000000000001";
+      const reviewer = "00000000-0000-4000-8000-000000000002";
+      const verifier = "00000000-0000-4000-8000-000000000003";
+      const release = "00000000-0000-4000-8000-000000000004";
+      yield* Effect.sync(() =>
+        writeGeminiSubagentFixture({
+          geminiDir,
+          sessionId,
+          children: [
+            { childId: reviewer, spawnCallId: "call_9", role: "Reviewer", status: "active" },
+            { childId: verifier, spawnCallId: "call_9", role: "Verifier", status: "active" },
+            {
+              childId: release,
+              spawnCallId: "call_11",
+              role: "Release reviewer",
+              status: "active",
+            },
+            // These native records exist, but one ACP call belongs to a foreign
+            // session and the other is an ordinary background-task operation.
+            {
+              childId: "00000000-0000-4000-8000-000000000005",
+              spawnCallId: "call_7",
+              role: "Foreign reviewer",
+              status: "active",
+            },
+            {
+              childId: "00000000-0000-4000-8000-000000000006",
+              spawnCallId: "call_8",
+              role: "Generic task",
+              status: "active",
+            },
+          ],
+        }),
+      );
+      const { adapter, threadId, instanceId, start } = yield* makeFixtureAdapter(
+        {
+          CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.5.28",
+          CAFE_GEMINI_FIXTURE_SUBAGENT_SESSION: sessionId,
+        },
+        geminiDir,
+      );
+      const received = yield* Queue.unbounded<void>();
+      const events: ProviderRuntimeEvent[] = [];
+      yield* Stream.runForEach(adapter.streamEvents, (event) => {
+        events.push(event);
+        return Queue.offer(received, undefined);
+      }).pipe(Effect.forkScoped({ startImmediately: true }));
+      const until = (condition: () => boolean) =>
+        Effect.gen(function* () {
+          while (!condition()) yield* Queue.take(received);
+        });
+      const tasks = () =>
+        events.filter(
+          (event) =>
+            event.type === "task.started" ||
+            event.type === "task.progress" ||
+            event.type === "task.completed",
+        );
+      const childStatus = (childId: string) =>
+        tasks().findLast((event) => event.payload.taskId === childId)?.payload.subagent?.status;
+      const updateStatus = (childId: string, status: GeminiRecords.GeminiSubagentStatus) =>
+        Effect.sync(() => updateGeminiSubagentFixtureStatus({ geminiDir, childId, status }));
+
+      const opened = yield* adapter.startSession(start);
+      if (!opened.subagentRuntimeId) throw new Error("Expected a Gemini runtime owner.");
+      const root = yield* adapter.sendTurn({ threadId, input: "Delegate the review" });
+      yield* until(
+        () =>
+          events.some((event) => event.type === "turn.completed" && event.turnId === root.turnId) &&
+          childStatus(reviewer) === "active" &&
+          childStatus(verifier) === "active",
+      );
+      assert.sameMembers(
+        tasks().map((event) => event.payload.taskId),
+        [reviewer, verifier],
+      );
+      assert.sameMembers(
+        tasks().map((event) => event.payload.subagent?.label),
+        ["Reviewer", "Verifier"],
+      );
+      // The spawn tool and parent prompt both finished. The children still
+      // work independently, without granting the old root any Stop authority.
+      assert.isFalse(yield* adapter.reapIdleSession(threadId, opened.subagentRuntimeId));
+      yield* adapter.interruptTurn(threadId, root.turnId);
+      assert.isTrue(yield* adapter.hasSession(threadId));
+
+      yield* updateStatus(reviewer, "idle");
+      yield* updateStatus(verifier, "waiting");
+      yield* until(() => childStatus(reviewer) === "idle" && childStatus(verifier) === "waiting");
+      assert.isFalse(yield* adapter.reapIdleSession(threadId, opened.subagentRuntimeId));
+      yield* updateStatus(verifier, "unknown");
+      yield* until(() => childStatus(verifier) === "unknown");
+      assert.isFalse(yield* adapter.reapIdleSession(threadId, opened.subagentRuntimeId));
+
+      const foreground = yield* adapter.sendTurn({
+        threadId,
+        input: "Inspect while the agents work",
+      });
+      const foregroundApproval = () =>
+        events.find(
+          (event) => event.type === "request.opened" && event.turnId === foreground.turnId,
+        )?.requestId;
+      yield* until(() => foregroundApproval() !== undefined);
+      yield* updateStatus(reviewer, "active");
+      yield* until(() => childStatus(reviewer) === "active");
+      const requestId = foregroundApproval();
+      if (!requestId) throw new Error("Expected approval for the new foreground turn.");
+      yield* adapter.respondToRequest(threadId, ApprovalRequestId.make(requestId), "accept");
+      yield* until(() =>
+        events.some(
+          (event) => event.type === "turn.completed" && event.turnId === foreground.turnId,
+        ),
+      );
+      yield* updateStatus(reviewer, "idle");
+      yield* updateStatus(verifier, "stopped");
+      yield* until(() => childStatus(reviewer) === "idle" && childStatus(verifier) === "stopped");
+      assert.deepEqual(
+        tasks()
+          .filter((event) => event.type === "task.completed")
+          .map((event) => [event.payload.taskId, event.payload.status]),
+        [[verifier, "stopped"]],
+      );
+      assert.sameMembers(
+        tasks()
+          .filter((event) => event.type === "task.started")
+          .map((event) => event.payload.taskId),
+        [reviewer, verifier],
+      );
+      for (const event of tasks()) {
+        assert.equal(event.threadId, threadId);
+        assert.equal(event.providerInstanceId, instanceId);
+        assert.equal(event.turnId, root.turnId);
+        assert.equal(event.subagentRuntimeId, opened.subagentRuntimeId);
+        assert.equal(event.payload.subagent?.runtimeId, opened.subagentRuntimeId);
+        assert.equal(event.payload.subagent?.threadId, event.payload.taskId);
+        assert.isUndefined(event.payload.subagent?.taskControl);
+        assert.isUndefined(event.payload.subagent?.historyId);
+        assert.isUndefined(event.payload.individualTaskControl);
+      }
+      // The last report now says every surviving child is idle. Wake one
+      // directly in agy's database before the next scheduled roster read.
+      yield* updateStatus(reviewer, "active");
+      assert.equal(childStatus(reviewer), "idle");
+      assert.isFalse(yield* adapter.reapIdleSession(threadId, opened.subagentRuntimeId));
+      assert.isTrue(yield* adapter.hasSession(threadId));
+      yield* until(() => childStatus(reviewer) === "active");
+      yield* updateStatus(reviewer, "idle");
+      yield* until(() => childStatus(reviewer) === "idle");
+      assert.isTrue(yield* adapter.reapIdleSession(threadId, opened.subagentRuntimeId));
+      const historyLength = tasks().length;
+      yield* updateStatus(reviewer, "active");
+
+      // The native conversation persists into a new runtime. Only a launch
+      // observed by the new owner may register a current child there.
+      const resumed = yield* adapter.startSession({ ...start, resumeCursor: opened.resumeCursor });
+      const next = yield* adapter.sendTurn({ threadId, input: "Review in the resumed session" });
+      yield* until(
+        () =>
+          events.some((event) => event.type === "turn.completed" && event.turnId === next.turnId) &&
+          childStatus(release) === "active",
+      );
+      assert.notEqual(resumed.subagentRuntimeId, opened.subagentRuntimeId);
+      assert.isFalse(yield* adapter.reapIdleSession(threadId, opened.subagentRuntimeId));
+      // Hold a real native status read. The stopped status becomes available
+      // after retirement and must never settle the historical child.
+      const reading = Promise.withResolvers<void>();
+      const releaseRead = Promise.withResolvers<void>();
+      const read = GeminiRecords.readGeminiSubagentRecords;
+      const heldRead = vi
+        .spyOn(GeminiRecords, "readGeminiSubagentRecords")
+        .mockImplementationOnce(async (input) => {
+          reading.resolve();
+          await releaseRead.promise;
+          return read(input);
+        });
+      yield* Effect.gen(function* () {
+        yield* Effect.promise(() => reading.promise);
+        yield* updateStatus(release, "stopped");
+        const closing = yield* adapter
+          .stopSession(threadId)
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        assert.isFalse(yield* adapter.hasSession(threadId));
+        releaseRead.resolve();
+        yield* Fiber.join(closing);
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            releaseRead.resolve();
+            heldRead.mockRestore();
+          }),
+        ),
+      );
+      yield* until(() =>
+        events.some(
+          (event) =>
+            event.type === "session.exited" &&
+            event.subagentRuntimeId === resumed.subagentRuntimeId,
+        ),
+      );
+      assert.deepEqual(
+        tasks()
+          .slice(historyLength)
+          .map((event) => [
+            event.type,
+            event.payload.taskId,
+            event.turnId,
+            event.subagentRuntimeId,
+          ]),
+        [["task.started", release, next.turnId, resumed.subagentRuntimeId]],
+      );
+    }).pipe(Effect.provide(configLayer)),
+);
+
+it.live(
+  "keeps an older Gemini runtime's spawn calls in the work log without reading native records",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const { adapter, threadId, start } = yield* makeFixtureAdapter(
+        {
+          CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.5.27",
+          CAFE_GEMINI_FIXTURE_SUBAGENT_SESSION: "00000000-0000-4000-8000-000000000007",
+        },
+        path.join(config.stateDir, "private-gemini"),
+      );
+      const read = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          vi.spyOn(GeminiRecords, "readGeminiSubagentRecords").mockResolvedValue([]),
+        ),
+        (spy) => Effect.sync(() => void spy.mockRestore()),
+      );
+      const events: ProviderRuntimeEvent[] = [];
+      const completed = yield* Deferred.make<void>();
+      yield* Stream.runForEach(adapter.streamEvents, (event) => {
+        events.push(event);
+        return event.type === "turn.completed"
+          ? Deferred.succeed(completed, undefined)
+          : Effect.void;
+      }).pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* adapter.startSession(start);
+      yield* adapter.sendTurn({ threadId, input: "Delegate the review" });
+      yield* Deferred.await(completed);
+      assert.isTrue(
+        events.some((event) => event.type === "item.completed" && event.itemId === "call_9"),
+      );
+      assert.isFalse(events.some((event) => event.type === "task.started"));
+      yield* adapter.stopSession(threadId);
+      assert.lengthOf(read.mock.calls, 0);
+    }).pipe(Effect.provide(configLayer)),
 );
 
 it.live(

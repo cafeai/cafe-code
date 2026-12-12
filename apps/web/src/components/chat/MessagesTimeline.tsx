@@ -57,6 +57,7 @@ import {
   type WorkLogEntry,
 } from "../../session-logic";
 import type { SubagentRuntimeContext } from "../../subagent-activity";
+import type { ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import {
   BotIcon,
@@ -68,7 +69,12 @@ import {
   GlobeIcon,
   HammerIcon,
   ChevronRightIcon,
+  CircleHelpIcon,
+  ClockIcon,
+  PencilIcon,
   RotateCcwIcon,
+  Trash2Icon,
+  TriangleAlertIcon,
   type LucideIcon,
   SquarePenIcon,
   TerminalIcon,
@@ -197,6 +203,10 @@ interface TimelineRowSharedState {
   onRevertUserMessage: (messageId: MessageId) => void;
   failedUserMessageIds?: ReadonlySet<MessageId> | undefined;
   onResendUserMessage?: ((messageId: MessageId) => void) | undefined;
+  onEditFailedMessage?: ((messageId: MessageId) => void) | undefined;
+  onDeleteFailedMessage?: ((messageId: MessageId) => void) | undefined;
+  resentMessageIds?: ReadonlySet<MessageId> | undefined;
+  awaitingDeliveryMessageIds?: ReadonlySet<MessageId> | undefined;
   onForkMessage?: ((messageId: MessageId) => void) | undefined;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   onOpenSubagentDetail: (workEntry: WorkLogEntry, trigger: HTMLButtonElement) => void;
@@ -276,6 +286,8 @@ function useTimelineRowEntrance(rowId: string): boolean {
 
 interface TimelineRowActivityState {
   messageResendDisabled: boolean;
+  /** Edit moves text into the composer, so it waits until the composer is empty. */
+  failedMessageEditDisabled: boolean;
   resendingMessageId: MessageId | null;
   isWorking: boolean;
   messageForkDisabled: boolean;
@@ -348,6 +360,17 @@ interface MessagesTimelineProps {
   onRevertUserMessage: (messageId: MessageId) => void;
   failedUserMessageIds?: ReadonlySet<MessageId> | undefined;
   onResendUserMessage?: ((messageId: MessageId) => void) | undefined;
+  /** Moves a local unsent row back into the composer and removes the row. */
+  onEditFailedMessage?: ((messageId: MessageId) => void) | undefined;
+  /** Discards a local unsent row; never touches server history. */
+  onDeleteFailedMessage?: ((messageId: MessageId) => void) | undefined;
+  failedMessageEditDisabled?: boolean;
+  /** Saved unsent messages already sent again in this view. */
+  resentMessageIds?: ReadonlySet<MessageId> | undefined;
+  /** Saved messages still held in the follow-up queue for delivery. */
+  awaitingDeliveryMessageIds?: ReadonlySet<MessageId> | undefined;
+  /** Failed turn owned by automatic recovery; no competing retry row. */
+  automaticRecoveryTurnId?: TurnId | null;
   messageResendDisabled?: boolean;
   resendingMessageId?: MessageId | null;
   isRevertingCheckpoint: boolean;
@@ -414,6 +437,12 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   onRevertUserMessage,
   failedUserMessageIds,
   onResendUserMessage,
+  onEditFailedMessage,
+  onDeleteFailedMessage,
+  failedMessageEditDisabled = false,
+  resentMessageIds,
+  awaitingDeliveryMessageIds,
+  automaticRecoveryTurnId = null,
   messageResendDisabled = false,
   resendingMessageId = null,
   isRevertingCheckpoint,
@@ -494,6 +523,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         ...(visibleHistoricalWorkLogSummariesByTurnId !== undefined
           ? { historicalWorkLogSummariesByTurnId: visibleHistoricalWorkLogSummariesByTurnId }
           : {}),
+        suppressResponseFailureTurnId: automaticRecoveryTurnId,
       }),
     [
       timelineEntries,
@@ -506,6 +536,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       activeTurnStartedAt,
       revertTurnCountByUserMessageId,
       visibleHistoricalWorkLogSummariesByTurnId,
+      automaticRecoveryTurnId,
     ],
   );
   const rows = useStableRows(rawRows);
@@ -842,16 +873,18 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const scrollbarReviewIntentReportedRef = useRef(false);
   const scrollbarPointerReleaseFrameRef = useRef<number | null>(null);
   const assistantMarkdownCopyTextByMessageId = useMemo(() => {
-    const values = new Map<string, string>();
+    // Only parse the selected message on copy. A new stream delta must not
+    // reparse directives and Markdown in the entire conversation.
+    const values = new Map<string, () => string>();
     for (const row of rows) {
       if (row.kind !== "message" || row.message.role !== "assistant") {
         continue;
       }
-      values.set(
-        row.message.id,
+      values.set(row.message.id, () =>
         prepareChatMessageMarkdownCopyText(row.displayMarkdown ?? row.message.text ?? "", {
           provider: activeProvider,
           cwd: markdownCwd,
+          streaming: row.message.streaming,
         }),
       );
     }
@@ -859,7 +892,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   }, [activeProvider, markdownCwd, rows]);
   const markdownSelectionCopyStateRef = useRef<{
     format: ChatCopyFormat;
-    assistantMarkdownCopyTextByMessageId: Map<string, string>;
+    assistantMarkdownCopyTextByMessageId: Map<string, () => string>;
   }>({
     format: chatCopyFormat,
     assistantMarkdownCopyTextByMessageId,
@@ -932,7 +965,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
 
       const messageId = copyRegion.dataset.chatCopyMessageId;
-      const markdownText = messageId ? copyTextByMessageId.get(messageId) : null;
+      const markdownText = messageId ? copyTextByMessageId.get(messageId)?.() : null;
       if (!markdownText) {
         return;
       }
@@ -1626,6 +1659,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       onRevertUserMessage,
       failedUserMessageIds,
       onResendUserMessage,
+      onEditFailedMessage,
+      onDeleteFailedMessage,
+      resentMessageIds,
+      awaitingDeliveryMessageIds,
       onForkMessage,
       onImageExpand,
       onOpenSubagentDetail: openSubagentDetail,
@@ -1653,6 +1690,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       onRevertUserMessage,
       failedUserMessageIds,
       onResendUserMessage,
+      onEditFailedMessage,
+      onDeleteFailedMessage,
+      resentMessageIds,
+      awaitingDeliveryMessageIds,
       onForkMessage,
       onImageExpand,
       openSubagentDetail,
@@ -1666,6 +1707,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       isWorking,
       messageResendDisabled:
         messageResendDisabled || isWorking || (activeTurnInProgress && activeTurnId != null),
+      failedMessageEditDisabled,
       resendingMessageId,
       messageForkDisabled: messageForkDisabled || activeTurnInProgress,
       isRevertingCheckpoint,
@@ -1678,6 +1720,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       isSubagentDetailOpen,
       isWorking,
       messageResendDisabled,
+      failedMessageEditDisabled,
       resendingMessageId,
       messageForkDisabled,
     ],
@@ -1980,6 +2023,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "subagent-limit-warning" ? <SubagentLimitWarningTimelineRow row={row} /> : null}
       {row.kind === "proposed-plan" ? <ProposedPlanTimelineRow row={row} /> : null}
       {row.kind === "visualization" ? <VisualizationTimelineRow row={row} /> : null}
+      {row.kind === "response-failure" ? <ResponseFailureTimelineRow row={row} /> : null}
       {row.kind === "working" ? <WorkingTimelineRow row={row} /> : null}
     </div>
   );
@@ -2160,9 +2204,12 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const secretValues = use(CafeSecretHistoryCtx);
   const displayText = cafeSecretHistoryText(row.message.text, secretValues);
   const failed = ctx.failedUserMessageIds?.has(row.message.id) === true;
-  const resending = activity.resendingMessageId === row.message.id;
-  const showResendingIndicator = useDelayedFlag(resending);
-  const resendLabel = uiText("Resend", undefined, undefined, uiLocale);
+  // Not (yet) part of the conversation the agent sees: unsent, unconfirmed,
+  // being retried or still held in the follow-up queue.
+  const undelivered =
+    failed ||
+    row.message.sendRetrying === true ||
+    ctx.awaitingDeliveryMessageIds?.has(row.message.id) === true;
   const userImages =
     row.message.attachments?.filter((attachment) => attachment.type === "image") ?? [];
   const userFiles =
@@ -2245,13 +2292,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   });
 
   return (
-    <div className="flex justify-end">
+    <div className="flex flex-col items-end gap-1.5">
       <div
         className={cn(
-          "group relative max-w-[80%] rounded-2xl rounded-br-sm border bg-secondary px-4 py-3",
-          failed ? "border-destructive" : "border-border",
+          "group relative max-w-[80%] rounded-2xl rounded-br-sm border border-border bg-secondary px-4 py-3",
+          undelivered && "border-dashed",
         )}
         data-message-send-failed={failed || undefined}
+        data-message-undelivered={undelivered || undefined}
         onTouchStart={userLongPressHandlers.onTouchStart}
         onTouchMove={userLongPressHandlers.onTouchMove}
         onTouchEnd={userLongPressHandlers.onTouchEnd}
@@ -2333,45 +2381,233 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             </>
           }
         />
-        {failed ? (
-          <div className="mt-2 flex justify-end">
-            <span className="sr-only">
-              {uiText("Message failed", undefined, undefined, uiLocale)}
-            </span>
-            {ctx.onResendUserMessage ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="outline"
-                      className={cn(
-                        MESSAGE_ACTION_BUTTON_CLASS_NAME,
-                        "rounded-full text-status-error before:rounded-full hover:border-status-error hover:bg-status-error/10 hover:text-status-error",
-                      )}
-                      aria-label={resendLabel}
-                      aria-busy={resending}
-                      disabled={activity.messageResendDisabled || resending}
-                      onClick={() => ctx.onResendUserMessage?.(row.message.id)}
-                    />
-                  }
-                >
-                  <Spin
-                    active={showResendingIndicator}
-                    className="size-4 motion-reduce:animate-none"
-                  >
-                    <RotateCcwIcon aria-hidden="true" />
-                  </Spin>
-                </TooltipTrigger>
-                <TooltipPopup>
-                  {resending ? uiText("Resending…", undefined, undefined, uiLocale) : resendLabel}
-                </TooltipPopup>
-              </Tooltip>
-            ) : null}
-          </div>
-        ) : null}
       </div>
+      <UserMessageDeliveryStatus message={row.message} failed={failed} />
+    </div>
+  );
+}
+
+type DeliveryStatusTone = "error" | "attention" | "muted";
+
+const DELIVERY_STATUS_TONE_CLASS: Record<DeliveryStatusTone, string> = {
+  error: "text-status-error-foreground",
+  attention: "text-status-attention-foreground",
+  muted: "text-muted-foreground",
+};
+
+/**
+ * One line under a user message that has not reached the agent. It is the
+ * only place a direct send failure is reported: no toast, banner or restored
+ * draft repeats it. Every state keeps fixed Cafe copy; provider prose never
+ * appears here.
+ */
+function UserMessageDeliveryStatus({ message, failed }: { message: ChatMessage; failed: boolean }) {
+  const uiLocale = useUiLocale();
+  const ctx = use(TimelineRowCtx);
+  const activity = use(TimelineRowActivityCtx);
+  const resending = activity.resendingMessageId === message.id;
+  const local = message.sendFailed === true || message.sendUncertain === true;
+  const retry = ctx.onResendUserMessage;
+
+  let tone: DeliveryStatusTone;
+  let icon: ReactNode;
+  let label: string;
+  let detail: string | null = null;
+  let actions: ReactNode = null;
+  const deleteAction =
+    local && ctx.onDeleteFailedMessage ? (
+      <Button
+        type="button"
+        size="icon-xs"
+        variant="ghost"
+        className="text-muted-foreground hover:text-destructive-foreground"
+        aria-label={uiText("Delete", undefined, undefined, uiLocale)}
+        onClick={() => ctx.onDeleteFailedMessage?.(message.id)}
+      >
+        <Trash2Icon />
+      </Button>
+    ) : null;
+
+  if (resending || message.sendRetrying === true) {
+    tone = "muted";
+    icon = (
+      <Spin className="size-3.5 motion-reduce:animate-none">
+        <RotateCcwIcon />
+      </Spin>
+    );
+    label = uiText("Sending…", undefined, undefined, uiLocale);
+  } else if (message.sendUncertain === true) {
+    // The connection dropped after dispatch. The server may have the message,
+    // so this never invites a silent resend; a saved copy with this id
+    // replaces the row if it did arrive.
+    tone = "attention";
+    icon = <CircleHelpIcon />;
+    label = uiText("May not have arrived", undefined, undefined, uiLocale);
+    detail = uiText("Check for a reply before sending it again.", undefined, undefined, uiLocale);
+    actions = (
+      <>
+        {retry ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={activity.messageResendDisabled}
+            onClick={() => retry(message.id)}
+          >
+            <RotateCcwIcon />
+            {uiText("Send again", undefined, undefined, uiLocale)}
+          </Button>
+        ) : null}
+        {deleteAction}
+      </>
+    );
+  } else if (failed && ctx.resentMessageIds?.has(message.id)) {
+    tone = "muted";
+    icon = <CircleAlertIcon />;
+    label = uiText("Not sent", undefined, undefined, uiLocale);
+    detail = uiText("Sent again below", undefined, undefined, uiLocale);
+  } else if (failed) {
+    tone = "error";
+    icon = <CircleAlertIcon />;
+    label = uiText("Not sent", undefined, undefined, uiLocale);
+    const attempts = message.sendAttempts ?? 1;
+    detail =
+      [
+        message.sendFailureReason ?? null,
+        attempts > 1
+          ? uiText(
+              "{count, plural, one {# attempt} other {# attempts}}",
+              { count: attempts },
+              undefined,
+              uiLocale,
+            )
+          : null,
+      ]
+        .filter((part): part is string => part !== null && part.length > 0)
+        .join(" · ") || null;
+    actions = (
+      <>
+        {retry ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={activity.messageResendDisabled}
+            onClick={() => retry(message.id)}
+          >
+            <RotateCcwIcon />
+            {uiText("Retry", undefined, undefined, uiLocale)}
+          </Button>
+        ) : null}
+        {message.sendFailed === true && ctx.onEditFailedMessage ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="text-muted-foreground"
+            disabled={activity.failedMessageEditDisabled}
+            title={
+              activity.failedMessageEditDisabled
+                ? uiText(
+                    "Empty the message box to edit this message.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  )
+                : undefined
+            }
+            onClick={() => ctx.onEditFailedMessage?.(message.id)}
+          >
+            <PencilIcon />
+            {uiText("Edit", undefined, undefined, uiLocale)}
+          </Button>
+        ) : null}
+        {deleteAction}
+      </>
+    );
+  } else if (ctx.awaitingDeliveryMessageIds?.has(message.id)) {
+    tone = "muted";
+    icon = <ClockIcon />;
+    label = uiText("Waiting to be delivered", undefined, undefined, uiLocale);
+  } else {
+    return null;
+  }
+
+  return (
+    <div
+      className="flex max-w-[80%] flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs"
+      data-message-delivery-status={tone}
+    >
+      <span
+        role="status"
+        className={cn("inline-flex min-w-0 items-center gap-1.5", DELIVERY_STATUS_TONE_CLASS[tone])}
+      >
+        <span className="inline-flex size-3.5 shrink-0 [&_svg]:size-3.5" aria-hidden="true">
+          {icon}
+        </span>
+        <span className="font-medium">{label}</span>
+        {detail ? <span className="text-muted-foreground">· {detail}</span> : null}
+      </span>
+      {actions ? <span className="flex items-center gap-0.5">{actions}</span> : null}
+    </div>
+  );
+}
+
+/**
+ * A delivered message whose provider turn ended in error. The message itself
+ * is not marked unsent; the failure sits after that turn's content and says
+ * what Retry does. It contains only fixed Cafe copy. Provider error details
+ * stay in the work log above.
+ */
+function ResponseFailureTimelineRow({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: "response-failure" }>;
+}) {
+  const uiLocale = useUiLocale();
+  const ctx = use(TimelineRowCtx);
+  const activity = use(TimelineRowActivityCtx);
+  const resending = activity.resendingMessageId === row.userMessageId;
+  const resent = ctx.resentMessageIds?.has(row.userMessageId) === true;
+  const retry = ctx.onResendUserMessage;
+  return (
+    <div
+      className="flex flex-wrap items-start gap-x-2.5 gap-y-2 rounded-xl border border-status-error/30 bg-status-error/5 px-3 py-2.5 text-sm"
+      data-response-failure-turn-id={row.turnId}
+    >
+      <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-status-error" />
+      <div className="min-w-0 flex-1">
+        <div className="font-medium" role="status">
+          {uiText("Response stopped with an error", undefined, undefined, uiLocale)}
+        </div>
+        <div className="text-muted-foreground text-xs">
+          {resent
+            ? uiText("Sent again below", undefined, undefined, uiLocale)
+            : uiText(
+                "Retry sends your message again. Work already done is kept.",
+                undefined,
+                undefined,
+                uiLocale,
+              )}
+        </div>
+      </div>
+      {retry && !resent ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={activity.messageResendDisabled || resending}
+          aria-busy={resending}
+          onClick={() => retry(row.userMessageId)}
+        >
+          <Spin active={resending} className="size-3.5 motion-reduce:animate-none">
+            <RotateCcwIcon />
+          </Spin>
+          {resending
+            ? uiText("Sending…", undefined, undefined, uiLocale)
+            : uiText("Retry", undefined, undefined, uiLocale)}
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -2706,7 +2942,9 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
         const copyText = prepareChatMessageMarkdownCopyText(assistantMarkdown, {
           provider: ctx.activeProvider,
           cwd: ctx.markdownCwd,
+          streaming: row.message.streaming,
         });
+        if (!copyText) return;
         try {
           await copyTextToClipboard(copyText);
           setContextCopied(true);
@@ -2729,7 +2967,14 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
         ctx.onForkMessage?.(row.message.id);
       }
     },
-    [assistantMarkdown, canForkAssistantMessage, ctx, row.message.id, uiLocale],
+    [
+      assistantMarkdown,
+      canForkAssistantMessage,
+      ctx,
+      row.message.id,
+      row.message.streaming,
+      uiLocale,
+    ],
   );
 
   const handleContextMenu = useCallback(
@@ -2801,7 +3046,8 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
           imageContext={imageContext}
           cwd={ctx.markdownCwd}
           additionalWorkspaceRoots={ctx.additionalWorkspaceRoots}
-          isStreaming={Boolean(row.message.streaming || isAnimating)}
+          isStreaming={row.message.streaming || isAnimating || messageText !== sourceMessageText}
+          codexAssistantPhase={normalizeCodexCitations ? "unknown" : undefined}
           normalizeCodexCitations={normalizeCodexCitations}
           renderFileCitations
           skills={ctx.skills}
@@ -2873,13 +3119,16 @@ function AssistantCopyButton({ row }: { row: Extract<TimelineRow, { kind: "messa
     return null;
   }
 
+  const copyText = prepareChatMessageMarkdownCopyText(assistantCopyState.text ?? "", {
+    provider: ctx.activeProvider,
+    cwd: ctx.markdownCwd,
+    streaming: row.message.streaming,
+  });
+  if (!copyText) return null;
   return (
     <div className={cn("flex items-center", ASSISTANT_MESSAGE_META_REVEAL_CLASS_NAME)}>
       <MessageCopyButton
-        text={prepareChatMessageMarkdownCopyText(assistantCopyState.text ?? "", {
-          provider: ctx.activeProvider,
-          cwd: ctx.markdownCwd,
-        })}
+        text={copyText}
         size="icon-xs"
         variant="outline"
         className={MESSAGE_ACTION_BUTTON_CLASS_NAME}

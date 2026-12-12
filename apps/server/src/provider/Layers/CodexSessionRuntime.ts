@@ -6,6 +6,12 @@ import { awaitProcessShutdownEvidence } from "../../processShutdownObservation.t
 import { redactVisualizationReceiptProofs } from "../../visualizations/nativePrivacy.ts";
 import { readMcpAppModelContext } from "../../mcpApps/owner.ts";
 import { readCodexAutoCompactTokenLimit } from "../codexContextWindowPolicy.ts";
+import { redactCodexDesktopToolPayload } from "../archivedToolPrivacy.ts";
+import {
+  type ComputerUseRegistration,
+  makeComputerUseCleanup,
+  resolveComputerUse,
+} from "../codexComputerUse.ts";
 import type { SchedulingSessionBinding } from "../../scheduledFollowups/sessionRuntime.ts";
 import {
   ApprovalRequestId,
@@ -495,6 +501,10 @@ export function buildCodexAppServerArgs(
 }
 
 export interface CodexSessionRuntimeOptions {
+  readonly computerUse?: {
+    readonly registration: ComputerUseRegistration;
+    readonly settingsPath: string;
+  };
   readonly customInstructions?: string | undefined;
   /** Current private binding only; refreshes native context on resume without
    * changing user input or conferring execution/approval authority. */
@@ -1673,6 +1683,7 @@ function buildLocalCodexTurnEnvironments(input: {
 }
 
 function buildThreadStartParams(input: {
+  readonly computerUse?: ComputerUseRegistration | undefined;
   readonly customInstructions?: string | undefined;
   readonly cwd: string;
   readonly runtimeMode: RuntimeMode;
@@ -1700,6 +1711,11 @@ function buildThreadStartParams(input: {
   // and tool-output budgets provider-owned so resumed/forked sessions preserve
   // upstream's recorded truncation budgets. Accounting scope stays omitted too.
   const threadConfig: Record<string, unknown> = {};
+  // The native thread config is ephemeral and applies to start and resume.
+  // Resolve conflicts against this app-server before supplying the override.
+  if (input.computerUse && input.runtimeMode === "full-access") {
+    threadConfig.mcp_servers = { cua_repl: input.computerUse };
+  }
   if (input.codexContextWindowOverride !== undefined) {
     // 0.162.1 config_manager.rs loads baseline config plus these overrides.
     // Reset must omit the key in a fresh runtime: JSON null is converted into
@@ -2946,6 +2962,7 @@ const requestCodexThreadOpen = <M extends CodexThreadOpenMethod>(
   );
 
 export const openCodexThread = (input: {
+  readonly computerUse?: ComputerUseRegistration | undefined;
   readonly customInstructions?: string | undefined;
   readonly client: CodexThreadOpenClient;
   readonly threadId: ThreadId;
@@ -2974,6 +2991,7 @@ export const openCodexThread = (input: {
       ),
     );
   const startParams = buildThreadStartParams({
+    computerUse: input.computerUse,
     cwd: input.cwd,
     runtimeMode: input.runtimeMode,
     model: input.requestedModel,
@@ -5311,9 +5329,16 @@ export function sanitizeCodexProtocolDiagnosticPayload(input: {
   );
   const payload = readRecord(diagnosticPayload);
   const method = payload ? readString(payload.method) : undefined;
+  if (payload && redactCodexDesktopToolPayload(payload.params) !== payload.params) {
+    return { diagnosticClass: "private-desktop-tool-redacted", stage: input.stage };
+  }
   if (
     method === "mcpServer/resource/read" ||
     method === "mcpServer/tool/call" ||
+    method === "config/read" ||
+    method === "configRequirements/read" ||
+    ((method === "thread/start" || method === "thread/resume") &&
+      readRecord(readRecord(payload?.params)?.config)?.mcp_servers !== undefined) ||
     (!method && payload && ("result" in payload || "error" in payload))
   ) {
     // Methodless responses cannot safely be attributed without the private
@@ -6834,6 +6859,7 @@ export const makeCodexSessionRuntime = (
     const client = yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
       Effect.provide(clientContext),
     );
+    let computerUseCleanup: ReturnType<typeof makeComputerUseCleanup> | undefined;
     const serverNotifications = yield* Queue.unbounded<CodexServerNotification>();
     const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
     const observeNotification = (notification: CodexServerNotification) =>
@@ -8808,6 +8834,27 @@ export const makeCodexSessionRuntime = (
         // above remains safe; no guessed generation or lifecycle is published.
         if (!nativeNotificationAdmitted) return;
 
+        if (computerUseCleanup && !(yield* Ref.get(closedRef))) {
+          const source = readNotificationThreadId(notification);
+          const turn = readNotificationTurnId(notification);
+          if (source && turn && (source === rootProviderThreadId || childRoute !== undefined)) {
+            if (notification.method === "item/started") {
+              computerUseCleanup.started(source, turn, readRecord(notification.params)?.item);
+            } else if (notification.method === "turn/completed") {
+              const status = readNotificationTurnStatus(notification);
+              yield* computerUseCleanup.finish(
+                source,
+                turn,
+                status === "interrupted" || status === "cancelled"
+                  ? "Interrupt"
+                  : source === rootProviderThreadId
+                    ? "Stop"
+                    : "SubagentStop",
+              );
+            }
+          }
+        }
+
         // Root-only: children are separate native threads whose concurrent
         // sampling loops would otherwise interleave with the root's window.
         // The measured interval rides on the root token-usage event as
@@ -9476,7 +9523,7 @@ export const makeCodexSessionRuntime = (
           },
         });
       }
-      yield* client.request(
+      const initialized = yield* client.request(
         "initialize",
         buildCodexInitializeParams({ requiredHumanApproval: true }),
       );
@@ -9484,7 +9531,19 @@ export const makeCodexSessionRuntime = (
 
       const requestedModel = normalizeCodexModelSlug(options.model);
 
+      const computerUse =
+        options.computerUse &&
+        options.runtimeMode === "full-access" &&
+        initialized.platformOs === "macos"
+          ? yield* resolveComputerUse({ client, prepared: options.computerUse, cwd: options.cwd })
+          : undefined;
+      if (computerUse) {
+        computerUseCleanup = makeComputerUseCleanup((params) =>
+          client.request("mcpServer/tool/call", params),
+        );
+      }
       const opened = yield* openCodexThread({
+        computerUse,
         client,
         threadId: options.threadId,
         runtimeMode: options.runtimeMode,
@@ -9692,6 +9751,7 @@ export const makeCodexSessionRuntime = (
       for (const pending of (yield* Ref.get(pendingInteractionsRef)).values()) {
         yield* Deferred.succeed(pending.answers, { __cafeInteraction: { action: "cancel" } });
       }
+      if (computerUseCleanup) yield* computerUseCleanup.close;
       yield* updateSession(sessionRef, {
         status: "closed",
         activeTurnId: undefined,

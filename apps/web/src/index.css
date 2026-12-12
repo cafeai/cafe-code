@@ -1577,15 +1577,23 @@ code {
   background: color-mix(in srgb, var(--border) 78%, transparent);
 }
 
+/* Inline tables fit the message column and wrap their cells. Auto layout
+   never shrinks a column below its min-content width (its longest word or
+   code token) or the 6rem cell floor, so tables with many columns still
+   overflow into the local scroll wrapper instead of wrapping letter by letter. */
 .chat-markdown table {
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
   max-width: none;
   border-collapse: collapse;
   margin: 0;
   table-layout: auto;
 }
 
+/* Each cell is capped at a readable line length, including cells containing
+   inline code. Chromium applies a cell's max-width even below its min-content
+   width, so a token wider than the cap would otherwise paint across the next
+   column. break-word does not reduce min-content sizing: whole words and code
+   tokens still size the column, and only a token longer than the cap breaks. */
 .chat-markdown th,
 .chat-markdown td {
   border: 1px solid var(--border);
@@ -1594,7 +1602,7 @@ code {
   vertical-align: top;
   min-width: 6rem;
   max-width: min(32rem, 75vw);
-  overflow-wrap: normal;
+  overflow-wrap: break-word;
   word-break: normal;
 }
 
@@ -1603,20 +1611,10 @@ code {
   font-weight: 600;
 }
 
-.chat-markdown td:has(code),
-.chat-markdown th:has(code),
+/* KaTeX output cannot break, so formula cells widen the table instead. */
 .chat-markdown td:has(.katex),
 .chat-markdown th:has(.katex) {
   max-width: none;
-}
-
-.chat-markdown td :not(pre) > code,
-.chat-markdown th :not(pre) > code,
-.chat-markdown td > code,
-.chat-markdown th > code {
-  display: inline-block;
-  max-width: none;
-  white-space: nowrap;
 }
 
 .chat-markdown td .katex-display,

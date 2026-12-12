@@ -840,8 +840,14 @@ export const RuntimeSubagentPresentation = Schema.Struct({
   path: Schema.optional(RuntimeSubagentPath),
   role: Schema.optional(RuntimeSubagentRole),
   objective: Schema.optional(RuntimeSubagentObjective),
-  status: Schema.optional(Schema.Literals(["waiting", "active", "completed", "failed", "stopped"])),
+  // An idle native worker can receive another assignment. An inconclusive
+  // observation withdraws current liveness until its status is observed again.
+  status: Schema.optional(
+    Schema.Literals(["waiting", "active", "idle", "unknown", "completed", "failed", "stopped"]),
+  ),
   startedAt: Schema.optional(IsoDateTime),
+  /** Native role/status record. Provides neither elapsed work time nor a transcript route. */
+  source: Schema.optional(Schema.Literal("gemini-subagent-record")),
   nativeRetry: Schema.optional(ProviderNativeRetryProgress),
 });
 export type RuntimeSubagentPresentation = typeof RuntimeSubagentPresentation.Type;

@@ -33,13 +33,16 @@ vi.mock("../lib/imageExport", async (importOriginal) => ({
   savePngToDisk: transports.save,
 }));
 
+// Table cells wrap at a shared cap, so the 320px chat column overflows through
+// six 6rem column floors rather than one unbroken token. Rows stay short enough
+// that the exported image keeps an ordinary aspect ratio.
 const MARKDOWN = [
-  "| Name | Code | Formula | Final column |",
-  "| --- | --- | --- | --- |",
+  "| Name | Code | Formula | Platform | Owner | Final column |",
+  "| --- | --- | --- | --- | --- | --- |",
   ...Array.from(
     { length: 40 },
     (_, index) =>
-      `| **Row ${index + 1}** | \`${"unbroken-code-".repeat(12)}\` | $\\frac{a_1+b^2}{\\sqrt{x}}$ | *Final value ${index + 1}* |`,
+      `| **Row ${index + 1}** | \`${"unbroken-code-".repeat(3)}\` | $\\frac{a_1+b^2}{\\sqrt{x}}$ | macOS | Platform team | *Final value ${index + 1}* |`,
   ),
 ].join("\n");
 

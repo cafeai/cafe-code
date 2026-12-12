@@ -4,27 +4,22 @@ import { getUiLocale, setUiLocale, uiText } from "@cafecode/shared/i18n";
 import {
   createQueuedFollowUpFeedback,
   formatQueuedFollowUpFeedback,
+  queuedFollowUpFeedbackTone,
   type QueuedFollowUpFeedbackInput,
 } from "./queuedFollowUpFeedback";
 
 afterEach(() => setUiLocale("en"));
 
 const fixedCases: readonly [QueuedFollowUpFeedbackInput, string][] = [
-  [
-    { code: "stopped-before-send" },
-    "Stopped before sending. Select this queued message to send it.",
-  ],
+  [{ code: "stopped-before-send" }, "Held after Stop. Send it when you're ready."],
   [
     { code: "delivery-unknown" },
-    "Delivery status is unknown. Inspect the timeline before removing this queued message.",
+    "This may already have been delivered. Check the chat before sending or removing it.",
   ],
-  [
-    { code: "delivery-paused" },
-    "Delivery paused. Your message and attachments are preserved. You can retry delivery.",
-  ],
+  [{ code: "delivery-paused" }, "Delivery paused. Your message and attachments are kept."],
   [
     { code: "claimed-after-reload" },
-    "Delivery status is unknown after reload. Inspect the timeline before removing this queued message.",
+    "After reload, this may already have been delivered. Check the chat before sending or removing it.",
   ],
   [{ code: "review-before-send" }, "Review this queued follow-up before sending."],
 ];
@@ -104,6 +99,36 @@ describe("queued follow-up feedback provenance", () => {
     expect(
       formatQueuedFollowUpFeedback(replacement.blockedReason, replacement.blockedFeedback, "ko"),
     ).not.toBe(replacement.blockedReason);
+  });
+
+  it("reads held rows as muted, decisions as attention and failures as errors", () => {
+    const expected = {
+      "stopped-before-send": "muted",
+      "delivery-unknown": "attention",
+      "delivery-paused": "attention",
+      "claimed-after-reload": "attention",
+      "review-before-send": "attention",
+    } as const;
+    for (const [input] of fixedCases) {
+      const state = createQueuedFollowUpFeedback(input);
+      expect(queuedFollowUpFeedbackTone(state.blockedReason, state.blockedFeedback)).toBe(
+        expected[input.code as keyof typeof expected],
+      );
+    }
+    const missing = createQueuedFollowUpFeedback({ code: "missing-attachments", count: 1 });
+    expect(queuedFollowUpFeedbackTone(missing.blockedReason, missing.blockedFeedback)).toBe(
+      "error",
+    );
+  });
+
+  it("treats raw, forged and replaced reasons as opaque errors for tone", () => {
+    const stopped = createQueuedFollowUpFeedback({ code: "stopped-before-send" });
+    expect(queuedFollowUpFeedbackTone("Failed to send queued follow-up.", undefined)).toBe("error");
+    expect(queuedFollowUpFeedbackTone(stopped.blockedReason, { ...stopped.blockedFeedback })).toBe(
+      "error",
+    );
+    expect(queuedFollowUpFeedbackTone("Replaced reason", stopped.blockedFeedback)).toBe("error");
+    expect(queuedFollowUpFeedbackTone(null, stopped.blockedFeedback)).toBe("error");
   });
 
   it("rejects nonfinite, unsafe, fractional and nonpositive attachment counts before minting", () => {

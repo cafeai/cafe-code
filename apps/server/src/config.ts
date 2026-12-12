@@ -13,7 +13,11 @@ import * as LogLevel from "effect/LogLevel";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";
-import type { ProviderDaemonClientConfig, ProviderDaemonId } from "@cafecode/contracts";
+import type {
+  DrainingProviderDaemonClientConfig,
+  ProviderDaemonClientConfig,
+  ProviderDaemonId,
+} from "@cafecode/contracts";
 import { preferredDataProfileHttpPort, type DataProfile } from "@cafecode/shared/dataProfile";
 
 export const DEFAULT_PORT = preferredDataProfileHttpPort("production");
@@ -86,7 +90,7 @@ export interface ServerConfigShape extends ServerDerivedPaths {
   readonly autoBootstrapProjectFromCwd: boolean;
   readonly logWebSocketEvents: boolean;
   readonly providerDaemon?: ProviderDaemonClientConfig | undefined;
-  readonly drainingProviderDaemons?: ReadonlyArray<ProviderDaemonClientConfig> | undefined;
+  readonly drainingProviderDaemons?: ReadonlyArray<DrainingProviderDaemonClientConfig> | undefined;
   readonly providerDaemonId?: ProviderDaemonId | undefined;
   readonly drainingDaemonIds?: ReadonlyArray<ProviderDaemonId> | undefined;
   readonly providerSupervisor?: ProviderDaemonClientConfig | undefined;

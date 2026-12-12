@@ -19,6 +19,8 @@ import { readTurnConfiguration } from "../../turnConfiguration";
 import { deriveActiveSubagentWorkEntries } from "../../session-logic";
 import {
   deriveSubagentActivities,
+  isTerminalSubagentStatus,
+  subagentStatusLabel,
   subagentDisplayLabel,
   subagentDisplayDescription,
   type DerivedSubagentActivity,
@@ -253,13 +255,9 @@ function collectSubagents(
         // it must never be relegated to a hover-only affordance.
         subagentDisplayDescription(subagent) ??
         subagent.objective ??
-        (subagent.status === "waiting"
-          ? uiText("Waiting")
-          : subagent.status === "active"
-            ? uiText("Working")
-            : subagent.status === "unknown"
-              ? uiText("Status unavailable")
-              : uiText("Done")),
+        (isTerminalSubagentStatus(subagent.status)
+          ? uiText("Done")
+          : subagentStatusLabel(subagent.status)),
       status: subagent.status,
       running: activeRowIds.has(subagent.rowId),
       startedAt: toEpoch(subagent.startedAt),

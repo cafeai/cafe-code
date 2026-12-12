@@ -91,11 +91,13 @@ vi.mock("./MermaidBlock", () => ({
 
 import ChatMarkdown, { sanitizeHighlightedCodeHtml } from "./ChatMarkdown";
 
+// Long cell content wraps at the per-cell cap, so overflow comes from the
+// column count: five 6rem column floors exceed the fixture's 320px chat width.
 const TABLE_VIEWER_MARKDOWN = [
-  "| App | Why consider it | Main tradeoff |",
-  "| --- | --- | --- |",
-  `| Jamie | \`${"long-unbroken-table-value-".repeat(18)}\` | Deletes audio after transcription |`,
-  "| Hedy | Local transcription and speaker labels | Needs the right speech engine |",
+  "| App | Why consider it | Main tradeoff | Platforms | Pricing |",
+  "| --- | --- | --- | --- | --- |",
+  `| Jamie | \`${"long-unbroken-table-value-".repeat(18)}\` | Deletes audio after transcription | macOS, Windows | Subscription |`,
+  "| Hedy | Local transcription and speaker labels | Needs the right speech engine | macOS | One-time purchase |",
 ].join("\n");
 
 /** Inspect native text advances, not TeX source length or mocked font metrics. */
@@ -133,6 +135,17 @@ function mathLabelGlyphs(root: Element, label: string, occurrence = 0) {
   });
 }
 
+/** Every rendered fragment of inline code stays within its own table cell. */
+function expectCodeInsideCells(root: ParentNode) {
+  for (const code of root.querySelectorAll("td code")) {
+    const cell = code.closest("td")!.getBoundingClientRect();
+    for (const fragment of code.getClientRects()) {
+      expect(fragment.left).toBeGreaterThanOrEqual(cell.left - 1);
+      expect(fragment.right).toBeLessThanOrEqual(cell.right + 1);
+    }
+  }
+}
+
 function renderTableViewerFixture(text = TABLE_VIEWER_MARKDOWN) {
   return (
     <div style={{ width: 320 }}>
@@ -150,12 +163,15 @@ function renderTableViewerFixture(text = TABLE_VIEWER_MARKDOWN) {
 // before the shared cleanup below removes DOM or restores global fixtures.
 let emojiFixtureCleanup: (() => Promise<void>) | undefined;
 let codeBlockFixtureCleanup: (() => Promise<void>) | undefined;
+let tableWrapFixtureCleanup: (() => Promise<void>) | undefined;
 
 describe("ChatMarkdown", () => {
   afterEach(async () => {
     if (emojiFixtureCleanup) await emojiFixtureCleanup();
     if (codeBlockFixtureCleanup) await codeBlockFixtureCleanup();
     codeBlockFixtureCleanup = undefined;
+    if (tableWrapFixtureCleanup) await tableWrapFixtureCleanup();
+    tableWrapFixtureCleanup = undefined;
     workspaceFixture.environmentId = null;
     confirmMock.mockClear();
     openInPreferredEditorMock.mockClear();
@@ -1101,7 +1117,6 @@ describe("ChatMarkdown", () => {
       expect(tableScroll).not.toBeNull();
       expect(table).not.toBeNull();
       expect(window.getComputedStyle(tableScroll!).overflowX).toBe("auto");
-      expect(window.getComputedStyle(table!).minWidth).toBe("100%");
       expect(tableScroll!.scrollWidth).toBeGreaterThan(tableScroll!.clientWidth);
       expect(table!.getBoundingClientRect().width).toBeGreaterThan(
         tableScroll!.getBoundingClientRect().width,
@@ -1139,6 +1154,59 @@ describe("ChatMarkdown", () => {
     } finally {
       await screen.unmount();
     }
+  });
+
+  it("wraps code-heavy table cells to the chat width and a readable expanded width", async (context) => {
+    const fixture = createScopedBrowserRender(context);
+    tableWrapFixtureCleanup = fixture.cleanup;
+    // Every cell contains inline code, which previously lifted the cell cap and
+    // kept each code span on one line, so a long sentence became one huge row.
+    const sentence = Array.from(
+      { length: 12 },
+      (_, index) => `reaches \`relay_${index}.ts\` through \`createServer({ port: ${index} })\``,
+    ).join(" and ");
+    const oversizedToken = "unbroken-token-".repeat(12);
+    const text = [
+      "| Package | Advisory | Reachability |",
+      "| --- | --- | --- |",
+      `| \`ws\` \`8.21.1\` | Fixed in \`>=8.23.0\` | ${sentence} |`,
+      `| \`hono\` | \`${oversizedToken}\` | Transitive only |`,
+    ].join("\n");
+    const columnWidth = 600;
+    await fixture.render(
+      <div style={{ width: columnWidth }}>
+        <ChatMarkdown text={text} cwd="/repo/project" />
+      </div>,
+    );
+
+    const tableScroll = document.querySelector<HTMLElement>(".chat-markdown-table-scroll")!;
+    const inlineTable = tableScroll.querySelector("table")!;
+    expect(inlineTable.getBoundingClientRect().width).toBeLessThanOrEqual(columnWidth + 1);
+    expect(tableScroll.scrollWidth).toBeLessThanOrEqual(tableScroll.clientWidth + 1);
+    const inlineSentenceCell = Array.from(inlineTable.querySelectorAll("td")).find((cell) =>
+      cell.textContent?.includes("relay_11.ts"),
+    )!;
+    const cellStyle = getComputedStyle(inlineSentenceCell);
+    const lineHeight =
+      Number.parseFloat(cellStyle.lineHeight) || Number.parseFloat(cellStyle.fontSize) * 1.2;
+    expect(lineHeight).toBeGreaterThan(0);
+    expect(inlineSentenceCell.getBoundingClientRect().height).toBeGreaterThan(lineHeight * 4);
+    expectCodeInsideCells(inlineTable);
+
+    await fixture.run(() => page.getByRole("button", { name: "Expand table" }).click());
+    const dialog = page.getByRole("dialog", { name: "Expanded table" });
+    await fixture.run(() => expect.element(dialog).toBeVisible());
+    const expandedTable = dialog.element().querySelector<HTMLTableElement>("table")!;
+    // Unscaled layout widths: zoom is a transform and does not change them.
+    const rootFontSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+    for (const cell of expandedTable.querySelectorAll<HTMLElement>("td, th")) {
+      expect(cell.offsetWidth).toBeLessThanOrEqual(32 * rootFontSize + 1);
+    }
+    const expandedSentenceCell = Array.from(expandedTable.querySelectorAll("td")).find((cell) =>
+      cell.textContent?.includes("relay_11.ts"),
+    )!;
+    expect(expandedSentenceCell.offsetHeight).toBeGreaterThan(lineHeight * 2);
+    expectCodeInsideCells(expandedTable);
   });
 
   it("opens a wide table fitted to the screen and supports zoom and native horizontal scrolling", async ({
@@ -1264,10 +1332,14 @@ describe("ChatMarkdown", () => {
     onTestFinished,
     signal,
   }) => {
+    // Twelve 6rem column floors keep the unscaled table wider than the 1100px
+    // window while the row stays one line, so double-clicking the cell centre
+    // lands on its text.
+    const extraColumns = Array.from({ length: 10 }, (_, index) => `\`value-${index + 1}\``);
     const text = [
-      "| Text | Action | Detail |",
-      "| --- | --- | --- |",
-      `| Selectable | [Help](https://example.com/) | \`${"wide-cell-".repeat(160)}\` |`,
+      `| Text | Action | ${extraColumns.map((_, index) => `Detail ${index + 1}`).join(" | ")} |`,
+      `| --- | --- | ${extraColumns.map(() => "---").join(" | ")} |`,
+      `| Selectable | [Help](https://example.com/) | ${extraColumns.join(" | ")} |`,
     ].join("\n");
     let retired = false;
     let view: Awaited<ReturnType<typeof render>> | undefined;

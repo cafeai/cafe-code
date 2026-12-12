@@ -108,6 +108,16 @@ export function isIndeterminateTransportError(error: unknown): boolean {
 }
 
 /**
+ * The two public failure classifications that carry their own recovery control
+ * in the chat banner (Continue in new chat, Prepare shorter response). Other
+ * send failures are reported on the unsent message row alone.
+ */
+export function sendFailureHasDedicatedControl(message: string): boolean {
+  const normalized = message.trim();
+  return isCodexHistoryRecoveryRequiredError(normalized) || isClaudeResponseLimitError(normalized);
+}
+
+/**
  * Keep operation feedback separate from received private diagnostics. Explicit
  * local validation and exact public recovery classifications retain their
  * controls. Connection loss gets fixed actionable copy; every other opaque

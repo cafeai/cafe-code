@@ -505,6 +505,18 @@ describe("client settings", () => {
 });
 
 describe("provider settings", () => {
+  it("requires independent, explicit consent for Codex Computer Use", () => {
+    expect(Schema.decodeSync(ServerSettings)({ mcpEnabled: true }).codexComputerUseEnabled).toBe(
+      false,
+    );
+    for (const codexComputerUseEnabled of [true, false]) {
+      expect(decodeServerSettingsPatch({ codexComputerUseEnabled })).toEqual({
+        codexComputerUseEnabled,
+      });
+    }
+    expect(() => decodeServerSettingsPatch({ codexComputerUseEnabled: "true" })).toThrow();
+  });
+
   it("decodes Grok defaults and its legacy settings patch", () => {
     expect(decodeGrokSettings({})).toEqual({
       enabled: true,

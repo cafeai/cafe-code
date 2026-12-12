@@ -22,6 +22,8 @@ export interface SettingsSearchAvailability {
   readonly desktop: boolean;
   /** Mac desktop app (global dictation). */
   readonly macDesktop: boolean;
+  /** Codex and the signed Computer Use helper run on the selected server. */
+  readonly macProviderHost?: boolean;
   /** Desktop shell that can change this computer's app icon. */
   readonly appIcon?: boolean;
   readonly macKeepAwake?: boolean;
@@ -549,6 +551,22 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     keywords: (locale) =>
       uiText(
         "MCP, Cafe tools, management tools, agent access",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+
+  {
+    id: "mcp.computerUse",
+    path: "/settings/providers",
+    kind: "setting",
+    title: (locale) => uiText("Computer Use with Codex", undefined, undefined, locale),
+    section: section.agentAccess,
+    available: (availability) => availability.macProviderHost === true,
+    keywords: (locale) =>
+      uiText(
+        "OpenAI, ChatGPT, control apps, screenshots, accessibility, cua_repl",
         undefined,
         "settings search keywords",
         locale,

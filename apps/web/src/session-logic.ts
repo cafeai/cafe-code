@@ -70,6 +70,8 @@ import {
   subagentDisplayLabel,
   subagentDisplayDescription,
   isSubagentRuntimeCurrent,
+  isTerminalSubagentStatus,
+  subagentStatusLabel,
   type DeriveSubagentActivityOptions,
   type DerivedSubagentActivity,
   type SubagentRunStatus,
@@ -148,6 +150,8 @@ export interface WorkLogEntry {
     description?: string;
     status: SubagentRunStatus;
     startedAt: string;
+    source?: NonNullable<DerivedSubagentActivity["source"]>;
+    observedStart?: DerivedSubagentActivity["observedStart"];
     completedAt?: string;
     /** Latest durable lifecycle edge, used to invalidate an open detail view. */
     updatedAt?: string;
@@ -1150,17 +1154,7 @@ export function subagentToWorkLogEntry(subagent: DerivedSubagentActivity): WorkL
   readonly subagent: NonNullable<WorkLogEntry["subagent"]>;
 } {
   const fallback =
-    subagent.status === "waiting"
-      ? uiText("Waiting")
-      : subagent.status === "active"
-        ? uiText("Working")
-        : subagent.status === "failed"
-          ? uiText("Failed")
-          : subagent.status === "stopped"
-            ? uiText("Stopped")
-            : subagent.status === "unknown"
-              ? uiText("Status unavailable")
-              : uiText("Completed");
+    subagent.status === "completed" ? uiText("Completed") : subagentStatusLabel(subagent.status);
   return {
     id: subagent.rowId,
     turnId: subagent.turnId,
@@ -1182,6 +1176,8 @@ export function subagentToWorkLogEntry(subagent: DerivedSubagentActivity): WorkL
       ...(subagent.description ? { description: subagent.description } : {}),
       status: subagent.status,
       startedAt: subagent.startedAt,
+      ...(subagent.source ? { source: subagent.source } : {}),
+      ...(subagent.observedStart ? { observedStart: subagent.observedStart } : {}),
       updatedAt: subagent.updatedAt,
       lifecycleRevision: subagent.lifecycleRevision,
       ...(subagent.completedAt ? { completedAt: subagent.completedAt } : {}),
@@ -1200,7 +1196,8 @@ export function reconcileSubagentWorkEntryRuntime<T extends WorkLogEntry>(
   const child = entry.subagent;
   if (
     !child ||
-    (child.status !== "active" && child.status !== "waiting") ||
+    child.status === "unknown" ||
+    isTerminalSubagentStatus(child.status) ||
     isSubagentRuntimeCurrent(child.runtimeId, session)
   )
     return entry;
@@ -1231,8 +1228,11 @@ export function deriveFailedUserMessageIds(input: {
       .filter((message) => message.role === "user")
       .map((message) => [message.id, message]),
   );
+  // Only input that never reached the agent counts here. A delivered message
+  // whose response later failed (originatingTurn error) is presented on the
+  // response instead, so the timeline never calls a delivered message unsent.
   for (const message of messages.values()) {
-    if (message.sendFailed || message.originatingTurn?.state === "error") failed.add(message.id);
+    if (message.sendFailed || message.sendUncertain) failed.add(message.id);
   }
   for (const activity of input.activities) {
     if (activity.kind !== "provider.turn.start.failed" || activity.tone !== "error") continue;

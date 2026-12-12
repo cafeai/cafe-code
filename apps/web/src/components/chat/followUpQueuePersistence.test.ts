@@ -287,7 +287,7 @@ describe("follow-up queue persistence", () => {
     expect(restored.value.pending).toEqual([]);
     expect(restored.value.claimed[0]).toMatchObject({
       dispatchState: "claimed",
-      blockedReason: expect.stringContaining("unknown after reload"),
+      blockedReason: expect.stringContaining("After reload, this may already have been delivered"),
       claimedDispatch: {
         commandId: claim(original).commandId,
         messageId: claim(original).messageId,

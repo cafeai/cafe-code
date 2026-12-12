@@ -3,6 +3,16 @@ import * as Schema from "effect/Schema";
 import { PortSchema } from "./baseSchemas.ts";
 import { ProviderDaemonClientConfig } from "./providerDaemon.ts";
 
+/** Private desktop evidence for discarding stale routes after a POSIX drain.
+ * The primary, supervisor and public connection descriptors never carry it. */
+export const DrainingProviderDaemonClientConfig = Schema.Struct({
+  ...ProviderDaemonClientConfig.fields,
+  drainingPid: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 })),
+  ),
+});
+export type DrainingProviderDaemonClientConfig = typeof DrainingProviderDaemonClientConfig.Type;
+
 export const DesktopBackendBootstrap = Schema.Struct({
   mode: Schema.Literal("desktop"),
   noBrowser: Schema.Boolean,
@@ -30,7 +40,7 @@ export const DesktopBackendBootstrap = Schema.Struct({
   otlpMetricsUrl: Schema.optional(Schema.String),
   providerDaemon: Schema.optional(ProviderDaemonClientConfig),
   drainingProviderDaemons: Schema.optional(
-    Schema.Array(ProviderDaemonClientConfig).check(Schema.isMaxLength(16)),
+    Schema.Array(DrainingProviderDaemonClientConfig).check(Schema.isMaxLength(16)),
   ),
 });
 

@@ -1,7 +1,7 @@
 # Steer delivery status
 
 Created: 2026-10-14 01:33:41 JST (UTC+0900)
-Last updated: 2026-11-14 17:19:27 JST (UTC+0900)
+Last updated: 2026-12-12 01:51:20 PST (UTC-0800)
 
 Live follow-ups keep their delivery status beside the saved message above the
 composer. Sending means the provider has not yet confirmed acceptance. Accepted
@@ -42,6 +42,11 @@ selected for steering. Automatic queue delivery retains its first-item ordering
 and retry restrictions. The selected message still requires the existing live
 session, account/priority, durable-claim and in-flight transport checks. This
 does not replay the rejected input or interrupt the running provider.
+
+Queue rows show their status as one plain-text line in a red, amber or grey
+tone, and a rejected automatic steer is explained by its row and **Retry
+delivery** rather than a repeated chat banner. The queued steer's chat bubble
+reads **Waiting to be delivered**. See `docs/send-failure-presentation.md`.
 
 This is presentation, not delivery authority. Existing authenticated receipt,
 native correlation and recovery guards continue to own provider operations.

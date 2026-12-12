@@ -21,6 +21,11 @@ const CODEX_SUBSCRIPTION_LABELS = {
   self_serve_business_usage_based: "ChatGPT Business Subscription",
   business: "ChatGPT Enterprise Subscription",
   ent26: "ChatGPT Enterprise Subscription",
+  // Codex 0.177.1 presents all three workspace plans as Enterprise.
+  // https://github.com/openai/codex/blob/68bee04c62461278e97c4b88a9b04770aaa8539b/codex-rs/protocol/src/auth.rs#L134-L156
+  hc_consumption: "ChatGPT Enterprise Subscription",
+  law: "ChatGPT Enterprise Subscription",
+  finserv: "ChatGPT Enterprise Subscription",
   enterprise_cbp_automation: "ChatGPT Enterprise (Automation) Subscription",
   enterprise_cbp_usage_based: "ChatGPT Enterprise Subscription",
   enterprise: "ChatGPT Enterprise Subscription",

@@ -1,4 +1,5 @@
 import { useUiLocale } from "~/i18n";
+import type { CafeMcpStatus } from "@cafecode/contracts";
 import { uiText } from "@cafecode/shared/i18n";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -14,6 +15,9 @@ import { InfoTip } from "../ui/info-tip";
 import { Skeleton } from "../ui/skeleton";
 import { Switch } from "../ui/switch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { ComputerUseSettings } from "./ComputerUseSettings";
+
+type AccessSetting = "mcpEnabled" | "codexComputerUseEnabled";
 
 /**
  * "Agent access" on the Agents page: the owner-only switch for the management
@@ -26,7 +30,7 @@ export function AgentAccessSettingsSection() {
   const queryClient = useQueryClient();
   const settings = useServerSettings();
   const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<AccessSetting | null>(null);
   const queryKey = ["cafe-mcp", environmentId] as const;
   const status = useQuery({
     queryKey,
@@ -38,20 +42,41 @@ export function AgentAccessSettingsSection() {
     retry: false,
   });
   const showLoading = useDelayedFlag(status.isPending);
-  const updateEnabled = async (enabled: boolean) => {
+  const updateEnabled = async (key: AccessSetting, enabled: boolean) => {
     if (!environmentId || pending || !status.data?.canManage) return;
+    if (
+      key === "codexComputerUseEnabled" &&
+      enabled &&
+      status.data.computerUse?.installation !== "installed"
+    )
+      return;
     setPending(true);
-    setFailed(false);
+    setFailed(null);
     try {
       const next = await requireEnvironmentConnection(environmentId).client.server.updateSettings({
-        mcpEnabled: enabled,
+        [key]: enabled,
       });
       if (environmentId === readPrimaryEnvironmentDescriptor()?.environmentId)
         applySettingsUpdated(next);
       else patchWorkspaceServerConfig(environmentId, { settings: next });
+      // Show the server's acknowledged setting while the installation is
+      // rechecked. Never infer that a live provider adopted the change.
+      queryClient.setQueryData<CafeMcpStatus>(
+        queryKey,
+        (previous) =>
+          previous && {
+            ...previous,
+            enabled: next.mcpEnabled,
+            ...(previous.computerUse
+              ? {
+                  computerUse: { ...previous.computerUse, enabled: next.codexComputerUseEnabled },
+                }
+              : {}),
+          },
+      );
       await queryClient.invalidateQueries({ queryKey });
     } catch {
-      setFailed(true);
+      setFailed(key);
     } finally {
       setPending(false);
     }
@@ -102,7 +127,7 @@ export function AgentAccessSettingsSection() {
             uiLocale,
           )}
           status={
-            failed ? (
+            failed === "mcpEnabled" ? (
               <span role="alert" className="text-destructive-foreground">
                 {uiText(
                   "Could not change Cafe management access. Refresh and try again.",
@@ -133,12 +158,23 @@ export function AgentAccessSettingsSection() {
             <Switch
               checked={status.data?.enabled ?? settings?.mcpEnabled ?? false}
               disabled={pending || !status.data?.canManage || status.isError}
-              onCheckedChange={(checked) => void updateEnabled(Boolean(checked))}
+              onCheckedChange={(checked) => void updateEnabled("mcpEnabled", checked)}
               aria-label={uiText("Let agents manage Cafe", undefined, undefined, uiLocale)}
             />
           }
         />
       )}
+      {status.data?.canManage && status.data.computerUse ? (
+        <ComputerUseSettings
+          key={environmentId}
+          status={status.data.computerUse}
+          pending={pending || status.isError}
+          refreshing={status.isFetching}
+          failed={failed === "codexComputerUseEnabled"}
+          onChange={(checked) => void updateEnabled("codexComputerUseEnabled", checked)}
+          onRefresh={() => void status.refetch()}
+        />
+      ) : null}
     </SettingsSection>
   );
 }

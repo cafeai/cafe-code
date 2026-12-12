@@ -1,6 +1,6 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, LayoutTemplateIcon, MonitorIcon } from "lucide-react";
 import type { ServerProviderSkill } from "@cafecode/contracts";
 import React, {
   Children,
@@ -52,6 +52,11 @@ import { normalizeAroundMermaidFences } from "../lib/chatMarkdownMermaid";
 import { remarkChatMath } from "../lib/remarkChatMath";
 import { remarkMermaid } from "../lib/remarkMermaid";
 import { normalizeCodexCitationMarkers } from "../lib/codexCitations";
+import {
+  prepareCodexDirectives,
+  type CodexAssistantPhase,
+  type CodexDirective,
+} from "../lib/codexDirectives";
 import { normalizeCodexFileCitations } from "../lib/codexFileCitations";
 import { MermaidBlock } from "./MermaidBlock";
 import { MarkdownTable } from "./MarkdownTableViewer";
@@ -85,6 +90,7 @@ interface ChatMarkdownProps {
   additionalWorkspaceRoots?: ReadonlyArray<string>;
   isStreaming?: boolean;
   normalizeCodexCitations?: boolean;
+  codexAssistantPhase?: CodexAssistantPhase | undefined;
   renderFileCitations?: boolean;
   skills?: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">>;
 }
@@ -320,6 +326,7 @@ interface UncachedShikiCodeBlockProps {
 }
 
 interface MarkdownRenderingContextValue {
+  directives: ReadonlyMap<string, CodexDirective> | undefined;
   diffThemeName: DiffThemeName;
   resolvedTheme: "dark" | "light";
   isStreaming: boolean;
@@ -332,8 +339,36 @@ interface MarkdownRenderingContextValue {
 
 const MarkdownRenderingContext = createContext<MarkdownRenderingContextValue | null>(null);
 
+function CodexResult({ directive }: { directive: CodexDirective }) {
+  const locale = useUiLocale();
+  const Icon = directive.kind === "computer-use" ? MonitorIcon : LayoutTemplateIcon;
+  return (
+    <p className="text-xs leading-relaxed text-muted-foreground" data-codex-result={directive.kind}>
+      <span className="font-medium whitespace-nowrap">
+        <Icon aria-hidden="true" className="mr-1.5 inline-block size-3.5 align-text-bottom" />
+        {directive.kind === "computer-use"
+          ? uiText("Computer Use", undefined, undefined, locale)
+          : uiText("Template", undefined, undefined, locale)}
+      </span>
+      <span aria-hidden="true" className="mx-1.5">
+        {" "}
+        ·{" "}
+      </span>
+      <bdi className="text-chat-foreground">{directive.title}</bdi>
+      {directive.kind === "template" && (
+        <>
+          {" "}
+          <span className="inline-block max-w-full font-mono">${directive.skillName}</span>
+        </>
+      )}
+    </p>
+  );
+}
+
 function MarkdownParagraph({ node: _node, children, ...props }: ComponentProps<"p"> & ExtraProps) {
   const rendering = useContext(MarkdownRenderingContext);
+  const directive = typeof children === "string" ? rendering?.directives?.get(children) : undefined;
+  if (directive) return <CodexResult directive={directive} />;
   // Image state belongs to the mounted Markdown node. Keep both the image
   // and its ancestors stable across appended prose, theme and metadata updates
   // so loaded bytes and reserved geometry do not reset to a small placeholder.
@@ -866,24 +901,29 @@ function ChatMarkdown({
   additionalWorkspaceRoots = EMPTY_ADDITIONAL_WORKSPACE_ROOTS,
   isStreaming = false,
   normalizeCodexCitations = false,
+  codexAssistantPhase,
   renderFileCitations = false,
   skills = EMPTY_MARKDOWN_SKILLS,
 }: ChatMarkdownProps) {
   const { resolvedTheme } = useTheme();
   const diffThemeName = resolveDiffThemeName(resolvedTheme);
-  const normalizedText = useMemo(() => {
+  const { normalizedText, directives } = useMemo(() => {
+    const projected = codexAssistantPhase
+      ? prepareCodexDirectives(text, { phase: codexAssistantPhase, streaming: isStreaming })
+      : undefined;
     // The optional final result footer is scheduler metadata, not transcript
     // prose. Strip only a fully validated marker from this derived rendering;
     // canonical message bytes remain available for exact-run reconciliation.
-    const source = stripScheduledFollowupResultForDisplay(text);
+    const source = stripScheduledFollowupResultForDisplay(projected?.text ?? text);
     const withFileLinks = renderFileCitations ? normalizeCodexFileCitations(source, cwd) : source;
-    return normalizeAroundMermaidFences(withFileLinks, (source) => {
+    const normalizedText = normalizeAroundMermaidFences(withFileLinks, (source) => {
       const citationNormalizedText = normalizeCodexCitations
         ? normalizeCodexCitationMarkers(source, { mode: "display" })
         : source;
       return normalizeChatMarkdownMath(citationNormalizedText);
     });
-  }, [cwd, normalizeCodexCitations, renderFileCitations, text]);
+    return { normalizedText, directives: projected?.directives };
+  }, [codexAssistantPhase, cwd, isStreaming, normalizeCodexCitations, renderFileCitations, text]);
   const markdownFileLinkMetaByHref = useMemo(() => {
     const metaByHref = new Map<
       string,
@@ -905,6 +945,7 @@ function ChatMarkdown({
   }, [markdownFileLinkMetaByHref]);
   const renderingContext = useMemo(
     () => ({
+      directives,
       diffThemeName,
       resolvedTheme,
       isStreaming,
@@ -915,6 +956,7 @@ function ChatMarkdown({
       fileLinkParentSuffixByPath,
     }),
     [
+      directives,
       diffThemeName,
       resolvedTheme,
       isStreaming,

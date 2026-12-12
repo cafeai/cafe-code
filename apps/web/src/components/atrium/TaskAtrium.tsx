@@ -59,6 +59,7 @@ import {
 } from "./atriumSubagentPagination";
 import { ProviderDriverKind } from "@cafecode/contracts";
 import { subagentToWorkLogEntry } from "../../session-logic";
+import { hasSubagentElapsedTime, subagentStatusLabel } from "../../subagent-activity";
 import { presentTurnConfiguration } from "../../turnConfiguration";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 
@@ -683,19 +684,9 @@ const TaskAtriumCardView = memo(function TaskAtriumCardView({
                   </span>
                   <span className="w-[5.5rem] min-w-0 shrink-0 pt-0.5 text-right break-words">
                     <span className={cn("block font-medium", subagentStatusClass(subagent.status))}>
-                      {subagent.status === "waiting"
-                        ? uiText("Waiting", undefined, undefined, uiLocale)
-                        : subagent.status === "active"
-                          ? uiText("Working", undefined, undefined, uiLocale)
-                          : subagent.status === "failed"
-                            ? uiText("Failed", undefined, undefined, uiLocale)
-                            : subagent.status === "stopped"
-                              ? uiText("Stopped", undefined, undefined, uiLocale)
-                              : subagent.status === "unknown"
-                                ? uiText("Status unavailable", undefined, undefined, uiLocale)
-                                : uiText("Done", undefined, undefined, uiLocale)}
+                      {uiPresentation.subagentStatusLabel(subagent.status)}
                     </span>
-                    {subagent.status !== "unknown" &&
+                    {hasSubagentElapsedTime(subagent.activity) &&
                     subagent.startedAt !== null &&
                     (subagent.running || subagent.completedAt !== null) ? (
                       <span className="mt-0.5 block font-mono tabular-nums text-subtle-foreground">
@@ -1548,5 +1539,6 @@ const UI_PRESENTATION_SOURCES = {
   providerLabel,
   selectAtriumSnapshot,
   statusText,
+  subagentStatusLabel,
   subagentToWorkLogEntry,
 };

@@ -142,6 +142,8 @@
   transform-origin: top left;
 }
 
+/* The expanded table is measured unscaled, so it has no container width to
+   fit. Its cells keep the shared readable max-width and wrap at that width. */
 .chat-markdown.markdown-table-expanded-content table {
   width: max-content;
   min-width: 0;

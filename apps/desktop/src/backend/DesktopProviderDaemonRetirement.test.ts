@@ -19,9 +19,9 @@ import {
   type ProviderDaemonHealth,
 } from "@cafecode/contracts";
 import type { requestProviderDaemonJson } from "@cafecode/shared/providerDaemonHttp";
+import { observeProviderDaemonProcess } from "@cafecode/shared/providerDaemonProcess";
 import {
   captureProviderDaemonStartupRetirementEvidence,
-  observeProviderDaemonProcess,
   providerDaemonRetirementRequest,
   reconcileProviderDaemonStartupRetirement,
   retireProviderDaemonForStartup,

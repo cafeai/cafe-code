@@ -150,7 +150,7 @@ function validateMcpServers(servers, generation) {
   }
 }
 
-const sessionId = "gemini-fixture-session";
+const sessionId = process.env.CAFE_GEMINI_FIXTURE_SUBAGENT_SESSION ?? "gemini-fixture-session";
 const contextSamples = process.env.CAFE_GEMINI_FIXTURE_CONTEXT_SAMPLES === "true";
 let resumed = false;
 let mode = "auto";
@@ -215,6 +215,35 @@ const text = (value, owner, messageId) =>
     },
     owner,
   );
+const subagentSpec = (role) => ({
+  Role: role,
+  TypeName: "self",
+  Prompt: "Review the fixture.",
+  Model: "gemini-4-neon",
+  Workspace: "inherit",
+});
+const invokeSubagent = (toolCallId, rawInput, owner = sessionId) => {
+  update(
+    {
+      sessionUpdate: "tool_call",
+      toolCallId,
+      title: "Run invoke_subagent",
+      kind: "other",
+      status: "in_progress",
+      rawInput,
+    },
+    owner,
+  );
+  update(
+    {
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: "completed",
+      rawOutput: "Launch background agent",
+    },
+    owner,
+  );
+};
 const requestPermission = (id) =>
   write({
     id,
@@ -374,6 +403,41 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       break;
     case "session/prompt":
       if (params.sessionId !== sessionId || mode !== "default") process.exit(1);
+      if (process.env.CAFE_GEMINI_FIXTURE_SUBAGENT_SESSION) {
+        switch (params.prompt[0]?.text) {
+          case "Delegate the review": {
+            const batch = { Subagents: [subagentSpec("Reviewer"), subagentSpec("Verifier")] };
+            invokeSubagent("call_7", subagentSpec("Foreign reviewer"), "foreign-session");
+            update({
+              sessionUpdate: "tool_call",
+              toolCallId: "call_8",
+              title: "Run manage_task",
+              kind: "other",
+              status: "in_progress",
+              rawInput: { Action: "list" },
+            });
+            update({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_8",
+              status: "completed",
+            });
+            invokeSubagent("call_9", batch);
+            invokeSubagent("call_9", batch);
+            break;
+          }
+          case "Review in the resumed session":
+            invokeSubagent("call_11", subagentSpec("Release reviewer"));
+            break;
+          case "Inspect while the agents work":
+            permissionPromptId = id;
+            requestPermission("fixture-approval");
+            return;
+          default:
+            process.exit(1);
+        }
+        result(id, { stopReason: "end_turn" });
+        return;
+      }
       if (resumed) {
         text("Resumed foreground turn is running.");
         return;
@@ -384,6 +448,24 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         // the real stdio boundary, including every content block. The fixture
         // has no image capability and never opens a provider profile or model.
         text(JSON.stringify(params.prompt));
+        result(id, { stopReason: "end_turn" });
+        return;
+      }
+      if (input === "Stream while a command runs") {
+        const toolCallId = "fixture-streaming-command";
+        text("I’ll check the pull request.");
+        update({
+          sessionUpdate: "tool_call",
+          toolCallId,
+          title: "Run command",
+          kind: "execute",
+          status: "in_progress",
+        });
+        text("Merged [PR #110](https://example.test/owner");
+        update({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress" });
+        text("/repo");
+        update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
+        text("/pull/110). Verified.");
         result(id, { stopReason: "end_turn" });
         return;
       }

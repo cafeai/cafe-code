@@ -634,6 +634,8 @@ function activityPayloadForDebug(activity: OrchestrationThreadActivity): unknown
       status:
         status === "active" ||
         status === "waiting" ||
+        status === "idle" ||
+        status === "unknown" ||
         status === "completed" ||
         status === "failed" ||
         status === "stopped"

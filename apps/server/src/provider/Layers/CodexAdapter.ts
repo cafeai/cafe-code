@@ -3,7 +3,7 @@ import {
   toMcpAttachmentProcessError,
   type ManagementMcpBinding,
 } from "../../mcp/sessionConnection.ts";
-import { isArchivedPrivateToolServer } from "../archivedToolPrivacy.ts";
+import { redactCodexDesktopToolPayload } from "../archivedToolPrivacy.ts";
 import { redactCodexImageGenerationMetadata } from "../codexImageGenerationPrivacy.ts";
 import { readCodexAutoCompactTokenLimit } from "../codexContextWindowPolicy.ts";
 
@@ -152,6 +152,7 @@ import {
 import { ServerConfig } from "../../config.ts";
 import { makeSecretRunnerSession } from "../../secrets/session.ts";
 import { readSystemPromptFileForInjection } from "../../systemPromptFile.ts";
+import { prepareComputerUse } from "../codexComputerUse.ts";
 import {
   CodexResumeCursorSchema,
   CodexSessionRuntimeThreadIdMissingError,
@@ -2190,45 +2191,9 @@ function reconcileCodexAuthRecoveryLifecycle(
   ];
 }
 
-/** Preserve privacy when old provider history contains retired private MCP tools. */
-export function redactArchivedToolPayload<T>(value: T, depth = 0): T {
-  if (depth > 32) return "[Archived tool payload omitted]" as T;
-  if (Array.isArray(value)) {
-    const copy = value.map((v) => redactArchivedToolPayload(v, depth + 1));
-    return (copy.every((v, index) => v === value[index]) ? value : copy) as T;
-  }
-  const item = readRecordValue(value);
-  if (!item) return value;
-  if (
-    item.type === "mcpToolCall" &&
-    typeof item.server === "string" &&
-    isArchivedPrivateToolServer(item.server)
-  ) {
-    return {
-      id: item.id,
-      type: item.type,
-      server: item.server,
-      tool: item.tool,
-      status: item.status,
-      duration: item.duration,
-      arguments: {},
-      result: null,
-      error: item.error ? { message: "Archived tool failed." } : null,
-    } as T;
-  }
-  let changed = false;
-  const copy = { ...item };
-  for (const key of ["item", "items", "turn", "turns", "thread"])
-    if (key in copy) {
-      copy[key] = redactArchivedToolPayload(copy[key], depth + 1);
-      changed ||= copy[key] !== item[key];
-    }
-  return (changed ? copy : value) as T;
-}
-
 export function redactArchivedToolEvent(event: ProviderEvent): ProviderEvent {
   const publicEvent = redactVisualizationReceiptProofs(event);
-  const payload = redactArchivedToolPayload(publicEvent.payload);
+  const payload = redactCodexDesktopToolPayload(publicEvent.payload);
   if (payload === publicEvent.payload) return publicEvent;
   const { message: _message, textDelta: _textDelta, ...safe } = publicEvent;
   return { ...safe, payload };
@@ -2241,12 +2206,12 @@ function projectCodexThreadTurns(
     // This is the public history copy, not the native snapshot used to decode,
     // resume or fork. A file-only image deliberately loses its private native
     // reference without manufacturing an inline result or filesystem right.
-    const projected = redactVisualizationReceiptProofs(
-      redactCodexImageGenerationMetadata(turn.items),
+    const projected = redactCodexDesktopToolPayload(
+      redactVisualizationReceiptProofs(redactCodexImageGenerationMetadata(turn.items)),
     );
     return {
       id: turn.id,
-      items: Array.isArray(projected) ? redactArchivedToolPayload(projected) : [],
+      items: Array.isArray(projected) ? projected : [],
     };
   });
 }
@@ -5978,7 +5943,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ),
             ),
         ).pipe(Effect.provideService(Scope.Scope, sessionScope));
+        const computerUse =
+          input.runtimeMode === "full-access"
+            ? yield* prepareComputerUse({
+                settingsPath: serverConfig.settingsPath,
+                fileSystem,
+              }).pipe(Effect.provideService(Scope.Scope, sessionScope))
+            : undefined;
         const runtimeInput: CodexSessionRuntimeOptions = {
+          ...(computerUse ? { computerUse } : {}),
           secretRunnerInstructions: secretRunner.instructions,
           customInstructions:
             ((yield* readSystemPromptFileForInjection(serverConfig.systemPromptPath).pipe(

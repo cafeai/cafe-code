@@ -12,6 +12,7 @@ import {
   ProviderDaemonRpcResultByMethod,
   ProviderDaemonSessionReconfigurationRefusal,
   ProviderDaemonFailedRootRetirementRefusal,
+  type DrainingProviderDaemonClientConfig,
   type ProviderDaemonStartupFailureCategory,
   type ThreadId,
   type ProviderInstanceId,
@@ -27,6 +28,7 @@ import {
   requestProviderDaemonJson,
   streamProviderDaemonNdjson,
 } from "@cafecode/shared/providerDaemonHttp";
+import { observeProviderDaemonProcess } from "@cafecode/shared/providerDaemonProcess";
 import { PROVIDER_PIPELINE_POLICY } from "@cafecode/shared/providerPipelinePolicy";
 import { readProviderStartupFailureCategory } from "@cafecode/shared/providerStartupFailure";
 import {
@@ -867,16 +869,6 @@ async function isIpcSocketMissing(config: ProviderDaemonClientConfig): Promise<b
   }
 }
 
-async function isCleanDrainSocketGone(
-  cause: unknown,
-  config: ProviderDaemonClientConfig,
-): Promise<boolean> {
-  if (!hasEnoentCode(cause)) {
-    return false;
-  }
-  return isIpcSocketMissing(config);
-}
-
 export function remoteProviderCursorProjectorForConfig(config: {
   readonly providerDaemon?: { readonly daemonId?: string | undefined } | undefined;
   readonly providerSupervisor?: unknown;
@@ -991,7 +983,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
         });
 
   interface DrainingDaemonHandle {
-    readonly config: ProviderDaemonClientConfig;
+    readonly config: DrainingProviderDaemonClientConfig;
     readonly projector: string;
     eventCursor: number;
     readonly ownedThreadIds: Set<string>;
@@ -1010,20 +1002,42 @@ const makeRemoteProviderService = Effect.gen(function* () {
   }));
   const drainingThreadOwner = new Map<string, DrainingDaemonHandle>();
 
-  const retireDrainingHandle = (handle: DrainingDaemonHandle): void => {
-    handle.retired = true;
-    for (const threadId of handle.ownedThreadIds) {
-      if (drainingThreadOwner.get(threadId) === handle) {
-        drainingThreadOwner.delete(threadId);
+  // An idle reap can close the native event source before session.exited is
+  // delivered. A cached thread then outlives its daemon. Only the desktop's
+  // authenticated drain identity plus native absence can overrule that cache.
+  // Keep the old empty-cache rule for bootstraps without process evidence.
+  const retireMissingDrain = (
+    handle: DrainingDaemonHandle,
+    disconnect: { readonly failure: unknown } | "stream-ended",
+  ) =>
+    Effect.gen(function* () {
+      if (disconnect !== "stream-ended" && !hasEnoentCode(disconnect.failure)) return false;
+      if (!(yield* Effect.promise(() => isIpcSocketMissing(handle.config)))) return false;
+      const { daemonId, drainingPid } = handle.config;
+      if (drainingPid === undefined) {
+        if (handle.ownedThreadIds.size > 0) return false;
+      } else if (
+        process.platform === "win32" ||
+        daemonId === undefined ||
+        observeProviderDaemonProcess(drainingPid) !== "exited"
+      ) {
+        return false;
       }
-    }
-    handle.ownedThreadIds.clear();
-  };
+      handle.retired = true;
+      for (const threadId of handle.ownedThreadIds) {
+        if (drainingThreadOwner.get(threadId) === handle) {
+          drainingThreadOwner.delete(threadId);
+        }
+      }
+      handle.ownedThreadIds.clear();
+      return true;
+    });
 
   const replaceDrainingHandleSessions = (
     handle: DrainingDaemonHandle,
     sessions: ReadonlyArray<ProviderSession>,
   ): void => {
+    if (handle.retired) return;
     const nextOwned = new Set<string>();
     for (const session of sessions) {
       const tid = String(session.threadId);
@@ -1103,12 +1117,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
     if (hydrated._tag === "Success") {
       replaceDrainingHandleSessions(handle, hydrated.success);
     } else {
-      const gone = yield* Effect.promise(() =>
-        isCleanDrainSocketGone(hydrated.failure, handle.config),
-      );
-      if (gone) {
-        retireDrainingHandle(handle);
-      }
+      yield* retireMissingDrain(handle, hydrated);
     }
   }
 
@@ -1268,7 +1277,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
                 return;
               }
               const tid = String(record.event.threadId);
-              if (record.event.type === "session.started") {
+              if (record.event.type === "session.started" && !handle.retired) {
                 handle.ownedThreadIds.add(tid);
                 drainingThreadOwner.set(tid, handle);
               } else if (record.event.type === "session.exited") {
@@ -1293,17 +1302,20 @@ const makeRemoteProviderService = Effect.gen(function* () {
           catch: (cause) => toRemoteRequestError("streamEvents", cause),
         }).pipe(Effect.result);
 
+        if (handle.retired) return;
+        if (result._tag === "Success") {
+          // Allow the native close to finish unlinking its IPC socket.
+          yield* Effect.sleep(Duration.millis(PROVIDER_DAEMON_STREAM_RETRY_MS));
+        }
+        if (
+          yield* retireMissingDrain(handle, result._tag === "Failure" ? result : "stream-ended")
+        ) {
+          yield* Effect.logInfo("draining provider daemon event stream completed", {
+            projector: handle.projector,
+          });
+          return;
+        }
         if (result._tag === "Failure") {
-          const cleanGone =
-            handle.ownedThreadIds.size === 0 &&
-            (yield* Effect.promise(() => isCleanDrainSocketGone(result.failure, handle.config)));
-          if (cleanGone) {
-            retireDrainingHandle(handle);
-            yield* Effect.logInfo("draining provider daemon event stream completed", {
-              projector: handle.projector,
-            });
-            return;
-          }
           const retryDelayMs =
             remoteAuthenticationStatus(result.failure) !== undefined
               ? PROVIDER_DAEMON_AUTHENTICATION_RETRY_MS
@@ -1313,20 +1325,6 @@ const makeRemoteProviderService = Effect.gen(function* () {
             cursor: handle.eventCursor,
           });
           yield* Effect.sleep(Duration.millis(retryDelayMs));
-          continue;
-        }
-
-        // Stream closed cleanly; wait briefly then check whether socket unlinked.
-        yield* Effect.sleep(Duration.millis(PROVIDER_DAEMON_STREAM_RETRY_MS));
-        if (
-          handle.ownedThreadIds.size === 0 &&
-          (yield* Effect.promise(() => isIpcSocketMissing(handle.config)))
-        ) {
-          retireDrainingHandle(handle);
-          yield* Effect.logInfo("draining provider daemon event stream completed", {
-            projector: handle.projector,
-          });
-          return;
         }
       }
     }).pipe(Effect.forkScoped);
@@ -1343,17 +1341,10 @@ const makeRemoteProviderService = Effect.gen(function* () {
         payload: {},
       }).pipe(Effect.result);
       if (sessionsResult._tag === "Failure") {
-        const cleanGone =
-          handle.ownedThreadIds.size === 0 &&
-          (yield* Effect.promise(() =>
-            isCleanDrainSocketGone(sessionsResult.failure, handle.config),
-          ));
-        if (cleanGone) {
-          retireDrainingHandle(handle);
-          return;
-        }
-        return yield* Effect.fail(sessionsResult.failure);
+        if (yield* retireMissingDrain(handle, sessionsResult)) return;
+        return yield* sessionsResult.failure;
       }
+      if (handle.retired) return;
       replaceDrainingHandleSessions(handle, sessionsResult.success);
       const existing = sessionsResult.success.find((session) => session.threadId === threadId);
       if (existing === undefined) {
@@ -1470,15 +1461,10 @@ const makeRemoteProviderService = Effect.gen(function* () {
           payload: {},
         }).pipe(Effect.result);
         if (result._tag === "Failure") {
-          const cleanGone =
-            handle.ownedThreadIds.size === 0 &&
-            (yield* Effect.promise(() => isCleanDrainSocketGone(result.failure, handle.config)));
-          if (cleanGone) {
-            retireDrainingHandle(handle);
-            continue;
-          }
-          return yield* Effect.fail(result.failure);
+          if (yield* retireMissingDrain(handle, result)) continue;
+          return yield* result.failure;
         }
+        if (handle.retired) continue;
         replaceDrainingHandleSessions(handle, result.success);
         for (const session of result.success) {
           mergedByThreadId.set(String(session.threadId), session);
@@ -1672,16 +1658,8 @@ const makeRemoteProviderService = Effect.gen(function* () {
                 payload: input,
               }).pipe(Effect.result);
               if (result._tag === "Failure") {
-                const cleanGone =
-                  handle.ownedThreadIds.size === 0 &&
-                  (yield* Effect.promise(() =>
-                    isCleanDrainSocketGone(result.failure, handle.config),
-                  ));
-                if (cleanGone) {
-                  retireDrainingHandle(handle);
-                  continue;
-                }
-                return yield* Effect.fail(result.failure);
+                if (yield* retireMissingDrain(handle, result)) continue;
+                return yield* result.failure;
               }
               clearDrainingThreadOwnership(input.threadId, handle);
             }
@@ -1702,14 +1680,8 @@ const makeRemoteProviderService = Effect.gen(function* () {
             payload: input,
           }).pipe(Effect.result);
           if (result._tag === "Failure") {
-            const cleanGone =
-              handle.ownedThreadIds.size === 0 &&
-              (yield* Effect.promise(() => isCleanDrainSocketGone(result.failure, handle.config)));
-            if (cleanGone) {
-              retireDrainingHandle(handle);
-              continue;
-            }
-            return yield* Effect.fail(result.failure);
+            if (yield* retireMissingDrain(handle, result)) continue;
+            return yield* result.failure;
           }
           stoppedSessionCount += result.success.stoppedSessionCount;
           const refreshedResult = yield* rpc(handle.config, {
@@ -1719,12 +1691,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
           if (refreshedResult._tag === "Success") {
             replaceDrainingHandleSessions(handle, refreshedResult.success);
           } else {
-            const cleanGone = yield* Effect.promise(() =>
-              isCleanDrainSocketGone(refreshedResult.failure, handle.config),
-            );
-            if (cleanGone) {
-              retireDrainingHandle(handle);
-            }
+            yield* retireMissingDrain(handle, refreshedResult);
           }
         }
         return {
@@ -1777,35 +1744,35 @@ const makeRemoteProviderService = Effect.gen(function* () {
         );
       };
 
-      const ownedHandle = targetHandleForThread(threadId);
-      if (ownedHandle !== undefined) {
-        return querySessionOnConfig(ownedHandle.config).pipe(recoverRemoteSessionInventoryValue);
-      }
+      const queryDrainingSession = (handle: DrainingDaemonHandle) =>
+        Effect.gen(function* () {
+          const result = yield* querySessionOnConfig(handle.config).pipe(Effect.result);
+          if (result._tag === "Failure") {
+            if (yield* retireMissingDrain(handle, result)) return Option.none<ProviderSession>();
+            return yield* result.failure;
+          }
+          return result.success;
+        });
 
       return Effect.gen(function* () {
+        const ownedHandle = targetHandleForThread(threadId);
+        if (ownedHandle !== undefined) {
+          const session = yield* queryDrainingSession(ownedHandle);
+          if (!ownedHandle.retired) return session;
+          // Exit invalidates this route only. A replacement may already own
+          // the chat, so require the ordinary inventory reads before opening.
+        }
         const primarySession = yield* querySessionOnConfig(daemonConfig);
         if (Option.isSome(primarySession)) {
           return primarySession;
         }
         for (const handle of drainingHandles) {
           if (handle.retired) continue;
-          const drainingResult = yield* querySessionOnConfig(handle.config).pipe(Effect.result);
-          if (drainingResult._tag === "Failure") {
-            const cleanGone =
-              handle.ownedThreadIds.size === 0 &&
-              (yield* Effect.promise(() =>
-                isCleanDrainSocketGone(drainingResult.failure, handle.config),
-              ));
-            if (cleanGone) {
-              retireDrainingHandle(handle);
-              continue;
-            }
-            return yield* Effect.fail(drainingResult.failure);
-          }
-          if (Option.isSome(drainingResult.success)) {
+          const session = yield* queryDrainingSession(handle);
+          if (!handle.retired && Option.isSome(session)) {
             handle.ownedThreadIds.add(String(threadId));
             drainingThreadOwner.set(String(threadId), handle);
-            return drainingResult.success;
+            return session;
           }
         }
         return Option.none();

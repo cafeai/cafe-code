@@ -57,6 +57,19 @@ export interface ChatMessage {
   };
   /** Conclusive renderer-local rejection, retired with its optimistic row. */
   sendFailed?: boolean;
+  /**
+   * Renderer-local: the connection dropped after this optimistic row was
+   * dispatched and bounded reconnect recovery ended without a result. The
+   * server may still have it; an arriving server row with the same id retires
+   * this optimistic copy. Never proof of failure or authority to resend.
+   */
+  sendUncertain?: boolean;
+  /** Renderer-local, Cafe-authored reason for a failed optimistic row; never provider prose. */
+  sendFailureReason?: string;
+  /** Renderer-local count of delivery attempts for this content, including this row. */
+  sendAttempts?: number;
+  /** Renderer-local: this optimistic row is an explicit retry still awaiting admission. */
+  sendRetrying?: boolean;
   createdAt: string;
   completedAt?: string | undefined;
   streaming: boolean;

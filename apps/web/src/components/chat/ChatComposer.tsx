@@ -151,11 +151,14 @@ import { Spinner } from "../ui/spinner";
 import {
   ChevronRightIcon,
   CircleAlertIcon,
+  CirclePauseIcon,
+  ClockIcon,
   CornerDownLeftIcon,
   ImageIcon,
   PencilIcon,
   RotateCcwIcon,
   Trash2Icon,
+  TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -425,6 +428,11 @@ export interface FollowUpQueueViewItem {
   expanded: boolean;
   canExpand: boolean;
   blockedReason: string | null;
+  /**
+   * How the blocked reason reads: red for a failed send, amber when the user
+   * has a decision to make, grey when the row is only held. Defaults to red.
+   */
+  blockedTone?: "error" | "attention" | "muted";
   automaticSteerRetry?: {
     readonly nonSteerableTurnKind: "review" | "compact" | null;
     readonly dispatchFailed?: true;
@@ -517,19 +525,31 @@ function steeringCountLabel(count: number): string | null {
   return uiText("{count, plural, one {# message steering} other {# messages steering}}", { count });
 }
 
+type QueueStatusTone = "error" | "attention" | "muted";
+
+const QUEUE_STATUS_TONE_CLASS: Record<QueueStatusTone, string> = {
+  error: "text-status-error-foreground",
+  attention: "text-status-attention-foreground",
+  muted: "text-muted-foreground",
+};
+
+const QUEUE_STATUS_TONE_ICON: Record<QueueStatusTone, typeof CircleAlertIcon> = {
+  error: CircleAlertIcon,
+  attention: TriangleAlertIcon,
+  muted: CirclePauseIcon,
+};
+
+/**
+ * What an automatic steer retry is waiting for, or null when it is not
+ * waiting. A blocked retry is not waiting: its row shows the blocked reason.
+ */
 function automaticSteerRetryStatus(item: FollowUpQueueViewItem): {
   readonly ariaLabel: string;
   readonly label: string;
   readonly title: string;
 } | null {
   if (item.automaticSteerRetry && item.blockedReason !== null) {
-    return {
-      ariaLabel: uiText("Steer delivery paused"),
-      label: uiText("Delivery paused"),
-      title: uiText(
-        "Your message and attachments are preserved. Review the delivery error before retrying.",
-      ),
-    };
+    return null;
   }
   const kind = item.automaticSteerRetry?.nonSteerableTurnKind ?? null;
   if (kind === null && item.automaticSteerRetry != null) {
@@ -692,7 +712,7 @@ export function FollowUpQueueShelf(props: {
                   {item.preview}
                 </div>
                 <span
-                  className="h-7 shrink-0 whitespace-nowrap rounded-md border border-border px-2 py-1 text-muted-foreground text-xs"
+                  className="shrink-0 whitespace-nowrap text-muted-foreground text-xs"
                   role="status"
                   title={status.description}
                   data-steering-status={item.deliveryStatus ?? "steering"}
@@ -716,8 +736,36 @@ export function FollowUpQueueShelf(props: {
         })}
         {props.items.map((item) => {
           const retryStatus = uiPresentation.automaticSteerRetryStatus(item);
+          // Automatic steer retries are delivered by Cafe (or explicitly via
+          // Retry delivery), so they never offer a manual send or edit.
+          const automaticSteer = item.automaticSteerRetry != null;
+          // One status line per row. A blocked reason wins; otherwise an
+          // automatic retry reports what it is waiting for. Ready rows show none.
+          const rowStatus: {
+            readonly tone: QueueStatusTone;
+            readonly Icon: typeof CircleAlertIcon;
+            readonly text: string;
+            readonly title: string | undefined;
+            readonly ariaLabel: string | undefined;
+          } | null = item.blockedReason
+            ? {
+                tone: item.blockedTone ?? "error",
+                Icon: QUEUE_STATUS_TONE_ICON[item.blockedTone ?? "error"],
+                text: item.blockedReason,
+                title: undefined,
+                ariaLabel: undefined,
+              }
+            : retryStatus
+              ? {
+                  tone: "muted",
+                  Icon: ClockIcon,
+                  text: retryStatus.label,
+                  title: retryStatus.title,
+                  ariaLabel: retryStatus.ariaLabel,
+                }
+              : null;
           const editSecondaryAction =
-            !retryStatus && item.canEdit !== false && props.onEdit
+            !automaticSteer && item.canEdit !== false && props.onEdit
               ? {
                   label: uiText("Edit", undefined, undefined, uiLocale),
                   icon: PencilIcon,
@@ -734,7 +782,7 @@ export function FollowUpQueueShelf(props: {
                 disabled: item.canRetryDelivery !== true,
                 onTrigger: () => props.onAction(item.id),
               }
-            : retryStatus
+            : automaticSteer
               ? undefined
               : {
                   label: props.actionLabel,
@@ -755,8 +803,11 @@ export function FollowUpQueueShelf(props: {
                 onTrigger: () => props.onRemove(item.id),
               }}
             >
-              <div className="rounded-xl border border-border-subtle bg-background/40 p-2">
-                <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] items-center gap-2 [@media(hover:none)_and_(pointer:coarse)]:grid-cols-[auto_minmax(0,1fr)_auto]">
+              <div
+                className="rounded-xl border border-border-subtle bg-background/40 p-2"
+                data-cafe-followup-item={rowStatus?.tone ?? "ready"}
+              >
+                <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2">
                   {item.canExpand ? (
                     <button
                       type="button"
@@ -780,81 +831,90 @@ export function FollowUpQueueShelf(props: {
                   ) : (
                     <span className="size-6 shrink-0" aria-hidden="true" />
                   )}
-                  <button
-                    type="button"
-                    className="min-w-0 truncate text-left text-muted-foreground transition-colors data-[expandable=false]:cursor-default data-[expandable=true]:hover:text-foreground"
-                    data-expandable={item.canExpand ? "true" : "false"}
-                    onClick={() => {
-                      if (item.canExpand) {
-                        props.onToggleExpanded(item.id);
-                      }
-                    }}
-                    title={item.canExpand ? item.preview : undefined}
-                  >
-                    {item.preview}
-                  </button>
-                  {item.automaticSteerRetry?.dispatchFailed ? (
+                  <div className="grid min-w-0 gap-0.5 pt-0.5">
+                    <button
+                      type="button"
+                      className="min-w-0 truncate text-left text-muted-foreground transition-colors data-[expandable=false]:cursor-default data-[expandable=true]:hover:text-foreground"
+                      data-expandable={item.canExpand ? "true" : "false"}
+                      onClick={() => {
+                        if (item.canExpand) {
+                          props.onToggleExpanded(item.id);
+                        }
+                      }}
+                      title={item.canExpand ? item.preview : undefined}
+                    >
+                      {item.preview}
+                    </button>
+                    {rowStatus ? (
+                      <span
+                        className={cn(
+                          "flex min-w-0 items-start gap-1.5 text-xs",
+                          QUEUE_STATUS_TONE_CLASS[rowStatus.tone],
+                        )}
+                        data-cafe-followup-status={rowStatus.tone}
+                        title={rowStatus.title}
+                        aria-label={rowStatus.ariaLabel}
+                      >
+                        <rowStatus.Icon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+                        <span className="min-w-0 [overflow-wrap:anywhere]">{rowStatus.text}</span>
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {item.automaticSteerRetry?.dispatchFailed ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        title={uiText(
+                          "Retry delivery of this exact message and its attachments.",
+                          undefined,
+                          undefined,
+                          uiLocale,
+                        )}
+                        disabled={item.canRetryDelivery !== true}
+                        onClick={() => props.onAction(item.id)}
+                      >
+                        <RotateCcwIcon aria-hidden="true" />
+                        {uiText("Retry delivery", undefined, undefined, uiLocale)}
+                      </Button>
+                    ) : automaticSteer ? null : (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="cafe-followup-steer-button transition-colors"
+                        title={props.actionTitle}
+                        disabled={item.canDispatch === false}
+                        onClick={() => props.onAction(item.id)}
+                      >
+                        <CornerDownLeftIcon aria-hidden="true" />
+                        {props.actionLabel}
+                      </Button>
+                    )}
+                    {!automaticSteer && item.canEdit !== false && props.onEdit ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        className="text-muted-foreground [@media(hover:none)_and_(pointer:coarse)]:hidden"
+                        aria-label={uiText("Edit queued message", undefined, undefined, uiLocale)}
+                        onClick={() => props.onEdit?.(item.id)}
+                      >
+                        <PencilIcon aria-hidden="true" />
+                      </Button>
+                    ) : null}
                     <Button
                       type="button"
                       variant="ghost"
-                      size="sm"
-                      className="h-7 shrink-0 px-2"
-                      title={uiText(
-                        "Retry delivery of this exact message and its attachments.",
-                        undefined,
-                        undefined,
-                        uiLocale,
-                      )}
-                      disabled={item.canRetryDelivery !== true}
-                      onClick={() => props.onAction(item.id)}
+                      size="icon-xs"
+                      className="text-muted-foreground hover:text-destructive-foreground [@media(hover:none)_and_(pointer:coarse)]:hidden"
+                      aria-label={uiText("Remove queued message", undefined, undefined, uiLocale)}
+                      onClick={() => props.onRemove(item.id)}
                     >
-                      {uiText("Retry delivery", undefined, undefined, uiLocale)}
+                      <Trash2Icon aria-hidden="true" />
                     </Button>
-                  ) : retryStatus ? (
-                    <span
-                      className="h-7 shrink-0 whitespace-nowrap rounded-md border border-border px-2 py-1 text-muted-foreground text-xs"
-                      aria-label={retryStatus.ariaLabel}
-                      title={retryStatus.title}
-                    >
-                      {retryStatus.label}
-                    </span>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="cafe-followup-steer-button h-7 shrink-0 px-2 transition-colors"
-                      title={props.actionTitle}
-                      disabled={item.canDispatch === false}
-                      onClick={() => props.onAction(item.id)}
-                    >
-                      {props.actionLabel}
-                    </Button>
-                  )}
-                  {!retryStatus && item.canEdit !== false && props.onEdit ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      className="size-7 shrink-0 [@media(hover:none)_and_(pointer:coarse)]:hidden"
-                      aria-label={uiText("Edit queued message", undefined, undefined, uiLocale)}
-                      onClick={() => props.onEdit?.(item.id)}
-                    >
-                      <PencilIcon className="size-3.5" />
-                    </Button>
-                  ) : (
-                    <span className="[@media(hover:none)_and_(pointer:coarse)]:hidden" />
-                  )}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-7 shrink-0 text-muted-foreground hover:text-destructive-foreground [@media(hover:none)_and_(pointer:coarse)]:hidden"
-                    aria-label={uiText("Remove queued message", undefined, undefined, uiLocale)}
-                    onClick={() => props.onRemove(item.id)}
-                  >
-                    <Trash2Icon className="size-4" />
-                  </Button>
+                  </div>
                 </div>
                 {item.files && item.environmentId && item.files.length > 0 ? (
                   <div className="mt-2 flex flex-wrap gap-1">
@@ -916,11 +976,6 @@ export function FollowUpQueueShelf(props: {
                       className="max-h-36 min-h-20 w-full resize-none overflow-y-auto rounded-md border border-border-subtle bg-background/40 p-2 text-muted-foreground text-xs leading-5 outline-none [overflow-wrap:anywhere]"
                       onChange={() => undefined}
                     />
-                  </div>
-                ) : null}
-                {item.blockedReason ? (
-                  <div className="mt-2 text-2xs text-destructive-foreground">
-                    {item.blockedReason}
                   </div>
                 ) : null}
               </div>

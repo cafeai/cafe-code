@@ -9,7 +9,7 @@ import {
 } from "../../session-logic";
 import { type ChatMessage, type ProposedPlan } from "../../types";
 import { type MessageId, type TurnId } from "@cafecode/contracts";
-import type { SubagentRuntimeContext } from "../../subagent-activity";
+import { isTerminalSubagentStatus, type SubagentRuntimeContext } from "../../subagent-activity";
 import type { VisualizationTimelineEntry } from "@cafecode/contracts/visualizationApi";
 import { repairAcpAssistantMarkdown } from "../../lib/acpAssistantMarkdown";
 
@@ -69,6 +69,18 @@ export type MessagesTimelineRow =
       id: string;
       createdAt: string;
       proposedPlan: ProposedPlan;
+    }
+  | {
+      /**
+       * A delivered message whose provider turn ended in error. The failure
+       * belongs to the response, so it renders after that turn's content
+       * instead of marking the user's message as unsent.
+       */
+      kind: "response-failure";
+      id: string;
+      createdAt: string;
+      turnId: TurnId;
+      userMessageId: MessageId;
     }
   | { kind: "working"; id: string; createdAt: string | null };
 
@@ -131,22 +143,28 @@ function mergeOneSubagentWorkEntry(
   ) {
     hydratedIsNewer = true;
   }
-  const snapshotTerminal =
-    snapshot.subagent.status === "completed" ||
-    snapshot.subagent.status === "failed" ||
-    snapshot.subagent.status === "stopped";
-  const hydratedLive =
-    hydrated.subagent.status === "active" || hydrated.subagent.status === "waiting";
-  if (hydratedIsNewer && snapshotTerminal && hydratedLive) {
+  if (
+    hydratedIsNewer &&
+    isTerminalSubagentStatus(snapshot.subagent.status) &&
+    !isTerminalSubagentStatus(hydrated.subagent.status)
+  ) {
     // An independently paged, delayed progress edge must not resurrect a
-    // terminal snapshot. Only a demonstrably later start represents an
-    // explicit restart of the same provider child identity.
+    // terminal snapshot. A progress-only page uses its first observation as
+    // its display start time, so that clock cannot establish a new incarnation.
+    const start = hydrated.subagent.observedStart;
     hydratedIsNewer =
-      snapshot.subagent.completedAt !== undefined &&
-      hydrated.subagent.startedAt.localeCompare(snapshot.subagent.completedAt) > 0;
+      start !== undefined &&
+      (snapshotSequence !== null
+        ? start.sequence !== undefined && start.sequence > snapshotSequence
+        : start.sequence !== undefined ||
+          (snapshot.subagent.completedAt !== undefined &&
+            start.createdAt > snapshot.subagent.completedAt));
   }
   const older = hydratedIsNewer ? snapshot : hydrated;
   const newer = hydratedIsNewer ? hydrated : snapshot;
+  // A status-only record supplies its own presentation and has no history route.
+  // A separately loaded row from another source cannot fill in that identity.
+  if (older.subagent.source !== newer.subagent.source) return newer;
   // Lifecycle authority is never a fill-in field. A reopened/current row may
   // intentionally lack the former completion time or legacy runtime evidence.
   const {
@@ -351,6 +369,11 @@ export function deriveMessagesTimelineRows(input: {
   activeTurnStartedAt: string | null;
   revertTurnCountByUserMessageId: ReadonlyMap<MessageId, number>;
   historicalWorkLogSummariesByTurnId?: ReadonlyMap<TurnId, HistoricalWorkLogSummary>;
+  /**
+   * A failed turn already owned by automatic recovery keeps its own recovery
+   * notice; a second "response stopped" row would offer a competing retry.
+   */
+  suppressResponseFailureTurnId?: TurnId | null;
 }): MessagesTimelineRow[] {
   const { entries: timelineEntries, completionAfter: completionDividerAfterEntryId } =
     repairAcpAssistantMarkdown({
@@ -433,6 +456,26 @@ export function deriveMessagesTimelineRows(input: {
     })
     .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
   let unanchoredIndex = 0;
+  // Turn content (work, assistant text, steers) follows the user message that
+  // started it. Hold the failure until the next user message of another turn,
+  // or the end, so it lands after everything the failed turn produced.
+  const emittedResponseFailureTurnIds = new Set<TurnId>();
+  let pendingResponseFailure: {
+    turnId: TurnId;
+    userMessageId: MessageId;
+    createdAt: string;
+  } | null = null;
+  const flushResponseFailure = () => {
+    if (!pendingResponseFailure) return;
+    nextRows.push({
+      kind: "response-failure",
+      id: `response-failure:${pendingResponseFailure.turnId}`,
+      createdAt: nextRows.at(-1)?.createdAt ?? pendingResponseFailure.createdAt,
+      turnId: pendingResponseFailure.turnId,
+      userMessageId: pendingResponseFailure.userMessageId,
+    });
+    pendingResponseFailure = null;
+  };
   const pushUnanchoredWorkBefore = (createdAt?: string) => {
     while (unanchoredIndex < unanchoredWork.length) {
       const anchor = unanchoredWork[unanchoredIndex]!;
@@ -542,6 +585,11 @@ export function deriveMessagesTimelineRows(input: {
     const message = timelineEntry.message;
     if (message.role !== "user") {
       pushHistoricalWorkRow(messageTimelineTurnId(message), message.createdAt);
+    } else if (
+      pendingResponseFailure !== null &&
+      messageTimelineTurnId(message) !== pendingResponseFailure.turnId
+    ) {
+      flushResponseFailure();
     }
 
     const assistantTurnStillInProgress =
@@ -568,6 +616,19 @@ export function deriveMessagesTimelineRows(input: {
     });
     if (message.role === "user") {
       pushHistoricalWorkRow(messageTimelineTurnId(message), message.createdAt);
+      const failedTurn = message.originatingTurn;
+      if (
+        failedTurn?.state === "error" &&
+        failedTurn.turnId !== input.suppressResponseFailureTurnId &&
+        !emittedResponseFailureTurnIds.has(failedTurn.turnId)
+      ) {
+        emittedResponseFailureTurnIds.add(failedTurn.turnId);
+        pendingResponseFailure = {
+          turnId: failedTurn.turnId,
+          userMessageId: message.id,
+          createdAt: message.createdAt,
+        };
+      }
     }
     if (completionDividerAfterEntryId === timelineEntry.id) {
       nextRows.push({
@@ -580,6 +641,7 @@ export function deriveMessagesTimelineRows(input: {
   }
 
   pushUnanchoredWorkBefore();
+  flushResponseFailure();
 
   if (input.isWorking && input.showWorkingIndicator !== false) {
     nextRows.push({
@@ -670,6 +732,14 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return a.visualization === (b as typeof a).visualization;
     case "working":
       return a.createdAt === (b as typeof a).createdAt;
+    case "response-failure": {
+      const current = b as typeof a;
+      return (
+        a.createdAt === current.createdAt &&
+        a.turnId === current.turnId &&
+        a.userMessageId === current.userMessageId
+      );
+    }
 
     case "proposed-plan":
       return a.proposedPlan === (b as typeof a).proposedPlan;

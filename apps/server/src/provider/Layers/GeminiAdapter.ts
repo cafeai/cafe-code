@@ -7,6 +7,7 @@ import {
   ProviderInstanceId,
   RuntimeItemId,
   RuntimeRequestId,
+  RuntimeTaskId,
   SubagentRuntimeId,
   TurnId,
   type ChatAttachment,
@@ -90,6 +91,7 @@ import {
 } from "../acp/GeminiAcpElicitation.ts";
 import {
   geminiPrivateHomeScope,
+  geminiSubagentRecordHome,
   makeGeminiAcpRuntime,
   qualifyGeminiCli,
 } from "../acp/GeminiAcpRuntime.ts";
@@ -99,6 +101,11 @@ import {
   readGeminiAcpSelection,
 } from "../acp/GeminiAcpSupport.ts";
 import { readGeminiPromptUsage } from "../acp/GeminiAcpUsage.ts";
+import {
+  makeGeminiSubagentMonitor,
+  type GeminiSubagentChange,
+  type GeminiSubagentMonitor,
+} from "../acp/GeminiSubagentMonitor.ts";
 import { prepareFileAttachmentPrompt } from "../fileAttachmentPrompt.ts";
 import {
   PUBLIC_REASONING_SUMMARY_BLOCKS,
@@ -217,6 +224,7 @@ interface SessionOwner {
   readonly toolBindings: Map<string, GeminiToolBinding>;
   readonly toolLifecycle: Semaphore.Semaphore;
   readonly retiredToolIds: Set<string>;
+  readonly subagents: GeminiSubagentMonitor | undefined;
   readonly detachedMessages: Map<string, GeminiBackgroundReply>;
   toolWorkUncertain: boolean;
   session: ProviderSession;
@@ -369,6 +377,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
   const nativeHomeScope = geminiPrivateHomeScope(options.nativeHome);
   const events = yield* PubSub.bounded<ProviderRuntimeEvent>(2048);
   const sessions = new Map<ThreadId, SessionOwner>();
+  const subagentReadPermit = Semaphore.makeUnsafe(2);
   const locks = new Map<ThreadId, { semaphore: Semaphore.Semaphore; users: number }>();
   let disposing = false;
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
@@ -706,6 +715,16 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       }
       const turnId = binding?.turnId ?? foregroundTurn;
       if (!turnId) return;
+      if (binding && ctx.subagents) {
+        // The title only schedules a lookup. Only a typed native spawn result
+        // with this exact root and tool-call ID can create a child binding.
+        ctx.subagents.observeTool(
+          id,
+          binding.turnId,
+          event.started === true && event.toolCall.title === "Run invoke_subagent",
+          terminal,
+        );
+      }
       if (binding && detachedTurn && !terminal) binding.detached = true;
       if (binding && ctx.supportsDetachedWake) {
         const { kind, title, status } = event.toolCall;
@@ -745,6 +764,51 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
 
   const hasDetachedTools = (ctx: SessionOwner) =>
     [...ctx.toolBindings.values()].some((binding) => binding.detached);
+  const hasUnsettledBackgroundWork = (ctx: SessionOwner) =>
+    hasDetachedTools(ctx) || ctx.subagents?.mayHaveWork() === true;
+
+  const publishSubagent = (ctx: SessionOwner, change: GeminiSubagentChange) =>
+    Effect.gen(function* () {
+      const eventBase = { ...(yield* base(ctx.session.threadId)), turnId: change.turnId };
+      if (!owns(ctx) || ctx.permissionModeRevoked) return;
+      const { childId, role, typeName, status } = change.record;
+      const payload = {
+        taskId: RuntimeTaskId.make(childId),
+        subagent: {
+          threadId: childId,
+          runtimeId: ctx.runtimeId,
+          label: role,
+          status,
+          source: "gemini-subagent-record" as const,
+          ...(typeName ? { role: typeName } : {}),
+        },
+      };
+      if (change.first) {
+        yield* emit(
+          {
+            ...eventBase,
+            type: "task.started",
+            payload: {
+              ...payload,
+              taskType: "subagent",
+              ...(typeName ? { description: typeName } : {}),
+            },
+          },
+          ctx,
+        );
+      } else if (status === "stopped") {
+        yield* emit({ ...eventBase, type: "task.completed", payload: { ...payload, status } }, ctx);
+      } else {
+        yield* emit(
+          {
+            ...eventBase,
+            type: "task.progress",
+            payload: { ...payload, description: typeName ?? role },
+          },
+          ctx,
+        );
+      }
+    });
   const approvalTurnFor = (ctx: SessionOwner, toolCallId: string) => {
     const foregroundTurn = foregroundTurnFor(ctx);
     if (!ctx.supportsDetachedWake) return foregroundTurn;
@@ -976,6 +1040,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           ctx.approvals.size === 0 &&
           ctx.questions.size === 0 &&
           ctx.toolBindings.size === 0 &&
+          !ctx.subagents?.blocksAutomaticReap() &&
           !ctx.toolWorkUncertain &&
           ctx.backgroundReply?.flush === undefined;
         if (!canRetire()) return false;
@@ -985,6 +1050,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         // queue without holding its tool permit, so its consumer can advance.
         const drained = yield* ctx.runtime.drainEvents.pipe(Effect.timeoutOption("2 seconds"));
         if (Option.isNone(drained)) return false;
+        if (ctx.subagents && !(yield* ctx.subagents.confirmIdle(canRetire))) return false;
 
         return yield* Effect.gen(function* () {
           const reserved = yield* ctx.toolLifecycle.withPermitsIfAvailable(1)(
@@ -1017,7 +1083,10 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         event.modeId !== ctx.permissionMode &&
         owns(ctx) &&
         !ctx.permissionModeRevoked &&
-        (turnId || ctx.approvals.size > 0 || ctx.questions.size > 0 || hasDetachedTools(ctx))
+        (turnId ||
+          ctx.approvals.size > 0 ||
+          ctx.questions.size > 0 ||
+          hasUnsettledBackgroundWork(ctx))
       ) {
         // A live native mode change withdraws callback authority before
         // asynchronous retirement. Retirement must join this event fiber
@@ -1195,7 +1264,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
             previous.session.activeTurnId ||
             previous.approvals.size > 0 ||
             previous.questions.size > 0 ||
-            hasDetachedTools(previous)
+            hasUnsettledBackgroundWork(previous)
           )
             return yield* invalid(
               "startSession",
@@ -1243,7 +1312,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
             previous.session.activeTurnId ||
             previous.approvals.size > 0 ||
             previous.questions.size > 0 ||
-            hasDetachedTools(previous)
+            hasUnsettledBackgroundWork(previous)
           ) {
             return yield* invalid(
               "startSession",
@@ -1586,6 +1655,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           createdAt,
           updatedAt: createdAt,
         };
+        const recordHome = geminiSubagentRecordHome(qualified.nativeHome, environment);
         const ctx: SessionOwner = {
           runtime,
           scope,
@@ -1601,6 +1671,14 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           toolBindings: new Map(),
           toolLifecycle: Semaphore.makeUnsafe(1),
           retiredToolIds: new Set(),
+          subagents:
+            recordHome && compareSemverVersions(qualified.version, "1.5.28") >= 0
+              ? makeGeminiSubagentMonitor({
+                  geminiDir: recordHome,
+                  sessionId: nativeId,
+                  readPermit: subagentReadPermit,
+                })
+              : undefined,
           detachedMessages: new Map(),
           toolWorkUncertain: false,
           session,
@@ -1618,6 +1696,14 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           owner = ctx;
           sessions.set(input.threadId, ctx);
           transferred = true;
+          if (ctx.subagents) {
+            yield* ctx.subagents
+              .run(
+                () => owns(ctx) && !ctx.permissionModeRevoked,
+                (change) => publishSubagent(ctx, change),
+              )
+              .pipe(Effect.interruptible, Effect.forkIn(scope));
+          }
           yield* runtime.getEvents().pipe(
             Stream.runForEach((event) => projectEvent(ctx, event)),
             Effect.interruptible,

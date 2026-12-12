@@ -1964,6 +1964,7 @@ describe("deriveWorkLogEntries", () => {
           description: "Refining trigger label filtering",
           status: "active",
           startedAt: "2026-02-23T00:00:01.000Z",
+          observedStart: { createdAt: started.createdAt, sequence: started.sequence },
           updatedAt: "2026-02-23T00:00:06.000Z",
           lifecycleRevision: "sequence:42:17:subagent-progress",
           historyId: " history  id with preserved spacing ",
@@ -2042,6 +2043,7 @@ describe("deriveWorkLogEntries", () => {
       status: "active",
       description: "Rechecking after an explicit restart",
       startedAt: "2026-02-23T00:02:00.000Z",
+      observedStart: { createdAt: restarted.createdAt, sequence: restarted.sequence },
     });
     expect(afterRestart[0]?.subagent?.completedAt).toBeUndefined();
   });
@@ -4134,20 +4136,22 @@ describe("failed user message presentation", () => {
     completedAt: "2026-11-06T00:00:00.000Z",
     streaming: false,
   };
-  it("uses an exact projected failed input owner and leaves other terminal outcomes alone", () => {
+  it("marks only undelivered input, never a delivered message whose response failed", () => {
     for (const state of ["running", "completed", "interrupted", "error"] as const) {
       const ids = deriveFailedUserMessageIds({
         messages: [{ ...message, originatingTurn: { turnId: TurnId.make("failed-turn"), state } }],
         activities: [],
       });
-      expect(ids.has(message.id)).toBe(state === "error");
+      expect(ids.has(message.id)).toBe(false);
     }
-    expect(
-      deriveFailedUserMessageIds({
-        messages: [{ ...message, sendFailed: true }],
-        activities: [],
-      }).has(message.id),
-    ).toBe(true);
+    for (const local of [{ sendFailed: true }, { sendUncertain: true }]) {
+      expect(
+        deriveFailedUserMessageIds({
+          messages: [{ ...message, ...local }],
+          activities: [],
+        }).has(message.id),
+      ).toBe(true);
+    }
   });
   it("requires exact, current structured start-failure evidence rather than error prose or timestamps alone", () => {
     const failure = {

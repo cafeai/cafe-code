@@ -15,6 +15,7 @@ import {
   ProviderDaemonLiveness,
   ProviderDaemonStartupReadiness,
   ProviderDaemonMarker,
+  type DrainingProviderDaemonClientConfig,
   type ProviderDaemonClientConfig,
   type ProviderDaemonHealth as ProviderDaemonHealthValue,
   type ProviderDaemonLeaseResponse as ProviderDaemonLeaseResponseValue,
@@ -62,9 +63,9 @@ import {
 import { makeWindowsDesktopProviderDaemonManager } from "./WindowsDesktopProviderDaemonManager.ts";
 import * as NetService from "@cafecode/shared/Net";
 import { dataProfileIdentity } from "@cafecode/shared/dataProfileIdentity";
+import { observeProviderDaemonProcess } from "@cafecode/shared/providerDaemonProcess";
 import {
   captureProviderDaemonStartupRetirementEvidence,
-  observeProviderDaemonProcess,
   providerDaemonRetirementRequest,
   reconcileProviderDaemonStartupRetirement,
   retireProviderDaemonForStartup,
@@ -182,7 +183,9 @@ export interface DesktopProviderDaemonManagerShape {
     readonly ownershipId?: string;
   }>;
   readonly currentConfig: Effect.Effect<Option.Option<ProviderDaemonClientConfig>>;
-  readonly currentDrainingConfigs?: Effect.Effect<ReadonlyArray<ProviderDaemonClientConfig>>;
+  readonly currentDrainingConfigs?: Effect.Effect<
+    ReadonlyArray<DrainingProviderDaemonClientConfig>
+  >;
   /**
    * Read-only update preflight. A successful observation grants no new process
    * authority: the existing guarded Stop must still confirm native exit before

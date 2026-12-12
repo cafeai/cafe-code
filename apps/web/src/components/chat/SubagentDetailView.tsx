@@ -29,6 +29,11 @@ import {
 
 import { readEnvironmentApi } from "../../environmentApi";
 import { formatElapsed, type WorkLogEntry } from "../../session-logic";
+import {
+  hasSubagentElapsedTime,
+  isTerminalSubagentStatus,
+  subagentStatusLabel,
+} from "../../subagent-activity";
 import ChatMarkdown from "../ChatMarkdown";
 import { SubagentAvatar } from "../subagents/SubagentAvatar";
 import { getSUBAGENT_STATUS_UNAVAILABLE_DETAIL } from "../subagents/SubagentRosterRow";
@@ -133,20 +138,7 @@ function isLiveStatus(status: SubagentWorkEntry["subagent"]["status"]): boolean 
 }
 
 function statusLabel(status: SubagentWorkEntry["subagent"]["status"]): string {
-  switch (status) {
-    case "waiting":
-      return uiText("Waiting");
-    case "active":
-      return uiText("Working");
-    case "completed":
-      return uiText("Completed");
-    case "failed":
-      return uiText("Failed");
-    case "stopped":
-      return uiText("Stopped");
-    case "unknown":
-      return uiText("Status unavailable");
-  }
+  return status === "completed" ? uiText("Completed") : subagentStatusLabel(status);
 }
 
 const DETAIL_FOLLOW_THRESHOLD_PX = 48;
@@ -217,6 +209,7 @@ export function SubagentDetailView(props: SubagentDetailViewProps) {
     props.selection.turnId,
     props.selection.workEntry.subagent.id,
     props.selection.workEntry.subagent.historyId ?? null,
+    props.selection.workEntry.subagent.source ?? null,
   ]);
   return <BoundSubagentDetailView key={identity} {...props} />;
 }
@@ -236,8 +229,10 @@ function BoundSubagentDetailView({
 
   const pane = useChatPane();
   const { subagent } = selection.workEntry;
+  const isGeminiRecord = subagent.source === "gemini-subagent-record";
   const live = isLiveStatus(subagent.status);
-  const now = useDetailNow(live);
+  const timed = hasSubagentElapsedTime(subagent);
+  const now = useDetailNow(live && timed);
   const [loadState, setLoadState] = useState<DetailLoadState>({ status: "idle" });
   const detailScrollRef = useRef<HTMLDivElement | null>(null);
   const followingTailRef = useRef(true);
@@ -261,7 +256,7 @@ function BoundSubagentDetailView({
     thresholdHapticFired: boolean;
   } | null>(null);
   const pullToRefresh = usePullToRefresh({
-    enabled: isTouchOrMobile,
+    enabled: isTouchOrMobile && !isGeminiRecord,
     scrollerRef: detailScrollRef,
     onRefresh: () => refreshDetailRef.current({ immediate: true }),
   });
@@ -299,7 +294,7 @@ function BoundSubagentDetailView({
     // The parent may since have switched providers. The authenticated server
     // resolves the historical child's immutable provider binding; its response
     // is authoritative for transcript formatting and availability.
-    if (threadId === null || selection.turnId === null) {
+    if (isGeminiRecord || threadId === null || selection.turnId === null) {
       setLoadState({ status: "idle" });
       return;
     }
@@ -431,17 +426,22 @@ function BoundSubagentDetailView({
       refreshDetailRef.current = () => undefined;
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [environmentId, retryRevision, selection.turnId, subagent.historyId, subagent.id, threadId]);
+  }, [
+    environmentId,
+    isGeminiRecord,
+    retryRevision,
+    selection.turnId,
+    subagent.historyId,
+    subagent.id,
+    threadId,
+  ]);
 
   useEffect(() => {
     const revision =
       subagent.lifecycleRevision ?? subagent.updatedAt ?? subagent.completedAt ?? subagent.status;
     if (observedLifecycleRevisionRef.current === revision) return;
     observedLifecycleRevisionRef.current = revision;
-    const terminal =
-      subagent.status === "completed" ||
-      subagent.status === "failed" ||
-      subagent.status === "stopped";
+    const terminal = isTerminalSubagentStatus(subagent.status);
     // Provider lifecycle edges invalidate the transcript. Ordinary progress is
     // rate-capped to protect long histories from adversarial event frequency;
     // a terminal edge bypasses the delay so the final report appears promptly.
@@ -455,12 +455,13 @@ function BoundSubagentDetailView({
     setNewUpdateCount(0);
   }, [environmentId, selection.turnId, subagent.id, threadId]);
 
-  const elapsed =
-    subagent.status === "unknown"
-      ? null
-      : formatElapsed(subagent.startedAt, live ? now : subagent.completedAt);
+  const elapsed = timed
+    ? formatElapsed(subagent.startedAt, live ? now : subagent.completedAt)
+    : null;
   const primaryDescription =
     subagent.description ?? subagent.objective ?? uiPresentation.statusLabel(subagent.status);
+  const lastObservation =
+    isGeminiRecord && subagent.updatedAt ? Date.parse(subagent.updatedAt) : NaN;
   const messages =
     loadState.status === "loaded" ? loadState.detail.messages : EMPTY_SUBAGENT_DETAIL_MESSAGES;
   const activities =
@@ -659,7 +660,7 @@ function BoundSubagentDetailView({
           </div>
         </div>
       </header>
-      {threadId && selection.turnId && (
+      {!isGeminiRecord && threadId && selection.turnId && (
         <SubagentTaskControls
           key={subagent.taskControl?.taskGeneration ?? subagent.id}
           environmentId={environmentId}
@@ -696,32 +697,53 @@ function BoundSubagentDetailView({
               <Spinner className={cn("size-4", pullToRefresh.armed && "text-primary")} />
             </div>
           ) : null}
-          <section className="min-w-0 rounded-xl border border-border-subtle bg-card p-3 sm:p-4">
-            <p className="label-overline">
-              {uiText("Current work", undefined, undefined, uiLocale)}
-            </p>
-            <p className="mt-1.5 text-sm leading-5 text-foreground break-words">
-              {primaryDescription}
-            </p>
-            {subagent.objective && subagent.objective !== primaryDescription ? (
-              <p className="mt-2 text-xs leading-5 text-muted-foreground break-words">
-                {subagent.objective}
-              </p>
-            ) : null}
-            {elapsed ? (
-              <p
-                className="mt-3 border-t border-border-subtle pt-2 font-mono text-2xs text-subtle-foreground tabular-nums"
-                data-subagent-detail-elapsed="true"
-              >
+          {isGeminiRecord ? (
+            <section className="min-w-0 rounded-xl border border-border-subtle bg-card p-3 sm:p-4">
+              <p className="text-sm leading-5 text-foreground">
                 {uiText(
-                  "{state, select, active {Working for {elapsed}} other {Worked for {elapsed}}}",
-                  { state: live ? "active" : "finished", elapsed },
+                  "Antigravity reports this worker’s role and status.",
+                  undefined,
                   undefined,
                   uiLocale,
                 )}
               </p>
-            ) : null}
-          </section>
+              {Number.isFinite(lastObservation) ? (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {uiText("Observed at", undefined, undefined, uiLocale)}{" "}
+                  <time dateTime={subagent.updatedAt}>
+                    {SUBAGENT_MESSAGE_TIMESTAMP_FORMATTER.format(lastObservation)}
+                  </time>
+                </p>
+              ) : null}
+            </section>
+          ) : (
+            <section className="min-w-0 rounded-xl border border-border-subtle bg-card p-3 sm:p-4">
+              <p className="label-overline">
+                {uiText("Current work", undefined, undefined, uiLocale)}
+              </p>
+              <p className="mt-1.5 text-sm leading-5 text-foreground break-words">
+                {primaryDescription}
+              </p>
+              {subagent.objective && subagent.objective !== primaryDescription ? (
+                <p className="mt-2 text-xs leading-5 text-muted-foreground break-words">
+                  {subagent.objective}
+                </p>
+              ) : null}
+              {elapsed ? (
+                <p
+                  className="mt-3 border-t border-border-subtle pt-2 font-mono text-2xs text-subtle-foreground tabular-nums"
+                  data-subagent-detail-elapsed="true"
+                >
+                  {uiText(
+                    "{state, select, active {Working for {elapsed}} other {Worked for {elapsed}}}",
+                    { state: live ? "active" : "finished", elapsed },
+                    undefined,
+                    uiLocale,
+                  )}
+                </p>
+              ) : null}
+            </section>
+          )}
 
           {loadState.status === "loading" ? (
             <div role="status" data-subagent-detail-loading="true">
@@ -786,6 +808,14 @@ function BoundSubagentDetailView({
                   <div className="min-w-0 text-sm leading-6 break-words">
                     <ChatMarkdown
                       text={message.text}
+                      codexAssistantPhase={
+                        loadState.status === "loaded" &&
+                        loadState.detail.provider === "codex" &&
+                        message.role === "assistant" &&
+                        !message.omission
+                          ? (message.phase ?? "unknown")
+                          : undefined
+                      }
                       cwd={markdownCwd}
                       additionalWorkspaceRoots={additionalWorkspaceRoots}
                       normalizeCodexCitations={

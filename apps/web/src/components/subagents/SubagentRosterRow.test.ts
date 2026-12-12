@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as i18n from "@cafecode/shared/i18n";
 import {
   isLiveSubagentStatus,
-  subagentStatusLabel,
   SUBAGENT_STATUS_UNAVAILABLE_DETAIL,
   getSUBAGENT_STATUS_UNAVAILABLE_DETAIL,
 } from "./SubagentRosterRow";
+import { subagentStatusLabel } from "../../subagent-activity";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -13,6 +13,7 @@ describe("subagent status presentation", () => {
   it.each([
     ["waiting", "Waiting", true],
     ["active", "Working", true],
+    ["idle", "Idle", false],
     ["completed", "Done", false],
     ["failed", "Failed", false],
     ["stopped", "Stopped", false],

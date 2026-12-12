@@ -6,7 +6,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { AcpRequestError } from "effect-acp/errors";
 // Native path boundary: retain the host's absolute path and separator semantics.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 // Native storage scope is content-free and must not expose the server home path.
 import { createHash } from "node:crypto";
 
@@ -38,6 +38,25 @@ export function geminiPrivateHomeArgs(nativeHome: string | undefined): ReadonlyA
   // 1.5.16 accepts the underscore spelling for ACP and for headless /usage.
   // The hyphenated spelling is ACP-only on that build.
   return nativeHome === undefined ? [] : ["--gemini_dir", nativeHome];
+}
+
+/** Resolve only the storage selection made by this exact child launch. */
+export function geminiSubagentRecordHome(
+  nativeHome: string | undefined,
+  environment: NodeJS.ProcessEnv,
+): string | undefined {
+  if (nativeHome !== undefined) return isAbsolute(nativeHome) ? nativeHome : undefined;
+  // In shared mode agy defaults to .gemini under its own user home. A custom
+  // storage selector has no qualified default here. Never consult Cafe's HOME
+  // or search other configured accounts for a matching conversation.
+  if (
+    Object.entries(environment).some(
+      ([key, value]) => value && /^(?:ANTIGRAVITY|AGY|GEMINI)_(?:.*_)?(?:HOME|DIR)$/iu.test(key),
+    )
+  )
+    return undefined;
+  const home = process.platform === "win32" ? environment.USERPROFILE : environment.HOME;
+  return home && isAbsolute(home) ? join(home, ".gemini") : undefined;
 }
 
 export function geminiCliEnvironment(
@@ -188,6 +207,9 @@ export function makeGeminiAcpRuntime({
         }
       : {}),
     allowOverlappingPrompts: true,
+    // Antigravity can report progress or completion of a running tool between
+    // chunks of the same reply. Only a new tool call marks a transcript break.
+    splitAssistantOnToolUpdates: false,
     spawn: {
       command: binaryPath,
       // This is a process startup setting. The native mode selector exposes
