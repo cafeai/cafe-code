@@ -446,6 +446,7 @@ function parseTypedToolCallState(
 export function mergeToolCallState(
   previous: AcpToolCallState | undefined,
   next: AcpToolCallState,
+  options?: { readonly appendContent?: boolean },
 ): AcpToolCallState {
   const nextKind = typeof next.data.kind === "string" ? next.data.kind : undefined;
   const kind = nextKind ?? previous?.kind;
@@ -453,6 +454,13 @@ export function mergeToolCallState(
     ...previous?.data,
     ...next.data,
   };
+  if (
+    options?.appendContent === true &&
+    Array.isArray(previous?.data.content) &&
+    Array.isArray(next.data.content)
+  ) {
+    mergedData.content = [...previous.data.content, ...next.data.content].slice(0, 64);
+  }
   let title = next.title ?? previous?.title;
   if (
     (previous?.title === "Searched the web" || previous?.title === "Opened web page") &&

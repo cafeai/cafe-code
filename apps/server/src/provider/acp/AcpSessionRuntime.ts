@@ -90,6 +90,10 @@ export interface AcpSessionRuntimeOptions {
   readonly observeToolLifecycle?: boolean;
   /** Whether updates to existing tools end assistant segments. New tool calls always do. */
   readonly splitAssistantOnToolUpdates?: boolean;
+  /** Skip client-side `configOptions` allowlist checking so `local_restore` resume can switch to live catalog values. */
+  readonly validateConfigOptionValues?: boolean;
+  /** Retain a bounded FIFO of completed tool calls so trailing updates (e.g., diffs/locations) merge and emit. */
+  readonly retainCompletedToolCallUpdates?: boolean;
   /** Antigravity joins the results of overlapping prompt requests in one session. */
   readonly allowOverlappingPrompts?: boolean;
   readonly clientInfo: {
@@ -352,6 +356,7 @@ export const make = (
     const eventQueue = yield* Queue.bounded<AcpSessionRuntimeEvent>(2_048);
     const modeStateRef = yield* Ref.make<AcpSessionModeState | undefined>(undefined);
     const toolCallsRef = yield* Ref.make(new Map<string, AcpToolCallState>());
+    const completedToolCallsRef = yield* Ref.make(new Map<string, AcpToolCallState>());
     const assistantItemRuntimeId = yield* Random.nextUUIDv4;
     const assistantSegmentRef = yield* Ref.make<AcpAssistantSegmentState>({ nextSegmentIndex: 0 });
     const configOptionsRef = yield* Ref.make(sessionConfigOptionsFromSetup(undefined));
@@ -555,10 +560,12 @@ export const make = (
           queue: eventQueue,
           modeStateRef,
           toolCallsRef,
+          completedToolCallsRef,
           assistantSegmentRef,
           assistantItemRuntimeId,
           observeToolLifecycle: options.observeToolLifecycle === true,
           splitAssistantOnToolUpdates: options.splitAssistantOnToolUpdates !== false,
+          retainCompletedToolCallUpdates: options.retainCompletedToolCallUpdates === true,
           params: notification,
         });
       }),
@@ -621,6 +628,9 @@ export const make = (
               receivedValue: value,
             },
           });
+        }
+        if (options.validateConfigOptionValues === false) {
+          return;
         }
         const allowedValues = collectSessionConfigOptionValues(configOption);
         if (allowedValues.includes(value)) {
@@ -1176,23 +1186,44 @@ function configOptionCurrentValueMatches(
   return currentValue.trim() === String(value).trim();
 }
 
+const COMPLETED_TOOL_CALL_CACHE_LIMIT = 128;
+
+function recordCompletedToolCall(
+  map: Map<string, AcpToolCallState>,
+  toolCall: AcpToolCallState,
+): Map<string, AcpToolCallState> {
+  const next = new Map(map);
+  next.delete(toolCall.toolCallId);
+  while (next.size >= COMPLETED_TOOL_CALL_CACHE_LIMIT) {
+    const oldestKey = next.keys().next().value;
+    if (oldestKey === undefined) break;
+    next.delete(oldestKey);
+  }
+  next.set(toolCall.toolCallId, toolCall);
+  return next;
+}
+
 const handleSessionUpdate = ({
   queue,
   modeStateRef,
   toolCallsRef,
+  completedToolCallsRef,
   assistantSegmentRef,
   assistantItemRuntimeId,
   observeToolLifecycle,
   splitAssistantOnToolUpdates,
+  retainCompletedToolCallUpdates,
   params,
 }: {
   readonly queue: Queue.Queue<AcpSessionRuntimeEvent>;
   readonly modeStateRef: Ref.Ref<AcpSessionModeState | undefined>;
   readonly toolCallsRef: Ref.Ref<Map<string, AcpToolCallState>>;
+  readonly completedToolCallsRef: Ref.Ref<Map<string, AcpToolCallState>>;
   readonly assistantSegmentRef: Ref.Ref<AcpAssistantSegmentState>;
   readonly assistantItemRuntimeId: string;
   readonly observeToolLifecycle: boolean;
   readonly splitAssistantOnToolUpdates: boolean;
+  readonly retainCompletedToolCallUpdates: boolean;
   readonly params: EffectAcpSchema.SessionNotification;
 }): Effect.Effect<void> =>
   Effect.gen(function* () {
@@ -1204,6 +1235,40 @@ const handleSessionUpdate = ({
     }
     for (const event of parsed.events) {
       if (event._tag === "ToolCallUpdated") {
+        const isUpdateNotification = params.update.sessionUpdate === "tool_call_update";
+        const previousCompleted = retainCompletedToolCallUpdates
+          ? (yield* Ref.get(completedToolCallsRef)).get(event.toolCall.toolCallId)
+          : undefined;
+        const activePrevious = (yield* Ref.get(toolCallsRef)).get(event.toolCall.toolCallId);
+        if (
+          retainCompletedToolCallUpdates &&
+          isUpdateNotification &&
+          !activePrevious &&
+          previousCompleted
+        ) {
+          const hasTrailingPayload =
+            event.toolCall.data.content !== undefined ||
+            event.toolCall.data.locations !== undefined ||
+            event.toolCall.data.rawOutput !== undefined;
+          if (!hasTrailingPayload) {
+            continue;
+          }
+          const mergedCompleted = mergeToolCallState(previousCompleted, event.toolCall, {
+            appendContent: true,
+          });
+          yield* Ref.update(completedToolCallsRef, (completed) =>
+            recordCompletedToolCall(completed, mergedCompleted),
+          );
+          if (splitAssistantOnToolUpdates) {
+            yield* closeActiveAssistantSegment({ queue, assistantSegmentRef });
+          }
+          yield* Queue.offer(queue, {
+            _tag: "ToolCallUpdated",
+            toolCall: mergedCompleted,
+            rawPayload: event.rawPayload,
+          });
+          continue;
+        }
         const { previous, merged } = yield* Ref.modify(toolCallsRef, (current) => {
           const previous = current.get(event.toolCall.toolCallId);
           const nextToolCall = mergeToolCallState(previous, event.toolCall);
@@ -1215,6 +1280,20 @@ const handleSessionUpdate = ({
           }
           return [{ previous, merged: nextToolCall }, next] as const;
         });
+        if (retainCompletedToolCallUpdates) {
+          if (merged.status === "completed" || merged.status === "failed") {
+            yield* Ref.update(completedToolCallsRef, (completed) =>
+              recordCompletedToolCall(completed, merged),
+            );
+          } else if (params.update.sessionUpdate === "tool_call") {
+            yield* Ref.update(completedToolCallsRef, (completed) => {
+              if (!completed.has(merged.toolCallId)) return completed;
+              const next = new Map(completed);
+              next.delete(merged.toolCallId);
+              return next;
+            });
+          }
+        }
         const newToolCall = params.update.sessionUpdate === "tool_call" && previous === undefined;
         if (splitAssistantOnToolUpdates || newToolCall) {
           yield* closeActiveAssistantSegment({ queue, assistantSegmentRef });

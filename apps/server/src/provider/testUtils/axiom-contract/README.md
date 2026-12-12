@@ -1,7 +1,7 @@
 # Axiom public contract fixture
 
 `../axiomAcpContractFixture.ts` is an independent initialization response from
-AxiomCLI 0.1.22, reviewed against axiom-desktop `195479c` on 2026-11-16. Runtime
+AxiomCLI 0.1.37, reviewed against axiom-desktop `4d3e819` on 2026-12-12. Runtime
 UUIDs are synthetic. It includes no account state, credentials, history, prompts,
 inference or service traffic.
 

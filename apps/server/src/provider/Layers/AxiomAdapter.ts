@@ -16,6 +16,7 @@ import {
   type ProviderSession,
   type ProviderSecurityNativeRefreshInput,
   type ProviderSecurityReport,
+  type ThreadId,
 } from "@cafecode/contracts";
 import * as Cause from "effect/Cause";
 import { ChildProcessSpawner } from "effect/unstable/process";
@@ -53,6 +54,7 @@ import {
   axiomConfigurationKey,
   axiomAccountKey,
   decodeAxiom,
+  isAdmittedAxiomProvider,
   makeAxiomControl,
   makeAxiomRuntime,
   validateAxiomEvidence,
@@ -71,6 +73,19 @@ import {
 } from "../acp/AcpCoreRuntimeEvents.ts";
 
 const PROVIDER = ProviderDriverKind.make("axiom");
+const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
+
+function mapAxiomAcpError(threadId: ThreadId, method: string, error: AcpErrors.AcpError) {
+  if (isAcpRequestError(error) && error.code === -32001) {
+    return new ProviderAdapterRequestError({
+      provider: PROVIDER,
+      method,
+      detail: "The Axiom provider requires authentication.",
+      cause: { _tag: error._tag, code: error.code, method: error.method },
+    });
+  }
+  return mapAcpToAdapterError(PROVIDER, threadId, method, error);
+}
 // These native commands change ownership or policy managed by Cafe, including
 // security-consent aliases. Route them through the corresponding Cafe control.
 const OWNED_COMMANDS = new Set([
@@ -360,11 +375,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
     method: string,
     effect: Effect.Effect<A, AcpErrors.AcpError>,
   ) =>
-    effect.pipe(
-      Effect.mapError((error) =>
-        mapAcpToAdapterError(PROVIDER, ctx.session.threadId, method, error),
-      ),
-    );
+    effect.pipe(Effect.mapError((error) => mapAxiomAcpError(ctx.session.threadId, method, error)));
   const metadataChanged = (ctx: SessionContext) =>
     Effect.gen(function* () {
       yield* emit({
@@ -546,8 +557,11 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             "refreshSecurity",
             "Review the current outdated-TEE report before accepting it.",
           );
-        ctx.verificationBusy = true;
         const expectedModel = ctx.session.model!;
+        const selected = ctx.models.find((entry) => entry.id === expectedModel);
+        if (!selected)
+          return yield* invalid("refreshSecurity", "The selected Axiom model is unavailable.");
+        ctx.verificationBusy = true;
         return yield* Effect.gen(function* () {
           yield* updateReport(ctx, { attestation: { state: "verifying" }, evidence: null });
           const result = yield* native(
@@ -571,7 +585,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             ),
           );
           const evidence = yield* Effect.try({
-            try: () => validateAxiomEvidence(result, expectedModel),
+            try: () => validateAxiomEvidence(result, expectedModel, selected.providerId),
             catch: () =>
               invalid(
                 "refreshSecurity",
@@ -884,9 +898,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           ).pipe(
             Effect.provideService(Scope.Scope, scope),
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-            Effect.mapError((error) =>
-              mapAcpToAdapterError(PROVIDER, input.threadId, "session/start", error),
-            ),
+            Effect.mapError((error) => mapAxiomAcpError(input.threadId, "session/start", error)),
           );
           // Callbacks are registered before initialize/new/load; no permission can
           // be accepted during native startup or history replay.
@@ -1185,9 +1197,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             );
           const modelList = yield* runtime.request("_axiom/models/list", {}).pipe(
             Effect.flatMap((value) => decodeAxiom(AxiomModels, value)),
-            Effect.mapError((error) =>
-              mapAcpToAdapterError(PROVIDER, input.threadId, "models/list", error),
-            ),
+            Effect.mapError((error) => mapAxiomAcpError(input.threadId, "models/list", error)),
           );
           const initialOptions = yield* runtime.getConfigOptions;
           const initialModelOption = initialOptions.find((option) => option.category === "model");
@@ -1199,9 +1209,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             input.modelSelection,
             modelList.models.find((model) => model.id === initialModelId),
           ).pipe(
-            Effect.mapError((error) =>
-              mapAcpToAdapterError(PROVIDER, input.threadId, "session/config", error),
-            ),
+            Effect.mapError((error) => mapAxiomAcpError(input.threadId, "session/config", error)),
           );
           const desktopAgent = yield* configureAxiomDesktopSession(runtime, started.sessionId, {
             cwd: input.cwd,
@@ -1219,19 +1227,20 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
               ),
             ),
             Effect.mapError((error) =>
-              mapAcpToAdapterError(PROVIDER, input.threadId, "desktop/agent/configure", error),
+              mapAxiomAcpError(input.threadId, "desktop/agent/configure", error),
             ),
           );
           const mcp = yield* readMcpState(runtime, started.sessionId).pipe(
-            Effect.mapError((error) =>
-              mapAcpToAdapterError(PROVIDER, input.threadId, "desktop/mcp", error),
-            ),
+            Effect.mapError((error) => mapAxiomAcpError(input.threadId, "desktop/mcp", error)),
           );
           const configuration = yield* runtime.getConfigOptions;
           const modelOption = configuration.find((option) => option.category === "model");
           const modelId =
             modelOption?.type === "select" ? modelOption.currentValue : input.modelSelection?.model;
-          if (!modelId || !modelList.models.some((model) => model.id === modelId))
+          const selectedModel = modelId
+            ? modelList.models.find((model) => model.id === modelId)
+            : undefined;
+          if (!modelId || !selectedModel || !isAdmittedAxiomProvider(selectedModel.providerId))
             return yield* invalid("startSession", "Axiom did not select a supported model.");
           const timestamp = yield* now;
           const session: ProviderSession = {
@@ -1265,8 +1274,8 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             }),
             securityReport: {
               runtimeId: SubagentRuntimeId.make(identity.runtimeId),
-              modelId,
-              providerId: modelList.models.find((model) => model.id === modelId)!.providerId,
+              modelId: selectedModel.id,
+              providerId: selectedModel.providerId,
               observedAt: timestamp,
               attestation: { state: "unverified" },
               evidence: null,
@@ -1442,7 +1451,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             Effect.flatMap((value) => decodeAxiom(AxiomVerification, value)),
             Effect.flatMap((result) =>
               Effect.try({
-                try: () => validateAxiomEvidence(result, modelId),
+                try: () => validateAxiomEvidence(result, modelId, selectedModel.providerId),
                 catch: () =>
                   AcpErrors.AcpRequestError.invalidParams("Invalid public attestation evidence."),
               }).pipe(
@@ -1532,7 +1541,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           const selection = input.modelSelection ?? ctx.session.modelSelection;
           const modelId = selection?.model ?? ctx.session.model!;
           const model = ctx.models.find((entry) => entry.id === modelId);
-          if (!model || !["near", "tinfoil"].includes(model.providerId))
+          if (!model || !isAdmittedAxiomProvider(model.providerId))
             return yield* invalid("sendTurn", "Select a model in Axiom's current catalog.");
           yield* native(ctx, "session/config", applyAxiomSelection(ctx.runtime, selection, model));
           if (

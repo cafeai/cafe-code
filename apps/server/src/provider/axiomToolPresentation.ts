@@ -18,7 +18,7 @@ export function presentAxiomToolCall(
   if (tool.kind !== "search" && tool.kind !== "fetch") return tool;
   const title = record(record(rawPayload)?.update)?.title;
   const name =
-    typeof title === "string" ? / · (web_search|fetch_url)$/u.exec(title)?.[1] : undefined;
+    typeof title === "string" ? /(?:: | · )(web_search|fetch_url)$/u.exec(title)?.[1] : undefined;
   if (
     (name === "web_search" || name === "fetch_url") &&
     (names.has(tool.toolCallId) || names.size < 4096)

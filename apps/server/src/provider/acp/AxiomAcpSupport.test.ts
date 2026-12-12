@@ -18,6 +18,7 @@ import {
   axiomUsdCreditBalance,
   applyAxiomSelection,
   axiomSpawnInput,
+  isAdmittedAxiomProvider,
   makeAxiomBackgroundControl,
   makeAxiomControl,
   negotiateAxiom,
@@ -138,7 +139,10 @@ describe("Axiom native protocol admission", () => {
         const extension = yield* negotiateAxiom(AXIOM_CURRENT_INITIALIZE_RESPONSE);
         expect(extension.features.activity).toBe(2);
         expect(extension.features.desktopMcp).toBe(2);
-        expect(extension.features.billing).toBe(7);
+        expect(extension.features.billing).toBe(9);
+        expect(extension.features.videoResources).toBe(1);
+        expect(extension.features.sessionContinuation).toBe(1);
+        expect(extension.features.composer).toBe(1);
         expect(extension.features.commandInvocation).toBe(1);
         yield* negotiateAxiom({
           ...AXIOM_CURRENT_INITIALIZE_RESPONSE,
@@ -263,9 +267,23 @@ describe("Axiom native protocol admission", () => {
   it("admits the actual Tinfoil scope without inventing a relay lease", () => {
     const evidence = evidenceFixture(1000);
     expect(
-      validateAxiomEvidence({ status: { state: "verified" }, evidence }, "test-model", 1001),
+      validateAxiomEvidence(
+        { status: { state: "verified" }, evidence },
+        "test-model",
+        "tinfoil",
+        1001,
+      ),
     ).toEqual(evidence);
     expect(Schema.is(ProviderAttestationEvidence)(evidence)).toBe(true);
+    // A valid report for the same model id on another provider is not evidence for this session.
+    expect(() =>
+      validateAxiomEvidence(
+        { status: { state: "verified" }, evidence },
+        "test-model",
+        "near",
+        1001,
+      ),
+    ).toThrow();
   });
   it("commits effective executable/environment values without presentation flags and preserves microUSD", () => {
     const key = axiomConfigurationKey({}, [
@@ -376,6 +394,7 @@ describe("Axiom native protocol admission", () => {
         validateAxiomEvidence(
           { status: { state: "verified" }, evidence: invalid },
           "test-model",
+          "tinfoil",
           1001,
         ),
       ).toThrow();
@@ -395,10 +414,20 @@ describe("Axiom native protocol admission", () => {
       ],
     };
     expect(
-      validateAxiomEvidence({ status: { state: "degraded" }, evidence }, "test-model", 1001),
+      validateAxiomEvidence(
+        { status: { state: "degraded" }, evidence },
+        "test-model",
+        "near",
+        1001,
+      ),
     ).toEqual(evidence);
     expect(() =>
-      validateAxiomEvidence({ status: { state: "verified" }, evidence }, "test-model", 1001),
+      validateAxiomEvidence(
+        { status: { state: "verified" }, evidence },
+        "test-model",
+        "near",
+        1001,
+      ),
     ).toThrow();
     expect(() =>
       validateAxiomEvidence(
@@ -410,11 +439,179 @@ describe("Axiom native protocol admission", () => {
           },
         },
         "test-model",
+        "near",
         1001,
       ),
     ).toThrow();
     expect(
-      validateAxiomEvidence({ status: { state: "outdated" }, evidence: null }, "test-model", 1001),
+      validateAxiomEvidence(
+        { status: { state: "outdated" }, evidence: null },
+        "test-model",
+        "near",
+        1001,
+      ),
     ).toBeNull();
+  });
+  it("admits near gateway v1/v2 and axiom-direct evidence while rejecting unsupported checks and test runners", () => {
+    expect(isAdmittedAxiomProvider("near")).toBe(true);
+    expect(isAdmittedAxiomProvider("tinfoil")).toBe(true);
+    expect(isAdmittedAxiomProvider("axiom-direct")).toBe(true);
+    for (const denied of ["axiom", "axiom-pool", "chutes", "chutes-preview", "unknown"]) {
+      expect(isAdmittedAxiomProvider(denied)).toBe(false);
+    }
+
+    const gw1Verified: Evidence = {
+      ...evidenceFixture(1000),
+      status: { state: "verified" },
+      providerId: "near",
+      attestationProtocol: "near-tdx-nvidia-gateway-v1",
+      e2eeProtocol: "near-v3",
+      e2eeEncryptionVersion: 2,
+      attestationGeneration: 1,
+      checks: [
+        { name: "Intel TDX", passed: true, detail: "UpToDate" },
+        { name: "NEAR gateway (Intel TDX)", passed: true, detail: "UpToDate" },
+      ],
+    };
+    expect(
+      validateAxiomEvidence(
+        { status: { state: "verified" }, evidence: gw1Verified },
+        "test-model",
+        "near",
+        1001,
+      ),
+    ).toEqual(gw1Verified);
+
+    const gw1DegradedGateway: Evidence = {
+      ...gw1Verified,
+      status: { state: "degraded" },
+      checks: [
+        { name: "Intel TDX", passed: true, detail: "UpToDate" },
+        { name: "NEAR gateway (Intel TDX)", passed: false, detail: "OutOfDate" },
+      ],
+    };
+    expect(
+      validateAxiomEvidence(
+        { status: { state: "degraded" }, evidence: gw1DegradedGateway },
+        "test-model",
+        "near",
+        1001,
+      ),
+    ).toEqual(gw1DegradedGateway);
+
+    // Worker N OutOfDate check is only valid on gateway v2 (workers 2..16), never on gateway v1 or v2 direct.
+    expect(() =>
+      validateAxiomEvidence(
+        {
+          status: { state: "degraded" },
+          evidence: {
+            ...gw1DegradedGateway,
+            checks: [{ name: "Worker 2 (Intel TDX)", passed: false, detail: "OutOfDate" }],
+          },
+        },
+        "test-model",
+        "near",
+        1001,
+      ),
+    ).toThrow();
+    expect(() =>
+      validateAxiomEvidence(
+        {
+          status: { state: "degraded" },
+          evidence: {
+            ...gw1DegradedGateway,
+            attestationProtocol: "near-tdx-nvidia-v2",
+          },
+        },
+        "test-model",
+        "near",
+        1001,
+      ),
+    ).toThrow();
+
+    const gw2Worker: Evidence = {
+      ...gw1Verified,
+      status: { state: "degraded" },
+      attestationProtocol: "near-tdx-nvidia-gateway-v2",
+      checks: [
+        { name: "NEAR gateway (Intel TDX)", passed: true, detail: "UpToDate" },
+        { name: "Worker 2 (Intel TDX)", passed: false, detail: "OutOfDate" },
+        { name: "Worker 16 (Intel TDX)", passed: false, detail: "OutOfDate" },
+      ],
+    };
+    expect(
+      validateAxiomEvidence(
+        { status: { state: "degraded" }, evidence: gw2Worker },
+        "test-model",
+        "near",
+        1001,
+      ),
+    ).toEqual(gw2Worker);
+
+    for (const invalidWorker of ["Worker 1 (Intel TDX)", "Worker 17 (Intel TDX)"]) {
+      expect(() =>
+        validateAxiomEvidence(
+          {
+            status: { state: "degraded" },
+            evidence: {
+              ...gw2Worker,
+              checks: [{ name: invalidWorker, passed: false, detail: "OutOfDate" }],
+            },
+          },
+          "test-model",
+          "near",
+          1001,
+        ),
+      ).toThrow();
+    }
+
+    const directEvidence: Evidence = {
+      ...evidenceFixture(1000),
+      status: { state: "verified" },
+      providerId: "axiom-direct",
+      modelId: "direct:qwen3.8-27b",
+      attestationProtocol: "axiom-snp-nvidia-v1",
+      e2eeProtocol: "axiom-pool-e2ee-v1",
+      e2eeEncryptionVersion: 1,
+      attestationGeneration: 3,
+      tlsSpkiFingerprint: null,
+      checks: [{ name: "AMD SEV-SNP", passed: true, detail: "verified" }],
+    };
+    expect(
+      validateAxiomEvidence(
+        { status: { state: "verified" }, evidence: directEvidence },
+        "direct:qwen3.8-27b",
+        "axiom-direct",
+        1001,
+      ),
+    ).toEqual(directEvidence);
+
+    for (const badDirect of [
+      { ...directEvidence, attestationGeneration: null },
+      { ...directEvidence, attestationGeneration: 0 },
+      { ...directEvidence, e2eeEncryptionVersion: 2 },
+      { ...directEvidence, providerId: "axiom-pool" },
+      { ...directEvidence, providerId: "axiom" },
+    ]) {
+      expect(() =>
+        validateAxiomEvidence(
+          { status: { state: "verified" }, evidence: badDirect },
+          "direct:qwen3.8-27b",
+          "axiom-direct",
+          1001,
+        ),
+      ).toThrow();
+    }
+    expect(() =>
+      validateAxiomEvidence(
+        {
+          status: { state: "degraded" },
+          evidence: { ...directEvidence, status: { state: "degraded" } },
+        },
+        "direct:qwen3.8-27b",
+        "axiom-direct",
+        1001,
+      ),
+    ).toThrow();
   });
 });

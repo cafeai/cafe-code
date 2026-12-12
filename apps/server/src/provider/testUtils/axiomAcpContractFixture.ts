@@ -1,8 +1,8 @@
 import type * as AcpSchema from "effect-acp/schema";
 
 /**
- * Independent public protocol fixture, reviewed 2026-11-16 against AxiomCLI
- * 0.1.22 / axiom-desktop dev 195479c. This is the installed native initialize
+ * Independent public protocol fixture, reviewed 2026-12-12 against AxiomCLI
+ * 0.1.37 / axiom-desktop dev 4d3e819. This is the installed native initialize
  * response captured with isolated XDG roots, --no-keychain-ui and a nonproduction
  * loopback service origin. No account, prompt, credential or provider inference
  * is involved. The runtime UUID is replaced with a synthetic identity.
@@ -34,26 +34,30 @@ export const AXIOM_CURRENT_INITIALIZE_RESPONSE = {
           profilePreferences: 1,
           collections: 1,
           account: 2,
-          billing: 7,
+          billing: 9,
           usage: 1,
           securityEvidence: 4,
           webConsent: 1,
-          // No image service exists at the isolated loopback fixture origin.
+          // No image/video service exists at the isolated loopback fixture origin.
           imageGeneration: 0,
           imageResources: 2,
+          videoGeneration: 0,
+          videoResources: 1,
           steering: 1,
           messageRevision: 1,
           attachments: 2,
           compaction: 1,
           activity: 2,
           commandInvocation: 1,
+          sessionContinuation: 1,
+          composer: 1,
         },
         runtimeInstanceId: "10000000-0000-4000-8000-000000000001",
       },
     },
   },
   authMethods: [],
-  agentInfo: { name: "axiomcli", title: "AxiomCLI", version: "0.1.22" },
+  agentInfo: { name: "axiomcli", title: "AxiomCLI", version: "0.1.37" },
 } satisfies AcpSchema.InitializeResponse;
 
 /** The native CLI frontend withholds desktop MCP but keeps its other metadata.

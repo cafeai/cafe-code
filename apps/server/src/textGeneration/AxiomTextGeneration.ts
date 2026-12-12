@@ -129,7 +129,11 @@ export const makeAxiomTextGeneration = Effect.fn("makeAxiomTextGeneration")(func
       yield* Stream.runForEach(runtime.getEvents(), (event) => {
         if (event._tag === "EventStreamBarrier")
           return Deferred.succeed(event.acknowledge, undefined).pipe(Effect.asVoid);
-        if (event._tag !== "ContentDelta" || event.streamKind !== "assistant_text")
+        if (
+          event._tag !== "ContentDelta" ||
+          event.streamKind !== "assistant_text" ||
+          (event.nativeMessageId !== undefined && !event.nativeMessageId.startsWith("assistant:"))
+        )
           return Effect.void;
         return Ref.get(outputRef).pipe(
           Effect.flatMap((current) =>

@@ -247,13 +247,15 @@ export const AxiomVerification = Schema.Struct({
   evidence: Schema.NullOr(ProviderAttestationEvidence),
 });
 
-/** Reviewed against AxiomCLI 0.1.22's FeatureVersions and ExtensionState::negotiate
- * in crates/axiom-acp-extension/src/lib.rs and apps/axiomcli/src/acp.rs.
- * Activity v2 adds optional drafting notifications; MCP v2 adds remote transports.
- * Both retain the previous calls, but only these reviewed versions are admitted.
- * The independently versioned ACP package and the product version never authorize
- * a contract. Command invocation is required so ordinary prompt text stays literal
- * instead of reaching an older native implicit slash-command parser. */
+/** Reviewed against AxiomCLI 0.1.37 (axiom-desktop dev 4d3e819) FeatureVersions
+ * and ExtensionState::negotiate in crates/axiom-acp-extension/src/lib.rs and
+ * apps/axiomcli/src/acp/sessions.rs.
+ * Activity v2 adds optional drafting notifications; MCP v2 adds remote transports;
+ * billing v9 is advertised natively while Cafe continues using billing v7
+ * (`credits@3` summary). Only these reviewed contracts are admitted; the native
+ * product version alone never grants compatibility. Command invocation is
+ * required so ordinary prompt text stays literal instead of reaching an older
+ * native implicit slash-command parser. */
 export const AXIOM_CLIENT_CAPABILITIES = {
   elicitation: { form: {} },
   _meta: {
@@ -430,6 +432,11 @@ export const makeAxiomBackgroundControl = (
     keychainUi: platform === "darwin" ? "forbidden" : "interactive",
   });
 
+export const ADMITTED_AXIOM_PROVIDER_IDS = ["near", "tinfoil", "axiom-direct"] as const;
+
+export const isAdmittedAxiomProvider = (providerId: string): boolean =>
+  (ADMITTED_AXIOM_PROVIDER_IDS as readonly string[]).includes(providerId);
+
 export interface AxiomSessionIdentity {
   runtimeId: string;
   accountKey: string;
@@ -455,6 +462,12 @@ export const makeAxiomRuntime = (
   return makeSessionRuntime({
     ...options,
     cancelPromptLocally: false,
+    resumeSessionPolicy: "acknowledged",
+    validateConfigOptionValues: !(frontend === "desktop-chat" && options.resumeSessionId),
+    retainCompletedToolCallUpdates: true,
+    ...(frontend === "desktop-chat" && options.resumeSessionId
+      ? { sessionMeta: () => ({ axiom: { skipHistoryReplay: true } }) }
+      : {}),
     spawn: axiomSpawnInput(settings, options.cwd, environment, frontend),
     clientInfo: { name: "cafe-code", version: "0.2.0" },
     clientCapabilities:
@@ -599,12 +612,36 @@ export const applyAxiomSelection = (
     if (typeof thinking === "string") yield* runtime.setConfigOption("thinking", thinking);
   });
 
+const NEAR_ATTESTATION_PROTOCOLS = new Set([
+  "near-tdx-nvidia-v2",
+  "near-tdx-nvidia-gateway-v1",
+  "near-tdx-nvidia-gateway-v2",
+]);
+
+function isAcceptedNearOutdatedCheck(
+  attestationProtocol: string,
+  check: { readonly name: string; readonly detail: string; readonly passed: boolean },
+): boolean {
+  if (check.passed || check.detail !== "OutOfDate") return false;
+  if (check.name === "Intel TDX") return true;
+  if (
+    attestationProtocol.startsWith("near-tdx-nvidia-gateway-") &&
+    check.name === "NEAR gateway (Intel TDX)"
+  )
+    return true;
+  return (
+    attestationProtocol === "near-tdx-nvidia-gateway-v2" &&
+    /^Worker (?:[2-9]|1[0-6]) \(Intel TDX\)$/u.test(check.name)
+  );
+}
+
 /** Contract validation is separate from the native cryptographic verifier.
- * Preserve provider-specific scope and the one explicitly consented TDX
- * OutOfDate failure. Every other failed check makes a report inadmissible. */
+ * Preserve provider-specific scope and the explicitly consented NEAR TDX
+ * OutOfDate failures. Every other failed check makes a report inadmissible. */
 export function validateAxiomEvidence(
   value: typeof AxiomVerification.Type,
   modelId: string,
+  providerId: string,
   nowSeconds = Math.floor(ProviderDateTime.toEpochMillis(ProviderDateTime.nowUnsafe()) / 1000),
 ) {
   const evidence = value.evidence;
@@ -616,23 +653,30 @@ export function validateAxiomEvidence(
     evidence.e2eeEncryptionVersion === 1;
   const near =
     evidence?.providerId === "near" &&
-    evidence.attestationProtocol === "near-tdx-nvidia-v2" &&
+    NEAR_ATTESTATION_PROTOCOLS.has(evidence.attestationProtocol) &&
     evidence.e2eeProtocol === "near-v3" &&
     evidence.e2eeEncryptionVersion === 2;
+  const axiomDirect =
+    evidence?.providerId === "axiom-direct" &&
+    evidence.attestationProtocol === "axiom-snp-nvidia-v1" &&
+    evidence.e2eeProtocol === "axiom-pool-e2ee-v1" &&
+    evidence.e2eeEncryptionVersion === 1;
   const degraded = value.status.state === "degraded";
   if (
     !evidence ||
-    (!tinfoil && !near) ||
+    (!tinfoil && !near && !axiomDirect) ||
     evidence.modelId !== modelId ||
+    evidence.providerId !== providerId ||
     evidence.status.state !== value.status.state ||
     evidence.verifiedAtUnixSeconds > nowSeconds + 60 ||
     evidence.hardExpiresAtUnixSeconds <= nowSeconds ||
     evidence.hardExpiresAtUnixSeconds <= evidence.verifiedAtUnixSeconds ||
-    (near && !evidence.attestationGeneration) ||
+    ((near || axiomDirect) &&
+      (!evidence.attestationGeneration || evidence.attestationGeneration <= 0)) ||
     (degraded &&
       (!near ||
-        !evidence.checks.some(
-          (check) => check.name === "Intel TDX" && check.detail === "OutOfDate" && !check.passed,
+        !evidence.checks.some((check) =>
+          isAcceptedNearOutdatedCheck(evidence.attestationProtocol, check),
         ))) ||
     (evidence.workloadManifest != null &&
       new TextEncoder().encode(evidence.workloadManifest).byteLength > 1024 * 1024) ||
@@ -642,7 +686,8 @@ export function validateAxiomEvidence(
     ) ||
     evidence.checks.some(
       (check) =>
-        !check.passed && !(degraded && check.name === "Intel TDX" && check.detail === "OutOfDate"),
+        !check.passed &&
+        !(degraded && near && isAcceptedNearOutdatedCheck(evidence.attestationProtocol, check)),
     )
   ) {
     throw new Error(

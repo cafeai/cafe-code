@@ -584,4 +584,56 @@ describe("AcpRuntimeModel", () => {
       });
     }
   });
+
+  it("appends trailing diff content when requested without altering default replacement", () => {
+    const previousParsed = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "edit-1",
+        title: "Editing app.ts: replace_text",
+        kind: "edit",
+        status: "completed",
+        rawInput: { path: "app.ts" },
+        content: [{ type: "content", content: { type: "text", text: "updated app.ts" } }],
+      },
+    } satisfies EffectAcpSchema.SessionNotification);
+    const trailingParsed = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "edit-1",
+        content: [{ type: "diff", path: "/repo/app.ts", oldText: "before\n", newText: "after\n" }],
+        locations: [{ path: "/repo/app.ts" }],
+      },
+    } satisfies EffectAcpSchema.SessionNotification);
+
+    const prevEvent = previousParsed.events[0];
+    const nextEvent = trailingParsed.events[0];
+    expect(prevEvent?._tag).toBe("ToolCallUpdated");
+    expect(nextEvent?._tag).toBe("ToolCallUpdated");
+    if (prevEvent?._tag !== "ToolCallUpdated" || nextEvent?._tag !== "ToolCallUpdated") return;
+
+    const replaced = mergeToolCallState(prevEvent.toolCall, nextEvent.toolCall);
+    expect(replaced.data.content).toEqual([
+      { type: "diff", path: "/repo/app.ts", oldText: "before\n", newText: "after\n" },
+    ]);
+
+    const appended = mergeToolCallState(prevEvent.toolCall, nextEvent.toolCall, {
+      appendContent: true,
+    });
+    expect(appended).toMatchObject({
+      toolCallId: "edit-1",
+      kind: "edit",
+      status: "completed",
+      data: {
+        rawInput: { path: "app.ts" },
+        locations: [{ path: "/repo/app.ts" }],
+        content: [
+          { type: "content", content: { type: "text", text: "updated app.ts" } },
+          { type: "diff", path: "/repo/app.ts", oldText: "before\n", newText: "after\n" },
+        ],
+      },
+    });
+  });
 });

@@ -247,3 +247,341 @@ describe("AcpSessionRuntime startup stderr", () => {
     );
   }
 });
+
+const makeInteractiveMockRuntime = (options: {
+  readonly validateConfigOptionValues?: boolean;
+  readonly retainCompletedToolCallUpdates?: boolean;
+  readonly resumeSessionId?: string;
+  readonly onRequest: (
+    request: { readonly id: number; readonly method: string; readonly params?: unknown },
+    send: (msg: unknown) => Effect.Effect<void>,
+  ) => Effect.Effect<void>;
+}) =>
+  Effect.gen(function* () {
+    const replies = yield* Queue.unbounded<Uint8Array>();
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const send = (msg: unknown) =>
+      Queue.offer(replies, encoder.encode(`${encodeProviderJsonString(msg)}\n`)).pipe(
+        Effect.asVoid,
+      );
+
+    const runtime = yield* AcpSessionRuntime.make({
+      spawn: { command: "mock-acp-agent", args: [] },
+      cwd: process.cwd(),
+      authMethodId: () => Effect.succeed(undefined),
+      clientInfo: { name: "acp-optin-test", version: "0.0.0" },
+      ...(options.resumeSessionId
+        ? { resumeSessionId: options.resumeSessionId, resumeSessionPolicy: "acknowledged" as const }
+        : {}),
+      ...(options.validateConfigOptionValues !== undefined
+        ? { validateConfigOptionValues: options.validateConfigOptionValues }
+        : {}),
+      ...(options.retainCompletedToolCallUpdates !== undefined
+        ? { retainCompletedToolCallUpdates: options.retainCompletedToolCallUpdates }
+        : {}),
+    }).pipe(
+      Effect.provideService(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make(() =>
+          Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(7_003),
+              exitCode: Effect.never,
+              isRunning: Effect.succeed(true),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.forEach((chunk: Uint8Array) =>
+                Effect.gen(function* () {
+                  for (const line of decoder.decode(chunk).trim().split("\n")) {
+                    if (!line) continue;
+                    const msg = decodeProviderJsonString(line) as {
+                      readonly id?: number;
+                      readonly method: string;
+                      readonly params?: unknown;
+                    };
+                    if (msg.id !== undefined) {
+                      yield* options.onRequest(
+                        { id: msg.id, method: msg.method, params: msg.params },
+                        send,
+                      );
+                    }
+                  }
+                }),
+              ),
+              stdout: Stream.fromQueue(replies),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            }),
+          ),
+        ),
+      ),
+    );
+    return { runtime, send };
+  });
+
+describe("AcpSessionRuntime opt-in resume config & completed tool updates", () => {
+  const singleOptionLoadConfig = [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: "saved-model",
+      options: [{ value: "saved-model", name: "Saved" }],
+    },
+    {
+      id: "thinking",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select",
+      currentValue: "medium",
+      options: [{ value: "medium", name: "Medium" }],
+    },
+  ];
+
+  const handleLoadConfig = (
+    request: { readonly id: number; readonly method: string; readonly params?: unknown },
+    send: (msg: unknown) => Effect.Effect<void>,
+  ) => {
+    if (request.method === "initialize") {
+      return send({
+        jsonrpc: "2.0",
+        id: request.id,
+        result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+      });
+    }
+    if (request.method === "session/load") {
+      return send({
+        jsonrpc: "2.0",
+        id: request.id,
+        result: { configOptions: singleOptionLoadConfig },
+      });
+    }
+    if (request.method === "session/set_config_option") {
+      const p = (request.params ?? {}) as { configId?: string; value?: string };
+      return send({
+        jsonrpc: "2.0",
+        id: request.id,
+        result: {
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: p.configId === "model" ? p.value : "saved-model",
+              options: [
+                { value: "saved-model", name: "Saved" },
+                { value: "other-model", name: "Other" },
+              ],
+            },
+            {
+              id: "thinking",
+              name: "Thinking",
+              category: "thought_level",
+              type: "select",
+              currentValue: p.configId === "thinking" ? p.value : "high",
+              options: [
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+              ],
+            },
+          ],
+        },
+      });
+    }
+    return send({ jsonrpc: "2.0", id: request.id, result: {} });
+  };
+
+  it.effect(
+    "skips client-side config option allowlist check only when validateConfigOptionValues is false",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { runtime: strictRuntime } = yield* makeInteractiveMockRuntime({
+            resumeSessionId: "s-1",
+            onRequest: handleLoadConfig,
+          });
+          yield* strictRuntime.start();
+          const strictError = yield* strictRuntime.setModel("other-model").pipe(Effect.flip);
+          expect(strictError).toMatchObject({ _tag: "AcpRequestError", code: -32602 });
+
+          const { runtime: liveCatalogRuntime } = yield* makeInteractiveMockRuntime({
+            resumeSessionId: "s-1",
+            validateConfigOptionValues: false,
+            onRequest: handleLoadConfig,
+          });
+          yield* liveCatalogRuntime.start();
+          yield* liveCatalogRuntime.setModel("other-model");
+          yield* liveCatalogRuntime.setConfigOption("thinking", "high");
+          const updated = yield* liveCatalogRuntime.getConfigOptions;
+          expect(updated.find((o) => o.id === "model")?.currentValue).toBe("other-model");
+          expect(updated.find((o) => o.id === "thinking")?.currentValue).toBe("high");
+
+          const typeError = yield* liveCatalogRuntime
+            .setConfigOption("thinking", true)
+            .pipe(Effect.flip);
+          expect(typeError).toMatchObject({ _tag: "AcpRequestError", code: -32602 });
+        }),
+      ),
+  );
+
+  it.effect(
+    "retains completed tool calls for trailing diff updates under a bounded 128-entry FIFO",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const events: AcpSessionRuntime.AcpSessionRuntimeEvent[] = [];
+          const { runtime } = yield* makeInteractiveMockRuntime({
+            retainCompletedToolCallUpdates: true,
+            onRequest: (request, reply) =>
+              Effect.gen(function* () {
+                if (request.method === "initialize") {
+                  yield* reply({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: 1 } });
+                  return;
+                }
+                if (request.method === "session/new") {
+                  yield* reply({
+                    jsonrpc: "2.0",
+                    id: request.id,
+                    result: { sessionId: "sess-1" },
+                  });
+                  return;
+                }
+                if (request.method === "session/prompt") {
+                  // Complete 129 tool calls so the oldest entry (edit-0) is evicted by FIFO limit 128.
+                  for (let i = 0; i < 129; i++) {
+                    const toolCallId = `edit-${i}`;
+                    yield* reply({
+                      jsonrpc: "2.0",
+                      method: "session/update",
+                      params: {
+                        sessionId: "sess-1",
+                        update: {
+                          sessionUpdate: "tool_call",
+                          toolCallId,
+                          kind: "edit",
+                          status: "pending",
+                          title: `Editing file-${i}.ts: replace_text`,
+                          rawInput: { path: `file-${i}.ts` },
+                        },
+                      },
+                    });
+                    yield* reply({
+                      jsonrpc: "2.0",
+                      method: "session/update",
+                      params: {
+                        sessionId: "sess-1",
+                        update: {
+                          sessionUpdate: "tool_call_update",
+                          toolCallId,
+                          status: "completed",
+                          content: [
+                            { type: "content", content: { type: "text", text: `done-${i}` } },
+                          ],
+                        },
+                      },
+                    });
+                  }
+
+                  // Trailing diff for retained edit-128 merges and emits completed state with diff + locations.
+                  yield* reply({
+                    jsonrpc: "2.0",
+                    method: "session/update",
+                    params: {
+                      sessionId: "sess-1",
+                      update: {
+                        sessionUpdate: "tool_call_update",
+                        toolCallId: "edit-128",
+                        content: [
+                          {
+                            type: "diff",
+                            path: "/repo/file-128.ts",
+                            oldText: "old",
+                            newText: "new",
+                          },
+                        ],
+                        locations: [{ path: "/repo/file-128.ts" }],
+                      },
+                    },
+                  });
+                  // Empty trailing update for retained edit-128 should be ignored without duplicate emission.
+                  yield* reply({
+                    jsonrpc: "2.0",
+                    method: "session/update",
+                    params: {
+                      sessionId: "sess-1",
+                      update: {
+                        sessionUpdate: "tool_call_update",
+                        toolCallId: "edit-128",
+                      },
+                    },
+                  });
+                  // Trailing diff for evicted edit-0 has no retained entry and no status/detail, so it is dropped.
+                  yield* reply({
+                    jsonrpc: "2.0",
+                    method: "session/update",
+                    params: {
+                      sessionId: "sess-1",
+                      update: {
+                        sessionUpdate: "tool_call_update",
+                        toolCallId: "edit-0",
+                        content: [
+                          { type: "diff", path: "/repo/file-0.ts", oldText: "a", newText: "b" },
+                        ],
+                        locations: [{ path: "/repo/file-0.ts" }],
+                      },
+                    },
+                  });
+
+                  yield* reply({
+                    jsonrpc: "2.0",
+                    id: request.id,
+                    result: { stopReason: "end_turn" },
+                  });
+                  return;
+                }
+                yield* reply({ jsonrpc: "2.0", id: request.id, result: {} });
+              }),
+          });
+          yield* Stream.runForEach(runtime.getEvents(), (event) =>
+            event._tag === "EventStreamBarrier"
+              ? Deferred.succeed(event.acknowledge, undefined).pipe(Effect.asVoid)
+              : Effect.sync(() => {
+                  events.push(event);
+                }),
+          ).pipe(Effect.forkScoped({ startImmediately: true }));
+          yield* runtime.start();
+          yield* runtime.prompt({ prompt: [{ type: "text", text: "edit" }] });
+
+          yield* runtime.finishPromptEvents;
+          const trailing128 = events.filter(
+            (event): event is Extract<typeof event, { _tag: "ToolCallUpdated" }> =>
+              event._tag === "ToolCallUpdated" && event.toolCall.toolCallId === "edit-128",
+          );
+          expect(trailing128).toHaveLength(3);
+          expect(trailing128[2]?.toolCall).toMatchObject({
+            toolCallId: "edit-128",
+            kind: "edit",
+            status: "completed",
+            data: {
+              locations: [{ path: "/repo/file-128.ts" }],
+              content: [
+                { type: "content", content: { type: "text", text: "done-128" } },
+                { type: "diff", path: "/repo/file-128.ts", oldText: "old", newText: "new" },
+              ],
+            },
+          });
+
+          const events0 = events.filter(
+            (event): event is Extract<typeof event, { _tag: "ToolCallUpdated" }> =>
+              event._tag === "ToolCallUpdated" && event.toolCall.toolCallId === "edit-0",
+          );
+          expect(events0).toHaveLength(2);
+        }),
+      ),
+  );
+});
