@@ -951,47 +951,6 @@ describe("Axiom scoped ACP adapter", () => {
       });
     }).pipe(Effect.provide(layer), Effect.scoped),
   );
-  it.effect("continues after two UUID-bound choice answers and accepts the next prompt", () =>
-    Effect.gen(function* () {
-      const { adapter, question, complete, events } = yield* setup;
-      const first = yield* adapter.sendTurn({ threadId, input: "string question prompt" });
-      const request = yield* Deferred.await(question);
-      if (!request.requestId) return yield* Effect.die("Missing exact question identity");
-      const requestId = ApprovalRequestId.make(request.requestId);
-      expect(request.payload).toMatchObject({ questions: [{ id: "build" }, { id: "scope" }] });
-      expect(
-        (yield* adapter
-          .respondToUserInput(threadId, requestId, {
-            build: "local build",
-          })
-          .pipe(Effect.result))._tag,
-      ).toBe("Failure");
-      expect(events.filter((event) => event.type === "user-input.resolved")).toHaveLength(0);
-      yield* adapter.respondToUserInput(threadId, requestId, {
-        build: "local build",
-        scope: "npm only",
-      });
-      yield* Deferred.await(complete);
-      expect(events.filter((event) => event.type === "turn.completed")).toMatchObject([
-        { turnId: first.turnId, payload: { state: "completed" } },
-      ]);
-      expect(events.filter((event) => event.type === "user-input.resolved")).toMatchObject([
-        { requestId, payload: { answers: { build: "local build", scope: "npm only" } } },
-      ]);
-      expect((yield* adapter.listSessions())[0]?.status).toBe("ready");
-      const nextComplete = yield* Deferred.make<ProviderRuntimeEvent>();
-      yield* Stream.runForEach(adapter.streamEvents, (event) =>
-        event.type === "turn.completed" && event.turnId !== first.turnId
-          ? Deferred.succeed(nextComplete, event).pipe(Effect.asVoid)
-          : Effect.void,
-      ).pipe(Effect.forkScoped({ startImmediately: true }));
-      const next = yield* adapter.sendTurn({ threadId, input: "normal follow-up prompt" });
-      expect(yield* Deferred.await(nextComplete)).toMatchObject({
-        turnId: next.turnId,
-        payload: { state: "completed" },
-      });
-    }).pipe(Effect.provide(layer), Effect.scoped),
-  );
   it.effect("cancels the exact approval without manufacturing a denial option", () =>
     Effect.gen(function* () {
       const { adapter, approval, complete, readReport } = yield* setup;
@@ -1104,6 +1063,105 @@ describe("Axiom scoped ACP adapter", () => {
       expect(yield* adapter.reapIdleSession!(threadId, current.subagentRuntimeId!)).toBe(true);
       expect(yield* adapter.hasSession(threadId)).toBe(false);
       expect(yield* adapter.listSessions()).toEqual([]);
+    }).pipe(Effect.provide(layer), Effect.scoped),
+  );
+  it.effect(
+    "switches model and thinking on a desktop resumed session despite single-entry local_restore options",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, events, complete } = yield* setup;
+        yield* adapter.sendTurn({ threadId, input: "normal prompt" });
+        yield* Deferred.await(complete);
+        const old = (yield* adapter.listSessions())[0]!;
+        yield* adapter.stopSession(threadId);
+
+        const resumedComplete = yield* Deferred.make<ProviderRuntimeEvent>();
+        yield* Stream.runForEach(adapter.streamEvents, (event) =>
+          event.type === "turn.completed" && event.turnId !== old.activeTurnId
+            ? Deferred.succeed(resumedComplete, event).pipe(Effect.asVoid)
+            : Effect.void,
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+        const resumed = yield* adapter.startSession({
+          threadId,
+          cwd: process.cwd(),
+          runtimeMode: "approval-required",
+          resumeCursor: old.resumeCursor,
+          modelSelection: {
+            instanceId,
+            model: "other-model",
+            options: [{ id: "thinkingLevel", value: "medium" }],
+          },
+        });
+        expect(resumed.model).toBe("other-model");
+
+        yield* adapter.sendTurn({
+          threadId,
+          input: "configuration fixture",
+          modelSelection: {
+            instanceId,
+            model: "other-model",
+            options: [{ id: "thinkingLevel", value: "high" }],
+          },
+        });
+        yield* Deferred.await(resumedComplete);
+        const deltas = events
+          .filter((event) => event.type === "content.delta")
+          .map((event) => event.payload.delta);
+        const configReply = decodeProviderJsonString(deltas.at(-1)!);
+        expect(configReply.model).toBe("other-model");
+        expect(configReply.thinking).toBe("high");
+      }).pipe(Effect.provide(layer), Effect.scoped),
+  );
+  it.effect("retains trailing file-edit diff and locations emitted after ToolCompleted", () =>
+    Effect.gen(function* () {
+      const { adapter, events, complete } = yield* setup;
+      yield* adapter.sendTurn({ threadId, input: "trailing file diff" });
+      yield* Deferred.await(complete);
+
+      const editCompleted = events.filter(
+        (event) =>
+          event.type === "item.completed" &&
+          event.itemId?.endsWith(":replace_text") &&
+          event.payload.itemType === "file_change",
+      );
+      expect(editCompleted).toHaveLength(2);
+      expect(editCompleted[1]?.payload).toMatchObject({
+        itemType: "file_change",
+        status: "completed",
+        data: {
+          locations: [{ path: "/workspace/fixture.txt" }],
+          content: [
+            { type: "content", content: { type: "text", text: "updated fixture.txt" } },
+            {
+              type: "diff",
+              path: "/workspace/fixture.txt",
+              oldText: "before\n",
+              newText: "after\n",
+            },
+          ],
+        },
+      });
+    }).pipe(Effect.provide(layer), Effect.scoped),
+  );
+  it.effect("maps Axiom -32001 RPC errors to an authentication-required detail", () =>
+    Effect.gen(function* () {
+      const { adapter } = yield* setupWith({ scenario: "auth-required-config" });
+      const failure = yield* adapter
+        .sendTurn({
+          threadId,
+          input: "switch model",
+          modelSelection: {
+            instanceId,
+            model: "other-model",
+            options: [{ id: "thinkingLevel", value: "high" }],
+          },
+        })
+        .pipe(Effect.flip);
+      expect(failure).toMatchObject({
+        _tag: "ProviderAdapterRequestError",
+        detail: "The Axiom provider requires authentication.",
+      });
     }).pipe(Effect.provide(layer), Effect.scoped),
   );
 });

@@ -22,6 +22,7 @@ import {
   AxiomAccount,
   AxiomModels,
   decodeAxiom,
+  isAdmittedAxiomProvider,
   makeAxiomBackgroundControl,
   type AxiomModel,
 } from "../acp/AxiomAcpSupport.ts";
@@ -156,7 +157,7 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
             ? (yield* client.raw
                 .request("_axiom/models/list", {})
                 .pipe(Effect.flatMap((value) => decodeAxiom(AxiomModels, value)))).models
-                .filter((model) => ["near", "tinfoil"].includes(model.providerId))
+                .filter((model) => isAdmittedAxiomProvider(model.providerId))
                 .map(axiomModelToCafe)
             : [];
           const accountRateLimits = authenticated
@@ -260,7 +261,7 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
             return (yield* client.raw
               .request("_axiom/models/list", {})
               .pipe(Effect.flatMap((value) => decodeAxiom(AxiomModels, value)))).models
-              .filter((model) => ["near", "tinfoil"].includes(model.providerId))
+              .filter((model) => isAdmittedAxiomProvider(model.providerId))
               .map(axiomModelToCafe);
           }).pipe(
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

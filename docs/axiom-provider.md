@@ -70,7 +70,16 @@ Cafe never retries a background check with interactive permissions.
 - Desktop startup negotiates bootstrap and Agent support, creates the thread
   under Axiom's desktop chat root, then binds its Agent to Cafe's admitted project
   directory before accepting a prompt. The process itself launches in the Cafe
-  project. Native thread IDs and account ownership stay with Axiom.
+  project. Native thread IDs and account ownership stay with Axiom. On desktop
+  resume (`session/load`), Cafe requests `skipHistoryReplay: true` and keeps
+  server-side catalog validation enabled while skipping client-side
+  `configOptions` allowlist gating so users can switch model or thinking level
+  beyond `local_restore`'s single-option snapshot.
+- Tool lifecycle updates retain a bounded FIFO cache of completed tool calls so
+  trailing `DiffAvailable` updates (`diff` content and `locations`) emitted after
+  `ToolCompleted` merge with earlier text output and reach the work log. Web tool
+  presentation recognizes both current native `": "` suffixes and legacy `" · "`
+  suffixes for `web_search` and `fetch_url`.
 - Full access enables Agent with the native `full_access` tool policy.
 - Approval replies select the exact offered option identifier. Session approval
   selects only `allow_exact_session`, never a guessed prefix grant. Cancel uses
@@ -93,10 +102,11 @@ Cafe never retries a background check with interactive permissions.
   document extraction is not substituted for native file bytes.
 - Stop sends native cancellation before retiring prompt ownership. Prompt
   generation has no Cafe silence deadline. Startup/control reads are bounded.
-- Native RPC failures produce failed turns with sanitized feedback. A legacy
-  native `end_turn` without authenticated completion also fails for ordinary
-  inference; it cannot appear as a successful empty answer. Explicit native
-  commands need no inference receipt, and cancellation remains distinct.
+- Native RPC failures (including `-32001` authentication-required rejections) produce
+  failed turns with sanitized feedback. A legacy native `end_turn` without
+  authenticated completion also fails for ordinary inference; it cannot appear as
+  a successful empty answer. Explicit native commands need no inference receipt,
+  and cancellation remains distinct.
 - A native process exit settles active work, releases pending interactions and
   leaves the durable account-bound resume cursor available for recovery.
   Loading never silently starts an unrelated native conversation.
@@ -224,16 +234,22 @@ authenticated completion for every observed request. Cancelled/incomplete output
 and later billing reconciliation cannot become verified. Expiring a cached report
 does not revoke an already authenticated reply.
 
-NEAR evidence describes its attested worker/key checks. Tinfoil evidence describes
-its SNP router and accepted build/TLS/HPKE verification chain. The inspector
+NEAR evidence describes its attested worker/key checks (`near-tdx-nvidia-v2`,
+`near-tdx-nvidia-gateway-v1`, `near-tdx-nvidia-gateway-v2`). Tinfoil evidence
+describes its SNP router and accepted build/TLS/HPKE verification chain.
+AstreaAI direct evidence (`axiom-direct`, `axiom-snp-nvidia-v1` /
+`axiom-pool-e2ee-v1`) describes measured AMD SEV-SNP + NVIDIA confidential GPU
+worker attestation and admits only non-degraded `verified` reports. The inspector
 retains the actual checks and provenance rather than claiming independently
 verified GPU quotes or arbitrary model weights/source code.
 
-Intel's exact OutOfDate posture can be accepted only after a current NEAR warning
-and explicit checkbox/action for the current model/runtime. Consent belongs to
-that native process and expires on restart. Accepted evidence is degraded and
-retains the failed posture check. Expired evidence, invalid signatures, key/model
-or TLS binding failures and other verification failures are not overridable.
+Intel's exact OutOfDate posture (`Intel TDX`, `NEAR gateway (Intel TDX)`, or
+gateway-v2 `Worker 2..16 (Intel TDX)`) can be accepted only after a current NEAR
+warning and explicit checkbox/action for the current model/runtime. Consent
+belongs to that native process and expires on restart. Accepted evidence is
+degraded and retains the failed posture check. Expired evidence, invalid
+signatures, key/model or TLS binding failures and other verification failures
+are not overridable.
 
 Inference encryption is separate from local storage. Axiom's encrypted native
 store does not encrypt Cafe's separate conversation database, workspace files,
@@ -242,12 +258,14 @@ Enabled web searches use external tools; their queries are outside inference enc
 
 ## Protocol provenance and qualification
 
-The reviewed source copy declares AxiomCLI **0.1.22**. Its source files
-`apps/axiomcli/src/acp/{server,sessions,settings,prompts,security,account}.rs`,
+The reviewed source copy declares AxiomCLI **0.1.37** (`axiom-desktop` dev
+`4d3e819`). Its source files
+`apps/axiomcli/src/acp/{server,sessions,settings,prompts,security,account,catalog}.rs`,
 `crates/axiom-acp-extension/src/lib.rs`, the v0.2 JSON Schema,
-`crates/axiom-inference/src/{attachments,accounting}.rs` and its native security
-guide define this adapter's contract. This is compatibility review, not proof
-that a local source copy built a particular installed binary.
+`crates/axiom-inference/src/{attachments,accounting}.rs`,
+`crates/axiom-secure-client/src/providers/{near,tinfoil,direct}.rs` and its native
+security guide define this adapter's contract. This is compatibility review, not
+proof that a local source copy built a particular installed binary.
 
 Cafe negotiates ACP v1, extension family 0, account@2, modelCatalog@1,
 threadCatalog@1, timeline@2, attachments@2, activity@2, securityEvidence@4,
@@ -255,9 +273,11 @@ steering@1, compaction@1 and commandInvocation@1. New desktop sessions also
 require desktopChat@1, desktopAgent@1, desktopMcp@2 and webConsent@1. Reviewed
 activity and desktop MCP versions 1 and 2 are accepted; unknown versions and
 missing required contracts are refused with the affected feature named.
-Security evidence remains exactly version 4. Billing@4 reads are optional;
-the newer billing@7 credit UI and image-generation/resource parity remain
-follow-up work. Incompatible required versions fail visibly without weakening
+Security evidence remains exactly version 4. AxiomCLI 0.1.37 advertises
+`billing: 9`, `videoGeneration: 0`, `videoResources: 1`, `sessionContinuation: 1`,
+and `composer: 1`; Cafe requests `billing: 7` for `credits@3` credit summaries and
+keeps older billing@4 fallback reads while ignoring unnegotiated extensions.
+Incompatible required versions fail visibly without weakening
 the verification policy. The upstream ACP
 runtime/package version is independent of these contract versions.
 
@@ -274,19 +294,35 @@ and [repair plan](axiom-provider-repair-plan.md). A checked-in public snapshot
 qualifies that reviewed contract; the opt-in native probe qualifies the selected
 binary's actual advertisement.
 
-Native protocol-only qualification is explicit:
+Opt-in native qualification against an installed release binary:
 
 ```sh
 CAFE_AXIOMCLI_PATH=/Applications/Axiom.app/Contents/Resources/bin/axiomcli \
   corepack yarn workspace @cafeai/cafe-code test:e2e:axiom
 ```
 
-This initializes the configured native binary and checks its advertised contract;
-it replaces the child environment, uses temporary storage roots and nonproduction
-loopback service origins, suppresses macOS Keychain UI, creates no conversation
-and sends no inference request. Native sign-in,
-deployed hardware verification, a real authenticated reply, long-running tool
-cleanup and other-host behavior require separate live qualification. Source,
+Opt-in full non-billable lifecycle qualification including a debug `axiomcli`
+build (`AXIOMCLI_TEST_RUNNER` deterministic multi-turn, `workspace_edit` +
+trailing diff, `approval`, `questions`, `blocking` cancel, and cleanup):
+
+```sh
+CAFE_AXIOMCLI_PATH=/Applications/Axiom.app/Contents/Resources/bin/axiomcli \
+CAFE_AXIOMCLI_DEBUG_PATH=/path/to/axiom-desktop/target/debug/axiomcli \
+  corepack yarn workspace @cafeai/cafe-code test:e2e:axiom
+```
+
+Both modes replace the child environment, use temporary storage roots and
+loopback origins (`https://127.0.0.1:1` or an ephemeral pinned loopback HTTPS
+server), suppress macOS Keychain UI on probes, create no user-project edits,
+and send no billable inference request. Note that on macOS with an isolated
+temporary `HOME` (no user Keychain), release `axiomcli` fails closed at local
+encrypted SQLite opening even after loopback HTTPS authentication succeeds;
+the debug-runner tests pair isolated unencrypted fixture storage
+(`local-test-account`) with ephemeral loopback HTTPS key validation to exercise
+the persistent SQLite conversation/tool/cancel lifecycle without Keychain or
+inference charges. Native sign-in, deployed
+hardware verification, a real authenticated billable reply, long-running tool
+cleanup and other-host behavior remain separate live qualification. Source,
 synthetic and local macOS evidence do not establish native Windows/Linux provider
 qualification. Required repository checks end with `yarn build:desktop --force`.
 

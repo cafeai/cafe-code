@@ -35,9 +35,11 @@ let agent = {
 };
 const persist = () => {
   if (desktop)
-    writeFileSync(join(fixtureRoot!, sessionId + ".json"), JSON.stringify({ cwd, agent }), {
-      mode: 0o600,
-    });
+    writeFileSync(
+      join(fixtureRoot!, sessionId + ".json"),
+      JSON.stringify({ cwd, agent, model, thinking }),
+      { mode: 0o600 },
+    );
 };
 let mcp = {
   revision: 0,
@@ -134,9 +136,28 @@ const configs = () => [
     ],
   },
 ];
-const setup = () => ({
+const setup = (localRestore = false) => ({
   sessionId,
-  configOptions: configs(),
+  configOptions: localRestore
+    ? [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: model,
+          options: [{ value: model, name: model }],
+        },
+        {
+          id: "thinking",
+          name: "Thinking",
+          category: "thought_level",
+          type: "select",
+          currentValue: thinking,
+          options: [{ value: thinking, name: thinking }],
+        },
+      ]
+    : configs(),
   modes: {
     currentModeId: mode,
     availableModes: [
@@ -301,6 +322,32 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       result(id, {});
       break;
     case "_axiom/models/list":
+      if (scenario === "admitted-catalog") {
+        result(id, {
+          models: [
+            ["tinfoil-model", "tinfoil", "Tinfoil"],
+            ["near-model", "near", "NEAR AI"],
+            ["direct:qwen3.8-27b", "axiom-direct", "AstreaAI"],
+            ["axiom-test-model", "axiom", "Axiom"],
+            ["pool-model", "axiom-pool", "Axiom Pool"],
+            ["chutes-model", "chutes", "Chutes"],
+          ].map(([modelId, providerId, providerLabel]) => ({
+            id: modelId,
+            label: `${providerLabel} · ${modelId}`,
+            shortLabel: modelId,
+            providerId,
+            providerLabel,
+            upstreamModel: modelId,
+            thinkingLevels: ["medium", "high"],
+            contextWindowTokens: 100000,
+            maxOutputTokens: 4000,
+            autoCompactThresholdTokens: 85000,
+            supportsImages: true,
+            fileMimeTypes: ["application/pdf"],
+          })),
+        });
+        break;
+      }
       result(id, {
         models: ["test-model", "other-model"].map((id) => ({
           id,
@@ -323,6 +370,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (method === "session/load") {
         sessionId = params.sessionId;
         if (desktop) {
+          if (params._meta?.axiom?.skipHistoryReplay !== true) {
+            reject(id, "Desktop load requires skipHistoryReplay metadata");
+            break;
+          }
           const saved = JSON.parse(readFileSync(join(fixtureRoot!, sessionId + ".json"), "utf8"));
           if (params.cwd !== saved.cwd) {
             reject(id, "Desktop load requires saved native cwd");
@@ -330,6 +381,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           }
           cwd = saved.cwd;
           agent = saved.agent;
+          if (typeof saved.model === "string") model = saved.model;
+          if (typeof saved.thinking === "string") thinking = saved.thinking;
         } else cwd = params.cwd;
       } else if (desktop) {
         if (params.cwd !== fixtureRoot) {
@@ -344,7 +397,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         agent.defaultWorkingDirectory = cwd;
         persist();
       }
-      result(id, setup());
+      result(id, setup(desktop && method === "session/load"));
       notify("session/update", {
         sessionId,
         update: {
@@ -358,8 +411,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       break;
     case "session/set_config_option":
+      if (scenario === "auth-required-config" && params.value === "other-model") {
+        write({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32001, message: "Authentication required." },
+        });
+        break;
+      }
       if (params.configId === "model") model = params.value;
       else if (params.configId === "thinking") thinking = params.value;
+      persist();
       result(id, { configOptions: configs() });
       break;
     case "session/set_mode":
@@ -496,6 +558,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         pending = undefined;
         break;
       }
+      if (mode === "none") {
+        notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: `notice:${nativeTurn}`,
+            content: { type: "text", text: 'Fixture notice {"wrong":true}\n' },
+          },
+        });
+      }
       notify("session/update", {
         sessionId,
         update: {
@@ -515,6 +587,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
                   ? JSON.stringify({
                       frontend,
                       agent,
+                      model,
                       thinking,
                       webEnabled: params._meta.axiom.webEnabled,
                       agentRevision: params._meta.axiom.agentRevision,
@@ -532,6 +605,53 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         pending = undefined;
         break;
       }
+      if (prompt.includes("trailing file diff")) {
+        const editCallId = `${nativeTurn}:replace_text`;
+        notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: editCallId,
+            kind: "edit",
+            status: "pending",
+            title: "Editing fixture.txt: replace_text",
+            rawInput: { path: "fixture.txt", old: "before\n", new: "after\n" },
+          },
+        });
+        notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: editCallId,
+            status: "in_progress",
+            content: [{ type: "content", content: { type: "text", text: "updated fixture.txt" } }],
+          },
+        });
+        notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: editCallId,
+            status: "completed",
+          },
+        });
+        notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: editCallId,
+            content: [
+              {
+                type: "diff",
+                path: "/workspace/fixture.txt",
+                oldText: "before\n",
+                newText: "after\n",
+              },
+            ],
+            locations: [{ path: "/workspace/fixture.txt" }],
+          },
+        });
+      }
       if (prompt.includes("native web tools")) {
         for (const [name, rawInput] of [
           ["web_search", { query: "fixture web query" }],
@@ -546,7 +666,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
               toolCallId,
               kind: "search",
               status: "pending",
-              title: `Search fixture · ${name}`,
+              title:
+                name === "web_search"
+                  ? "Searching the web: web_search"
+                  : name === "fetch_url"
+                    ? "Fetching URL: fetch_url"
+                    : "Searching files: search_text",
               rawInput,
             },
           });
