@@ -425,6 +425,13 @@ jobs:
       - name: Install dependencies
         run: corepack yarn install --immutable
 
+      # Two locked bridge dependencies request rust-src from their own
+      # toolchain files. Complete the selected compiler's installation once
+      # before Cargo can start concurrent rustup proxies in those directories.
+      - name: Prepare Rust sources for native macOS packaging
+        if: runner.os == 'macOS'
+        run: rustup component add rust-src
+
       - name: Build native artifact
         # electron-builder writes its error explanations to stdout. Retain them
         # in the job log instead of reporting only the wrapper's exit code.

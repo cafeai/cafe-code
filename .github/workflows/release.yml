@@ -166,6 +166,13 @@ jobs:
         if: runner.os != 'macOS'
         run: corepack yarn ${{ matrix.command }}
 
+      # Two locked bridge dependencies request rust-src from their own
+      # toolchain files. Complete the selected compiler's installation once
+      # before Cargo can start concurrent rustup proxies in those directories.
+      - name: Prepare Rust sources for native macOS packaging
+        if: runner.os == 'macOS'
+        run: rustup component add rust-src
+
       - name: Build signed and notarized macOS artifact
         if: runner.os == 'macOS'
         shell: bash
