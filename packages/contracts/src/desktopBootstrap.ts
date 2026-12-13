@@ -3,6 +3,11 @@ import * as Schema from "effect/Schema";
 import { PortSchema } from "./baseSchemas.ts";
 import { ProviderDaemonClientConfig } from "./providerDaemon.ts";
 
+// The Debug desktop gives its backend a one-shot output pipe. The only
+// possible request is a graceful relaunch of the parent that owns that pipe.
+export const DESKTOP_RESTART_FD = 6;
+export const DESKTOP_RESTART_BYTE = 1;
+
 /** Private desktop evidence for discarding stale routes after a POSIX drain.
  * The primary, supervisor and public connection descriptors never carry it. */
 export const DrainingProviderDaemonClientConfig = Schema.Struct({
@@ -36,6 +41,9 @@ export const DesktopBackendBootstrap = Schema.Struct({
   startupProgressFd: Schema.optional(Schema.Literal(4)),
   // Mac desktop only: the actual child's content-free power-state lease pipe.
   desktopPowerStateFd: Schema.optional(Schema.Literal(5)),
+  desktopRestartFd: Schema.optional(Schema.Literal(DESKTOP_RESTART_FD)),
+  // This pair belongs only to this child. The desktop remains the sole writer.
+  desktopPluginFds: Schema.optional(Schema.Tuple([Schema.Literal(7), Schema.Literal(8)])),
   otlpTracesUrl: Schema.optional(Schema.String),
   otlpMetricsUrl: Schema.optional(Schema.String),
   providerDaemon: Schema.optional(ProviderDaemonClientConfig),

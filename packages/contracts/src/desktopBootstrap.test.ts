@@ -47,6 +47,18 @@ describe("desktop private readiness bootstrap", () => {
       expect(isDesktopBackendBootstrap({ ...legacyEnvelope, desktopPowerStateFd })).toBe(false);
     }
   });
+  it("admits only the exact plugin command and response pipes together", () => {
+    expect(isDesktopBackendBootstrap({ ...legacyEnvelope, desktopPluginFds: [7, 8] })).toBe(true);
+    for (const desktopPluginFds of [[7], [8, 7], [6, 8], [7, 5], ["7", "8"], [7, 8, 9], null]) {
+      expect(isDesktopBackendBootstrap({ ...legacyEnvelope, desktopPluginFds })).toBe(false);
+    }
+  });
+  it("keeps restart authority separate from bootstrap, progress and power descriptors", () => {
+    expect(isDesktopBackendBootstrap({ ...legacyEnvelope, desktopRestartFd: 6 })).toBe(true);
+    for (const desktopRestartFd of [0, 3, 4, 5, 7, "6", null]) {
+      expect(isDesktopBackendBootstrap({ ...legacyEnvelope, desktopRestartFd })).toBe(false);
+    }
+  });
   it("retains legacy omission and admits only exact 32-byte lowercase hex keys", () => {
     expect(isDesktopBackendBootstrap(legacyEnvelope)).toBe(true);
     expect(

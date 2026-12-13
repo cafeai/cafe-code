@@ -51,6 +51,7 @@ export const SET_CLIENT_SETTINGS_CHANNEL = "desktop:set-client-settings";
 export const GET_MACHINE_SETTINGS_CHANNEL = "desktop:get-machine-settings";
 export const SET_MACHINE_SETTINGS_CHANNEL = "desktop:set-machine-settings";
 export const GET_SYSTEM_IDLE_SECONDS_CHANNEL = "desktop:get-system-idle-seconds";
+export const RENDER_PLUGINS_CHANGED_CHANNEL = "desktop:render-plugins-changed";
 export const GET_DEVICE_PREFERENCES_CHANNEL = "desktop:get-device-preferences";
 export const SET_DEVICE_PREFERENCES_CHANNEL = "desktop:set-device-preferences";
 export const GET_DEVICE_KEYBINDINGS_CHANNEL = "desktop:get-device-keybindings";

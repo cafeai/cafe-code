@@ -36,6 +36,7 @@ import {
   DEFAULT_TIMESTAMP_FORMAT,
   DEFAULT_UI_LANGUAGE_PREFERENCE,
   DefaultEditorSelection,
+  EnabledRenderPlugins,
   InterfaceScalePercent,
   PowerSaveBlockerMode,
   SidebarStarMotion,
@@ -85,7 +86,35 @@ export function isMachineSettingsKey(value: string): value is MachineSettingsKey
 
 // ── Tier 2: Device-local preferences (this client/device only) ──────────────
 
+// File imports can be much larger than the validated drawing. Keep snapshots,
+// preference writes and inline desktop management commands independently bounded.
+export const MAX_INSTALLED_RENDER_PLUGINS = 16;
+export const MAX_RENDER_PLUGIN_BYTES = 128 * 1024 * 1024;
+export const MAX_INLINE_RENDER_PLUGIN_BYTES = 1024 * 1024;
+export const InlineRenderPluginSource = Schema.String.check(
+  Schema.isMaxLength(MAX_INLINE_RENDER_PLUGIN_BYTES),
+  Schema.makeFilter(
+    (text) =>
+      text.length * 3 <= MAX_INLINE_RENDER_PLUGIN_BYTES ||
+      new TextEncoder().encode(text).byteLength <= MAX_INLINE_RENDER_PLUGIN_BYTES,
+  ),
+);
+// An unsupported version must remain removable without invalidating its neighbors.
+const InstalledRenderPlugins = Schema.Array(InlineRenderPluginSource).check(
+  Schema.isMaxLength(MAX_INSTALLED_RENDER_PLUGINS),
+);
+
+export const RenderPluginPreferences = Schema.Struct({
+  installedRenderPlugins: InstalledRenderPlugins,
+  enabledRenderPlugins: EnabledRenderPlugins,
+});
+export type RenderPluginPreferences = typeof RenderPluginPreferences.Type;
+
 export const DevicePreferencesSchema = Schema.Struct({
+  installedRenderPlugins: InstalledRenderPlugins.pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  enabledRenderPlugins: EnabledRenderPlugins.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   languagePreference: UiLanguagePreference.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_UI_LANGUAGE_PREFERENCE)),
   ),
@@ -167,6 +196,8 @@ export const DevicePreferencesSchema = Schema.Struct({
 export type DevicePreferences = typeof DevicePreferencesSchema.Type;
 
 export const DevicePreferencesPatch = Schema.Struct({
+  installedRenderPlugins: Schema.optionalKey(InstalledRenderPlugins),
+  enabledRenderPlugins: Schema.optionalKey(EnabledRenderPlugins),
   languagePreference: Schema.optionalKey(UiLanguagePreference),
   chatClickBehavior: Schema.optionalKey(ChatClickBehavior),
   showDeskTabs: Schema.optionalKey(Schema.Boolean),
@@ -216,11 +247,18 @@ export function isDevicePreferencesKey(value: string): value is DevicePreference
 }
 
 export function extractDevicePreferences(
-  source: Pick<ClientSettings, DevicePreferencesKey>,
+  source: Pick<
+    ClientSettings,
+    Exclude<DevicePreferencesKey, "enabledRenderPlugins" | "installedRenderPlugins">
+  >,
   options?: { readonly includeNotifications?: boolean },
 ): DevicePreferences {
   const includeNotifications = options?.includeNotifications ?? true;
   return {
+    // A legacy snapshot (including the server seed on first write) can never
+    // opt this device into a renderer plugin.
+    installedRenderPlugins: [],
+    enabledRenderPlugins: [],
     languagePreference: source.languagePreference,
     chatClickBehavior: source.chatClickBehavior,
     showDeskTabs: source.showDeskTabs,

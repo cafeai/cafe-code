@@ -7,7 +7,7 @@ import {
   getDevicePreferences,
   getMachineSettings,
   getSystemIdleSeconds,
-  installDeviceKeybindingsSubscription,
+  installDeviceSettingsSubscriptions,
   removeDeviceKeybinding,
   setDevicePreferences,
   setMachineSettings,
@@ -82,7 +82,7 @@ export const installDesktopIpcHandlers = Effect.gen(function* () {
   yield* ipc.handle(getDeviceKeybindings);
   yield* ipc.handle(upsertDeviceKeybinding);
   yield* ipc.handle(removeDeviceKeybinding);
-  yield* installDeviceKeybindingsSubscription;
+  yield* installDeviceSettingsSubscriptions;
   yield* ipc.handle(setPowerSaveBlockerState);
   yield* ipc.handle(getMacKeepAwakeState);
   yield* ipc.handle(setMacKeepAwakeIntent);

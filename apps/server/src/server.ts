@@ -35,6 +35,8 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerConfig } from "./config.ts";
 import { startDesktopPowerState } from "./desktopPowerState.ts";
+import { DesktopPluginsLive } from "./desktopPlugins.ts";
+import { DesktopRestartLive } from "./desktopRestart.ts";
 import { fileAttachmentRouteLayer } from "./fileAttachmentHttp.ts";
 import { ChatImagesLive } from "./chatImages/service.ts";
 import { ChatImagePublicationLive } from "./chatImages/reactor.ts";
@@ -509,6 +511,7 @@ export const makeServerLayer = Layer.unwrap(
     );
 
     return serverApplicationLayer.pipe(
+      Layer.provide(Layer.merge(DesktopPluginsLive, DesktopRestartLive)),
       Layer.provideMerge(RelayRuntimeLive),
       Layer.provideMerge(RuntimeServicesLive),
       Layer.provideMerge(BrandingImageStoreLive),

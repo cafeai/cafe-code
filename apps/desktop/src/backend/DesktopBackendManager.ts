@@ -21,6 +21,8 @@ import { HttpClient } from "effect/unstable/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import {
+  DESKTOP_RESTART_BYTE,
+  DESKTOP_RESTART_FD,
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
 } from "@cafecode/contracts";
@@ -44,7 +46,15 @@ import {
   makeBackendStartupDeadline,
 } from "@cafecode/shared/backendStartupProgress";
 
+import {
+  DesktopPluginRequest,
+  makePluginFrameDecoder,
+  pluginFrame,
+  type DesktopPluginHandler,
+} from "@cafecode/shared/desktopPlugins";
+import { DesktopDevicePreferences } from "../settings/DesktopDevicePreferences.ts";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
+import { DesktopDebugRestart } from "../app/DesktopLifecycle.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import { DesktopMacKeepAwake } from "../app/DesktopMacKeepAwake.ts";
@@ -130,6 +140,8 @@ class BackendHealthCheckFailedError extends Data.TaggedError("BackendHealthCheck
 type BackendProcessError = BackendProcessBootstrapEncodeError | BackendProcessSpawnError;
 
 interface RunBackendProcessOptions extends DesktopBackendStartConfig {
+  readonly managePlugins: DesktopPluginHandler;
+  readonly onDesktopRestart?: Effect.Effect<void>;
   readonly macPower?: Context.Service.Shape<typeof DesktopMacKeepAwake>;
   readonly onStarted?: (
     pid: number,
@@ -447,8 +459,19 @@ const runBackendProcess = Effect.fn("runBackendProcess")(function* (
   // Mint for the actual spawn, never for saved manager configuration. Retries
   // using the same bootstrap intent must not accept a previous child's proof.
   const readinessToken = mintBackendReadinessToken();
+  // Only a source Debug desktop with a separate session owner can relaunch
+  // without taking the running providers down with its backend. Re-derive the
+  // capability for each actual spawn, ignoring any saved descriptor.
+  const onDesktopRestart =
+    options.bootstrap.dataProfile === "debug" &&
+    options.bootstrap.providerDaemon?.transport === "ipc" &&
+    options.bootstrap.providerDaemon.daemonId !== undefined
+      ? options.onDesktopRestart
+      : undefined;
   const bootstrapJson = yield* encodeBootstrapJson({
     ...options.bootstrap,
+    desktopPluginFds: [7, 8],
+    desktopRestartFd: onDesktopRestart ? DESKTOP_RESTART_FD : undefined,
     desktopReadinessToken: readinessToken,
     startupProgressFd: BACKEND_STARTUP_PROGRESS_FD,
     ...(powerOwner ? { desktopPowerStateFd: 5 as const } : {}),
@@ -478,6 +501,9 @@ const runBackendProcess = Effect.fn("runBackendProcess")(function* (
         // startup window, and unrelated/adopted processes cannot write here.
         fd4: { type: "output" },
         ...(powerOwner ? { fd5: { type: "output" as const } } : {}),
+        fd7: { type: "output" },
+        fd8: { type: "input" },
+        ...(onDesktopRestart ? { fd6: { type: "output" as const } } : {}),
       },
     },
   );
@@ -523,6 +549,40 @@ const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     );
   }
   const terminationStarted = yield* Ref.make(false);
+  // Only this exact child has the command/reply pair. Backpressure on
+  // replies also bounds command admission. No ambient socket or file lookup.
+  yield* handle.getOutputFd(7).pipe(
+    Stream.map(makePluginFrameDecoder(DesktopPluginRequest)),
+    Stream.flattenIterable,
+    Stream.mapEffect(({ sequence, command }) =>
+      Effect.gen(function* () {
+        const result = (yield* Ref.get(terminationStarted))
+          ? ({ kind: "error", reason: "unavailable" } as const)
+          : yield* options.managePlugins(command);
+        return pluginFrame({ sequence, result });
+      }),
+    ),
+    Stream.run(handle.getInputFd(8)),
+    Effect.catchCause(() => logBackendManagerWarning("desktop plugin channel unavailable", {})),
+    Effect.forkIn(processScope),
+  );
+  if (onDesktopRestart) {
+    // The authenticated HTTP response owns the handoff. A single byte is the
+    // entire protocol. EOF, malformed input and a retiring child grant nothing.
+    yield* handle.getOutputFd(DESKTOP_RESTART_FD).pipe(
+      Stream.take(1),
+      Stream.runForEach((bytes) =>
+        Effect.gen(function* () {
+          if (bytes.length !== 1 || bytes[0] !== DESKTOP_RESTART_BYTE) return;
+          if (!(yield* handle.isRunning.pipe(Effect.orElseSucceed(() => false)))) return;
+          if (yield* Ref.get(terminationStarted)) return;
+          yield* onDesktopRestart;
+        }),
+      ),
+      Effect.catch(() => logBackendManagerWarning("desktop restart pipe unavailable", {})),
+      Effect.forkIn(processScope),
+    );
+  }
   const terminate = (grace: Duration.Duration = DEFAULT_BACKEND_TERMINATE_GRACE) =>
     Effect.gen(function* () {
       yield* Effect.gen(function* () {
@@ -644,6 +704,8 @@ const makeDesktopBackendManager = Effect.fn("makeDesktopBackendManager")(functio
   const parentScope = yield* Scope.Scope;
   const fileSystem = yield* FileSystem.FileSystem;
   const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+  const preferences = yield* DesktopDevicePreferences;
+  const { request: requestDesktopRestart } = yield* DesktopDebugRestart;
   const backendOutputLog = yield* DesktopObservability.DesktopBackendOutputLog;
   const desktopState = yield* DesktopState.DesktopState;
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
@@ -836,6 +898,37 @@ const makeDesktopBackendManager = Effect.fn("makeDesktopBackendManager")(functio
 
         const program = runBackendProcess({
           ...config,
+          managePlugins: (command) =>
+            Effect.gen(function* () {
+              const latest = yield* Ref.get(state);
+              const active = Option.getOrUndefined(latest.active);
+              if (
+                !latest.desiredRunning ||
+                !latest.ready ||
+                active?.id !== runId ||
+                !active.authenticatedReady ||
+                (yield* Ref.get(desktopState.quitting))
+              ) {
+                return { kind: "error", reason: "unavailable" } as const;
+              }
+              return yield* preferences.managePlugins(command);
+            }),
+          ...(requestDesktopRestart
+            ? {
+                onDesktopRestart: Effect.gen(function* () {
+                  const latest = yield* Ref.get(state);
+                  const active = Option.getOrUndefined(latest.active);
+                  if (
+                    !latest.desiredRunning ||
+                    !latest.ready ||
+                    active?.id !== runId ||
+                    !active.authenticatedReady
+                  )
+                    return;
+                  yield* requestDesktopRestart;
+                }),
+              }
+            : {}),
           ...(Option.isSome(macPower) ? { macPower: macPower.value } : {}),
           onStarted: Effect.fn("desktop.backendManager.onStarted")(function* (pid, terminate) {
             yield* updateActiveRun(runId, (run) => ({

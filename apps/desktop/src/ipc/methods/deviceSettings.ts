@@ -1,5 +1,6 @@
 import {
   DevicePreferencesSchema,
+  RenderPluginPreferences,
   MachineSettingsPatch,
   MachineSettingsSchema,
   ResolvedKeybindingsConfig,
@@ -77,11 +78,17 @@ export const getDevicePreferences = makeIpcMethod({
 
 export const setDevicePreferences = makeIpcMethod({
   channel: IpcChannels.SET_DEVICE_PREFERENCES_CHANNEL,
-  payload: DevicePreferencesSchema,
+  payload: Schema.Struct({
+    ...DevicePreferencesSchema.fields,
+    expectedPlugins: Schema.optionalKey(RenderPluginPreferences),
+  }),
   result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.devicePreferences.set")(function* (preferences) {
+  handler: Effect.fn("desktop.ipc.devicePreferences.set")(function* ({
+    expectedPlugins,
+    ...preferences
+  }) {
     const devicePreferences = yield* DesktopDevicePreferences.DesktopDevicePreferences;
-    yield* devicePreferences.set(preferences);
+    yield* devicePreferences.set(preferences, expectedPlugins);
   }),
 });
 
@@ -123,9 +130,13 @@ export const removeDeviceKeybinding = makeIpcMethod({
   }),
 });
 
-export const installDeviceKeybindingsSubscription = Effect.gen(function* () {
+export const installDeviceSettingsSubscriptions = Effect.gen(function* () {
+  const preferences = yield* DesktopDevicePreferences.DesktopDevicePreferences;
   const keybindings = yield* DesktopKeybindings.DesktopKeybindings;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
+  yield* Stream.runForEach(preferences.pluginChanges, (payload) =>
+    electronWindow.sendAll(IpcChannels.RENDER_PLUGINS_CHANGED_CHANNEL, payload),
+  ).pipe(Effect.forkScoped);
   yield* Stream.runForEach(keybindings.streamChanges, (payload) =>
     electronWindow.sendAll(IpcChannels.DEVICE_KEYBINDINGS_CHANGED_CHANNEL, payload),
   ).pipe(Effect.forkScoped);

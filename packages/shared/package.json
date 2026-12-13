@@ -4,6 +4,18 @@
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "exports": {
+    "./test/pluginZip": {
+      "types": "./src/pluginZip.test.fixture.ts",
+      "import": "./src/pluginZip.test.fixture.ts"
+    },
+    "./renderPlugins": {
+      "types": "./src/renderPlugins.ts",
+      "import": "./src/renderPlugins.ts"
+    },
+    "./desktopPlugins": {
+      "types": "./src/desktopPlugins.ts",
+      "import": "./src/desktopPlugins.ts"
+    },
     "./rasterImageHeader": {
       "types": "./src/rasterImageHeader.ts",
       "import": "./src/rasterImageHeader.ts"
@@ -327,6 +339,7 @@
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
+    "fflate": "^0.8.3",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vitest": "catalog:"

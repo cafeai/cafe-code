@@ -1,0 +1,80 @@
+{
+  "palettes": [
+    {
+      "scheme": "dark",
+      "colors": {
+        "canvas": "#0c191f",
+        "panel": "#0e2229",
+        "sidebar": "#08171d",
+        "card": "#132e34",
+        "text": "#eef9f4",
+        "muted": "#adc7c7",
+        "accent": "#7dd9cc",
+        "highlight": "#ffb277"
+      }
+    },
+    {
+      "scheme": "light",
+      "colors": {
+        "canvas": "#fffdf7",
+        "panel": "#f8f5eb",
+        "sidebar": "#f2f0e5",
+        "card": "#ffffff",
+        "text": "#163038",
+        "muted": "#4f6563",
+        "accent": "#12675f",
+        "highlight": "#a4481a"
+      }
+    }
+  ],
+  "art": [
+    {
+      "id": "tide",
+      "width": 64,
+      "height": 24,
+      "paths": [["none", "M0 20Q8 15 16 20Q24 25 32 20Q40 15 48 20Q56 25 64 20", "#5ca69a44", 1.2]]
+    }
+  ],
+  "styles": [
+    {
+      "target": "titleBar",
+      "pattern": {
+        "art": "tide",
+        "size": 84,
+        "repeat": "horizontal"
+      }
+    },
+    {
+      "target": "settingsCard",
+      "radius": 8
+    },
+    {
+      "target": "sentMessage",
+      "radius": 9,
+      "background": "#14393d",
+      "border": "#3d7772",
+      "scheme": "dark"
+    },
+    {
+      "target": "sentMessage",
+      "radius": 9,
+      "background": "#e3f1e9",
+      "border": "#9bc8bc",
+      "scheme": "light"
+    },
+    {
+      "target": "composer",
+      "state": "focus",
+      "border": "#43b3a3",
+      "glow": "#43b3a32b"
+    },
+    {
+      "target": "progress",
+      "background": {
+        "kind": "linear",
+        "angle": 90,
+        "colors": ["#369992", "#f4b16e"]
+      }
+    }
+  ]
+}

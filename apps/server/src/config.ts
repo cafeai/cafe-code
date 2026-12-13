@@ -87,6 +87,8 @@ export interface ServerConfigShape extends ServerDerivedPaths {
   readonly desktopReadinessToken?: string;
   readonly startupProgressFd?: 4;
   readonly desktopPowerStateFd?: 5;
+  readonly desktopRestartFd?: 6;
+  readonly desktopPluginFds?: readonly [7, 8];
   readonly autoBootstrapProjectFromCwd: boolean;
   readonly logWebSocketEvents: boolean;
   readonly providerDaemon?: ProviderDaemonClientConfig | undefined;

@@ -1,5 +1,7 @@
 import {
   DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_DEVICE_PREFERENCES,
+  type RenderPluginPreferences,
   EnvironmentId,
   IsoDateTime,
   ThreadId,
@@ -76,6 +78,71 @@ afterEach(() => {
 });
 
 describe("Device preferences, device keybindings, Desk sync, and read cursors", () => {
+  it("keeps a newer desktop plugin notification while loading the rest of the device settings", async () => {
+    let publish: ((plugins: RenderPluginPreferences) => void) | undefined;
+    const stop = vi.fn();
+    vi.stubGlobal("window", {
+      desktopBridge: {
+        getDevicePreferences: async () => ({
+          ...DEFAULT_DEVICE_PREFERENCES,
+          languagePreference: "ko",
+        }),
+        onRenderPluginsChanged: (listener: (plugins: RenderPluginPreferences) => void) => {
+          publish = listener;
+          return stop;
+        },
+      },
+    });
+    const hydration = hydrateDevicePreferences();
+    publish?.({ installedRenderPlugins: ["new"], enabledRenderPlugins: ["new"] });
+    await hydration;
+    expect(getDevicePreferencesSnapshot()).toMatchObject({
+      languagePreference: "ko",
+      installedRenderPlugins: ["new"],
+      enabledRenderPlugins: ["new"],
+    });
+    __resetDevicePreferencesForTests();
+    expect(stop).toHaveBeenCalledOnce();
+  });
+  it("reports a failed plugin write without losing the current session's selection", async () => {
+    await hydrateDevicePreferences();
+    const failed = vi.fn();
+    vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new Error("quota");
+    });
+    updateDevicePreferences({ enabledRenderPlugins: ["firefly"] }, failed);
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(getDevicePreferencesSnapshot().enabledRenderPlugins).toEqual(["firefly"]);
+    __resetDevicePreferencesForTests();
+    await hydrateDevicePreferences();
+    expect(getDevicePreferencesSnapshot().enabledRenderPlugins).toEqual([]);
+  });
+
+  it("enables render plugins only from the local device record across reloads", async () => {
+    localStorage.setItem(
+      CLIENT_SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_CLIENT_SETTINGS,
+        enabledRenderPlugins: ["slime"],
+        installedRenderPlugins: ["legacy"],
+      }),
+    );
+    await hydrateDevicePreferences();
+    expect(getDevicePreferencesSnapshot().enabledRenderPlugins).toEqual([]);
+    expect(getDevicePreferencesSnapshot().installedRenderPlugins).toEqual([]);
+    const installedRenderPlugins = ['{"format":1,"id":"slime"}'];
+    updateDevicePreferences({ enabledRenderPlugins: ["slime"], installedRenderPlugins });
+    __resetDevicePreferencesForTests();
+    await hydrateDevicePreferences();
+    expect(getDevicePreferencesSnapshot().enabledRenderPlugins).toEqual(["slime"]);
+    expect(getDevicePreferencesSnapshot().installedRenderPlugins).toEqual(installedRenderPlugins);
+    updateDevicePreferences({ enabledRenderPlugins: [] });
+    __resetDevicePreferencesForTests();
+    await hydrateDevicePreferences();
+    expect(getDevicePreferencesSnapshot().enabledRenderPlugins).toEqual([]);
+    expect(getDevicePreferencesSnapshot().installedRenderPlugins).toEqual(installedRenderPlugins);
+  });
+
   it("seeds browser device preferences without inheriting legacy notification toggles", async () => {
     window.localStorage.setItem(
       CLIENT_SETTINGS_STORAGE_KEY,

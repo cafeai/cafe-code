@@ -143,6 +143,8 @@ const TEST_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
 
 import type { ServerConfigShape } from "./config.ts";
 import { deriveServerPaths, ServerConfig } from "./config.ts";
+import { DesktopPluginsLive } from "./desktopPlugins.ts";
+import { DesktopRestartLive } from "./desktopRestart.ts";
 import { makeRoutesLayer } from "./server.ts";
 import { ChatImagesLive } from "./chatImages/service.ts";
 import { ScheduledFollowups, type ScheduledFollowupsShape } from "./scheduledFollowups/service.ts";
@@ -794,6 +796,9 @@ const buildAppUnderTest = (options?: {
     })
       .pipe(Layer.provideMerge(relayLayer))
       .pipe(
+        Layer.provide(
+          Layer.merge(DesktopPluginsLive, DesktopRestartLive).pipe(Layer.provide(layerConfig)),
+        ),
         Layer.provide(
           Layer.mock(Keybindings)({
             loadConfigState: Effect.succeed({

@@ -1,0 +1,12 @@
+{
+  "format": 2,
+  "id": "signal",
+  "name": "Signal",
+  "version": "1.0.0",
+  "visualApi": 1,
+  "description": "A tiny pulse on the composer while a prompt runs. Works with your current theme.",
+  "preview": "preview.json",
+  "contributes": {
+    "visuals": "visuals.json"
+  }
+}

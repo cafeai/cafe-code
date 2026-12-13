@@ -83,6 +83,8 @@ import type { ManagementLaunchContext } from "../auth/managementLaunchContext.ts
 import { registerThreadUsageTool } from "./threadUsage.ts";
 import { registerProviderUsageTool } from "./providerUsage.ts";
 import { registerThreadQuestionTools } from "./threadQuestions.ts";
+import type { DesktopPluginHandler } from "@cafecode/shared/desktopPlugins";
+import { registerPluginTools } from "./pluginTools.ts";
 import { installManagementToolResults } from "./managementTools.ts";
 import { McpToolError } from "./results.ts";
 import { matchesQuery, pageInput, pageOutput, paginate } from "./pagination.ts";
@@ -149,6 +151,9 @@ export interface CafeMcpServerOptions {
   readonly operations?: McpOperationsShape;
   readonly operationOwner?: McpOperationOwner;
   readonly requestSignal?: AbortSignal;
+  readonly managePlugins?: DesktopPluginHandler;
+  /** Bound to this HTTP response and the exact Debug desktop's private pipe. */
+  readonly scheduleDesktopRestart?: (onFailure: Effect.Effect<void>) => Effect.Effect<boolean>;
   /**
    * Schedule a provider restart after its tool acknowledgement is returned.
    * Tests inject a deterministic scheduler; production uses an unref'd timer.
@@ -1618,6 +1623,49 @@ function registerProviderMutationTools(
   });
 }
 
+function registerDesktopRestart(server: McpServer, options: CafeMcpServerOptions) {
+  const { operations, operationOwner, scheduleDesktopRestart } = options;
+  if (!operations || !operationOwner || !scheduleDesktopRestart) return;
+
+  server.registerTool(
+    "restart_cafe_code",
+    {
+      title: "Restart Cafe Code (Debug)",
+      description:
+        "Only when the user explicitly requests a Cafe Code restart, gracefully relaunch this Debug desktop and its backend. Leave the provider daemon and running chats in place. No build, provider restart or message replay. The UI briefly disconnects. A scheduled receipt does not confirm relaunch. Never retry automatically.",
+      inputSchema: z.strictObject({ requestId: requestIdSchema.optional() }),
+      outputSchema: z.object({
+        scheduled: z.literal(true),
+        target: z.literal("debug-desktop"),
+        providerSessions: z.literal("leave-running"),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    },
+    async ({ requestId }) => {
+      // The management wrapper mints an ID even for an empty argument object
+      // and reserves this exact bearer/intent before entering the handler.
+      if (!requestId) throw new McpToolError("unavailable", "Missing restart receipt.");
+      const onFailure = operations
+        .settle(operationOwner, requestId, "failed", {
+          phase: "failed",
+          scheduled: false,
+          operation: operationReference(operationOwner, requestId, "failed"),
+        })
+        .pipe(
+          Effect.catch(() => Effect.logWarning("Desktop restart failure receipt unavailable")),
+          Effect.andThen(Effect.logWarning("Desktop restart handoff failed")),
+        );
+      if (!(await Effect.runPromise(scheduleDesktopRestart(onFailure)))) {
+        throw new McpToolError("conflict", "A restart was already requested for this desktop.");
+      }
+      return toolResult(
+        { scheduled: true, target: "debug-desktop", providerSessions: "leave-running" },
+        "Requested a Debug desktop relaunch with provider sessions left running.",
+      );
+    },
+  );
+}
+
 export function makeCafeMcpServer(
   dependencies: CafeMcpDependencies,
   options: CafeMcpServerOptions = {},
@@ -1642,5 +1690,7 @@ export function makeCafeMcpServer(
   registerThreadTools(server, dependencies, options);
   registerThreadGroupTools(server, dependencies, options);
   registerProviderMutationTools(server, dependencies, options);
+  registerDesktopRestart(server, options);
+  registerPluginTools(server, options);
   return server;
 }
