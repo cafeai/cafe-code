@@ -551,6 +551,17 @@ export const ProviderReapIdleSessionInput = Schema.Struct({
 });
 export type ProviderReapIdleSessionInput = typeof ProviderReapIdleSessionInput.Type;
 
+/**
+ * Codex also requires an unchanged inactivity window. Bind the observation
+ * to this exact sweep so that a turn which starts and finishes while the
+ * request is in flight invalidates an otherwise matching idle generation.
+ */
+export const ProviderReapIdleCodexSessionInput = Schema.Struct({
+  ...ProviderReapIdleSessionInput.fields,
+  observedLastSeenAt: IsoDateTime,
+});
+export type ProviderReapIdleCodexSessionInput = typeof ProviderReapIdleCodexSessionInput.Type;
+
 export const ProviderRespondToRequestInput = Schema.Struct({
   threadId: ThreadId,
   requestId: ApprovalRequestId,

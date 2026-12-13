@@ -90,52 +90,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
 
         let reapReason = "inactivity_threshold";
         let noSubscriberDurationMs: number | null = null;
-        let reapIdleSession = Effect.suspend(() =>
-          providerService.stopSession({ threadId: binding.threadId }).pipe(Effect.as(true)),
-        );
-        if (binding.provider === "gemini" || binding.provider === "claudeAgent") {
-          const reapNativeIdleSession =
-            binding.provider === "gemini"
-              ? providerService.reapIdleGeminiSession
-              : providerService.reapIdleClaudeSession;
-          const session = thread?.session;
-          const runtimeId = session?.subagentRuntimeId;
-          const instanceId = binding.providerInstanceId;
-          const payload = binding.runtimePayload;
-          // A ready, interrupted, or failed root turn may still own native
-          // background work. Check the exact projected generation and current
-          // attention before asking the native owner to decide under its own
-          // lifecycle lock.
-          if (
-            !reapNativeIdleSession ||
-            !thread ||
-            !session ||
-            !runtimeId ||
-            !instanceId ||
-            (session.status !== "ready" &&
-              session.status !== "interrupted" &&
-              session.status !== "error") ||
-            session.providerName !== binding.provider ||
-            session.providerInstanceId !== instanceId ||
-            !payload ||
-            typeof payload !== "object" ||
-            Object.getOwnPropertyDescriptor(payload, "subagentRuntimeId")?.value !== runtimeId ||
-            thread.hasPendingApprovals ||
-            thread.hasPendingUserInput ||
-            (thread.liveWork?.runtimeId === runtimeId &&
-              (thread.liveWork.taskCount > 0 || thread.liveWork.agentCount > 0))
-          ) {
-            continue;
-          }
-          reapReason =
-            binding.provider === "gemini" ? "gemini_confirmed_idle" : "claude_confirmed_idle";
-          reapIdleSession = reapNativeIdleSession({
-            threadId: binding.threadId,
-            providerInstanceId: instanceId,
-            runtimeId,
-          });
-        }
-        if (String(binding.provider) === "codex") {
+        if (binding.provider === "codex") {
           const subscription = yield* threadDetailSubscriptionRegistry.snapshot(binding.threadId);
           if (subscription.subscriberCount > 0) {
             yield* Effect.logDebug("provider.session.reaper.skipped-codex-subscribed", {
@@ -169,6 +124,62 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
           }
 
           reapReason = "codex_no_subscribers_inactive_threshold";
+        }
+
+        // A quiet Codex root can still own children or pending requests. The
+        // two clocks above establish eligibility only. Never turn a missing
+        // native idle operation, legacy projection or refusal into Stop.
+        let reapIdleSession;
+        if (
+          binding.provider === "codex" ||
+          binding.provider === "gemini" ||
+          binding.provider === "claudeAgent"
+        ) {
+          const session = thread?.session;
+          const runtimeId = session?.subagentRuntimeId;
+          const instanceId = binding.providerInstanceId;
+          const payload = binding.runtimePayload;
+          if (
+            !thread ||
+            !session ||
+            !runtimeId ||
+            !instanceId ||
+            (session.status !== "ready" &&
+              session.status !== "interrupted" &&
+              session.status !== "error") ||
+            session.providerName !== binding.provider ||
+            session.providerInstanceId !== instanceId ||
+            !payload ||
+            typeof payload !== "object" ||
+            Object.getOwnPropertyDescriptor(payload, "subagentRuntimeId")?.value !== runtimeId ||
+            thread.hasPendingApprovals ||
+            thread.hasPendingUserInput ||
+            (thread.liveWork?.runtimeId === runtimeId &&
+              (thread.liveWork.taskCount > 0 || thread.liveWork.agentCount > 0))
+          ) {
+            continue;
+          }
+          const target = { threadId: binding.threadId, providerInstanceId: instanceId, runtimeId };
+          if (binding.provider === "codex") {
+            if (!providerService.reapIdleCodexSession) continue;
+            reapIdleSession = providerService.reapIdleCodexSession({
+              ...target,
+              observedLastSeenAt: binding.lastSeenAt,
+            });
+          } else {
+            const reapNativeIdleSession =
+              binding.provider === "gemini"
+                ? providerService.reapIdleGeminiSession
+                : providerService.reapIdleClaudeSession;
+            if (!reapNativeIdleSession) continue;
+            reapReason =
+              binding.provider === "gemini" ? "gemini_confirmed_idle" : "claude_confirmed_idle";
+            reapIdleSession = reapNativeIdleSession(target);
+          }
+        } else {
+          reapIdleSession = Effect.suspend(() =>
+            providerService.stopSession({ threadId: binding.threadId }).pipe(Effect.as(true)),
+          );
         }
 
         const reaped = yield* reapIdleSession.pipe(

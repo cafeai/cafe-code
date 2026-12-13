@@ -44,6 +44,7 @@ import {
   ProviderSteerTurnInput,
   ProviderTaskControlInput,
   ProviderStopSessionInput,
+  ProviderReapIdleCodexSessionInput,
   ProviderReapIdleSessionInput,
   TurnId,
   type ProviderSessionRuntimeStatus,
@@ -3348,12 +3349,13 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
 
   const reapIdleSession = Effect.fn("reapIdleSession")(function* (
     rawInput: ProviderReapIdleSessionInput,
-    provider: "gemini" | "claudeAgent" | undefined,
+    provider: "gemini" | "claudeAgent" | "codex" | undefined,
     operation: string,
   ) {
     const input = yield* decodeInputOrValidationError({
       operation,
-      schema: ProviderReapIdleSessionInput,
+      schema:
+        provider === "codex" ? ProviderReapIdleCodexSessionInput : ProviderReapIdleSessionInput,
       payload: rawInput,
     });
     const routed = yield* resolveRoutableSession({
@@ -3368,6 +3370,27 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       !routed.adapter.reapIdleSession
     )
       return false;
+
+    if (provider === "codex") {
+      // A new turn can finish between the backend inventory and this locked
+      // daemon command. It is idle again, but its new activity restarts the
+      // unload window. A stale daemon must also leave its successor untouched.
+      if (!directory.getBindingWithMetadata || !("observedLastSeenAt" in input)) return false;
+      const current = Option.getOrUndefined(
+        yield* directory.getBindingWithMetadata(input.threadId),
+      );
+      if (
+        !current ||
+        current.provider !== provider ||
+        current.providerInstanceId !== input.providerInstanceId ||
+        current.lastSeenAt !== input.observedLastSeenAt ||
+        (current.status !== "running" && current.status !== "error") ||
+        !matchesThisRuntimeOwner(current) ||
+        !isRecord(current.runtimePayload) ||
+        current.runtimePayload.subagentRuntimeId !== input.runtimeId
+      )
+        return false;
+    }
 
     // Only the exact native owner can admit retirement. The service's thread
     // lifecycle lock excludes a replacement through the directory update.
@@ -4585,6 +4608,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         operation: "ProviderService.stopSession",
         threadId: input.threadId,
         effect: stopSession(input),
+      }),
+    reapIdleCodexSession: (input) =>
+      whileThreadAcceptsProviderWork({
+        operation: "ProviderService.reapIdleCodexSession",
+        threadId: input.threadId,
+        effect: reapIdleSession(input, "codex", "ProviderService.reapIdleCodexSession"),
       }),
     reapIdleGeminiSession: (input) =>
       whileThreadAcceptsProviderWork({

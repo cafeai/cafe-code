@@ -114,6 +114,7 @@ const MUTATING_RPC_METHODS = new Set<ProviderDaemonRpcRequest["method"]>([
   "respondToUserInput",
   "snoozeUserInput",
   "stopSession",
+  "reapIdleCodexSession",
   "reapIdleGeminiSession",
   "reapIdleClaudeSession",
   "quiesceThreadForHardDelete",
@@ -1609,6 +1610,21 @@ const makeRemoteProviderService = Effect.gen(function* () {
             if (owner !== undefined) {
               clearDrainingThreadOwnership(input.threadId, owner);
             }
+          }),
+        ),
+      );
+    },
+    reapIdleCodexSession: (input) => {
+      // This independent method cannot degrade to Stop on an older daemon.
+      // A refusal or lost acknowledgement leaves the draining route intact.
+      const owner = targetHandleForThread(input.threadId);
+      return guardedRpcOn(owner?.config ?? daemonConfig, {
+        method: "reapIdleCodexSession",
+        payload: input,
+      }).pipe(
+        Effect.tap((reaped) =>
+          Effect.sync(() => {
+            if (reaped && owner !== undefined) clearDrainingThreadOwnership(input.threadId, owner);
           }),
         ),
       );

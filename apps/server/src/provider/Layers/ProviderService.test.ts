@@ -7483,6 +7483,72 @@ it.effect(
 );
 
 it.effect(
+  "Codex idle cleanup rejects stale activity and ownership before native retirement",
+  () => {
+    const fixture = makeReloadableProviderServiceFixture();
+    const threadId = asThreadId("codex-idle-owner");
+    const runtimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000c01");
+    let nativeIdle = false;
+    const reapIdleSession = vi.fn((id: ThreadId, generation: SubagentRuntimeId) =>
+      Effect.gen(function* () {
+        if (!nativeIdle || generation !== runtimeId) return false;
+        yield* fixture.codex.stopSession(id);
+        return true;
+      }),
+    );
+    return Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const directory = yield* ProviderSessionDirectory;
+      yield* fixture.replace({
+        ...fixture.codex.adapter,
+        startSession: (input) =>
+          fixture.codex.startSession(input).pipe(
+            Effect.map((session) => {
+              const opened = { ...session, subagentRuntimeId: runtimeId };
+              fixture.codex.updateSession(input.threadId, () => opened);
+              return opened;
+            }),
+          ),
+        reapIdleSession,
+      });
+      yield* provider.startSession(threadId, {
+        provider: CODEX_DRIVER,
+        providerInstanceId: codexInstanceId,
+        threadId,
+        runtimeMode: "full-access",
+      });
+      const binding = Option.getOrThrow(yield* directory.getBindingWithMetadata!(threadId));
+      const request = {
+        threadId,
+        providerInstanceId: codexInstanceId,
+        runtimeId,
+        observedLastSeenAt: binding.lastSeenAt,
+      };
+      const reap = provider.reapIdleCodexSession!;
+      for (const stale of [
+        { ...request, providerInstanceId: claudeAgentInstanceId },
+        { ...request, runtimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000c02") },
+        { ...request, observedLastSeenAt: "1969-12-31T23:59:59.000Z" },
+      ]) {
+        assert.isFalse(yield* reap(stale));
+      }
+      assert.equal(reapIdleSession.mock.calls.length, 0);
+      assert.isFalse(yield* reap(request));
+      assert.deepEqual(reapIdleSession.mock.calls, [[threadId, runtimeId]]);
+      assert.equal(Option.getOrThrow(yield* directory.getBinding(threadId)).status, "running");
+      assert.isTrue(yield* fixture.codex.hasSession(threadId));
+
+      nativeIdle = true;
+      assert.isTrue(yield* reap(request));
+      assert.isFalse(yield* fixture.codex.hasSession(threadId));
+      const stopped = Option.getOrThrow(yield* directory.getBinding(threadId));
+      assert.equal(stopped.status, "stopped");
+      assert.deepEqual(stopped.resumeCursor, binding.resumeCursor);
+    }).pipe(Effect.provide(fixture.layer));
+  },
+);
+
+it.effect(
   "reapIdleSessionForDrain delegates exact runtimeId and expires the binding only when reaped",
   () =>
     Effect.gen(function* () {

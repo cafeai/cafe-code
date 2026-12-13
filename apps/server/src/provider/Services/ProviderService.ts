@@ -50,6 +50,7 @@ import type {
   ServerProviderRuntimeRestartInput,
   ProviderSteerTurnInput,
   ProviderStopSessionInput,
+  ProviderReapIdleCodexSessionInput,
   ProviderReapIdleSessionInput,
   ThreadId,
   TurnId,
@@ -185,6 +186,11 @@ export interface ProviderServiceShape {
   readonly stopSession: (
     input: ProviderStopSessionInput,
   ) => Effect.Effect<void, ProviderServiceError>;
+
+  /** A stale, busy or unconfirmed Codex owner is never a request for Stop. */
+  readonly reapIdleCodexSession?: (
+    input: ProviderReapIdleCodexSessionInput,
+  ) => Effect.Effect<boolean, ProviderServiceError>;
 
   /** True only after the exact Gemini owner joined idle retirement. */
   readonly reapIdleGeminiSession?: (

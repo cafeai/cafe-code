@@ -1202,6 +1202,8 @@ const executeRpcRequest = (
       return providerService.snoozeUserInput(request.payload);
     case "stopSession":
       return providerService.stopSession(request.payload);
+    case "reapIdleCodexSession":
+      return providerService.reapIdleCodexSession?.(request.payload) ?? Effect.succeed(false);
     case "reapIdleGeminiSession":
       return providerService.reapIdleGeminiSession?.(request.payload) ?? Effect.succeed(false);
     case "reapIdleClaudeSession":

@@ -30,6 +30,7 @@ export function providerDaemonRequestThreadIds(
     case "resolveInteractionUrl":
     case "snoozeUserInput":
     case "stopSession":
+    case "reapIdleCodexSession":
     case "reapIdleGeminiSession":
     case "reapIdleClaudeSession":
     case "quiesceThreadForHardDelete":

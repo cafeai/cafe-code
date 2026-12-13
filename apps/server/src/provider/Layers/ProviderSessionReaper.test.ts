@@ -50,7 +50,7 @@ function makeReadModel(
     readonly session: {
       readonly threadId: ThreadId;
       readonly status: "starting" | "running" | "ready" | "interrupted" | "stopped" | "error";
-      readonly providerName: "codex" | "claudeAgent" | "gemini";
+      readonly providerName: "codex" | "claudeAgent" | "gemini" | "grok";
       readonly providerInstanceId?: ProviderInstanceId;
       readonly subagentRuntimeId?: SubagentRuntimeId;
       readonly runtimeMode: "approval-required" | "full-access" | "auto-accept-edits";
@@ -129,7 +129,7 @@ describe("ProviderSessionReaper", () => {
     }) => ReturnType<ProviderServiceShape["stopSession"]>;
     readonly idleSessionImplementations?: Pick<
       ProviderServiceShape,
-      "reapIdleGeminiSession" | "reapIdleClaudeSession"
+      "reapIdleGeminiSession" | "reapIdleClaudeSession" | "reapIdleCodexSession"
     >;
   }) {
     const stoppedThreadIds = new Set<ThreadId>();
@@ -195,7 +195,7 @@ describe("ProviderSessionReaper", () => {
       Layer.provide(runtimeRepositoryLayer),
     );
     const layer = makeProviderSessionReaperLive({
-      inactivityThresholdMs: 1_000,
+      inactivityThresholdMs: 30 * 60 * 1_000,
       sweepIntervalMs: 60_000,
     }).pipe(
       Layer.provideMerge(providerSessionDirectoryLayer),
@@ -441,243 +441,120 @@ describe("ProviderSessionReaper", () => {
     },
   );
 
-  it("keeps stale Codex sessions while a thread detail subscriber is attached", async () => {
-    const threadId = ThreadId.make("thread-reaper-codex-subscribed");
-    const now = "2026-01-01T00:00:00.000Z";
-    const harness = await createHarness({
-      readModel: makeReadModel([
-        {
+  it("asks only the exact idle Codex owner after both inactivity and unsubscribe windows", async () => {
+    // One sweep compares otherwise identical sessions. Keep the two clocks
+    // independent so an implementation that consults only one fails here.
+    const now = await Effect.runPromise(Clock.currentTimeMillis);
+    const stale = now - 60 * 60 * 1_000;
+    const observedLastSeenAt = DateTime.formatIso(DateTime.makeUnsafe(stale));
+    const providerInstanceId = ProviderInstanceId.make("codex-reaper");
+    const runtimeId = SubagentRuntimeId.make("65afbe61-8afb-41ef-b8a4-03bfa7122401");
+    const replacement = SubagentRuntimeId.make("c3a207f4-c65f-4a20-8980-11a3c9eaf468");
+    const cases = [
+      "subscribed",
+      "recently-unsubscribed",
+      "recent-activity",
+      "stopped",
+      "active-root",
+      "child-only",
+      "detached-task",
+      "approval",
+      "question",
+      "replaced",
+      "other-account",
+      "legacy",
+      "idle",
+    ] as const;
+    const readModel = makeReadModel(
+      cases.map((scenario) => {
+        const threadId = ThreadId.make(scenario);
+        return {
           id: threadId,
           session: {
             threadId,
             status: "ready",
             providerName: "codex",
+            providerInstanceId:
+              scenario === "other-account"
+                ? ProviderInstanceId.make("codex-other")
+                : providerInstanceId,
+            subagentRuntimeId: scenario === "replaced" ? replacement : runtimeId,
             runtimeMode: "full-access",
-            activeTurnId: null,
+            activeTurnId: scenario === "active-root" ? TurnId.make("still-working") : null,
             lastError: null,
-            updatedAt: now,
+            updatedAt: observedLastSeenAt,
           },
-        },
-      ]),
-      threadDetailSubscriptionSnapshot: () => ({
-        subscriberCount: 1,
-        noSubscribersSinceMs: null,
-      }),
-    });
-    const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
-
-    await runtime!.runPromise(
-      repository.upsert({
-        threadId,
-        providerName: "codex",
-        providerInstanceId: null,
-        adapterKey: "codex",
-        runtimeMode: "full-access",
-        status: "running",
-        lastSeenAt: "2026-04-14T00:00:00.000Z",
-        resumeCursor: {
-          opaque: "resume-codex-subscribed",
-        },
-        runtimePayload: null,
+          ...(scenario === "child-only" || scenario === "detached-task"
+            ? {
+                liveWork: {
+                  runtimeId,
+                  agentCount: scenario === "child-only" ? 1 : 0,
+                  taskCount: scenario === "detached-task" ? 1 : 0,
+                },
+              }
+            : {}),
+          hasPendingApprovals: scenario === "approval",
+          hasPendingUserInput: scenario === "question",
+        };
       }),
     );
-
-    const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
-    await runtime!.runPromise(reaper.runSweepOnce);
-
-    expect(harness.stopSession).not.toHaveBeenCalled();
-    const remaining = await runtime!.runPromise(repository.getByThreadId({ threadId }));
-    expect(Option.isSome(remaining)).toBe(true);
-  });
-
-  it("keeps stale Codex sessions until the no-subscriber window also expires", async () => {
-    const threadId = ThreadId.make("thread-reaper-codex-recently-unsubscribed");
-    const now = "2026-01-01T00:00:00.000Z";
-    const noSubscribersSinceMs = await Effect.runPromise(Clock.currentTimeMillis);
+    const reap = vi.fn<NonNullable<ProviderServiceShape["reapIdleCodexSession"]>>(() =>
+      Effect.succeed(false),
+    );
     const harness = await createHarness({
-      readModel: makeReadModel([
-        {
-          id: threadId,
-          session: {
-            threadId,
-            status: "ready",
-            providerName: "codex",
-            runtimeMode: "full-access",
-            activeTurnId: null,
-            lastError: null,
-            updatedAt: now,
-          },
-        },
-      ]),
-      threadDetailSubscriptionSnapshot: () => ({
-        subscriberCount: 0,
-        noSubscribersSinceMs,
+      readModel,
+      threadDetailSubscriptionSnapshot: (id) => ({
+        subscriberCount: id === "subscribed" ? 1 : 0,
+        noSubscribersSinceMs: id === "recently-unsubscribed" ? now : stale,
       }),
+      idleSessionImplementations: { reapIdleCodexSession: reap },
     });
     const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
-
     await runtime!.runPromise(
-      repository.upsert({
-        threadId,
-        providerName: "codex",
-        providerInstanceId: null,
-        adapterKey: "codex",
-        runtimeMode: "full-access",
-        status: "running",
-        lastSeenAt: "2026-04-14T00:00:00.000Z",
-        resumeCursor: {
-          opaque: "resume-codex-recently-unsubscribed",
-        },
-        runtimePayload: null,
-      }),
+      Effect.forEach(readModel.threads, ({ id }) =>
+        repository.upsert({
+          threadId: id,
+          providerName: "codex",
+          providerInstanceId,
+          adapterKey: "codex",
+          runtimeMode: "full-access",
+          status: id === "stopped" ? "stopped" : "running",
+          lastSeenAt:
+            id === "recent-activity"
+              ? DateTime.formatIso(DateTime.makeUnsafe(now))
+              : observedLastSeenAt,
+          resumeCursor: { opaque: "resume-codex" },
+          runtimePayload: id === "legacy" ? null : { subagentRuntimeId: runtimeId },
+        }),
+      ),
     );
-
     const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
-    await runtime!.runPromise(reaper.runSweepOnce);
+    const target = {
+      threadId: ThreadId.make("idle"),
+      providerInstanceId,
+      runtimeId,
+      observedLastSeenAt,
+    };
 
+    // Even an apparently idle projection can race new work. A native refusal
+    // must preserve the owner and its cursor until a later independent sweep.
+    await runtime!.runPromise(reaper.runSweepOnce);
+    expect(reap).toHaveBeenCalledExactlyOnceWith(target);
     expect(harness.stopSession).not.toHaveBeenCalled();
-    const remaining = await runtime!.runPromise(repository.getByThreadId({ threadId }));
-    expect(Option.isSome(remaining)).toBe(true);
-  });
-
-  it("reaps Codex sessions after both inactivity and no-subscriber windows expire", async () => {
-    const threadId = ThreadId.make("thread-reaper-codex-unload-eligible");
-    const now = "2026-01-01T00:00:00.000Z";
-    const harness = await createHarness({
-      readModel: makeReadModel([
-        {
-          id: threadId,
-          session: {
-            threadId,
-            status: "ready",
-            providerName: "codex",
-            runtimeMode: "full-access",
-            activeTurnId: null,
-            lastError: null,
-            updatedAt: now,
-          },
-        },
-      ]),
-      threadDetailSubscriptionSnapshot: () => ({
-        subscriberCount: 0,
-        noSubscribersSinceMs: Date.parse("2026-04-14T00:00:00.000Z"),
-      }),
-    });
-    const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
-
-    await runtime!.runPromise(
-      repository.upsert({
-        threadId,
-        providerName: "codex",
-        providerInstanceId: null,
-        adapterKey: "codex",
-        runtimeMode: "full-access",
-        status: "running",
-        lastSeenAt: "2026-04-14T00:00:00.000Z",
-        resumeCursor: {
-          opaque: "resume-codex-unload-eligible",
-        },
-        runtimePayload: null,
-      }),
-    );
-
-    const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
+    reap.mockClear().mockImplementation(() => Effect.succeed(true));
     await runtime!.runPromise(reaper.runSweepOnce);
-
-    expect(harness.stopSession.mock.calls[0]?.[0]).toEqual({ threadId });
-    expect(harness.stoppedThreadIds.has(threadId)).toBe(true);
-  });
-
-  it("does not reap sessions that are still within the inactivity threshold", async () => {
-    const threadId = ThreadId.make("thread-reaper-fresh");
-    const now = DateTime.formatIso(await Effect.runPromise(DateTime.now));
-    const harness = await createHarness({
-      readModel: makeReadModel([
-        {
-          id: threadId,
-          session: {
-            threadId,
-            status: "ready",
-            providerName: "codex",
-            runtimeMode: "full-access",
-            activeTurnId: null,
-            lastError: null,
-            updatedAt: now,
-          },
-        },
-      ]),
-    });
-    const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
-
-    await runtime!.runPromise(
-      repository.upsert({
-        threadId,
-        providerName: "codex",
-        providerInstanceId: null,
-        adapterKey: "codex",
-        runtimeMode: "full-access",
-        status: "running",
-        lastSeenAt: now,
-        resumeCursor: {
-          opaque: "resume-fresh",
-        },
-        runtimePayload: null,
-      }),
-    );
-
-    const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
-    await runtime!.runPromise(reaper.runSweepOnce);
-
+    expect(reap).toHaveBeenCalledExactlyOnceWith(target);
     expect(harness.stopSession).not.toHaveBeenCalled();
-    const remaining = await runtime!.runPromise(repository.getByThreadId({ threadId }));
-    expect(Option.isSome(remaining)).toBe(true);
+    for (const { id } of readModel.threads) {
+      const binding = Option.getOrThrow(
+        await runtime!.runPromise(repository.getByThreadId({ threadId: id })),
+      );
+      expect(binding.resumeCursor).toEqual({ opaque: "resume-codex" });
+    }
   });
 
-  it("skips persisted sessions that are already marked stopped", async () => {
-    const threadId = ThreadId.make("thread-reaper-stopped");
-    const now = "2026-01-01T00:00:00.000Z";
-    const harness = await createHarness({
-      readModel: makeReadModel([
-        {
-          id: threadId,
-          session: {
-            threadId,
-            status: "stopped",
-            providerName: "codex",
-            runtimeMode: "full-access",
-            activeTurnId: null,
-            lastError: null,
-            updatedAt: now,
-          },
-        },
-      ]),
-    });
-    const repository = await runtime!.runPromise(Effect.service(ProviderSessionRuntimeRepository));
-
-    await runtime!.runPromise(
-      repository.upsert({
-        threadId,
-        providerName: "codex",
-        providerInstanceId: null,
-        adapterKey: "codex",
-        runtimeMode: "full-access",
-        status: "stopped",
-        lastSeenAt: "2026-04-14T00:00:00.000Z",
-        resumeCursor: {
-          opaque: "resume-stopped",
-        },
-        runtimePayload: null,
-      }),
-    );
-
-    const reaper = await runtime!.runPromise(Effect.service(ProviderSessionReaper));
-    await runtime!.runPromise(reaper.runSweepOnce);
-
-    expect(harness.stopSession).not.toHaveBeenCalled();
-    const remaining = await runtime!.runPromise(repository.getByThreadId({ threadId }));
-    expect(Option.isSome(remaining)).toBe(true);
-  });
-
+  // These cases still exercise generic stopSession on a driver that actually
+  // uses it. Codex must never reach this fallback, even on an RPC failure.
   it("continues reaping other sessions when one stop attempt fails", async () => {
     const failedThreadId = ThreadId.make("thread-reaper-stop-failure");
     const reapedThreadId = ThreadId.make("thread-reaper-stop-success");
@@ -689,7 +566,7 @@ describe("ProviderSessionReaper", () => {
           session: {
             threadId: failedThreadId,
             status: "ready",
-            providerName: "codex",
+            providerName: "grok",
             runtimeMode: "full-access",
             activeTurnId: null,
             lastError: null,
@@ -701,7 +578,7 @@ describe("ProviderSessionReaper", () => {
           session: {
             threadId: reapedThreadId,
             status: "ready",
-            providerName: "codex",
+            providerName: "grok",
             runtimeMode: "full-access",
             activeTurnId: null,
             lastError: null,
@@ -724,9 +601,9 @@ describe("ProviderSessionReaper", () => {
     await runtime!.runPromise(
       repository.upsert({
         threadId: failedThreadId,
-        providerName: "codex",
+        providerName: "grok",
         providerInstanceId: null,
-        adapterKey: "codex",
+        adapterKey: "grok",
         runtimeMode: "full-access",
         status: "running",
         lastSeenAt: "2026-04-14T00:00:00.000Z",
@@ -739,9 +616,9 @@ describe("ProviderSessionReaper", () => {
     await runtime!.runPromise(
       repository.upsert({
         threadId: reapedThreadId,
-        providerName: "codex",
+        providerName: "grok",
         providerInstanceId: null,
-        adapterKey: "codex",
+        adapterKey: "grok",
         runtimeMode: "full-access",
         status: "running",
         lastSeenAt: "2026-04-14T00:01:00.000Z",
@@ -772,7 +649,7 @@ describe("ProviderSessionReaper", () => {
           session: {
             threadId: defectThreadId,
             status: "ready",
-            providerName: "codex",
+            providerName: "grok",
             runtimeMode: "full-access",
             activeTurnId: null,
             lastError: null,
@@ -784,7 +661,7 @@ describe("ProviderSessionReaper", () => {
           session: {
             threadId: reapedThreadId,
             status: "ready",
-            providerName: "codex",
+            providerName: "grok",
             runtimeMode: "full-access",
             activeTurnId: null,
             lastError: null,
@@ -802,9 +679,9 @@ describe("ProviderSessionReaper", () => {
     await runtime!.runPromise(
       repository.upsert({
         threadId: defectThreadId,
-        providerName: "codex",
+        providerName: "grok",
         providerInstanceId: null,
-        adapterKey: "codex",
+        adapterKey: "grok",
         runtimeMode: "full-access",
         status: "running",
         lastSeenAt: "2026-04-14T00:00:00.000Z",
@@ -817,9 +694,9 @@ describe("ProviderSessionReaper", () => {
     await runtime!.runPromise(
       repository.upsert({
         threadId: reapedThreadId,
-        providerName: "codex",
+        providerName: "grok",
         providerInstanceId: null,
-        adapterKey: "codex",
+        adapterKey: "grok",
         runtimeMode: "full-access",
         status: "running",
         lastSeenAt: "2026-04-14T00:01:00.000Z",

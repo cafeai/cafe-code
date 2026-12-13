@@ -46,6 +46,7 @@ import {
   ProviderSessionStartInput,
   ProviderSteerTurnInput,
   ProviderStopSessionInput,
+  ProviderReapIdleCodexSessionInput,
   ProviderReapIdleSessionInput,
   ProviderTurnSteerResult,
   ProviderTurnStartResult,
@@ -829,6 +830,11 @@ export const ProviderDaemonRpcRequest = Schema.Union([
   // An older daemon must reject this operation, never decode it as Stop and
   // discard the idle/generation guards as unknown extension fields.
   Schema.Struct({
+    method: Schema.Literal("reapIdleCodexSession"),
+    commandId: Schema.optional(ProviderDaemonCommandId),
+    payload: ProviderReapIdleCodexSessionInput,
+  }),
+  Schema.Struct({
     method: Schema.Literal("reapIdleGeminiSession"),
     commandId: Schema.optional(ProviderDaemonCommandId),
     payload: ProviderReapIdleSessionInput,
@@ -933,6 +939,7 @@ export const ProviderDaemonRpcResultByMethod = {
   respondToInteraction: Schema.Void,
   resolveInteractionUrl: Schema.String.check(Schema.isMaxLength(8192)),
   stopSession: Schema.Void,
+  reapIdleCodexSession: Schema.Boolean,
   reapIdleGeminiSession: Schema.Boolean,
   reapIdleClaudeSession: Schema.Boolean,
   quiesceThreadForHardDelete: Schema.Void,

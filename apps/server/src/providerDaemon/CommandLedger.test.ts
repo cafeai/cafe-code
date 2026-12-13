@@ -662,6 +662,50 @@ describe("ProviderDaemonCommandLedger", () => {
     );
   });
 
+  it("binds Codex idle cleanup receipts to the exact activity observation and owner", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const ledger = yield* makeProviderDaemonCommandLedger();
+        const request = {
+          method: "reapIdleCodexSession",
+          commandId: "codex-idle-command-0001",
+          payload: {
+            threadId: ThreadId.make("idle-codex"),
+            providerInstanceId: ProviderInstanceId.make("codex-personal"),
+            runtimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000c01"),
+            observedLastSeenAt: "2026-01-01T00:00:00.000Z",
+          },
+        } satisfies ProviderDaemonRpcRequestValue;
+        const calls = yield* Ref.make(0);
+        const execute = Ref.update(calls, (n) => n + 1).pipe(
+          Effect.as({ ok: true, value: false } as const),
+        );
+        expect(ledger.isMutating(request.method)).toBe(true);
+        expect(yield* ledger.runOnce(request, execute)).toEqual({ ok: true, value: false });
+        expect(yield* ledger.runOnce(request, execute)).toEqual({ ok: true, value: false });
+        for (const change of [
+          { providerInstanceId: ProviderInstanceId.make("codex-work") },
+          { runtimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000c02") },
+          { observedLastSeenAt: "2026-01-01T00:00:01.000Z" },
+        ]) {
+          expect(
+            yield* ledger.runOnce(
+              {
+                ...request,
+                payload: { ...request.payload, ...change },
+              },
+              execute,
+            ),
+          ).toMatchObject({
+            ok: false,
+            error: { tag: "ProviderDaemonCommandIdentityMismatch" },
+          });
+        }
+        expect(yield* Ref.get(calls)).toBe(1);
+      }).pipe(Effect.scoped, Effect.provide(SqlitePersistenceTest)),
+    );
+  });
+
   it("deduplicates native compaction under the original orchestration command identity", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {

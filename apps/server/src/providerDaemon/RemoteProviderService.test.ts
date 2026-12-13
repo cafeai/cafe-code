@@ -1594,6 +1594,8 @@ describe("RemoteProviderService", () => {
         const codexInstance = ProviderInstanceId.make("codex");
         const claudeInstance = ProviderInstanceId.make("claudeAgent");
         const claudeRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000d20");
+        const codexRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000d22");
+        const idleRequests: unknown[] = [];
 
         const primarySessions = new Map<ThreadId, ProviderSession>([
           [
@@ -1618,6 +1620,7 @@ describe("RemoteProviderService", () => {
               status: "running",
               runtimeMode: "full-access",
               threadId: threadDrainBusy,
+              subagentRuntimeId: codexRuntimeId,
               activeTurnId: TurnId.make("turn-busy-1"),
               createdAt: "2026-01-01T00:00:00.000Z",
               updatedAt: "2026-01-01T00:00:00.000Z",
@@ -1723,6 +1726,9 @@ describe("RemoteProviderService", () => {
                     threadId: rpcReq.payload.threadId,
                     turnId: TurnId.make(`turn-${kind}`),
                   };
+                } else if (rpcReq.method === "reapIdleCodexSession") {
+                  idleRequests.push(rpcReq);
+                  value = false;
                 } else if (rpcReq.method === "reapIdleClaudeSession") {
                   const tid = rpcReq.payload.threadId as ThreadId;
                   value = sessions.delete(tid);
@@ -1955,6 +1961,23 @@ describe("RemoteProviderService", () => {
           );
           assert.deepEqual(callOrder, ["primary:getSession", "draining:getSession"]);
           drainingSessions.delete(unhydratedDrainingThread);
+
+          // A stale sweep reaches the draining owner, which now has work.
+          // Refusal must preserve the route used by the next real turn.
+          const target = {
+            threadId: threadDrainBusy,
+            providerInstanceId: codexInstance,
+            runtimeId: codexRuntimeId,
+            observedLastSeenAt: "2026-01-01T00:00:00.000Z",
+          };
+          callOrder.length = 0;
+          assert.isFalse(yield* provider.reapIdleCodexSession!(target));
+          assert.deepEqual(callOrder, ["draining:reapIdleCodexSession"]);
+          const request = Schema.decodeUnknownSync(ProviderDaemonRpcRequest)(idleRequests[0]);
+          assert.equal(request.method, "reapIdleCodexSession");
+          assert.deepEqual(request.payload, target);
+          assert.isTrue("commandId" in request && typeof request.commandId === "string");
+          assert.deepEqual(providerDaemonRequestThreadIds(request), [threadDrainBusy]);
 
           // 2. Active draining thread routes sendTurn to draining daemon; new start goes to primary.
           callOrder.length = 0;
