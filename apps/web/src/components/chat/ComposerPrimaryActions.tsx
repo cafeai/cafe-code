@@ -146,6 +146,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   });
   const stopAction = stop.visible ? (
     <button
+      data-composer-stop=""
       type="button"
       className={cn(
         ROUND_PRIMARY_BUTTON_CLASS_NAME,

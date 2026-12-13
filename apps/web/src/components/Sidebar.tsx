@@ -140,6 +140,7 @@ import {
 } from "./desktopUpdate.logic";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "./ui/alert";
 import { Button } from "./ui/button";
+import { ProgressBar } from "./ui/progress";
 import {
   Dialog,
   DialogDescription,
@@ -563,13 +564,11 @@ function ThreadRepairProgressDialog({
         <DialogPanel className="space-y-4">
           {running ? (
             <div className="space-y-3">
-              <div
-                role="progressbar"
+              <ProgressBar
+                percent={null}
                 aria-label={uiText("Repair progress", undefined, undefined, uiLocale)}
-                className="h-2 overflow-hidden rounded-full bg-muted"
-              >
-                <div className="h-full w-1/2 animate-pulse rounded-full bg-primary" />
-              </div>
+                className="h-2"
+              />
               <p className="text-sm text-muted-foreground">
                 {uiText("Checking saved and provider history…", undefined, undefined, uiLocale)}
               </p>

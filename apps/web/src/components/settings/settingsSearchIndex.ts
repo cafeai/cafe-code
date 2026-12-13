@@ -361,6 +361,27 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       uiText("background animation, pause, battery", undefined, "settings search keywords", locale),
   },
 
+  {
+    id: "page:plugins",
+    path: "/settings/plugins",
+    kind: "page",
+    title: (locale) => uiText("Plugins", undefined, undefined, locale),
+  },
+  {
+    id: "plugins.import",
+    path: "/settings/plugins",
+    kind: "setting",
+    title: (locale) => uiText("Import plugin ZIP", undefined, undefined, locale),
+    section: (locale) => uiText("Visual plugins", undefined, undefined, locale),
+    keywords: (locale) =>
+      uiText(
+        "install, themes, wallpaper, effects, progress bars, sliders, animation, ZIP",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+
   // Chats & tabs
   {
     id: "page:chats",

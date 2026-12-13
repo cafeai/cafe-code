@@ -1,0 +1,33 @@
+/* Only an enabled theme mounts this stylesheet. Keep the user's actual
+   light/dark choice, saved accent and sidebar image intact. */
+:root.dark {
+  --background: var(--theme-canvas);
+  --app-chrome-background: var(--theme-panel);
+  --sunken: var(--theme-panel);
+  --foreground: var(--theme-text);
+  --chat-foreground: var(--theme-text);
+  --muted-foreground: var(--theme-muted);
+  --subtle-foreground: color-mix(in srgb, var(--theme-muted) 88%, var(--theme-panel));
+  --card: var(--theme-card);
+  --popover: var(--theme-card);
+  --raised: color-mix(in srgb, var(--theme-card) 94%, var(--theme-accent));
+  --card-foreground: var(--theme-text);
+  --popover-foreground: var(--theme-text);
+  --primary: var(--theme-accent) !important;
+  --primary-foreground: var(--theme-canvas);
+  --ring: var(--theme-accent) !important;
+  --accent: color-mix(in srgb, var(--theme-accent) 10%, transparent);
+  --accent-foreground: var(--theme-text);
+  --secondary: color-mix(in srgb, var(--theme-accent) 12%, transparent);
+  --secondary-foreground: var(--theme-text);
+  --muted: color-mix(in srgb, var(--theme-accent) 12%, transparent);
+  --border: color-mix(in srgb, var(--theme-accent) 19%, transparent);
+  --border-subtle: color-mix(in srgb, var(--theme-accent) 12%, transparent);
+  --input: color-mix(in srgb, var(--theme-accent) 24%, transparent);
+  --cafe-sidebar-accent: var(--theme-accent) !important;
+  --cafe-sidebar-surface: var(--theme-sidebar, var(--theme-panel));
+  --sidebar-accent-surface: var(--accent);
+  --status-running: var(--theme-highlight);
+  --status-done: var(--theme-accent);
+  --status-done-foreground: var(--theme-accent);
+}

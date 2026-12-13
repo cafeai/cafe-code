@@ -96,6 +96,7 @@ import {
   __setEnvironmentApiOverrideForTests,
   readEnvironmentApi,
 } from "../environmentApi";
+import { updateDevicePreferences } from "../hooks/devicePreferencesState";
 import { selectThreadByRef, useStore } from "../store";
 import { useUiStateStore } from "../uiStateStore";
 import { useTaskAtriumStore } from "./atrium/taskAtriumStore";
@@ -2735,6 +2736,85 @@ describe("ChatView full app (composer)", () => {
     } finally {
       await mounted.cleanup();
     }
+  });
+
+  it("binds an opted-in companion to the selected chat's running turn even without a checklist", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "composer-rail-docking",
+    });
+    await owner.run(async () => {
+      const other = ThreadId.make("idle-rail-chat");
+      const snapshot = addThreadToSnapshot(
+        createSnapshotWithRuntimeTaskProgress({ steps: [] }),
+        other,
+      );
+      useUiStateStore.setState({ sessionRailDocked: true });
+      updateDevicePreferences({
+        installedRenderPlugins: [
+          JSON.stringify({
+            format: 1,
+            id: "companion",
+            name: "Companion",
+            slots: {
+              darkTheme: {
+                colors: {
+                  canvas: "#101010",
+                  panel: "#101010",
+                  card: "#101010",
+                  text: "#ffffff",
+                  muted: "#aaaaaa",
+                  accent: "#bbaaff",
+                  highlight: "#ffaabb",
+                },
+                symbols: [[["#ffffff", "M0 0H1V1H0Z"]]],
+                wallpaper: "grid",
+                spinner: 0,
+                toolCorners: [0, 0, 0, 0],
+                composerCorners: [0, 0, 0, 0],
+                railCompanion: { body: 0, foreground: 0, dream: 0, badge: 0, running: 0 },
+              },
+            },
+          }),
+        ],
+        enabledRenderPlugins: ["companion"],
+      });
+      const mounted = await owner.mount({ viewport: WIDE_FOOTER_VIEWPORT, snapshot });
+      const select = (threadId: ThreadId) =>
+        owner.own("route", () =>
+          mounted.router.navigate({
+            to: "/$environmentId/$threadId",
+            params: { environmentId: LOCAL_ENVIRONMENT_ID, threadId },
+          }),
+        );
+      const expectPose = (pose: "resting" | "running") =>
+        owner.own("rail", () =>
+          vi.waitFor(() => {
+            expect(
+              findSessionRail()?.querySelector("[data-rail-pose]")?.getAttribute("data-rail-pose"),
+            ).toBe(pose);
+          }),
+        );
+      await expectPose("running");
+      await select(other);
+      await expectPose("resting");
+      await select(THREAD_ID);
+      await expectPose("running");
+      owner.assertActive();
+      const thread = createSnapshotWithRuntimeTaskProgress({ terminal: true, steps: [] })
+        .threads[0]!;
+      rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+        kind: "snapshot",
+        snapshot: { snapshotSequence: snapshot.snapshotSequence + 1, thread },
+      });
+      await expectPose("resting");
+      owner.assertActive();
+      updateDevicePreferences({ enabledRenderPlugins: [] });
+      await owner.own("rail", () =>
+        vi.waitFor(() => {
+          expect(findSessionRail()?.querySelector("[data-rail-companion]")).toBeNull();
+        }),
+      );
+    });
   });
 
   it("keeps an older-turn active child in the task popover and docked rail until its canonical terminal event", async () => {

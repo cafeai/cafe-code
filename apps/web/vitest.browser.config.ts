@@ -42,6 +42,8 @@ export default mergeConfig(
         // Prebundle before its isolated motion fixture is collected, not after
         // a test starts; a late optimizer reload is not context isolation.
         "dompurify",
+        // Settings test fixtures generate real plugin ZIPs in the browser.
+        "fflate",
         "effect/Cron",
         // The private diagnostic reader also runs in the separate native
         // reduced-motion context. Prebundle its observed transitive graph

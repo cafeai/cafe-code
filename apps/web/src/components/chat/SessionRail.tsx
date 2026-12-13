@@ -6,6 +6,7 @@ import { forwardRef, memo, useEffect, useState, type ReactNode } from "react";
 
 import type { ContextWindowSnapshot } from "~/lib/contextWindow";
 import { cn } from "~/lib/utils";
+import { RailCompanion } from "~/renderPlugins/useRenderSlot";
 import type { WorkLogEntry } from "../../session-logic";
 import { isLiveSubagentStatus, type SubagentRosterEntry } from "../subagents/SubagentRosterRow";
 import { Button } from "../ui/button";
@@ -155,6 +156,7 @@ export function CodexRecoveryNotice(props: {
 }
 
 interface SessionRailProps {
+  readonly isTurnRunning?: boolean;
   readonly plan: ComposerTaskProgressPlan | null | undefined;
   readonly subagents?: ReadonlyArray<WorkLogEntry>;
   readonly onOpenSubagentDetail?:
@@ -199,6 +201,7 @@ export const SessionRail = memo(
         ref={ref}
         tabIndex={-1}
         data-session-rail="true"
+        data-visual-running={props.isTurnRunning ?? false}
         className={cn(
           // Docking slides the rail in from its edge (docs/style-guide.md §8).
           "flex min-h-0 w-full flex-1 animate-enter-from-end flex-col outline-none",
@@ -206,7 +209,7 @@ export const SessionRail = memo(
         )}
       >
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-border-subtle px-3">
-          <div className="flex min-w-0 items-baseline gap-2">
+          <div data-session-rail-summary="" className="flex min-w-0 items-baseline gap-2">
             <h2 className="text-sm font-medium leading-5">
               {uiText("Tasks", undefined, undefined, uiLocale)}
             </h2>
@@ -233,7 +236,7 @@ export const SessionRail = memo(
           <SessionPlacementButton placement="composer" onClick={props.onShowInComposer} />
         </div>
 
-        <ScrollArea className="min-h-0 flex-1">
+        <ScrollArea data-session-rail-scroll="" className="min-h-0 flex-1">
           <div
             aria-label={uiText("Task details", undefined, undefined, uiLocale)}
             className="p-3"
@@ -276,6 +279,7 @@ export const SessionRail = memo(
             ) : null}
           </div>
         </ScrollArea>
+        <RailCompanion running={props.isTurnRunning ?? false} />
 
         {/* Reserve part of this rail's actual allocation for its header/tasks,
             even when a plan shares the side column. The min-height flex chain

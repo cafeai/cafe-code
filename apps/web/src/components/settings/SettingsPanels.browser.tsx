@@ -8,6 +8,7 @@ import {
   EnvironmentId,
   type DesktopAppIconState,
   type DesktopBridge,
+  type RenderPluginPreferences,
   type DesktopSourceUpdateState,
   type DesktopUpdateChannel,
   type DesktopUpdateState,
@@ -34,6 +35,11 @@ import { getUiLocale, resolveUiLocale, setUiLocale } from "@cafecode/shared/i18n
 import { applyClientSettingsPatch } from "@cafecode/shared/clientSettings";
 import { useEffect, useState } from "react";
 import { useSettings } from "../../hooks/useSettings";
+import { meterZip, pluginZip } from "@cafecode/shared/test/pluginZip";
+import { RenderPlugins } from "../../renderPlugins/RenderPlugins";
+import { UsageMeterBar } from "../ProviderAccountQuotaDetails";
+import { ProgressBar } from "../ui/progress";
+import { RenderPluginSettings } from "./RenderPluginSettings";
 import {
   __resetDevicePreferencesForTests,
   DEVICE_PREFERENCES_STORAGE_KEY,
@@ -996,16 +1002,18 @@ describe("settings panels", () => {
       close,
     };
   }
-  let closePowerFixture: (() => Promise<void>) | null = null;
-  // New power fixtures retain their exact pending render across hard timeout.
+  let closeSettingsFixture: (() => Promise<void>) | null = null;
+  // Scoped settings fixtures retain their exact pending render across hard timeout.
   // Shared afterEach joins this same owner before resetting DOM/native mocks.
-  function powerFixture(context: Pick<TestContext, "signal" | "onTestFinished">) {
-    let retired = false;
+  function settingsFixture(context: Pick<TestContext, "signal" | "onTestFinished">) {
+    let retired = context.signal.aborted;
     let pending: ReturnType<typeof renderWithTestRouter> | null = null;
+    const inputs = new Set<Promise<unknown>>();
     let closing: Promise<void> | null = null;
     const close = () => {
       retired = true;
       return (closing ??= (async () => {
+        await Promise.allSettled(inputs);
         const view = pending ? await pending.catch(() => null) : null;
         if (view) await view.unmount();
         if (mounted === view) mounted = null;
@@ -1020,17 +1028,31 @@ describe("settings panels", () => {
       { once: true },
     );
     context.onTestFinished(close);
-    closePowerFixture = close;
-    return async (children: ReactNode) => {
-      if (retired) throw new Error("Power settings fixture retired");
+    closeSettingsFixture = close;
+    const render = async (children: ReactNode) => {
+      if (retired) throw new Error("Settings fixture retired");
       pending = renderWithTestRouter(children);
       const view = await pending;
       if (retired) {
         await close();
-        throw new Error("Power settings fixture retired");
+        throw new Error("Settings fixture retired");
       }
       mounted = view;
       return view;
+    };
+    return {
+      render,
+      async input(start: () => Promise<unknown>) {
+        if (retired) throw new Error("Settings fixture retired");
+        const operation = start();
+        inputs.add(operation);
+        try {
+          await operation;
+          if (retired) throw new Error("Settings fixture retired");
+        } finally {
+          inputs.delete(operation);
+        }
+      },
     };
   }
   let mounted:
@@ -1060,8 +1082,8 @@ describe("settings panels", () => {
   afterEach(async () => {
     await closeIconFixture?.();
     closeIconFixture = null;
-    await closePowerFixture?.();
-    closePowerFixture = null;
+    await closeSettingsFixture?.();
+    closeSettingsFixture = null;
     if (mounted) {
       const teardown = mounted.cleanup ?? mounted.unmount;
       await teardown?.call(mounted).catch(() => {});
@@ -2072,7 +2094,7 @@ describe("settings panels", () => {
     expect(updateClientSettings).not.toHaveBeenCalled();
   });
   it("keeps closed-lid work off by default and persists the native Mac toggle", async (context) => {
-    const renderPower = powerFixture(context);
+    const renderPower = settingsFixture(context).render;
     const desktopBridge = createDesktopBridgeStub();
     desktopBridge.getMacKeepAwakeState = vi.fn().mockResolvedValue({ phase: "idle", reason: null });
     desktopBridge.setMacKeepAwakeIntent = vi.fn().mockResolvedValue(undefined);
@@ -2102,7 +2124,7 @@ describe("settings panels", () => {
     expect(desktopBridge.setMacKeepAwakeIntent).toHaveBeenLastCalledWith(false);
   });
   it("hides closed-lid work when the desktop has no native Mac capability", async (context) => {
-    const renderPower = powerFixture(context);
+    const renderPower = settingsFixture(context).render;
     window.desktopBridge = createDesktopBridgeStub();
     setServerConfigSnapshot(createBaseServerConfig());
     mounted = await renderPower(
@@ -2115,7 +2137,7 @@ describe("settings panels", () => {
       .not.toBeInTheDocument();
   });
   it("keeps the closed-lid preference on the primary Mac while a remote workspace is selected", async (context) => {
-    const renderPower = powerFixture(context);
+    const renderPower = settingsFixture(context).render;
     const desktopBridge = createDesktopBridgeStub();
     desktopBridge.getMacKeepAwakeState = vi.fn().mockResolvedValue({ phase: "idle", reason: null });
     desktopBridge.setMacKeepAwakeIntent = vi.fn().mockResolvedValue(undefined);
@@ -2136,7 +2158,7 @@ describe("settings panels", () => {
     expect(getServerConfig()?.clientSettings.keepAwakeWithLidClosed).toBe(true);
   });
   it("revokes native lid intent before whole-page reset persists the default", async (context) => {
-    const renderPower = powerFixture(context);
+    const renderPower = settingsFixture(context).render;
     const desktopBridge = createDesktopBridgeStub();
     desktopBridge.getMacKeepAwakeState = vi
       .fn()
@@ -2325,6 +2347,354 @@ describe("settings panels", () => {
     await expect
       .element(page.getByRole("button", { name: "Browse", exact: true }))
       .not.toBeInTheDocument();
+  });
+
+  it("applies desktop plugin changes live without writing them back or resetting other settings", async (context) => {
+    const fixture = settingsFixture(context);
+    const desktopBridge = createDesktopBridgeStub();
+    const save = vi.fn().mockResolvedValue(undefined);
+    let publish: ((plugins: RenderPluginPreferences) => void) | undefined;
+    desktopBridge.getDevicePreferences = async () => null;
+    desktopBridge.setDevicePreferences = save;
+    desktopBridge.onRenderPluginsChanged = (listener) => {
+      publish = listener;
+      return () => {
+        publish = undefined;
+      };
+    };
+    window.desktopBridge = desktopBridge;
+    installClientSettingsNativeApi(desktopBridge);
+    setServerConfigSnapshot(createBaseServerConfig());
+    const { container } = await fixture.render(
+      <AppAtomRegistryProvider>
+        <RenderPlugins>
+          <RenderPluginSettings />
+          <UsageMeterBar testId="managed-window" percent={41} />
+        </RenderPlugins>
+      </AppAtomRegistryProvider>,
+    );
+    await expect.element(page.getByText("No plugins installed")).toBeVisible();
+    const source = JSON.stringify({
+      format: 1,
+      id: "managed",
+      name: "Managed",
+      slots: { progressFill: [{ paint: "#00ffaa" }] },
+    });
+    publish?.({ installedRenderPlugins: [source], enabledRenderPlugins: ["managed"] });
+    const toggle = page.getByRole("switch", { name: "Managed" });
+    await expect.element(toggle).toBeChecked();
+    expect(
+      container.querySelector(
+        '[data-session-rail-usage-bar="managed-window"] [data-render-plugin="managed"]',
+      ),
+    ).not.toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    await fixture.input(() => toggle.click());
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        enabledRenderPlugins: [],
+        expectedPlugins: { enabledRenderPlugins: ["managed"], installedRenderPlugins: [source] },
+      }),
+    );
+    publish?.({ installedRenderPlugins: [], enabledRenderPlugins: [] });
+    await expect.element(page.getByText("No plugins installed")).toBeVisible();
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it("reviews and manages a local plugin without changing quota values or slider input", async (context) => {
+    const fixture = settingsFixture(context);
+    const desktopBridge = createDesktopBridgeStub();
+    const save = vi.fn().mockResolvedValue(undefined);
+    desktopBridge.setDevicePreferences = save;
+    window.desktopBridge = desktopBridge;
+    const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
+    setServerConfigSnapshot(createBaseServerConfig());
+    const { container } = await fixture.render(
+      <AppAtomRegistryProvider>
+        <RenderPlugins>
+          <RenderPluginSettings />
+          <UsageMeterBar testId="primary-window" percent={41} />
+          <ProgressBar percent={null} aria-label="Repair progress" />
+        </RenderPlugins>
+      </AppAtomRegistryProvider>,
+    );
+
+    const input = page.getByLabelText("Plugin file");
+    const upload = (bytes: BlobPart) =>
+      fixture.input(() =>
+        input.upload(new File([bytes], "external.cafe-plugin.zip", { type: "application/zip" })),
+      );
+    const layers = [{ paint: "#fa4771" }];
+    const source = JSON.stringify({
+      format: 1,
+      version: "1.0.0",
+      id: "external",
+      name: "Strawberry",
+      slots: { progressFill: layers },
+    });
+    const toggle = page.getByRole("switch", { name: "Strawberry" });
+    const slider = page.getByRole("slider", { name: "Preview" });
+    const fill = () =>
+      container.querySelector<HTMLElement>('[data-session-rail-usage-bar="primary-window"] > div')!;
+    await expect.element(page.getByRole("heading", { name: "Plugins", exact: true })).toBeVisible();
+    await expect.element(page.getByText("No plugins installed")).toBeVisible();
+    expect(input.element().getAttribute("accept")).toContain(".zip");
+    await upload(source);
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Install", exact: true }))
+      .not.toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+    await upload(meterZip("external", "Strawberry", layers));
+    await expect.element(page.getByRole("button", { name: "Install", exact: true })).toBeVisible();
+    expect(
+      container.querySelector('[data-slot="slider"] [data-render-plugin="external"]'),
+    ).not.toBeNull();
+    expect(fill().querySelector("[data-render-plugin]")).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    await fixture.input(() => page.getByRole("button", { name: "Install", exact: true }).click());
+    await expect.element(toggle).not.toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ installedRenderPlugins: [source], enabledRenderPlugins: [] }),
+    );
+    expect(container.querySelector("[data-render-plugin]")).toBeNull();
+    expect(fill().style.width).toBe("41%");
+
+    await fixture.input(() => toggle.click());
+    await expect.element(toggle).toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabledRenderPlugins: ["external"] }),
+    );
+    expect(
+      fill().querySelector('[inert][aria-hidden="true"] [data-render-plugin="external"]'),
+    ).not.toBeNull();
+    expect(fill().style.width).toBe("41%");
+    expect(
+      container.querySelector('[data-slot="slider"] [data-render-plugin="external"]'),
+    ).not.toBeNull();
+    // The halfway pulse in the repair dialog must stay indeterminate.
+    const repair = page.getByRole("progressbar", { name: "Repair progress" });
+    await expect.element(repair).toBeInTheDocument();
+    await expect.element(repair).not.toHaveAttribute("aria-valuenow");
+    await fixture.input(() => userEvent.tab());
+    await expect.element(slider).toHaveFocus();
+    await fixture.input(() => userEvent.keyboard("{Home}{ArrowRight}"));
+    await expect.element(slider).toHaveValue("1");
+    expect(save).toHaveBeenCalledTimes(2);
+
+    await fixture.input(() => toggle.click());
+    await expect.element(toggle).not.toBeChecked();
+    await expect.element(slider).toHaveValue("1");
+    expect(container.querySelector("[data-render-plugin]")).toBeNull();
+    expect(fill().style.width).toBe("41%");
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ enabledRenderPlugins: [] }));
+    await fixture.input(() => toggle.click());
+    await upload(meterZip("external", "Sorbet", layers));
+    await fixture.input(() => page.getByRole("button", { name: "Replace", exact: true }).click());
+    const sorbet = page.getByRole("switch", { name: "Sorbet" });
+    await expect.element(sorbet).not.toBeChecked();
+    expect(fill().querySelector("[data-render-plugin]")).toBeNull();
+    await fixture.input(() => sorbet.click());
+    await fixture.input(() => page.getByRole("button", { name: "Remove Sorbet" }).click());
+    await fixture.input(() => page.getByRole("button", { name: "Remove", exact: true }).click());
+    await expect.element(page.getByText("No plugins installed")).toBeVisible();
+    expect(container.querySelector("[data-render-plugin]")).toBeNull();
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ installedRenderPlugins: [], enabledRenderPlugins: [] }),
+    );
+    expect(updateClientSettings).not.toHaveBeenCalled();
+  });
+
+  it("simulates a plugin preview in isolation and mounts its layers only after opt-in", async (context) => {
+    const fixture = settingsFixture(context);
+    const bridge = createDesktopBridgeStub();
+    const save = vi.fn().mockResolvedValue(undefined);
+    bridge.setDevicePreferences = save;
+    window.desktopBridge = bridge;
+    const { updateClientSettings } = installClientSettingsNativeApi(bridge);
+    setServerConfigSnapshot(createBaseServerConfig());
+    const { container } = await fixture.render(
+      <AppAtomRegistryProvider>
+        <RenderPlugins>
+          <RenderPluginSettings />
+        </RenderPlugins>
+      </AppAtomRegistryProvider>,
+    );
+    const source = pluginZip({
+      "manifest.json": {
+        format: 2,
+        visualApi: 1,
+        version: "1.0.0",
+        id: "maple",
+        name: "Maple",
+        contributes: { visuals: "visuals.json" },
+        preview: "preview.json",
+      },
+      "visuals.json": {
+        art: [{ id: "leaf", width: 8, height: 8, paths: [["#ffaa88", "M0 0H8V8Z"]] }],
+        layers: [{ target: "settingsCard", art: "leaf", size: 8 }],
+        styles: [{ target: "sentMessage", state: "running", border: "#ffaa88" }],
+      },
+      "preview.json": {
+        format: 1,
+        cards: [
+          {
+            id: "note",
+            title: "Notebook",
+            surface: "chat",
+            simulate: "prompt",
+            blocks: [
+              { type: "activity", idle: "No prompt", running: "Drawing a leaf" },
+              { type: "frame", style: "sent", title: "Illustration", text: "Draw an autumn leaf." },
+              { type: "meter", label: "Leaves", value: 12, adjustable: true },
+            ],
+          },
+        ],
+      },
+    });
+    const input = page.getByLabelText("Plugin file");
+    const stack = () => container.querySelector('[data-visual-stack="settingsCard"]');
+    await fixture.input(() =>
+      input.upload(new File([source], "maple.cafe-plugin.zip", { type: "application/zip" })),
+    );
+    await expect.element(page.getByText("No prompt")).toBeVisible();
+    expect(stack()).toBeNull();
+    await fixture.input(() => page.getByRole("button", { name: "Play", exact: true }).click());
+    await expect.element(page.getByText("Drawing a leaf")).toBeVisible();
+    await fixture.input(() => page.getByRole("button", { name: "Stop", exact: true }).click());
+    await expect.element(page.getByText("No prompt")).toBeVisible();
+    expect(save).not.toHaveBeenCalled();
+    await fixture.input(() => page.getByRole("button", { name: "Install", exact: true }).click());
+    const toggle = page.getByRole("switch", { name: "Maple" });
+    await expect.element(toggle).not.toBeChecked();
+    expect(stack()).toBeNull();
+    await fixture.input(() => toggle.click());
+    await expect.element(toggle).toBeChecked();
+    expect(stack()?.hasAttribute("inert")).toBe(true);
+    expect(stack()?.getAttribute("aria-hidden")).toBe("true");
+    await expect.element(page.getByRole("slider", { name: "Leaves" })).toHaveValue("12");
+    await fixture.input(() => toggle.click());
+    await expect.element(toggle).not.toBeChecked();
+    expect(stack()).toBeNull();
+    await expect.element(page.getByText("Notebook")).not.toBeInTheDocument();
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(updateClientSettings).not.toHaveBeenCalled();
+  });
+
+  it("keeps dark theme reviews local and retires the applied theme on removal", async (context) => {
+    const fixture = settingsFixture(context);
+    const desktopBridge = createDesktopBridgeStub();
+    const save = vi.fn().mockResolvedValue(undefined);
+    desktopBridge.setDevicePreferences = save;
+    window.desktopBridge = desktopBridge;
+    const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
+    setServerConfigSnapshot(createBaseServerConfig());
+    const { container } = await fixture.render(
+      <AppAtomRegistryProvider>
+        <RenderPlugins>
+          <RenderPluginSettings />
+        </RenderPlugins>
+      </AppAtomRegistryProvider>,
+    );
+    const input = page.getByLabelText("Plugin file");
+    const upload = (name: string) => {
+      const source = pluginZip({
+        "manifest.json": {
+          format: 2,
+          visualApi: 1,
+          version: "1.0.0",
+          name,
+          id: name.toLowerCase(),
+          contributes: { darkTheme: "theme.json" },
+        },
+        "palette.json": {
+          canvas: "#090909",
+          panel: "#111111",
+          card: "#191919",
+          text: "#ffffff",
+          muted: "#cccccc",
+          accent: "#aabbff",
+          highlight: "#ffaacc",
+        },
+        "art.json": [
+          ["square", [["#ffffff", "M0 0H24V24H0Z"]]],
+          [
+            "stars",
+            Array.from({ length: 20 }, (_, i) => [
+              "#aabbff",
+              Array.from({ length: 64 }, (_, j) => `M${j} ${i * 4}h1v1h-1Z`).join(""),
+            ]),
+          ],
+        ],
+        ...(name === "Dusk"
+          ? {
+              "strip.webp": Uint8Array.from(
+                atob("UklGRigAAABXRUJQVlA4IBwAAABQAQCdASoCAAIAAUAmJZwABDOAAP78wimHkAAA"),
+                (c) => c.charCodeAt(0),
+              ),
+            }
+          : {}),
+        "theme.json": {
+          palette: "palette.json",
+          symbols: ["art.json"],
+          ...(name === "Dusk"
+            ? {
+                wallpaper: "diamond-grid",
+                titleBar: "strip.webp",
+                sidebarStars: ["stars", 80, 80],
+                cornerSparkle: "square",
+                railCompanion: {
+                  body: "square",
+                  foreground: "square",
+                  dream: "square",
+                  badge: "square",
+                },
+                chrome: "pixel",
+                typeface: "rounded",
+                spinnerMotion: "sweep",
+              }
+            : { wallpaper: ["square", 240, 240] }),
+          toolCorners: Array(4).fill("square"),
+          composerCorners: Array(4).fill("square"),
+          spinner: "square",
+        },
+      });
+      return fixture.input(() =>
+        input.upload(new File([source], "theme.cafe-plugin.zip", { type: "application/zip" })),
+      );
+    };
+    const install = page.getByRole("button", { name: "Install", exact: true });
+    const dusk = page.getByRole("switch", { name: "Dusk" });
+    const ink = page.getByRole("switch", { name: "Ink" });
+    const applied = () => container.querySelector('style[data-plugin-theme="app"]');
+    await upload("Dusk");
+    await expect.element(install).toBeVisible();
+    expect(container.querySelector("[data-plugin-theme-preview]")).not.toBeNull();
+    expect(applied()).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    await fixture.input(() => install.click());
+    await expect.element(dusk).not.toBeChecked();
+    expect(applied()).toBeNull();
+    await fixture.input(() => dusk.click());
+    await expect.element(dusk).toBeChecked();
+    const original = applied();
+    expect(original).not.toBeNull();
+    await upload("Ink");
+    await expect.element(install).toBeVisible();
+    expect(applied()).toBe(original);
+    await fixture.input(() => install.click());
+    await expect.element(ink).toBeDisabled();
+    await expect.element(page.getByText("Turn off the active dark theme first.")).toBeVisible();
+    await fixture.input(() => page.getByRole("button", { name: "Remove Dusk" }).click());
+    await fixture.input(() => page.getByRole("button", { name: "Remove", exact: true }).click());
+    await expect.element(ink).toBeEnabled();
+    expect(applied()).toBeNull();
+    await fixture.input(() => ink.click());
+    await expect.element(ink).toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabledRenderPlugins: ["ink"] }),
+    );
+    expect(updateClientSettings).not.toHaveBeenCalled();
   });
 
   it("persists appearance preferences from Appearance settings", async () => {

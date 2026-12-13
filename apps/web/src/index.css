@@ -454,7 +454,7 @@ body::after {
     transform: translate3d(0, 0, 0);
   }
   to {
-    transform: translate3d(-42px, -96px, 0);
+    transform: translate3d(var(--cafe-sidebar-star-x, -42px), var(--cafe-sidebar-star-y, -96px), 0);
   }
 }
 

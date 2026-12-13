@@ -1,0 +1,163 @@
+/* Scoped to the host's pixel preset. Keep the action hit boxes and all
+   native focus indicators, pressed states, and layout measurements. */
+:root.dark {
+  --pixel-radius: calc(var(--radius-sm) * 0.65);
+  --pixel-edge: color-mix(in srgb, var(--theme-accent) 32%, transparent);
+  --pixel-bevel:
+    inset 0 1px color-mix(in srgb, white 24%, transparent),
+    inset 0 -2px color-mix(in srgb, var(--theme-canvas) 28%, transparent);
+}
+
+:root.dark
+  :where(
+    button,
+    [role="button"],
+    [data-slot="button"],
+    [data-slot="badge"],
+    [data-slot="segmented-control"],
+    [data-slot="segmented-control-indicator"],
+    [data-slot="settings-nav-indicator"],
+    [data-slot="input-group"],
+    [data-slot="input-control"],
+    [data-slot="textarea-control"],
+    [data-slot="kbd"],
+    [data-slot="select-popup"],
+    [data-slot="select-item"],
+    [data-slot="settings-preview"],
+    [data-slot="slider-thumb"],
+    [data-slot="sidebar-menu-sub-button"],
+    [data-slot="select-trigger"],
+    [data-slot="toggle"],
+    [data-slot="switch"],
+    [data-slot="switch-thumb"]
+  ) {
+  border-radius: var(--pixel-radius);
+}
+
+:root.dark
+  :is(
+    [data-button-variant],
+    [data-slot="input-group"],
+    [data-slot="input-control"],
+    [data-slot="textarea-control"]
+  )::before {
+  border-radius: inherit;
+}
+
+/* Keep the settings outline and its inner highlight on the same grid.
+   Reuse the existing inset layer so controls and focus rings stay clear. */
+:root.dark [data-slot="settings-card"] {
+  border-radius: var(--radius-sm);
+  border-color: color-mix(in srgb, var(--theme-accent) 30%, var(--theme-panel));
+  background-color: color-mix(in srgb, var(--theme-card) 56%, var(--theme-panel));
+}
+
+:root.dark [data-slot="settings-card"]::before {
+  --corner: linear-gradient(color-mix(in srgb, var(--theme-accent) 78%, transparent) 0 0);
+  inset: 0;
+  border-radius: inherit;
+  background:
+    var(--corner) top left / 0.85rem 1px no-repeat,
+    var(--corner) top left / 1px 0.85rem no-repeat,
+    var(--corner) bottom right / 0.85rem 1px no-repeat,
+    var(--corner) bottom right / 1px 0.85rem no-repeat;
+  box-shadow: 0 0 0 1px inset color-mix(in srgb, var(--theme-accent) 6%, transparent);
+}
+
+:root.dark
+  [data-slot="settings-page"]
+  :is([data-slot="segmented-control"], [data-slot="select-trigger"]) {
+  border-radius: var(--pixel-radius);
+}
+
+:root.dark
+  [data-button-variant]:not(
+    [data-button-variant="link"],
+    [data-button-variant="ghost"]
+  ):enabled::before {
+  box-shadow: var(--pixel-bevel);
+}
+
+:root.dark [data-button-variant="ghost"]:enabled:hover {
+  border-color: var(--pixel-edge);
+}
+
+:root.dark [data-button-variant]:enabled:active::before {
+  box-shadow: inset 0 2px color-mix(in srgb, var(--theme-canvas) 30%, transparent);
+}
+
+:root.dark
+  :is(
+    [data-work-log],
+    [data-historical-work-log-row],
+    [data-subagent-turn-group],
+    [data-chat-composer-mobile-collapsed]
+  ) {
+  border-radius: var(--radius-sm);
+  --pin-size: round(nearest, 1.5rem, 2px);
+  /* The padding edge is already one pixel inside the border. Centre the
+     sprite two pixels in, where the rounded stroke crosses the diagonal. */
+  --pin-inset: calc(1px - var(--pin-size) / 2);
+}
+
+:root.dark [data-chat-composer-mobile-collapsed].rounded-t-none {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+@media (width < 48rem) {
+  :root.dark [data-chat-composer-mobile-collapsed] {
+    --pin-size: round(nearest, 1.125rem, 2px);
+  }
+}
+
+:root.dark [data-chat-composer-form] :is([data-composer-stop], button[type="submit"]) {
+  position: relative;
+  border-radius: var(--radius-sm);
+}
+
+:root.dark [data-chat-composer-form] :is([data-composer-stop], button[type="submit"])::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--pixel-bevel);
+}
+
+:root.dark [data-composer-stop] rect {
+  rx: 0;
+}
+
+:root.dark svg.lucide {
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+  shape-rendering: crispEdges;
+}
+
+/* The status sits directly above the top left pin in a running composer. */
+:root.dark [data-composer-activity-status] {
+  padding-inline-start: 1rem;
+}
+
+:root.dark [data-slot="segmented-control-indicator"] {
+  box-shadow:
+    inset 0 1px var(--pixel-edge),
+    inset 0 -1px var(--border);
+}
+
+/* Keep selected, destructive and disabled states in their own semantic colors. */
+:root.dark :is([data-slot="settings-nav-indicator"], [data-slot="segmented-control"]) {
+  background-color: color-mix(in srgb, var(--theme-accent) 10%, var(--theme-panel));
+}
+
+:root.dark [data-settings-nav-item][data-active="true"] svg.lucide,
+:root.dark .cafe-thread-sidebar :is(.lucide-square-pen, .lucide-folder-plus, .lucide-settings),
+:root.dark [data-chat-composer-footer] :is(.lucide-paperclip, .lucide-mic) {
+  color: var(--theme-accent);
+}
+
+:root.dark [data-chat-composer-footer] button:enabled:hover :is(.lucide-paperclip, .lucide-mic),
+:root.dark [data-settings-nav-item]:hover svg.lucide {
+  color: var(--theme-highlight);
+}

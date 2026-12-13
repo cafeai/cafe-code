@@ -14,6 +14,7 @@ describe("SettingsSidebarNav", () => {
     expect(items.map((item) => item.label)).toEqual([
       "General",
       "Appearance",
+      "Plugins",
       "Chats & tabs",
       "Chat history",
       "Notifications",
@@ -29,6 +30,8 @@ describe("SettingsSidebarNav", () => {
     expect(isSettingsNavItemActive(general, "/settings/system")).toBe(true);
     const appearance = items.find((item) => item.to === "/settings/appearance")!;
     expect(isSettingsNavItemActive(appearance, "/settings/ambiance")).toBe(true);
+    expect(items.find((item) => item.label === "Plugins")?.to).toBe("/settings/plugins");
+    expect(isSettingsNavItemActive(appearance, "/settings/plugins")).toBe(false);
     // Archive and Trash are two tabs of one Chat history page.
     const history = items.find((item) => item.to === "/settings/archived")!;
     expect(isSettingsNavItemActive(history, "/settings/recently-deleted")).toBe(true);

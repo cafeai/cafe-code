@@ -23,6 +23,7 @@ import {
   MicIcon,
   PaletteIcon,
   PlugIcon,
+  PuzzleIcon,
   Settings2Icon,
 } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -46,6 +47,7 @@ import {
 
 export type SettingsSectionPath =
   | "/settings/appearance"
+  | "/settings/plugins"
   | "/settings/ambiance"
   | "/settings/chat-threads"
   | "/settings/files"
@@ -104,6 +106,13 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
         to: "/settings/appearance",
         icon: PaletteIcon,
         activePaths: ["/settings/ambiance"],
+      },
+      {
+        get label() {
+          return uiText("Plugins");
+        },
+        to: "/settings/plugins",
+        icon: PuzzleIcon,
       },
       {
         get label() {

@@ -1,0 +1,57 @@
+/* The art belongs to the chat bar. Keep the native drag region, caption
+   controls and scrollable tabs untouched. The edges sit under the title and
+   Open control, so give them more shade than the open middle of the strip. */
+:root.dark [data-chat-view-header] {
+  --title-edge: color-mix(in srgb, var(--theme-canvas) 87%, transparent);
+  --title-middle: color-mix(in srgb, var(--theme-panel) 38%, transparent);
+  --title-shade: linear-gradient(
+    90deg,
+    var(--title-edge) 22%,
+    var(--title-middle) 52% 77%,
+    var(--title-edge)
+  );
+  background:
+    var(--title-shade),
+    var(--theme-title-art) center / auto 100% repeat-x,
+    var(--theme-panel);
+  text-shadow:
+    0 1px 2px #000,
+    0 0 4px #000;
+}
+
+:root.dark [data-chat-view-header] .desk-group-bar {
+  background-color: color-mix(in srgb, var(--theme-canvas) 60%, transparent);
+}
+
+:root.dark [data-chat-view-header] .desk-group-bar[data-tabs="hidden"] {
+  background-color: transparent;
+}
+
+:root.dark [data-chat-view-header] [data-chat-header-title]:not(.sr-only) {
+  /* Long titles can extend into the brightest part of the strip. */
+  --title-backing: color-mix(in srgb, var(--theme-canvas) 48%, transparent);
+  background-color: var(--title-backing);
+  box-shadow: 0 0 0.5rem 0.18rem var(--title-backing);
+}
+
+:root.dark [data-chat-view-header] [data-button-variant="outline"]:not(:hover) {
+  background-color: color-mix(in srgb, var(--theme-panel) 92%, transparent);
+}
+
+:root.dark [data-chat-view-header] [data-chat-header-project] {
+  background-color: color-mix(in srgb, var(--theme-accent) 12%, var(--theme-canvas));
+}
+
+:root.dark [data-chat-view-header] [data-chat-header-project] + [data-slot="badge"] {
+  background-color: color-mix(in srgb, var(--theme-highlight) 12%, var(--theme-canvas));
+}
+
+@media (width < 48rem) {
+  :root.dark [data-chat-view-header] {
+    --title-shade: linear-gradient(
+      90deg,
+      var(--title-edge),
+      color-mix(in srgb, var(--theme-canvas) 65%, transparent)
+    );
+  }
+}

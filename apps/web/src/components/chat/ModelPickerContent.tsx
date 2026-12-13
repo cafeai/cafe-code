@@ -27,6 +27,7 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
 import { useChatPane } from "../../chatPaneContext";
 import { useDelayedFlag } from "../../hooks/useDelayedFlag";
+import { useRenderSlot } from "../../renderPlugins/useRenderSlot";
 
 type ModelPickerItem = {
   slug: string;
@@ -95,6 +96,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   // Stale models stay usable during the refresh; only a noticeable wait earns
   // the thin progress line (docs/style-guide.md §9).
   const showRefreshProgress = useDelayedFlag(props.refreshing === true);
+  const refreshDecoration = useRenderSlot("progressFill");
   const surfaceRef = useRef<HTMLDivElement>(null);
   const {
     keybindings: providedKeybindings,
@@ -571,9 +573,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         {showRefreshProgress ? (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 animate-pulse bg-primary/60"
+            data-progress-fill=""
+            className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 animate-pulse bg-primary/60 [--cafe-slot-depth:0.25rem]"
             data-model-picker-refresh-progress="true"
-          />
+          >
+            {refreshDecoration}
+          </div>
         ) : null}
         {/* Locked provider header (only shown in locked mode) */}
         {isLocked && !showLockedInstanceSidebar && LockedProviderIcon && lockedHeaderLabel && (

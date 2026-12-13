@@ -42,7 +42,16 @@ export const STATUS_BEAT_ANIMATION_NAMES: ReadonlySet<string> = new Set([
   "cafe-thread-group-pulse",
   "cafe-sidebar-star-drift",
   "cafe-sidebar-star-fade",
+  "cafe-corner-sparkle",
+  "cafe-rail-breathe",
+  "cafe-rail-watch",
+  "cafe-rail-dream",
+  "cafe-rail-twinkle",
 ]);
+
+function usesStatusBeat(name: string): boolean {
+  return STATUS_BEAT_ANIMATION_NAMES.has(name) || /^cafe-plugin-(app|preview)-\d+-\d+$/.test(name);
+}
 
 /**
  * Attribute changes that can resume a paused loop. A resumed animation keeps
@@ -84,10 +93,7 @@ export interface StatusBeatAnimation {
 }
 
 function isStatusBeatAnimation(animation: StatusBeatAnimation): boolean {
-  return (
-    typeof animation.animationName === "string" &&
-    STATUS_BEAT_ANIMATION_NAMES.has(animation.animationName)
-  );
+  return typeof animation.animationName === "string" && usesStatusBeat(animation.animationName);
 }
 
 /**
@@ -188,7 +194,7 @@ export function startStatusAnimationBeat(host?: StatusBeatHost): () => void {
   };
 
   const removeStartListener = beatHost.addAnimationStartListener((animationName) => {
-    if (STATUS_BEAT_ANIMATION_NAMES.has(animationName)) schedule();
+    if (usesStatusBeat(animationName)) schedule();
   });
   const stopObserving = beatHost.observeResume(schedule);
   // Loops that were already running before this started.

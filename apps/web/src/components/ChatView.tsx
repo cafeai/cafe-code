@@ -1,3 +1,4 @@
+import { VisualLayers } from "~/renderPlugins/useRenderSlot";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import {
@@ -9814,6 +9815,7 @@ export default function ChatView(props: ChatViewProps) {
   return (
     <div
       ref={paneElementRef}
+      data-visual-running={phase === "running"}
       className="group/chat-view flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background"
     >
       {/* Top bar — hidden while the mobile composer has the on-screen keyboard
@@ -9841,6 +9843,7 @@ export default function ChatView(props: ChatViewProps) {
           }
         }}
       >
+        <VisualLayers target="titleBar" />
         {props.navigationSlot ? props.navigationSlot(headerControls) : headerControls}
       </header>
       {pane.active &&
@@ -9891,6 +9894,7 @@ export default function ChatView(props: ChatViewProps) {
       <div className="flex min-h-0 min-w-0 flex-1">
         {/* Chat column */}
         <div
+          data-chat-column=""
           className="flex min-h-0 min-w-0 flex-1 flex-col"
           {...(shouldUsePlanSidebarSheet && (isMobile || hasOnScreenKeyboard)
             ? rightDrawerSwipeHandlers
@@ -10176,6 +10180,7 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
             {sessionRailVisible ? (
               <SessionRail
+                isTurnRunning={phase === "running"}
                 codexRecovery={codexRecovery}
                 onStopCodexRecovery={() => void onInterrupt()}
                 codexRecoveryStopDisabled={activeEnvironmentUnavailable || stopInFlight}
@@ -10242,6 +10247,7 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
             <SessionRail
               active={isMobileRightDrawerOpen}
+              isTurnRunning={phase === "running"}
               codexRecovery={codexRecovery}
               onStopCodexRecovery={() => void onInterrupt()}
               codexRecoveryStopDisabled={activeEnvironmentUnavailable || stopInFlight}

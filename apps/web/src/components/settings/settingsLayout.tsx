@@ -1,3 +1,4 @@
+import { VisualLayers } from "~/renderPlugins/useRenderSlot";
 import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { CheckIcon, Undo2Icon } from "lucide-react";
@@ -84,6 +85,7 @@ export function SettingsSection({
         data-slot="settings-card"
         className="relative overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-sm/4 not-dark:bg-clip-padding before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-2xl)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)] dark:shadow-none dark:before:shadow-[0_-1px_--theme(--color-white/6%)]"
       >
+        <VisualLayers target="settingsCard" />
         {children}
       </div>
     </section>
@@ -418,6 +420,7 @@ export function SettingsTileButton({
       className={cn("group focus-ring min-w-0 space-y-1.5 rounded-xl text-left", className)}
     >
       <span
+        data-slot="settings-preview"
         className={cn(
           "block overflow-hidden rounded-xl border transition-[border-color,box-shadow] duration-(--duration-fast)",
           selected

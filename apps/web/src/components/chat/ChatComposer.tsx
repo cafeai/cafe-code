@@ -142,6 +142,7 @@ import {
   withSubagentLimit,
   type SubagentConcurrencyPresentation,
 } from "../../subagentConcurrency";
+import { CornerSparkles, VisualLayers } from "../../renderPlugins/useRenderSlot";
 import { ComposerActivityStatus } from "./ComposerActivityStatus";
 import type { ChatActivityPresentation } from "./chatActivity";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -4133,6 +4134,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             }
           }}
         >
+          <CornerSparkles />
+          <VisualLayers target="composer" />
           {!isComposerCollapsedMobile &&
             (activePendingApproval ? (
               <div
@@ -4321,6 +4324,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               !postSubmitInterruptGuardActive ? (
                 <button
                   type="button"
+                  data-composer-stop=""
                   className="focus-ring flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white transition-[background-color,opacity,scale] duration-(--duration-fast) ease-out hover:bg-destructive active:scale-98 disabled:pointer-events-none disabled:opacity-50"
                   onPointerDown={(event) => event.preventDefault()}
                   onClick={handleInterruptPrimaryAction}

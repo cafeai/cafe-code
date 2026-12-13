@@ -85,6 +85,7 @@ import {
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Skeleton } from "../ui/skeleton";
+import { CornerSparkles, VisualLayers } from "../../renderPlugins/useRenderSlot";
 import { useDelayedFlag } from "../../hooks/useDelayedFlag";
 import { buildExpandedImagePreview, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ProposedPlanCard } from "./ProposedPlanCard";
@@ -1768,7 +1769,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     return (
       <div className="flex h-full min-w-0 flex-col overflow-y-auto px-3 sm:px-5 animate-enter-fade">
         <div className="flex min-h-40 flex-1 shrink-0 items-center justify-center">
-          <p className="text-sm text-subtle-foreground">
+          <p data-empty-chat-prompt="" className="text-sm text-subtle-foreground">
             {uiText("Send a message to start the conversation.", undefined, undefined, uiLocale)}
           </p>
         </div>
@@ -2298,6 +2299,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           "group relative max-w-[80%] rounded-2xl rounded-br-sm border border-border bg-secondary px-4 py-3",
           undelivered && "border-dashed",
         )}
+        data-user-message=""
         data-message-send-failed={failed || undefined}
         data-message-undelivered={undelivered || undefined}
         onTouchStart={userLongPressHandlers.onTouchStart}
@@ -2306,11 +2308,13 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         onTouchCancel={userLongPressHandlers.onTouchCancel}
         onClickCapture={userLongPressHandlers.onClickCapture}
       >
+        <VisualLayers target="sentMessage" />
         {userImages.length > 0 && (
           <div className="mb-2 grid max-w-[420px] grid-cols-2 gap-2">
             {userImages.map((image) => (
               <div
                 key={image.id}
+                data-user-message-image=""
                 className="overflow-hidden rounded-lg border border-border-subtle bg-muted"
               >
                 {image.previewUrl ? (
@@ -3549,6 +3553,8 @@ const EarlierWorkLogSection = memo(function EarlierWorkLogSection({
       className="rounded-xl border border-border-subtle bg-card"
       data-historical-work-log-row={isExpanded ? "expanded" : "collapsed"}
     >
+      <CornerSparkles />
+      <VisualLayers target="toolCard" />
       <div className="flex min-w-0 items-center justify-between gap-2 pr-2">
         <button
           type="button"
@@ -4078,6 +4084,8 @@ const HistoricalWorkLogReader = memo(function HistoricalWorkLogReader({
         className="rounded-xl border border-border-subtle bg-card"
         data-historical-work-log-row={isExpanded ? "expanded" : "collapsed"}
       >
+        <CornerSparkles />
+        <VisualLayers target="toolCard" />
         <div className="flex min-w-0 items-center justify-between gap-2 pr-2">
           <button
             type="button"
@@ -4204,6 +4212,8 @@ const SubagentGroupSection = memo(function SubagentGroupSection(props: {
       className="rounded-xl border border-border-subtle bg-card px-2 py-1.5"
       data-subagent-turn-group="true"
     >
+      <CornerSparkles />
+      <VisualLayers target="toolCard" />
       {/* Every row is shown, so the heading carries no count. */}
       <p className="mb-1 px-0.5 text-2xs font-medium text-subtle-foreground">
         {uiText("Subagents", undefined, undefined, uiLocale)}
@@ -4337,7 +4347,10 @@ const WorkGroupSection = memo(function WorkGroupSection({
         <section
           className="rounded-xl border border-border-subtle bg-card px-2 py-1.5"
           data-work-log="true"
+          data-work-log-compact={showHeader ? undefined : "true"}
         >
+          <CornerSparkles />
+          <VisualLayers target="toolCard" />
           {showHeader ? (
             // The count is shown only where rows are hidden ("Show N more").
             <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">

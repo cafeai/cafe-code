@@ -1,0 +1,47 @@
+/* All active Spin controls share the same treatment. Loading toasts opt in
+   through their parent, while the two scheduled clock hands must still turn.
+   Never hide an idle action in a wrapper that spins only while it is busy. */
+:root.dark [data-icon-motion]:is(.animate-spin, [data-type="loading"] *):not([data-clock] > *) {
+  animation: none;
+  background: none;
+  mask: var(--theme-spinner) center / contain no-repeat;
+  --sweep-head: currentColor;
+  --sweep-tail: currentColor;
+
+  &:is(
+    [data-composer-activity-status] *,
+    [data-task-status="current"] *,
+    [data-slot="thread-status-dot"]
+  ) {
+    --sweep-head: var(--theme-highlight);
+    --sweep-tail: var(--theme-accent);
+  }
+
+  & > svg {
+    /* Spin normally forces its only child to display as a block. */
+    display: none !important;
+  }
+
+  /* Fix the mask to the pixel grid. Only the light underneath turns, on
+     an HTML pseudo-element using the host's stepped and pausable token. */
+  &::before {
+    content: "";
+    display: block;
+    width: 100%;
+    height: 100%;
+    /* Cover the stationary square even halfway between quarter turns. */
+    scale: 1.42;
+    background: conic-gradient(
+      from 45deg,
+      color-mix(in srgb, var(--sweep-tail) 24%, transparent) 0deg 35deg,
+      color-mix(in srgb, var(--sweep-tail) 50%, transparent) 155deg,
+      var(--sweep-tail) 252deg,
+      var(--sweep-head) 308deg,
+      color-mix(in srgb, var(--sweep-head), white 34%) 320deg,
+      color-mix(in srgb, var(--sweep-tail) 24%, transparent) 360deg
+    );
+    @media (prefers-reduced-motion: no-preference) {
+      animation: var(--animate-spin);
+    }
+  }
+}

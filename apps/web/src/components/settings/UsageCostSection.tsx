@@ -16,6 +16,7 @@ import { selectUsageRange, type UsageRangeKey } from "../stats/usageRange";
 import { UsageRangeSelector } from "../stats/UsageRangeSelector";
 import { Button } from "../ui/button";
 import { InfoTip } from "../ui/info-tip";
+import { ProgressBar } from "../ui/progress";
 import { SegmentedControl } from "../ui/segmented-control";
 import { Skeleton } from "../ui/skeleton";
 import { SettingsSection, settingsSearchAnchorProps } from "./settingsLayout";
@@ -228,9 +229,12 @@ function UsageProviderSummary({
             : uiText("Unpriced", undefined, undefined, uiLocale)}
         </span>
       </div>
-      <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted">
-        <div className="h-full rounded-full bg-foreground/80" style={{ width: `${width}%` }} />
-      </div>
+      <ProgressBar
+        compact
+        percent={width}
+        className="mt-1.5 h-1"
+        fillClassName="bg-foreground/80"
+      />
       <TokenCountFigure
         value={displayedTokens}
         context="provider"
@@ -326,9 +330,7 @@ function UsageModelRow({
           </span>
         </td>
         <td className="w-full min-w-20 py-2.5 pr-4" aria-hidden="true">
-          <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-            <div className="h-full rounded-full bg-primary/80" style={{ width: `${share}%` }} />
-          </div>
+          <ProgressBar compact percent={share} fillClassName="bg-primary/80" />
         </td>
         <td className="py-2.5 pr-4 text-right">
           <TokenCountFigure

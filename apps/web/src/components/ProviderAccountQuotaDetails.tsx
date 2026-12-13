@@ -10,6 +10,7 @@ import { scrollViewportOnEndKey } from "../lib/viewportKeyboardScroll";
 import { CLAUDE_QUOTA_STALE_AFTER_MS, formatClaudeSessionQuota } from "../lib/claudeSessionQuota";
 import { useWorkspaceEnvironmentId } from "../environments/workspace";
 import { useUiStateStore } from "../uiStateStore";
+import { ProgressBar } from "./ui/progress";
 import type { ProviderQuotaState } from "./chat/useProviderQuota";
 import { useGeminiQuotaRefresh, type GeminiQuotaTarget } from "./chat/useGeminiQuotaRefresh";
 import type { ClaudeSessionQuotaPresentation } from "../lib/claudeSessionQuota";
@@ -57,18 +58,13 @@ function ClaudeQuotaMeterRow({
 }
 
 export function UsageMeterBar(props: { readonly percent: number; readonly testId: string }) {
-  const normalized = Math.max(0, Math.min(100, props.percent));
   return (
-    <div
-      aria-hidden="true"
-      className="h-1.5 overflow-hidden rounded-full bg-muted/70"
+    <ProgressBar
+      percent={props.percent}
+      className="bg-muted/70"
+      fillClassName="transition-[width] duration-500 ease-out motion-reduce:transition-none"
       data-session-rail-usage-bar={props.testId}
-    >
-      <div
-        className="h-full rounded-full bg-primary transition-[width] duration-500 ease-out motion-reduce:transition-none"
-        style={{ width: `${normalized}%` }}
-      />
-    </div>
+    />
   );
 }
 

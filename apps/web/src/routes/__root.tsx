@@ -47,6 +47,7 @@ import { resolveAndPersistPreferredEditor } from "../editorPreferences";
 import { readLocalApi } from "../localApi";
 import { getLocalShellCapabilities } from "../localCapabilities";
 import { useSettings, useClientSettingsHydrated } from "../hooks/useSettings";
+import { RenderPlugins } from "../renderPlugins/RenderPlugins";
 import {
   hasNonDefaultWorkspaceDeskStructure,
   resolveDeskOpenPolicy,
@@ -222,18 +223,20 @@ function RootRouteView() {
       <WebAppBrandingSync />
       <DeskOpenPolicySync />
       <DeskServerSync />
-      <TaskAtriumOverlay />
-      <ThreadSecretsDialogHost />
-      <AmbianceLayer />
-      <PowerSaveBlockerSync />
-      {primaryEnvironmentAuthenticated ? <ProviderUpdateLaunchNotification /> : null}
-      {primaryEnvironmentAuthenticated ? <ClientPresenceReporter /> : null}
-      {primaryEnvironmentAuthenticated ? <DesktopNotificationWatcher /> : null}
-      <CommandPalette>
-        <AppSidebarLayout>
-          <Outlet />
-        </AppSidebarLayout>
-      </CommandPalette>
+      <RenderPlugins>
+        <TaskAtriumOverlay />
+        <ThreadSecretsDialogHost />
+        <AmbianceLayer />
+        <PowerSaveBlockerSync />
+        {primaryEnvironmentAuthenticated ? <ProviderUpdateLaunchNotification /> : null}
+        {primaryEnvironmentAuthenticated ? <ClientPresenceReporter /> : null}
+        {primaryEnvironmentAuthenticated ? <DesktopNotificationWatcher /> : null}
+        <CommandPalette>
+          <AppSidebarLayout>
+            <Outlet />
+          </AppSidebarLayout>
+        </CommandPalette>
+      </RenderPlugins>
     </WorkspaceEnvironmentProvider>
   );
 

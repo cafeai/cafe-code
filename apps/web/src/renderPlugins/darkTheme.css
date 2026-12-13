@@ -1,0 +1,198 @@
+:root.dark :is([data-session-rail], [data-chat-view-header]) {
+  background-color: var(--theme-panel);
+}
+
+:root.dark [data-chat-header-project] {
+  color: var(--theme-accent);
+}
+
+:root.dark [data-chat-header-project] + [data-slot="badge"] {
+  color: var(--theme-highlight);
+  background-color: color-mix(in srgb, var(--theme-highlight) 12%, transparent);
+  border-color: transparent;
+}
+
+:root.dark
+  .cafe-thread-sidebar
+  [data-thread-item]
+  [data-slot="sidebar-menu-sub-button"][data-active="true"]:not([data-thread-selected="true"]) {
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--theme-highlight) 14%, transparent),
+    var(--accent)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-highlight) 42%, transparent);
+}
+
+/* One stationary image per pane. Keep the scroll layer, virtual row metrics
+   and composer layout independent of the art. */
+:root.dark [data-chat-column] {
+  --wallpaper-clearance: min(14%, 6rem);
+  --grid-line: color-mix(in srgb, var(--theme-accent) var(--theme-grid-opacity, 17%), transparent);
+  --grid-size: var(--theme-grid-size, 1.875rem);
+  --grid-stops:
+    transparent 0, var(--grid-line) var(--theme-grid-feather) 1px,
+    transparent calc(1px + var(--theme-grid-feather)) var(--grid-size);
+  --veil: color-mix(in srgb, var(--theme-canvas) 53%, transparent);
+  background:
+    linear-gradient(var(--veil), var(--veil)),
+    var(--theme-wallpaper) center 0.35rem / min(100%, 64rem) calc(100% - var(--wallpaper-clearance))
+      no-repeat,
+    repeating-linear-gradient(var(--theme-grid-angle), var(--grid-stops)),
+    repeating-linear-gradient(calc(var(--theme-grid-angle) + 90deg), var(--grid-stops)),
+    var(--theme-canvas);
+}
+
+:root.dark [data-chat-copy-region="assistant"],
+:root.dark [data-composer-activity-status] {
+  --backing: var(--theme-copy-backing, color-mix(in srgb, var(--theme-canvas) 72%, transparent));
+  background: var(--backing);
+  box-shadow: 0 0 0.55rem 0.35rem var(--backing);
+  border-radius: 0.375rem;
+}
+
+:root.dark [data-message-role="user"] {
+  --secondary: color-mix(in srgb, var(--theme-accent) 13%, var(--theme-card));
+}
+
+/* Virtual rows paint inside their own bounds. Reserve the corners inside
+   the measured work section instead of relaxing timeline containment. */
+:root.dark :is([data-timeline-row-kind="work"], [data-timeline-row-kind="historical-work"]) {
+  padding: 0.75rem 0.75rem 1rem;
+}
+
+:root.dark
+  :is([data-subagent-turn-group], [data-work-log])
+  + :is([data-work-log], [data-historical-work-log-row]) {
+  margin-top: 1.5rem;
+}
+
+:root.dark [data-chat-column] :is([data-slot="alert"], [data-response-failure-turn-id]) {
+  background-color: var(--theme-card);
+}
+
+/* The wallpaper should never read as extra row or column rules. */
+:root.dark [data-chat-column] .chat-markdown table {
+  background-color: var(--theme-canvas);
+}
+
+:root.dark [data-chat-column] .chat-markdown th {
+  background-color: var(--theme-card);
+}
+
+/* Both plain and Shiki-highlighted blocks use this token. */
+:root.dark [data-chat-column] .chat-markdown pre {
+  --muted: var(--theme-card);
+}
+
+/* Leave space for the empty state just above the editor, outside the art. */
+:root.dark [data-chat-column]:has([data-empty-chat-prompt]) {
+  --wallpaper-clearance: min(42%, 15rem);
+}
+
+:root.dark [data-empty-chat-prompt] {
+  align-self: flex-end;
+  margin-bottom: 1rem;
+  color: var(--theme-text);
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  padding: 0.45rem 0.8rem;
+  background: color-mix(in srgb, var(--theme-canvas) 88%, transparent);
+  box-shadow: 0 0.25rem 1rem #0004;
+}
+
+:root.dark :is([data-work-log], [data-historical-work-log-row], [data-subagent-turn-group]) {
+  position: relative;
+  border-radius: 0.5rem;
+  --muted-foreground: color-mix(in srgb, var(--theme-text) 62%, var(--theme-muted));
+  --subtle-foreground: var(--theme-muted);
+  background: color-mix(in srgb, var(--theme-canvas) 78%, transparent);
+  border-color: color-mix(in srgb, var(--theme-accent) 70%, transparent);
+  box-shadow: 0 0.2rem 0.7rem #0003;
+}
+
+:root.dark [data-chat-composer-mobile-collapsed] {
+  position: relative;
+  background-color: color-mix(in srgb, var(--theme-canvas) 78%, var(--theme-card));
+  border-color: color-mix(in srgb, var(--theme-accent) 76%, transparent);
+}
+
+:root.dark [data-chat-composer-mobile-collapsed]:focus-within {
+  border-color: var(--theme-accent);
+  box-shadow: 0 0 0.85rem color-mix(in srgb, var(--theme-highlight) 17%, transparent);
+}
+
+:root.dark
+  :is(
+    [data-work-log],
+    [data-historical-work-log-row],
+    [data-subagent-turn-group],
+    [data-chat-composer-mobile-collapsed]
+  ) {
+  --pin-size: 1.38rem;
+  --pin-inset: -0.68rem;
+}
+
+:root.dark
+  :is(
+    [data-work-log],
+    [data-historical-work-log-row],
+    [data-subagent-turn-group],
+    [data-chat-composer-mobile-collapsed]
+  )::after {
+  content: "";
+  position: absolute;
+  inset: var(--pin-inset);
+  pointer-events: none;
+  background-image: var(--theme-tools);
+  background-repeat: no-repeat;
+  background-size: var(--pin-size) var(--pin-size);
+  background-position:
+    left top,
+    right top,
+    left bottom,
+    right bottom;
+}
+
+:root.dark [data-work-log-compact]::after {
+  background-position:
+    right top,
+    left top,
+    right bottom,
+    left bottom;
+}
+
+:root.dark [data-chat-composer-mobile-collapsed]::after {
+  background-image: var(--theme-composer);
+}
+
+@media (width < 48rem) {
+  :root.dark [data-chat-composer-mobile-collapsed] {
+    --pin-inset: -0.5rem;
+    --pin-size: 1rem;
+  }
+}
+
+:root.dark [data-composer-stop] {
+  background-color: var(--theme-highlight);
+  color: var(--theme-canvas);
+  box-shadow: 0 0 0.75rem color-mix(in srgb, var(--theme-highlight) 24%, transparent);
+}
+
+:root.dark [data-composer-stop]:enabled:hover {
+  background-color: color-mix(in srgb, var(--theme-highlight), var(--theme-text) 25%);
+}
+
+:root.dark [data-progress-fill] {
+  background-image: linear-gradient(90deg, var(--theme-accent), var(--theme-highlight));
+  box-shadow: 0 0 0.45rem color-mix(in srgb, var(--theme-highlight) 22%, transparent);
+}
+
+:root.dark [data-task-status="completed"] svg {
+  fill: var(--theme-accent);
+  stroke: var(--theme-panel);
+}
+
+:root.dark [data-task-status="completed"] > div {
+  color: color-mix(in srgb, var(--theme-text) 70%, var(--theme-muted));
+}
