@@ -4,8 +4,8 @@ import {
   type DevicePreferencesPatch,
 } from "@cafecode/contracts";
 import { uiText } from "@cafecode/shared/i18n";
-import { FileUpIcon, PuzzleIcon, Trash2Icon } from "lucide-react";
-import { useRef, useState } from "react";
+import { FileUpIcon, GitBranchIcon, PuzzleIcon, Trash2Icon } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
 
 import {
   updateDevicePreferences,
@@ -14,6 +14,8 @@ import {
 } from "../../hooks/devicePreferencesState";
 import { useUiLocale } from "../../i18n";
 import { PreviewCards } from "../../renderPlugins/PreviewCards";
+import { gitPluginEdit, type GitCandidate } from "../../renderPlugins/gitPluginPolicy";
+import { AutoUpdate, GitImportForm, GitPluginControls, GitSource } from "./GitPluginSettings";
 import { PluginSurface, usePluginLibrary } from "../../renderPlugins/RenderPlugins";
 import {
   activeRenderPlugins,
@@ -33,7 +35,15 @@ import {
   settingsSearchAnchorProps,
 } from "./settingsLayout";
 
-type ImportState = { kind: "idle" } | { kind: "reading" } | RenderPluginReview;
+type ImportState =
+  | { kind: "idle" | "reading" | "git" }
+  | {
+      kind: "git-review";
+      candidate: GitCandidate;
+      previous: string | undefined;
+      autoUpdate: boolean;
+    }
+  | RenderPluginReview;
 
 function Preview() {
   const locale = useUiLocale();
@@ -109,6 +119,8 @@ export function RenderPluginSettings() {
   const [removing, setRemoving] = useState<InstalledPlugin | null>(null);
   const [saveFailed, setSaveFailed] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const canImportGit = !!window.desktopBridge?.reviewGitPlugin;
   const importLabel = uiText("Import plugin ZIP", undefined, undefined, locale);
   const cancel = uiText("Cancel", undefined, undefined, locale);
 
@@ -123,9 +135,30 @@ export function RenderPluginSettings() {
     setPending(await reviewRenderPluginFile(file));
   }
 
-  const replacement =
-    pending.kind === "review" &&
-    library.find((entry) => entry.plugin?.id === pending.plugin.id)?.plugin;
+  function reviewRepository(candidate: GitCandidate) {
+    const existing = library.find((entry) => entry.plugin?.id === candidate.plugin.id);
+    setRemoving(null);
+    setPending({
+      kind: "git-review",
+      candidate,
+      previous: existing?.source,
+      autoUpdate: existing?.git?.revision.url === candidate.revision.url && existing.git.autoUpdate,
+    });
+    scroller.current?.scrollTo({ top: 0 });
+  }
+
+  const gitReview = pending.kind === "git-review" ? pending : null;
+  const preview = pending.kind === "review" ? pending.plugin : gitReview?.candidate.plugin;
+  const existing = preview && library.find((entry) => entry.plugin?.id === preview.id);
+  const replacement = existing?.plugin;
+  const stale = gitReview && gitReview.previous !== existing?.source;
+  const edit = useMemo(
+    () =>
+      gitReview && !stale
+        ? gitPluginEdit(library, enabled, gitReview.candidate, gitReview.autoUpdate)
+        : null,
+    [gitReview, stale, library, enabled],
+  );
   const full = !replacement && library.length >= MAX_INSTALLED_RENDER_PLUGINS;
   const error =
     pending.kind === "invalid"
@@ -153,13 +186,18 @@ export function RenderPluginSettings() {
 
   return (
     <SettingsPageContainer
+      scrollerRef={scroller}
       title={uiText("Plugins", undefined, undefined, locale)}
-      description={uiText(
-        "Import themes and visual effects from ZIP files on this device.",
-        undefined,
-        undefined,
-        locale,
-      )}
+      description={
+        canImportGit
+          ? uiText("Manage themes and visual effects on this device.", undefined, undefined, locale)
+          : uiText(
+              "Import themes and visual effects from ZIP files on this device.",
+              undefined,
+              undefined,
+              locale,
+            )
+      }
       actions={
         <>
           <input
@@ -176,8 +214,23 @@ export function RenderPluginSettings() {
               if (file) void review(file);
             }}
           />
+          {canImportGit && (
+            <span {...settingsSearchAnchorProps("plugins.git", "row")}>
+              <Button
+                disabled={!hydrated || pending.kind === "reading" || pending.kind === "git"}
+                onClick={() => {
+                  setRemoving(null);
+                  setPending({ kind: "git" });
+                }}
+              >
+                <GitBranchIcon aria-hidden />
+                {uiText("Import from Git", undefined, undefined, locale)}
+              </Button>
+            </span>
+          )}
           <span {...settingsSearchAnchorProps("plugins.import", "row")}>
             <Button
+              variant={canImportGit ? "outline" : "default"}
               disabled={!hydrated || pending.kind === "reading"}
               onClick={() => input.current?.click()}
             >
@@ -203,26 +256,55 @@ export function RenderPluginSettings() {
           {error}
         </p>
       )}
-      {pending.kind === "review" && (
+      {pending.kind === "git" && (
+        <GitImportForm onReview={reviewRepository} cancel={() => setPending({ kind: "idle" })} />
+      )}
+      {preview && (
         <SettingsSection title={uiText("Review plugin", undefined, undefined, locale)}>
           <SettingsRow
-            title={<PluginTitle plugin={pending.plugin} />}
+            title={<PluginTitle plugin={preview} />}
             description={
-              pending.plugin.description && (
-                <bdi className="wrap-anywhere">{pending.plugin.description}</bdi>
-              )
+              preview.description && <bdi className="wrap-anywhere">{preview.description}</bdi>
             }
             status={
               full
                 ? uiText("Remove a plugin before installing another.", undefined, undefined, locale)
-                : replacement
+                : stale
                   ? uiText(
-                      "This replaces {name} and turns it off.",
-                      { name: replacement.name },
+                      "The installed copy changed. Preview the repository again.",
+                      undefined,
                       undefined,
                       locale,
                     )
-                  : uiText("New plugins are off by default.", undefined, undefined, locale)
+                  : gitReview && !edit
+                    ? uiText(
+                        "This revision cannot replace the installed copy.",
+                        undefined,
+                        undefined,
+                        locale,
+                      )
+                    : edit?.action === "link"
+                      ? uiText(
+                          "The designs match. Linking keeps your current settings.",
+                          undefined,
+                          undefined,
+                          locale,
+                        )
+                      : edit?.action === "update"
+                        ? uiText(
+                            "Updating keeps the current on or off state.",
+                            undefined,
+                            undefined,
+                            locale,
+                          )
+                        : replacement
+                          ? uiText(
+                              "This replaces {name} and turns it off.",
+                              { name: replacement.name },
+                              undefined,
+                              locale,
+                            )
+                          : uiText("New plugins are off by default.", undefined, undefined, locale)
             }
             control={
               <>
@@ -231,29 +313,67 @@ export function RenderPluginSettings() {
                 </Button>
                 <Button
                   size="sm"
-                  disabled={full}
+                  disabled={full || (!!gitReview && !edit)}
                   onClick={() => {
-                    const patch = changePluginLibrary(library, enabled, {
-                      kind: "install",
-                      plugin: pending.plugin,
-                      source: pending.source,
-                    });
+                    const patch =
+                      pending.kind === "review"
+                        ? changePluginLibrary(library, enabled, {
+                            kind: "install",
+                            plugin: pending.plugin,
+                            source: pending.source,
+                          })
+                        : edit?.patch;
                     if (!patch) return;
                     save(patch);
                     setPending({ kind: "idle" });
                   }}
                 >
-                  {replacement
-                    ? uiText("Replace", undefined, undefined, locale)
-                    : uiText("Install", undefined, undefined, locale)}
+                  {edit?.action === "link"
+                    ? uiText("Link repository", undefined, undefined, locale)
+                    : edit?.action === "update"
+                      ? uiText("Update", undefined, undefined, locale)
+                      : replacement
+                        ? uiText("Replace", undefined, undefined, locale)
+                        : uiText("Install", undefined, undefined, locale)}
                 </Button>
               </>
             }
-          />
-          <PluginPreview plugins={[pending.plugin]} />
+          >
+            {gitReview && (
+              <div className="my-3 flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-3">
+                <div className="min-w-0 space-y-1">
+                  <GitSource revision={gitReview.candidate.revision} />
+                  <p className="text-2xs text-muted-foreground">
+                    {uiText(
+                      "Cafe checks daily. Auto-update installs compatible minor and patch releases.",
+                      undefined,
+                      undefined,
+                      locale,
+                    )}
+                  </p>
+                  {!gitReview.candidate.revision.tagVersion && (
+                    <p className="text-2xs text-muted-foreground">
+                      {uiText(
+                        "This repository has no stable tags. Branch changes require review.",
+                        undefined,
+                        undefined,
+                        locale,
+                      )}
+                    </p>
+                  )}
+                </div>
+                <AutoUpdate
+                  name={preview.name}
+                  checked={gitReview.autoUpdate}
+                  onChange={(autoUpdate) => setPending({ ...gitReview, autoUpdate })}
+                />
+              </div>
+            )}
+          </SettingsRow>
+          <PluginPreview plugins={[preview]} />
         </SettingsSection>
       )}
-      {(library.length > 0 || pending.kind !== "review") && (
+      {!gitReview && (library.length > 0 || (!preview && pending.kind !== "git")) && (
         <SettingsSection title={uiText("Visual plugins", undefined, undefined, locale)}>
           {!library.length && (
             <div className="flex items-center gap-4 px-5 py-6">
@@ -263,12 +383,19 @@ export function RenderPluginSettings() {
                   {uiText("No plugins installed", undefined, undefined, locale)}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  {uiText(
-                    "Import a Cafe plugin ZIP to preview it before installing.",
-                    undefined,
-                    undefined,
-                    locale,
-                  )}
+                  {canImportGit
+                    ? uiText(
+                        "Import a Git repository or ZIP to preview a plugin.",
+                        undefined,
+                        undefined,
+                        locale,
+                      )
+                    : uiText(
+                        "Import a Cafe plugin ZIP to preview it before installing.",
+                        undefined,
+                        undefined,
+                        locale,
+                      )}
                 </p>
               </div>
             </div>
@@ -347,7 +474,16 @@ export function RenderPluginSettings() {
                     </>
                   )
                 }
-              />
+              >
+                {entry.git && plugin && (
+                  <GitPluginControls
+                    entry={entry}
+                    library={library}
+                    onReview={reviewRepository}
+                    save={save}
+                  />
+                )}
+              </SettingsRow>
             );
           })}
           {library.length > 0 && pending.kind !== "review" && <PluginPreview plugins={active} />}

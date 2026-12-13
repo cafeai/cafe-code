@@ -81,6 +81,8 @@ if (process.isMainFrame === true) {
       ipcRenderer.invoke(IpcChannels.SET_MACHINE_SETTINGS_CHANNEL, patch),
     getSystemIdleSeconds: () => ipcRenderer.invoke(IpcChannels.GET_SYSTEM_IDLE_SECONDS_CHANNEL),
     getDevicePreferences: () => ipcRenderer.invoke(IpcChannels.GET_DEVICE_PREFERENCES_CHANNEL),
+    reviewGitPlugin: (request) =>
+      ipcRenderer.invoke(IpcChannels.REVIEW_GIT_PLUGIN_CHANNEL, request),
     setDevicePreferences: (preferences) =>
       ipcRenderer.invoke(IpcChannels.SET_DEVICE_PREFERENCES_CHANNEL, preferences),
     onRenderPluginsChanged: (listener) => {

@@ -1,6 +1,10 @@
 import { useEffect, useMemo, type ReactNode } from "react";
 
-import { useDevicePreferences } from "../hooks/devicePreferencesState";
+import {
+  useDevicePreferences,
+  useDevicePreferencesHydrated,
+} from "../hooks/devicePreferencesState";
+import { gitPluginUpdates } from "./gitPluginUpdates";
 import { syncBrowserChromeTheme } from "../hooks/useTheme";
 import {
   activeRenderPlugins,
@@ -138,6 +142,10 @@ export function usePluginLibrary() {
 
 export function RenderPlugins({ children }: { readonly children: ReactNode }) {
   const library = usePluginLibrary();
+  const hydrated = useDevicePreferencesHydrated();
+  useEffect(() => {
+    if (hydrated && window.desktopBridge?.reviewGitPlugin) return gitPluginUpdates.start();
+  }, [hydrated]);
   const ids = useDevicePreferences((prefs) => prefs.enabledRenderPlugins);
   const plugins = useMemo(() => activeRenderPlugins(library, ids), [library, ids]);
   return (

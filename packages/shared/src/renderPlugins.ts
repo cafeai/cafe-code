@@ -1,4 +1,5 @@
 import {
+  GitPluginRevision,
   InlineRenderPluginSource,
   MAX_INSTALLED_RENDER_PLUGINS,
   MAX_RENDER_PLUGIN_BYTES,
@@ -83,15 +84,27 @@ export type RenderSlot = "progressFill";
 export type RenderLayer = typeof layer.Type;
 export type RenderFrame = typeof frame.Type;
 
-const decode = Schema.decodeUnknownOption(Schema.fromJsonString(manifest));
+// A tracked copy is one device-owned record. The review decoder below accepts
+// only the manifest, so no ZIP can grant itself a network source or consent.
+const tracking = Schema.Struct({ revision: GitPluginRevision, autoUpdate: Schema.Boolean });
+export type PluginTracking = typeof tracking.Type;
+const tracked = Schema.Struct({ git: tracking, plugin: manifest }).check(
+  Schema.makeFilter(
+    ({ git, plugin }) =>
+      !!plugin.version &&
+      (git.revision.tagVersion === null || git.revision.tagVersion === plugin.version),
+  ),
+);
+const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Union([manifest, tracked])));
+const encodeTracked = Schema.encodeSync(Schema.fromJsonString(tracked));
 const fitsInline = Schema.is(InlineRenderPluginSource);
 const fileChunkBytes = 128 * 1024;
-function decodeDocument(source: string | null): RenderPlugin | null {
+function decodeDocument(source: string | null) {
   return source === null ? null : Option.getOrNull(decode(source, { onExcessProperty: "error" }));
 }
 
 // Internal device snapshots only. All user-supplied files go through ZIP review.
-export function parseRenderPlugin(source: string): RenderPlugin | null {
+function parseStoredPlugin(source: string) {
   if (source.length > MAX_RENDER_PLUGIN_BYTES) return null;
   if (source.length <= fileChunkBytes) return decodeDocument(source);
   const document = makePluginDocument();
@@ -108,6 +121,11 @@ export function parseRenderPlugin(source: string): RenderPlugin | null {
     start = end;
   }
   return decodeDocument(document.finish());
+}
+
+export function parseRenderPlugin(source: string): RenderPlugin | null {
+  const document = parseStoredPlugin(source);
+  return document && "git" in document ? document.plugin : document;
 }
 
 export type RenderPluginReview =
@@ -148,14 +166,25 @@ export async function reviewRenderPluginFile(file: Blob): Promise<RenderPluginRe
 export interface InstalledPlugin {
   readonly source: string;
   readonly plugin: RenderPlugin | null;
+  readonly git?: PluginTracking;
+}
+
+export function trackedPluginSource(plugin: RenderPlugin, git: PluginTracking): string | null {
+  const record = { plugin, git };
+  if (!Schema.is(tracked)(record)) return null;
+  const source = encodeTracked(record);
+  return fitsInline(source) && parseStoredPlugin(source) ? source : null;
 }
 
 // Keep unreadable copies removable. An ambiguous ID must never get to
 // substitute a different file for one the user previously switched on.
 export function readPluginLibrary(sources: readonly string[]): InstalledPlugin[] {
-  const entries = sources
-    .slice(0, MAX_INSTALLED_RENDER_PLUGINS)
-    .map((source) => ({ source, plugin: parseRenderPlugin(source) }));
+  const entries = sources.slice(0, MAX_INSTALLED_RENDER_PLUGINS).map((source) => {
+    const document = parseStoredPlugin(source);
+    return document && "git" in document
+      ? { source, plugin: document.plugin, git: document.git }
+      : { source, plugin: document };
+  });
   return entries.map((entry) =>
     entry.plugin &&
     entries.some((other) => other !== entry && other.plugin?.id === entry.plugin?.id)

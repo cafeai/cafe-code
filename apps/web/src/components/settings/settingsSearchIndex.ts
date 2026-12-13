@@ -382,6 +382,22 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       ),
   },
 
+  {
+    id: "plugins.git",
+    path: "/settings/plugins",
+    kind: "setting",
+    available: (availability) => availability.desktop,
+    title: (locale) => uiText("Import from Git", undefined, undefined, locale),
+    section: (locale) => uiText("Visual plugins", undefined, undefined, locale),
+    keywords: (locale) =>
+      uiText(
+        "repository, URL, GitHub, GitLab, Codeberg, auto-update, check for updates",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+
   // Chats & tabs
   {
     id: "page:chats",

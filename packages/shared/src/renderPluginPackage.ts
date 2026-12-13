@@ -1,11 +1,9 @@
-import { RenderPluginId } from "@cafecode/contracts";
+import { RenderPluginId, RenderPluginVersion } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
 import { makePluginDocument } from "./renderPluginDocument.ts";
 import { MAX_TITLE_BAR_WEBP_CHARS, PressedHeight } from "./renderPluginTheme.ts";
 
-export const PluginVersion = Schema.String.check(
-  Schema.isPattern(/^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/u),
-);
+export const PluginVersion = RenderPluginVersion;
 const path = Schema.String.check(Schema.isMaxLength(240));
 const optional = Schema.optionalKey;
 const manifest = Schema.Struct({

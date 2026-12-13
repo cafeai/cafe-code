@@ -1,5 +1,7 @@
 import {
   DevicePreferencesSchema,
+  GitPluginRequest,
+  GitPluginResult,
   RenderPluginPreferences,
   MachineSettingsPatch,
   MachineSettingsSchema,
@@ -13,6 +15,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as Electron from "electron";
 
@@ -20,6 +23,7 @@ import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopDevicePreferences from "../../settings/DesktopDevicePreferences.ts";
 import * as DesktopKeybindings from "../../settings/DesktopKeybindings.ts";
+import { reviewGitPlugin as readGitPlugin } from "../../settings/gitPlugin.ts";
 import * as IpcChannels from "../channels.ts";
 import { makeIpcMethod } from "../DesktopIpc.ts";
 
@@ -73,6 +77,20 @@ export const getDevicePreferences = makeIpcMethod({
   handler: Effect.fn("desktop.ipc.devicePreferences.get")(function* () {
     const devicePreferences = yield* DesktopDevicePreferences.DesktopDevicePreferences;
     return Option.getOrNull(yield* devicePreferences.get);
+  }),
+});
+
+// Limit archive expansion to one per desktop across all windows. Never hold
+// the preferences writer during network access or preview.
+const archiveReader = Semaphore.makeUnsafe(1);
+export const reviewGitPlugin = makeIpcMethod({
+  channel: IpcChannels.REVIEW_GIT_PLUGIN_CHANNEL,
+  payload: GitPluginRequest,
+  result: GitPluginResult,
+  handler: Effect.fn("desktop.ipc.plugins.reviewGit")(function* (input) {
+    return yield* Effect.promise((signal) => readGitPlugin(input, signal)).pipe(
+      archiveReader.withPermits(1),
+    );
   }),
 });
 

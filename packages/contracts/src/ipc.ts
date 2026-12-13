@@ -103,6 +103,8 @@ import type { ServerRemoveKeybindingInput, ServerUpsertKeybindingInput } from ".
 import type { ResolvedKeybindingsConfig } from "./keybindings.ts";
 import type {
   DevicePreferences,
+  GitPluginRequest,
+  GitPluginResult,
   RenderPluginPreferences,
   MachineSettings,
   MachineSettingsPatch,
@@ -533,6 +535,7 @@ export interface DesktopBridge extends VisualizationDesktopBridge {
   getSystemIdleSeconds?: () => Promise<number>;
   /** Tier 2 device-local preferences persisted on this device only. */
   getDevicePreferences?: () => Promise<DevicePreferences | null>;
+  reviewGitPlugin?: (request: GitPluginRequest) => Promise<GitPluginResult>;
   setDevicePreferences?: (
     preferences: DevicePreferences & { expectedPlugins?: RenderPluginPreferences },
   ) => Promise<void>;

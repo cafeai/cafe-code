@@ -250,6 +250,20 @@ export function updateDevicePreferences(
           }
         : next;
     void window.desktopBridge.setDevicePreferences(payload).catch((error) => {
+      // A rejected plugin write must not leave an unsaved release active.
+      // Respect a newer local edit or an authoritative desktop notification.
+      if (
+        "expectedPlugins" in payload &&
+        snapshot.installedRenderPlugins === next.installedRenderPlugins &&
+        snapshot.enabledRenderPlugins === next.enabledRenderPlugins
+      ) {
+        snapshot = {
+          ...snapshot,
+          installedRenderPlugins: base.installedRenderPlugins,
+          enabledRenderPlugins: base.enabledRenderPlugins,
+        };
+        emit();
+      }
       onFailure?.();
       console.error("[DEVICE_PREFERENCES] desktop persist failed", error);
     });
