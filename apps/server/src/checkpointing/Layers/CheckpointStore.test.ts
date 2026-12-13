@@ -97,68 +97,75 @@ function buildLargeText(lineCount = 5_000): string {
 
 it.layer(TestLayer)("CheckpointStoreLive", (it) => {
   describe("restoreCheckpoint", () => {
-    it.effect(
-      "reverts and compensates only checkpoint changes without cleaning files or resetting staging",
-      () =>
-        Effect.gen(function* () {
-          const cwd = yield* makeTmpDir();
-          yield* initRepoWithCommit(cwd);
-          const store = yield* CheckpointStore;
-          const fs = yield* FileSystem.FileSystem;
-          const thread = ThreadId.make("safe-restore");
-          const ref = (turn: number) => checkpointRefForThreadTurn(thread, turn);
-          const save = (turn: number) => store.captureCheckpoint({ cwd, checkpointRef: ref(turn) });
-          const read = (name: string) => fs.readFileString(path.join(cwd, name));
-          const write = (name: string, content: string) =>
-            writeTextFile(path.join(cwd, name), content);
-          yield* write("other", "original");
-          yield* git(cwd, ["add", "other"]);
-          yield* git(cwd, ["commit", "-m", "other tracked file"]);
-          yield* save(0);
-          yield* write("README.md", "turn edit\n");
-          yield* save(1);
-          yield* write("other", "later edit");
-          yield* write("draft.txt", "never tracked");
-          yield* write("staged.txt", "index content");
-          yield* git(cwd, ["add", "staged.txt"]);
-          yield* write("staged.txt", "separate working copy");
-          const index = yield* git(cwd, ["write-tree"]);
-          yield* save(2);
-          const writes: VcsDriver.CheckpointRestoreReceipt[] = [];
-          const verify = Effect.gen(function* () {
-            expect(yield* read("other")).toBe("later edit");
-            expect(yield* read("draft.txt")).toBe("never tracked");
-            expect(yield* read("staged.txt")).toBe("separate working copy");
-            expect(yield* git(cwd, ["write-tree"])).toBe(index);
-          });
-          expect(
-            yield* store.restoreCheckpoint({
-              cwd,
-              checkpointRef: ref(0),
-              change: {
-                mode: "restore",
-                fromCheckpointRef: ref(1),
-                recoveryCheckpointRef: ref(2),
-                beforeWrite: (receipt) => writes.push(receipt),
-              },
-            }),
-          ).toBe(true);
-          expect(yield* read("README.md")).toBe("# test\n");
-          yield* verify;
-          const [receipt] = writes;
-          if (!receipt) return yield* Effect.die("missing write receipt");
-          expect(
-            yield* store.restoreCheckpoint({
-              cwd,
-              checkpointRef: ref(2),
-              change: { mode: "compensate", receipt },
-            }),
-          ).toBe(true);
-          expect(yield* read("README.md")).toBe("turn edit\n");
-          yield* verify;
-        }),
-    );
-
+    for (const eol of ["lf", "crlf"] as const) {
+      it.effect(
+        `reverts and compensates only checkpoint changes without cleaning files or resetting staging (${eol})`,
+        () =>
+          Effect.gen(function* () {
+            const cwd = yield* makeTmpDir();
+            yield* initRepoWithCommit(cwd);
+            const store = yield* CheckpointStore;
+            const fs = yield* FileSystem.FileSystem;
+            const thread = ThreadId.make("safe-restore");
+            const ref = (turn: number) => checkpointRefForThreadTurn(thread, turn);
+            const save = (turn: number) =>
+              store.captureCheckpoint({ cwd, checkpointRef: ref(turn) });
+            const read = (name: string) => fs.readFileString(path.join(cwd, name));
+            const write = (name: string, content: string) =>
+              writeTextFile(path.join(cwd, name), content);
+            // Exercise both native checkout policies without changing the user's
+            // Git configuration or normalizing the bytes in our assertions.
+            const newline = eol === "lf" ? "\n" : "\r\n";
+            yield* write(".gitattributes", `README.md text eol=${eol}\n`);
+            yield* write("README.md", `# test${newline}`);
+            yield* write("other", "original");
+            yield* git(cwd, ["add", "other", ".gitattributes"]);
+            yield* git(cwd, ["commit", "-m", "other tracked file"]);
+            yield* save(0);
+            yield* write("README.md", `turn edit${newline}`);
+            yield* save(1);
+            yield* write("other", "later edit");
+            yield* write("draft.txt", "never tracked");
+            yield* write("staged.txt", "index content");
+            yield* git(cwd, ["add", "staged.txt"]);
+            yield* write("staged.txt", "separate working copy");
+            const index = yield* git(cwd, ["write-tree"]);
+            yield* save(2);
+            const writes: VcsDriver.CheckpointRestoreReceipt[] = [];
+            const verify = Effect.gen(function* () {
+              expect(yield* read("other")).toBe("later edit");
+              expect(yield* read("draft.txt")).toBe("never tracked");
+              expect(yield* read("staged.txt")).toBe("separate working copy");
+              expect(yield* git(cwd, ["write-tree"])).toBe(index);
+            });
+            expect(
+              yield* store.restoreCheckpoint({
+                cwd,
+                checkpointRef: ref(0),
+                change: {
+                  mode: "restore",
+                  fromCheckpointRef: ref(1),
+                  recoveryCheckpointRef: ref(2),
+                  beforeWrite: (receipt) => writes.push(receipt),
+                },
+              }),
+            ).toBe(true);
+            expect(yield* read("README.md")).toBe(`# test${newline}`);
+            yield* verify;
+            const [receipt] = writes;
+            if (!receipt) return yield* Effect.die("missing write receipt");
+            expect(
+              yield* store.restoreCheckpoint({
+                cwd,
+                checkpointRef: ref(2),
+                change: { mode: "compensate", receipt },
+              }),
+            ).toBe(true);
+            expect(yield* read("README.md")).toBe(`turn edit${newline}`);
+            yield* verify;
+          }),
+      );
+    }
     it.effect(
       "refuses missing snapshots, overlapping edits and untracked obstacles before any write",
       () =>

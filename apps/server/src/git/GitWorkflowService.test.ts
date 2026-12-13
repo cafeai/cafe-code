@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Check the native long path even when the Windows temp root uses a short name.
+import { realpath } from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -130,8 +132,9 @@ describe("explicit Git worktree removal", () => {
       const path = yield* Path.Path;
       const check = yield* makeWorktreeOwnershipCheck;
       const cwd = yield* fs.makeTempDirectoryScoped();
-      const target = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
-      const alias = process.platform === "win32" ? target : path.join(cwd, "archived-alias");
+      const raw = yield* fs.makeTempDirectoryScoped();
+      const target = yield* Effect.promise(() => realpath(raw));
+      const alias = process.platform === "win32" ? raw : path.join(cwd, "archived-alias");
       if (process.platform !== "win32") yield* fs.symlink(target, alias);
       const now = "2026-10-07T00:00:00.000Z";
       yield* sql`
@@ -160,7 +163,7 @@ describe("explicit Git worktree removal", () => {
 
       // A project or provider can use a subtree directly even if no thread
       // lists the containing worktree. Inspect both independently.
-      const nested = path.join(target, "package");
+      const nested = path.join(alias, "package");
       yield* fs.makeDirectory(nested);
       yield* sql`UPDATE projection_projects SET additional_workspace_roots_json = json_array(${nested})`;
       assert.include((yield* Effect.flip(check(cwd, target))).detail, "still in use");

@@ -1,9 +1,10 @@
 import { GitCommandError } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+
+import { inspectWorktreeDirectory, sameWorktreeDirectory } from "./worktreeDirectory.ts";
 
 // This is an infrequent, explicitly requested operation. Refuse an incomplete
 // inventory instead of letting a truncated result authorize deletion.
@@ -48,7 +49,10 @@ export const makeWorktreeOwnershipCheck = Effect.gen(function* () {
     const roots = yield* readRoots;
     if (roots.length > MAX_WORKSPACE_ROOTS) return yield* refuse();
 
-    const targetInfo = yield* fileSystem.stat(target).pipe(Effect.mapError(refuse));
+    const inspect = (value: string) =>
+      inspectWorktreeDirectory(fileSystem, value).pipe(Effect.mapError(refuse));
+    const targetInfo = yield* inspect(target);
+    if (!targetInfo || targetInfo.path !== target) return yield* refuse();
     const inside = (root: string) => {
       const relative = path.relative(target, root);
       return (
@@ -61,26 +65,9 @@ export const makeWorktreeOwnershipCheck = Effect.gen(function* () {
         return yield* refuse();
       // A previously removed, unrelated root cannot be an alias of this
       // existing checkout. Access refusal and other failures remain uncertain.
-      const canonical = yield* fileSystem
-        .realPath(root)
-        .pipe(
-          Effect.catch((error) =>
-            error.reason._tag === "NotFound" ? Effect.succeed(null) : Effect.fail(refuse()),
-          ),
-        );
-      if (canonical === null) continue;
-      if (inside(canonical)) return yield* refuse();
-
-      // Windows short names and other aliases may survive realpath. Treat
-      // device/inode pairs as comparison keys only, never as a Git cwd.
-      const info = yield* fileSystem.stat(canonical).pipe(Effect.mapError(refuse));
-      if (
-        targetInfo.dev === info.dev &&
-        Option.isSome(targetInfo.ino) &&
-        targetInfo.ino.value !== 0 &&
-        Option.isSome(info.ino) &&
-        info.ino.value === targetInfo.ino.value
-      )
+      const directory = yield* inspect(root);
+      if (directory === null) continue;
+      if (inside(directory.path) || sameWorktreeDirectory(targetInfo, directory))
         return yield* refuse();
     }
 

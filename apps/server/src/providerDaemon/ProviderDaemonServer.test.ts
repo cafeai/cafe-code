@@ -4116,256 +4116,280 @@ describe("ProviderDaemonServer", () => {
     }),
   );
 
-  it.effect(
-    "enforces root-only drain, gates new sessions while draining, and reaps idle sessions before self-exit",
-    () =>
-      Effect.gen(function* () {
-        const activeThread = ThreadId.make("thread-drain-active");
-        const activeRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000d01");
-        const activeInstanceId = ProviderInstanceId.make("codex");
-        const sessions = new Map<
-          ThreadId,
+  it.effect("enforces root-only drain on POSIX and refuses draining on Windows", () =>
+    Effect.gen(function* () {
+      const activeThread = ThreadId.make("thread-drain-active");
+      const activeRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000d01");
+      const activeInstanceId = ProviderInstanceId.make("codex");
+      const sessions = new Map<
+        ThreadId,
+        {
+          readonly provider: ProviderDriverKind;
+          readonly providerInstanceId: ProviderInstanceId;
+          readonly subagentRuntimeId: SubagentRuntimeId;
+          readonly status: "ready" | "running";
+          readonly runtimeMode: "full-access";
+          readonly threadId: ThreadId;
+          readonly activeTurnId?: TurnId;
+          readonly createdAt: string;
+          readonly updatedAt: string;
+        }
+      >([
+        [
+          activeThread,
           {
-            readonly provider: ProviderDriverKind;
-            readonly providerInstanceId: ProviderInstanceId;
-            readonly subagentRuntimeId: SubagentRuntimeId;
-            readonly status: "ready" | "running";
-            readonly runtimeMode: "full-access";
-            readonly threadId: ThreadId;
-            readonly activeTurnId?: TurnId;
-            readonly createdAt: string;
-            readonly updatedAt: string;
-          }
-        >([
-          [
-            activeThread,
-            {
-              provider: ProviderDriverKind.make("codex"),
-              providerInstanceId: activeInstanceId,
-              subagentRuntimeId: activeRuntimeId,
-              status: "running",
-              runtimeMode: "full-access",
-              threadId: activeThread,
-              activeTurnId: TurnId.make("turn-drain-1"),
-              createdAt: "2026-01-01T00:00:00.000Z",
-              updatedAt: "2026-01-01T00:00:00.000Z",
-            },
-          ],
-        ]);
-        const reapCalls: ThreadId[] = [];
-        const eventQueue = yield* Queue.unbounded<ProviderRuntimeEvent>();
-        const drainService: ProviderServiceShape = {
-          ...mockProviderService,
-          listSessions: () => Effect.sync(() => Array.from(sessions.values())),
-          startSession: (threadId, input) =>
-            Effect.succeed({
-              provider: input.provider ?? ProviderDriverKind.make("codex"),
-              status: "ready",
-              runtimeMode: input.runtimeMode,
-              threadId,
-              createdAt: "2026-01-01T00:00:00.000Z",
-              updatedAt: "2026-01-01T00:00:00.000Z",
-            }),
-          forkSession: () => Effect.die("unexpected forkSession"),
-          sendTurn: (input) =>
-            Effect.succeed({
-              threadId: input.threadId,
-              turnId: TurnId.make("turn-drain-reply"),
-            }),
-          reapIdleSessionForDrain: (input) =>
-            Effect.sync(() => {
-              reapCalls.push(input.threadId);
-              return sessions.delete(input.threadId);
-            }),
-          streamEvents: Stream.fromQueue(eventQueue),
-        };
-        const layer = makeProviderDaemonServerTestLayer(drainService).pipe(
-          Layer.provideMerge(retirementProfileLayer),
+            provider: ProviderDriverKind.make("codex"),
+            providerInstanceId: activeInstanceId,
+            subagentRuntimeId: activeRuntimeId,
+            status: "running",
+            runtimeMode: "full-access",
+            threadId: activeThread,
+            activeTurnId: TurnId.make("turn-drain-1"),
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      ]);
+      const reapCalls: ThreadId[] = [];
+      const eventQueue = yield* Queue.unbounded<ProviderRuntimeEvent>();
+      const drainService: ProviderServiceShape = {
+        ...mockProviderService,
+        listSessions: () => Effect.sync(() => Array.from(sessions.values())),
+        startSession: (threadId, input) =>
+          Effect.succeed({
+            provider: input.provider ?? ProviderDriverKind.make("codex"),
+            status: "ready",
+            runtimeMode: input.runtimeMode,
+            threadId,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          }),
+        forkSession: () => Effect.die("unexpected forkSession"),
+        sendTurn: (input) =>
+          Effect.succeed({
+            threadId: input.threadId,
+            turnId: TurnId.make("turn-drain-reply"),
+          }),
+        reapIdleSessionForDrain: (input) =>
+          Effect.sync(() => {
+            reapCalls.push(input.threadId);
+            return sessions.delete(input.threadId);
+          }),
+        streamEvents: Stream.fromQueue(eventQueue),
+      };
+      const layer = makeProviderDaemonServerTestLayer(drainService).pipe(
+        Layer.provideMerge(retirementProfileLayer),
+      );
+
+      yield* Effect.gen(function* () {
+        const config = yield* ServerConfig;
+        const daemonId = "1122334455667788";
+        const daemon = yield* startRetirementDaemon({
+          daemonId,
+          drainPollIntervalMs: 25,
+          drainIdleSessionGraceMs: 25,
+          drainExitGraceMs: 30,
+        });
+
+        const healthInitial = decodeProviderDaemonHealth(
+          decodeProviderJsonString(
+            (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_HEALTH_PATH, TEST_TOKEN)).text,
+          ),
         );
-
-        yield* Effect.gen(function* () {
-          const config = yield* ServerConfig;
-          const daemonId = "1122334455667788";
-          const daemon = yield* startRetirementDaemon({
-            daemonId,
-            drainPollIntervalMs: 25,
-            drainIdleSessionGraceMs: 25,
-            drainExitGraceMs: 30,
-          });
-
-          const healthInitial = decodeProviderDaemonHealth(
-            decodeProviderJsonString(
-              (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_HEALTH_PATH, TEST_TOKEN)).text,
-            ),
-          );
-          assert.equal(healthInitial.daemonId, daemonId);
+        assert.equal(healthInitial.daemonId, daemonId);
+        // The synthetic identity capture in startRetirementDaemon does not
+        // change the native host. Only POSIX offers cooperative retirement
+        // and draining. Windows keeps its separate native ownership policy.
+        if (process.platform === "win32") {
+          assert.isUndefined(healthInitial.retirementProtocol);
+          assert.isUndefined(healthInitial.drainProtocol);
+          assert.isUndefined(healthInitial.draining);
+        } else {
           assert.equal(healthInitial.retirementProtocol, 1);
           assert.equal(healthInitial.drainProtocol, 1);
           assert.equal(healthInitial.draining, false);
+        }
 
-          const leaseResponse = yield* retirementHttp(
-            daemon.port,
-            PROVIDER_DAEMON_LEASES_PATH,
-            TEST_TOKEN,
-            encodeProviderDaemonLeaseRequestJson({
-              clientKind: "desktop-main",
-              capabilities: ["health", "events", "rpc", "lease"],
-            }),
-          );
-          const lease = decodeProviderDaemonLeaseResponseJson(leaseResponse.text);
-          const drainPayload = {
-            protocolVersion: 1 as const,
-            pid: healthInitial.pid,
-            startedAt: healthInitial.startedAt,
-            runtimeBuildId: "a".repeat(64),
-            daemonId,
-            dataProfile: "debug" as const,
-            dataProfileId: dataProfileIdentity("debug", config.baseDir),
-            nonce: "b".repeat(64),
-          };
+        const leaseResponse = yield* retirementHttp(
+          daemon.port,
+          PROVIDER_DAEMON_LEASES_PATH,
+          TEST_TOKEN,
+          encodeProviderDaemonLeaseRequestJson({
+            clientKind: "desktop-main",
+            capabilities: ["health", "events", "rpc", "lease"],
+          }),
+        );
+        const lease = decodeProviderDaemonLeaseResponseJson(leaseResponse.text);
+        const drainPayload = {
+          protocolVersion: 1 as const,
+          pid: healthInitial.pid,
+          startedAt: healthInitial.startedAt,
+          runtimeBuildId: "a".repeat(64),
+          daemonId,
+          dataProfile: "debug" as const,
+          dataProfileId: dataProfileIdentity("debug", config.baseDir),
+          nonce: "b".repeat(64),
+        };
 
-          // Leased token cannot invoke root-only /drain; wrong daemonId is refused.
-          assert.equal(
-            (yield* retirementHttp(
-              daemon.port,
-              PROVIDER_DAEMON_DRAIN_PATH,
-              lease.token,
-              encodeProviderJsonString(drainPayload),
-            )).status,
-            403,
-          );
-          assert.equal(
-            (yield* retirementHttp(
-              daemon.port,
-              PROVIDER_DAEMON_DRAIN_PATH,
-              TEST_TOKEN,
-              encodeProviderJsonString({ ...drainPayload, daemonId: "0000000000000000" }),
-            )).status,
-            403,
-          );
-
-          const firstDrain = yield* retirementHttp(
+        // Leased token cannot invoke root-only /drain; wrong daemonId is refused.
+        assert.equal(
+          (yield* retirementHttp(
             daemon.port,
             PROVIDER_DAEMON_DRAIN_PATH,
-            TEST_TOKEN,
+            lease.token,
             encodeProviderJsonString(drainPayload),
-          );
-          assert.equal(firstDrain.status, 200);
-          const firstDrainDecoded = Schema.decodeUnknownSync(
-            Schema.fromJsonString(ProviderDaemonDrainResponse),
-          )(firstDrain.text);
-          assert.equal(firstDrainDecoded.alreadyDraining, undefined);
-
-          const secondDrain = yield* retirementHttp(
+          )).status,
+          403,
+        );
+        assert.equal(
+          (yield* retirementHttp(
             daemon.port,
             PROVIDER_DAEMON_DRAIN_PATH,
             TEST_TOKEN,
-            encodeProviderJsonString({ ...drainPayload, nonce: "c".repeat(64) }),
-          );
-          assert.equal(secondDrain.status, 200);
-          assert.equal(
-            Schema.decodeUnknownSync(Schema.fromJsonString(ProviderDaemonDrainResponse))(
-              secondDrain.text,
-            ).alreadyDraining,
-            true,
-          );
+            encodeProviderJsonString({ ...drainPayload, daemonId: "0000000000000000" }),
+          )).status,
+          403,
+        );
 
-          const livenessAfter = decodeProviderDaemonLiveness(
-            decodeProviderJsonString(
-              (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_LIVENESS_PATH, lease.token)).text,
-            ),
+        const firstDrain = yield* retirementHttp(
+          daemon.port,
+          PROVIDER_DAEMON_DRAIN_PATH,
+          TEST_TOKEN,
+          encodeProviderJsonString(drainPayload),
+        );
+        if (process.platform === "win32") {
+          // Even an exact bootstrap request must be refused on Windows.
+          // Confirm the lease still works and the active session is intact.
+          assert.equal(firstDrain.status, 403);
+          const reply = yield* retirementHttp(
+            daemon.port,
+            PROVIDER_DAEMON_HEALTH_PATH,
+            lease.token,
           );
-          assert.equal(livenessAfter.draining, true);
-          assert.equal(
-            (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_STARTUP_READINESS_PATH, TEST_TOKEN))
-              .status,
-            503,
-          );
+          assert.equal(reply.status, 200);
+          const health = decodeProviderDaemonHealth(decodeProviderJsonString(reply.text));
+          assert.isUndefined(health.draining);
+          assert.equal(health.activeSessionCount, 1);
+          assert.deepEqual(reapCalls, []);
+          assert.isFalse(yield* Deferred.isDone(daemon.closed));
+          return;
+        }
+        assert.equal(firstDrain.status, 200);
+        const firstDrainDecoded = Schema.decodeUnknownSync(
+          Schema.fromJsonString(ProviderDaemonDrainResponse),
+        )(firstDrain.text);
+        assert.equal(firstDrainDecoded.alreadyDraining, undefined);
 
-          // New sessions / fork / login are fenced while existing thread turns continue.
-          const newStart = decodeProviderDaemonRpcEnvelopeJson(
-            (yield* retirementHttp(
-              daemon.port,
-              "/api/provider-daemon/rpc",
-              lease.token,
-              encodeProviderDaemonRpcRequestJson({
-                method: "startSession",
-                commandId: "cmd-drain-fence-start-1",
-                payload: {
-                  provider: ProviderDriverKind.make("codex"),
-                  threadId: ThreadId.make("thread-unowned-while-draining"),
-                  runtimeMode: "full-access",
-                },
-              }),
-            )).text,
-          );
-          assert.equal(newStart.ok, false);
+        const secondDrain = yield* retirementHttp(
+          daemon.port,
+          PROVIDER_DAEMON_DRAIN_PATH,
+          TEST_TOKEN,
+          encodeProviderJsonString({ ...drainPayload, nonce: "c".repeat(64) }),
+        );
+        assert.equal(secondDrain.status, 200);
+        assert.equal(
+          Schema.decodeUnknownSync(Schema.fromJsonString(ProviderDaemonDrainResponse))(
+            secondDrain.text,
+          ).alreadyDraining,
+          true,
+        );
 
-          const activeSend = decodeProviderDaemonRpcEnvelopeJson(
-            (yield* retirementHttp(
-              daemon.port,
-              "/api/provider-daemon/rpc",
-              lease.token,
-              encodeProviderDaemonRpcRequestJson({
-                method: "sendTurn",
-                commandId: "cmd-drain-active-turn-1",
-                payload: {
-                  threadId: activeThread,
-                  input: "finish active work",
-                  attachments: [],
-                },
-              }),
-            )).text,
-          );
-          assert.equal(activeSend.ok, true);
+        const livenessAfter = decodeProviderDaemonLiveness(
+          decodeProviderJsonString(
+            (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_LIVENESS_PATH, lease.token)).text,
+          ),
+        );
+        assert.equal(livenessAfter.draining, true);
+        assert.equal(
+          (yield* retirementHttp(daemon.port, PROVIDER_DAEMON_STARTUP_READINESS_PATH, TEST_TOKEN))
+            .status,
+          503,
+        );
 
-          // Open live event stream so drainMonitorLoop observes client cursor sync.
-          const streamOpened = yield* Deferred.make<void>();
-          const streamReq = http.request(
-            {
-              hostname: "127.0.0.1",
-              port: daemon.port,
-              path: `${PROVIDER_DAEMON_EVENTS_PATH}?after=0`,
-              method: "GET",
-              headers: { authorization: `Bearer ${lease.token}` },
-            },
-            (res) => {
-              res.resume();
-              Deferred.doneUnsafe(streamOpened, Effect.void);
-            },
-          );
-          yield* Effect.addFinalizer(() => Effect.sync(() => streamReq.destroy()));
-          streamReq.on("error", () => undefined);
-          streamReq.end();
+        // New sessions / fork / login are fenced while existing thread turns continue.
+        const newStart = decodeProviderDaemonRpcEnvelopeJson(
+          (yield* retirementHttp(
+            daemon.port,
+            "/api/provider-daemon/rpc",
+            lease.token,
+            encodeProviderDaemonRpcRequestJson({
+              method: "startSession",
+              commandId: "cmd-drain-fence-start-1",
+              payload: {
+                provider: ProviderDriverKind.make("codex"),
+                threadId: ThreadId.make("thread-unowned-while-draining"),
+                runtimeMode: "full-access",
+              },
+            }),
+          )).text,
+        );
+        assert.equal(newStart.ok, false);
 
-          // Become idle and publish one event; daemon should reap the session and exit cleanly.
-          const currentSession = sessions.get(activeThread)!;
-          sessions.set(activeThread, {
-            provider: currentSession.provider,
-            providerInstanceId: currentSession.providerInstanceId,
-            subagentRuntimeId: currentSession.subagentRuntimeId,
-            status: "ready",
-            runtimeMode: currentSession.runtimeMode,
-            threadId: currentSession.threadId,
-            createdAt: currentSession.createdAt,
-            updatedAt: currentSession.updatedAt,
-          });
-          yield* Queue.offer(eventQueue, {
-            type: "turn.completed",
-            eventId: asEventId("evt-drain-turn-done"),
-            provider: ProviderDriverKind.make("codex"),
-            threadId: activeThread,
-            turnId: TurnId.make("turn-drain-1"),
-            createdAt: "2026-01-01T00:00:02.000Z",
-            payload: { state: "completed" },
-          });
+        const activeSend = decodeProviderDaemonRpcEnvelopeJson(
+          (yield* retirementHttp(
+            daemon.port,
+            "/api/provider-daemon/rpc",
+            lease.token,
+            encodeProviderDaemonRpcRequestJson({
+              method: "sendTurn",
+              commandId: "cmd-drain-active-turn-1",
+              payload: {
+                threadId: activeThread,
+                input: "finish active work",
+                attachments: [],
+              },
+            }),
+          )).text,
+        );
+        assert.equal(activeSend.ok, true);
 
-          yield* Deferred.await(streamOpened).pipe(Effect.timeout("5 seconds"));
-          yield* Deferred.await(daemon.closed).pipe(Effect.timeout("5 seconds"));
-          yield* Fiber.join(daemon.fiber);
-          assert.deepEqual(reapCalls, [activeThread]);
-        }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(layer));
-      }),
+        // Open live event stream so drainMonitorLoop observes client cursor sync.
+        const streamOpened = yield* Deferred.make<void>();
+        const streamReq = http.request(
+          {
+            hostname: "127.0.0.1",
+            port: daemon.port,
+            path: `${PROVIDER_DAEMON_EVENTS_PATH}?after=0`,
+            method: "GET",
+            headers: { authorization: `Bearer ${lease.token}` },
+          },
+          (res) => {
+            res.resume();
+            Deferred.doneUnsafe(streamOpened, Effect.void);
+          },
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(() => streamReq.destroy()));
+        streamReq.on("error", () => undefined);
+        streamReq.end();
+
+        // Become idle and publish one event; daemon should reap the session and exit cleanly.
+        const currentSession = sessions.get(activeThread)!;
+        sessions.set(activeThread, {
+          provider: currentSession.provider,
+          providerInstanceId: currentSession.providerInstanceId,
+          subagentRuntimeId: currentSession.subagentRuntimeId,
+          status: "ready",
+          runtimeMode: currentSession.runtimeMode,
+          threadId: currentSession.threadId,
+          createdAt: currentSession.createdAt,
+          updatedAt: currentSession.updatedAt,
+        });
+        yield* Queue.offer(eventQueue, {
+          type: "turn.completed",
+          eventId: asEventId("evt-drain-turn-done"),
+          provider: ProviderDriverKind.make("codex"),
+          threadId: activeThread,
+          turnId: TurnId.make("turn-drain-1"),
+          createdAt: "2026-01-01T00:00:02.000Z",
+          payload: { state: "completed" },
+        });
+
+        yield* Deferred.await(streamOpened).pipe(Effect.timeout("5 seconds"));
+        yield* Deferred.await(daemon.closed).pipe(Effect.timeout("5 seconds"));
+        yield* Fiber.join(daemon.fiber);
+        assert.deepEqual(reapCalls, [activeThread]);
+      }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(layer));
+    }),
   );
 
   it.effect(

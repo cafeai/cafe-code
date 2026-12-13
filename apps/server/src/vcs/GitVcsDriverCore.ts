@@ -27,6 +27,7 @@ import {
   parseRemoteNamesInGitOrder,
   parseRemoteRefWithRemoteNames,
 } from "../git/remoteRefs.ts";
+import { inspectWorktreeDirectory, sameWorktreeDirectory } from "../git/worktreeDirectory.ts";
 import { ServerConfig } from "../config.ts";
 const isGitCommandError = Schema.is(GitCommandError);
 
@@ -1973,9 +1974,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (input.force || !path.isAbsolute(input.path)) {
       return yield* refuse("Worktree removal requires an explicit absolute path without force.");
     }
-    const target = yield* fileSystem
-      .realPath(input.path)
-      .pipe(Effect.mapError(() => refuse("Cannot verify the worktree directory.")));
+    const inspect = (value: string) =>
+      inspectWorktreeDirectory(fileSystem, value).pipe(
+        Effect.mapError(() => refuse("Cannot verify the worktree directory.")),
+      );
+    const requested = yield* inspect(input.path);
+    if (!requested) return yield* refuse("Cannot verify the worktree directory.");
+    const target = requested.path;
     const listing = yield* executeGit(
       "GitVcsDriver.removeWorktree.list",
       input.cwd,
@@ -1984,16 +1989,26 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
     // Git lists the main checkout first. Accept only an exact registered
     // linked directory. NUL delimiters preserve spaces and embedded newlines.
-    const registered = listing.stdout
-      .split("\0\0")
-      .slice(1)
-      .some((record) => {
-        const field = record.split("\0", 1)[0];
-        return (
-          field?.startsWith("worktree ") &&
-          path.normalize(field.slice("worktree ".length)) === target
-        );
-      });
+    if (listing.stdoutTruncated || listing.stderrTruncated || listing.stderr.length) {
+      return yield* refuse("Cannot verify the linked worktree list.");
+    }
+    let registered = false;
+    for (const record of listing.stdout.split("\0\0").slice(1)) {
+      const field = record.split("\0", 1)[0];
+      if (!field?.startsWith("worktree ")) continue;
+      const candidate = path.normalize(field.slice("worktree ".length));
+      if (!path.isAbsolute(candidate)) continue;
+      if (process.platform === "win32") {
+        // Git may list a long path where the user selected an 8.3 alias.
+        // Never probe another drive or network share to match a local path.
+        if (path.parse(candidate).root.toLowerCase() !== path.parse(target).root.toLowerCase())
+          continue;
+        const linked = yield* inspect(candidate);
+        if (!linked || !sameWorktreeDirectory(requested, linked)) continue;
+      } else if (candidate !== target) continue;
+      registered = true;
+      break;
+    }
     if (!registered) return yield* refuse("The selected directory is not a linked worktree.");
 
     // Native non-force removal protects tracked and ordinary untracked edits,

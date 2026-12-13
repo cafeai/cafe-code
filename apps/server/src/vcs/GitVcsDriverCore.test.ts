@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Check the native long path even when the Windows temp root uses a short name.
+import { realpath } from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, describe } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -281,7 +283,7 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
         assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), "feature/worktree");
 
         const fileSystem = yield* FileSystem.FileSystem;
-        const canonical = yield* fileSystem.realPath(worktreePath);
+        const canonical = yield* Effect.promise(() => realpath(worktreePath));
         const checked: string[] = [];
         const check = (target: string) =>
           Effect.sync(() => {
@@ -319,6 +321,8 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
             newRefName: "protect-files",
           });
           yield* writeTextFile(cwd, ".git/info/exclude", "ignored.local\n");
+          // Restore the exact checkout bytes between cases, including Git’s native CRLF.
+          const original = yield* fs.readFileString(path.join(target, "README.md"));
           for (const name of ["README.md", "scratch.txt", "ignored.local"]) {
             // Isolate each kind of local data. A tracked edit cannot mask an
             // accidental deletion of an ignored file in the next iteration.
@@ -329,7 +333,7 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
             );
             assert.include(refusal.detail, "local changes");
             assert.equal(yield* fs.readFileString(path.join(target, name)), contents);
-            if (name === "README.md") yield* writeTextFile(target, name, "# test\n");
+            if (name === "README.md") yield* writeTextFile(target, name, original);
             else yield* fs.remove(path.join(target, name));
           }
 
