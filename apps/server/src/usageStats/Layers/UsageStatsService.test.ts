@@ -1394,6 +1394,69 @@ describe("UsageStatsService", () => {
     ),
   );
 
+  it.effect("keeps Codex cumulative usage through partial writes and context-only estimates", () =>
+    withHarness((harness) =>
+      Effect.gen(function* () {
+        yield* harness.emitProvider({
+          ...providerEventBase(THREAD_1, "fresh"),
+          type: "thread.started",
+          payload: {},
+        });
+        yield* harness.emitProvider({
+          ...providerEventBase(THREAD_1, "astra"),
+          type: "turn.started",
+          payload: { model: "gpt-6.3-astra" },
+        });
+        const first = {
+          totalInputTokens: 500,
+          totalCachedInputTokens: 300,
+          totalCacheWriteInputTokens: 100,
+          totalOutputTokens: 90,
+          totalReasoningOutputTokens: 80,
+        };
+        yield* harness.emitProvider(tokenUsageEvent(THREAD_1, "first", first));
+        yield* harness.emitProvider(
+          tokenUsageEvent(THREAD_1, "partial", {
+            totalInputTokens: 525,
+            totalCachedInputTokens: 310,
+            cacheWriteInputTokens: 5,
+            totalOutputTokens: 105,
+            totalReasoningOutputTokens: 90,
+          }),
+        );
+        assert.equal((yield* harness.service.snapshot).totals.cacheWriteInputTokens, 100);
+        yield* harness.emitProvider(
+          tokenUsageEvent(THREAD_1, "full-window", {
+            totalInputTokens: 0,
+            totalCachedInputTokens: 0,
+            totalCacheWriteInputTokens: 0,
+            totalOutputTokens: 0,
+            totalReasoningOutputTokens: 0,
+          }),
+        );
+        const last = {
+          totalInputTokens: 550,
+          totalCachedInputTokens: 320,
+          totalCacheWriteInputTokens: 110,
+          totalOutputTokens: 125,
+          totalReasoningOutputTokens: 100,
+        };
+        for (const id of ["settled", "duplicate"]) {
+          yield* harness.emitProvider(tokenUsageEvent(THREAD_1, id, last));
+        }
+        yield* harness.service.flush;
+        const snapshot = yield* harness.service.snapshot;
+        assert.equal(snapshot.totals.inputTokens, 550);
+        assert.equal(snapshot.totals.cachedInputTokens, 320);
+        assert.equal(snapshot.totals.cacheWriteInputTokens, 110);
+        assert.equal(snapshot.totals.outputTokens, 125);
+        assert.equal(snapshot.totals.reasoningOutputTokens, 100);
+        assert.equal((yield* harness.service.get).tokenBreakdown[0]?.model, "gpt-6.3-astra");
+        assert.equal((yield* harness.repository.listDays)[0]?.cacheWriteInputTokens, 110);
+      }),
+    ),
+  );
+
   it.effect("does not borrow counters or a witnessed start across drivers on one chat", () =>
     withHarness((harness) =>
       Effect.gen(function* () {
@@ -1564,6 +1627,15 @@ describe("UsageStatsService", () => {
     withHarness((harness) =>
       Effect.gen(function* () {
         // Reattach: no session.started seen for thread-1 this process.
+        // An initial synthesized full window supplies no baseline, even
+        // though its category fields explicitly report zero.
+        yield* harness.emitProvider(
+          tokenUsageEvent(THREAD_1, "estimate", {
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+            totalCacheWriteInputTokens: 0,
+          }),
+        );
         yield* harness.emitProvider(tokenUsageEvent(THREAD_1, "r0", { totalOutputTokens: 9000 }));
         yield* harness.emitProvider(tokenUsageEvent(THREAD_1, "r1", { totalOutputTokens: 9100 }));
 
@@ -1588,12 +1660,19 @@ describe("UsageStatsService", () => {
   it.effect("falls back to turn-completed usage only when no usage events were seen", () =>
     withHarness((harness) =>
       Effect.gen(function* () {
-        // Completion-only usage: no token-usage events, per-turn totals on completion.
+        // Completion-only usage: the only interim notification has a
+        // synthesized window and no actual billable counts.
         yield* harness.emitProvider({
           ...providerEventBase(THREAD_1, "g0"),
           type: "turn.started",
           payload: {},
         });
+        yield* harness.emitProvider(
+          tokenUsageEvent(THREAD_1, "estimate", {
+            totalInputTokens: 0,
+            totalOutputTokens: 0,
+          }),
+        );
         yield* harness.emitProvider({
           ...providerEventBase(THREAD_1, "g1"),
           type: "turn.completed",
