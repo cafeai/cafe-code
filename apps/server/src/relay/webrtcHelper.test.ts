@@ -5,17 +5,45 @@ import { tmpdir } from "node:os";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   clearWebRtcHelperProbeCacheForTests,
   resolveVerifiedWebRtcHelperPath,
   WebRtcHelperClient,
 } from "./webrtcHelper.ts";
 
+// Windows cannot execute a shebang directly. Supply its interpreter only
+// for the exact test scripts registered below. Keep real process handles,
+// pipes, probe results, arguments and shutdown behavior. In particular, the
+// compiled native helper must still pass its own unmodified executable probe.
+const fixtureScripts = vi.hoisted(() => new Set<string>());
+vi.mock("node:child_process", async (importOriginal) => {
+  const native = await importOriginal<typeof import("node:child_process")>();
+  if (process.platform !== "win32") return native;
+
+  function launch(command: string, args: readonly string[]): [string, readonly string[]] {
+    return fixtureScripts.has(command) ? [process.execPath, [command, ...args]] : [command, args];
+  }
+  return {
+    ...native,
+    spawnSync: (
+      command: string,
+      args: readonly string[],
+      options: import("node:child_process").SpawnSyncOptions,
+    ) => native.spawnSync(...launch(command, args), options),
+    spawn: (
+      command: string,
+      args: readonly string[],
+      options: import("node:child_process").SpawnOptions,
+    ) => native.spawn(...launch(command, args), options),
+  };
+});
+
 function writeExecutableScript(dir: string, name: string, source: string): string {
-  const filePath = join(dir, name);
+  const filePath = join(dir, process.platform === "win32" ? name + ".cjs" : name);
   writeFileSync(filePath, `#!${process.execPath}\n${source}`, { mode: 0o755 });
   chmodSync(filePath, 0o755);
+  if (process.platform === "win32") fixtureScripts.add(filePath);
   return filePath;
 }
 
@@ -25,6 +53,11 @@ describe("WebRtcHelperClient", () => {
   let nativeHelperRoot: string | undefined;
   let compiledBinary: string | null = null;
 
+  // A cold release build with LTO can exceed two minutes even on macOS.
+  // Let the native builder enforce its own ten-minute Cargo limit and allow
+  // setup time for toolchain discovery and publication. Keep the individual
+  // probe, IPC and shutdown test deadlines independent of compilation.
+  const buildSetupTimeoutMs = 10 * 60_000 + 30_000;
   beforeAll(async () => {
     nativeHelperRoot = mkdtempSync(join(tmpdir(), "cafe-webrtc-helper-test-"));
     const outputPath = join(
@@ -34,7 +67,7 @@ describe("WebRtcHelperClient", () => {
     const { ensureNativeWebRtcHelper } =
       await import("../../scripts/build-native-webrtc-helper.mjs");
     compiledBinary = ensureNativeWebRtcHelper({ outputPath, optional: false });
-  }, 120_000);
+  }, buildSetupTimeoutMs);
 
   afterAll(() => {
     clearWebRtcHelperProbeCacheForTests();
@@ -47,6 +80,7 @@ describe("WebRtcHelperClient", () => {
   afterEach(async () => {
     clearWebRtcHelperProbeCacheForTests();
     await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    fixtureScripts.clear();
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -2013,7 +2013,12 @@ describe("DesktopProviderDaemonManager", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect(
+  // These fixtures bind real short Unix sockets and verify POSIX file modes.
+  // Production selects WindowsDesktopProviderDaemonManager before this path.
+  // Its named pipes and native owner checks have their own manager suite.
+  const posixDrain = it.effect.skipIf(process.platform === "win32");
+
+  posixDrain(
     "drains active IPC daemon into provider-daemon-draining, passes drainingDaemonIds to green, aggregates active sessions, verifies update readiness, and retires both on stop",
     () =>
       Effect.gen(function* () {
@@ -2382,7 +2387,7 @@ describe("DesktopProviderDaemonManager", () => {
   );
 
   for (const mode of ["idle", "legacy-no-drain-protocol"] as const) {
-    it.effect(`retires rather than draining on incompatible startup when ${mode}`, () =>
+    posixDrain(`retires rather than draining on incompatible startup when ${mode}`, () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -2616,7 +2621,7 @@ describe("DesktopProviderDaemonManager", () => {
     );
   }
 
-  it.effect(
+  posixDrain(
     "recovers when primary marker already reports draining: true and never replays an uncertain drain POST",
     () =>
       Effect.gen(function* () {
