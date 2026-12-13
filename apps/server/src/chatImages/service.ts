@@ -38,22 +38,29 @@ export const makeChatImages = Effect.gen(function* () {
     permits
       .withPermits(1)(
         Effect.gen(function* () {
-          const rows = yield* sql<{
+          // The first viewer of a complete Markdown image can arrive while
+          // the assistant is still writing. Only the saved projection supplies
+          // destinations. The background subscriber still runs at completion.
+          const owner = sql<{
             text: string;
+            streaming: number;
+            turnId: string | null;
+            provider: string;
             root: string | null;
             additional: string | null;
             projectId: string | null;
-          }>`SELECT messages.text, COALESCE(threads.worktree_path, projects.workspace_root) AS root,
+          }>`SELECT messages.text, messages.is_streaming AS streaming, messages.turn_id AS "turnId",
+      sessions.provider_name AS provider, COALESCE(threads.worktree_path, projects.workspace_root) AS root,
       projects.additional_workspace_roots_json AS additional, threads.project_id AS "projectId"
       FROM projection_thread_messages AS messages
       JOIN projection_threads AS threads ON threads.thread_id = messages.thread_id
       LEFT JOIN projection_projects AS projects ON projects.project_id = threads.project_id
       JOIN projection_thread_sessions AS sessions ON sessions.thread_id = threads.thread_id
       WHERE messages.thread_id = ${threadId} AND messages.message_id = ${messageId}
-        AND messages.role = 'assistant' AND messages.is_streaming = 0 AND sessions.provider_name IN ('codex', 'claudeAgent', 'gemini')
+        AND messages.role = 'assistant' AND sessions.provider_name IN ('codex', 'claudeAgent', 'gemini')
         AND threads.deleted_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId})`;
-          const row = rows[0];
+          const [row] = yield* owner;
           if (!row) return;
           const sources = markdownImageSources(row.text);
           if (sources.length === 0) return;
@@ -83,18 +90,34 @@ export const makeChatImages = Effect.gen(function* () {
             const digest = createHash("sha256").update(bytes).digest("hex");
             yield* sql.withTransaction(
               Effect.gen(function* () {
+                // Recheck ownership after file I/O in the transaction that
+                // binds the bytes. An append can change Markdown structure,
+                // so even a matching text prefix needs a fresh parsed node.
+                const [current] = yield* owner;
+                if (
+                  !current ||
+                  (!row.streaming && current.streaming) ||
+                  current.turnId !== row.turnId ||
+                  current.provider !== row.provider ||
+                  current.projectId !== row.projectId ||
+                  current.root !== row.root ||
+                  current.additional !== row.additional
+                )
+                  return;
+                if (
+                  current.text !== row.text &&
+                  (!row.streaming ||
+                    !current.text.startsWith(row.text) ||
+                    !markdownImageSources(current.text).some(
+                      (entry) => entry.source === source && entry.path === path,
+                    ))
+                )
+                  return;
                 yield* sql`INSERT INTO chat_image_assets (digest, bytes, metadata_json)
           VALUES (${digest}, ${bytes}, ${encodeStoredMetadata(metadata)}) ON CONFLICT(digest) DO NOTHING`;
-                // Publication must still own the same completed message after I/O.
-                // Deletion, rewind and repair win over an in-flight file read.
                 yield* sql`INSERT INTO chat_message_images (thread_id, message_id, source, digest)
           SELECT ${threadId}, ${messageId}, ${source}, ${digest}
-          WHERE EXISTS (SELECT 1 FROM projection_thread_messages
-            WHERE thread_id = ${threadId} AND message_id = ${messageId} AND role = 'assistant'
-              AND is_streaming = 0 AND text = ${row.text})
-            AND (SELECT COUNT(*) FROM chat_message_images WHERE thread_id = ${threadId} AND message_id = ${messageId}) < ${CHAT_IMAGE_MAX_PER_MESSAGE}
-            AND EXISTS (SELECT 1 FROM projection_threads WHERE thread_id = ${threadId} AND deleted_at IS NULL)
-            AND NOT EXISTS (SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId})
+          WHERE (SELECT COUNT(*) FROM chat_message_images WHERE thread_id = ${threadId} AND message_id = ${messageId}) < ${CHAT_IMAGE_MAX_PER_MESSAGE}
           ON CONFLICT(thread_id, message_id, source) DO NOTHING`;
                 yield* sql`DELETE FROM chat_image_assets WHERE digest = ${digest}
           AND NOT EXISTS (SELECT 1 FROM chat_message_images WHERE digest = ${digest})`;

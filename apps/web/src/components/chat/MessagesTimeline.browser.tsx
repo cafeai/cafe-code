@@ -2555,15 +2555,16 @@ describe("MessagesTimeline", () => {
   });
 
   it.each([
-    ["codex", "environment-local"],
-    ["codex", "environment-remote"],
-    ["claudeAgent", "environment-local"],
-    ["claudeAgent", "environment-remote"],
-    ["grok", "environment-local"],
-    ["grok", "environment-remote"],
+    ["codex", "environment-local", false],
+    ["codex", "environment-remote", false],
+    ["claudeAgent", "environment-local", false],
+    ["claudeAgent", "environment-remote", false],
+    ["gemini", "environment-remote", true],
+    ["grok", "environment-local", false],
+    ["grok", "environment-remote", false],
   ] as const)(
-    "renders saved %s image replies through the selected %s server",
-    async (provider, environment) => {
+    "renders %s image replies through the selected %s server (streaming %s)",
+    async (provider, environment, streaming) => {
       const canvas = document.createElement("canvas");
       canvas.width = 320;
       canvas.height = 160;
@@ -2590,13 +2591,17 @@ describe("MessagesTimeline", () => {
       imageTransport.override = request;
       const props = buildProps();
       const threadId = ThreadId.make("inline-image-chat");
-      const entry = buildAssistantTimelineEntry({ text: "![Chart](/repo/chart.png)" });
+      const text = "![Chart](/repo/chart.png)";
+      const entry = buildAssistantTimelineEntry({ text, streaming });
       const screen = await render(
         <MessagesTimeline
           {...props}
           activeProvider={ProviderDriverKind.make(provider)}
           activeThreadEnvironmentId={EnvironmentId.make(environment)}
           activeThreadId={threadId}
+          isWorking={streaming}
+          activeTurnInProgress={streaming}
+          activeTurnId={streaming ? entry.message.turnId : null}
           timelineEntries={[entry]}
         />,
       );
@@ -2616,14 +2621,22 @@ describe("MessagesTimeline", () => {
         // Current provider is presentation/session selection, not saved-image
         // authority. Exercise both retirement and re-selection without hiding
         // a remount behind a new successful manifest/byte request.
-        for (const selectedProvider of ["grok", "axiom", "opencode", "claudeAgent", "codex"]) {
+        const completed = streaming ? buildAssistantTimelineEntry({ text }) : entry;
+        for (const selectedProvider of [
+          provider,
+          "grok",
+          "axiom",
+          "opencode",
+          "claudeAgent",
+          "codex",
+        ]) {
           await screen.rerender(
             <MessagesTimeline
               {...props}
               activeProvider={ProviderDriverKind.make(selectedProvider)}
               activeThreadEnvironmentId={EnvironmentId.make(environment)}
               activeThreadId={threadId}
-              timelineEntries={[entry]}
+              timelineEntries={[completed]}
             />,
           );
           await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();

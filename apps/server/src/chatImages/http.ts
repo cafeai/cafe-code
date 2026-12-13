@@ -32,9 +32,9 @@ export const handleChatImageRequest = Effect.gen(function* () {
     const images = yield* ChatImages;
     const source = searchParams.get("source");
     if (source === null) {
-      // Supports historical replies and covers a viewer arriving before the
-      // background publication worker. The client supplies identity, never
-      // an arbitrary filesystem path to import.
+      // An image can be visible before the reply finishes. Resolve complete
+      // nodes from the current saved text here, without putting a parser on
+      // the token path or accepting a client-supplied file to publish.
       yield* images.publish(threadId, messageId);
       return HttpServerResponse.jsonUnsafe(yield* images.manifest(threadId, messageId), {
         headers,

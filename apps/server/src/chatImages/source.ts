@@ -37,7 +37,7 @@ function resolveMarkdownImageDestination(raw: string): { source: string; path: s
 }
 
 export function markdownImageSources(text: string): Array<{ source: string; path: string }> {
-  // Parse only completed, bounded messages, never per-token deltas. A regex
+  // Parse a bounded saved snapshot, never individual token deltas. A regex
   // cannot distinguish examples in code from actual Markdown image nodes.
   if (text.length > 512 * 1024 || !text.includes("![")) return [];
   const tree = fromMarkdown(text);
