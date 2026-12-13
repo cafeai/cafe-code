@@ -1509,6 +1509,11 @@ describe("DesktopProviderDaemonManager", () => {
           let manualRestart = false;
           let running = true;
           const signals: string[] = [];
+          // Observe the actual execution of each synthetic signal. Polling
+          // signals.length can starve the real filesystem continuations that
+          // publish the marker, or race the installation of a timeout.
+          const termStarted = yield* Deferred.make<void>();
+          const killStarted = yield* Deferred.make<void>();
           const guardedSpawner: TestProcessSpawner = {
             ...spawner,
             spawn: (command) =>
@@ -1530,36 +1535,44 @@ describe("DesktopProviderDaemonManager", () => {
                   all: Stream.empty,
                   exitCode: Effect.never,
                   isRunning: Effect.sync(() => running),
-                  kill: (options) => {
-                    signals.push(options?.killSignal ?? "SIGTERM");
-                    return manualRestart
-                      ? Effect.sync(() => {
-                          running = false;
-                        })
-                      : Effect.never;
-                  },
+                  kill: (options) =>
+                    Effect.gen(function* () {
+                      const signal = options?.killSignal ?? "SIGTERM";
+                      signals.push(signal);
+                      if (manualRestart) {
+                        running = false;
+                        return;
+                      }
+                      yield* Deferred.succeed(
+                        signal === "SIGTERM" ? termStarted : killStarted,
+                        undefined,
+                      );
+                      return yield* Effect.never;
+                    }),
                   stdin: Sink.drain,
                   getInputFd: () => Sink.drain,
                   getOutputFd: () => Stream.fromEffect(Effect.never),
                   unref: Effect.succeed(Effect.void),
                 });
-              }),
+              }).pipe(
+                // The startup deadline starts just before spawn. Exhaust it
+                // inside this inert spawn so readiness always sees the same
+                // deadline after real marker publication. No polling of the
+                // marker races a native connection to a nonexistent socket.
+                Effect.tap(() =>
+                  phase === "readiness" ? TestClock.adjust(Duration.seconds(30)) : Effect.void,
+                ),
+              ),
           };
           yield* Effect.gen(function* () {
             const manager = yield* DesktopProviderDaemonManager.DesktopProviderDaemonManager;
             const attempt = yield* manager.ensureRunning.pipe(Effect.exit, Effect.forkScoped);
-            // Real scoped filesystem setup settles before advancing virtual time.
-            // Otherwise the startup baseline could be captured after the jump.
-            if (phase === "readiness") {
-              yield* fileSystem
-                .exists(markerPath)
-                .pipe(Effect.repeat({ until: (exists) => exists }));
-              yield* TestClock.adjust(Duration.seconds(30));
-            }
-            yield* Effect.sync(() => signals.length).pipe(
-              Effect.repeat({ until: (count) => count > 0 }),
-            );
-            yield* TestClock.adjust(Duration.seconds(18));
+            yield* Deferred.await(termStarted);
+            assert.equal(yield* fileSystem.exists(markerPath), phase === "readiness");
+            assert.deepEqual(signals, ["SIGTERM"]);
+            yield* TestClock.adjust(Duration.seconds(15));
+            yield* Deferred.await(killStarted);
+            yield* TestClock.adjust(Duration.seconds(3));
             const result = yield* Fiber.join(attempt);
             assert.equal(result._tag, "Failure");
             assert.equal(spawnCalls, 1);
