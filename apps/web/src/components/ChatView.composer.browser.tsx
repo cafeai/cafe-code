@@ -4763,71 +4763,105 @@ describe("ChatView full app (composer)", () => {
     }
   });
 
-  it("edits or deletes an unsent direct message without sending it", async () => {
+  it("edits or deletes an unsent direct message without sending it", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "failed-message-resend",
+    });
     const messageText = "Unsent direct message to edit";
     let turnStartAttempts = 0;
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-direct-send-edit" as MessageId,
-        targetText: "direct send edit target",
-      }),
-      resolveRpc: (body) => {
-        if (
-          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-          body.type === "thread.turn.start"
-        ) {
-          turnStartAttempts += 1;
-          return failBrowserWsRpc(
-            new OrchestrationDispatchCommandError({ message: "Synthetic rejection" }),
-          );
-        }
-        return undefined;
-      },
-    });
-    const failedRows = () => document.querySelectorAll('[data-message-send-failed="true"]');
-    const composerText = () =>
-      document.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.textContent ?? "";
-    try {
-      useComposerDraftStore.getState().setPrompt(THREAD_REF, messageText);
-      await waitForLayout();
-      (await waitForSendButton()).click();
-      await vi.waitFor(() => expect(failedRows()).toHaveLength(1), {
-        timeout: 8_000,
-        interval: 16,
-      });
-
-      // Edit waits for an empty composer so it never overwrites a new draft.
-      await page.getByTestId("composer-editor").fill("Another draft");
-      const edit = page.getByRole("button", { name: "Edit", exact: true });
-      await expect.element(edit).toBeDisabled();
-      await page.getByTestId("composer-editor").fill("");
-      await expect.element(edit).toBeEnabled();
-      await edit.click();
-      await vi.waitFor(
-        () => {
-          expect(failedRows()).toHaveLength(0);
-          expect(composerText()).toBe(messageText);
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: createSnapshotForTargetUser({
+          targetMessageId: "msg-user-direct-send-edit" as MessageId,
+          targetText: "direct send edit target",
+          // This journey exercises the local outbox. Keep the real target and
+          // tail in view without unrelated history moving the action buttons.
+          history: "essential",
+        }),
+        resolveRpc: (body) => {
+          if (
+            body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+            body.type === "thread.turn.start"
+          ) {
+            turnStartAttempts += 1;
+            return failBrowserWsRpc(
+              new OrchestrationDispatchCommandError({ message: "Synthetic rejection" }),
+            );
+          }
+          return undefined;
         },
-        { timeout: 8_000, interval: 16 },
+      });
+      const editor = page.getByTestId("composer-editor");
+      const failedRows = () => document.querySelectorAll('[data-message-send-failed="true"]');
+      const checkDraft = (text: string) => {
+        expect(editor.element().getAttribute("contenteditable")).toBe("true");
+        expect(editor.element().textContent).toBe(text);
+        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe(
+          text,
+        );
+      };
+
+      // A failed bubble can mount before the send lock clears. Qualify the
+      // actual editor and the controls belonging to this rejection together.
+      const sendAndReject = async (attempt: number) => {
+        await owner.own("send", () =>
+          page.getByRole("button", { name: "Send message", exact: true }).click(),
+        );
+        return owner.own(attempt === 1 ? "first-row" : "second-row", () =>
+          vi.waitFor(
+            () => {
+              expect(turnStartAttempts).toBe(attempt);
+              expect(failedRows()).toHaveLength(1);
+              const bubble = failedRows()[0]!;
+              expect(bubble.textContent).toContain(messageText);
+              checkDraft("");
+              const status = bubble
+                .closest("[data-message-id]")
+                ?.querySelector<HTMLElement>('[data-message-delivery-status="error"]');
+              expect(status).toBeTruthy();
+              return page.elementLocator(status!);
+            },
+            { timeout: 8_000, interval: 16 },
+          ),
+        );
+      };
+
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, messageText);
+      const first = await sendAndReject(1);
+      // Edit waits for an empty composer so it never overwrites a new draft.
+      const edit = first.getByRole("button", { name: "Edit", exact: true });
+      await owner.own("draft", () => editor.fill("Another draft"));
+      await owner.own("controls", () => expect.element(edit).toBeDisabled());
+      checkDraft("Another draft");
+      await owner.own("draft-cleared", () => editor.fill(""));
+      await owner.own("controls", () => expect.element(edit).toBeEnabled());
+      checkDraft("");
+      await owner.own("input", () => edit.click());
+      await owner.own("value", () =>
+        vi.waitFor(
+          () => {
+            expect(failedRows()).toHaveLength(0);
+            checkDraft(messageText);
+          },
+          { timeout: 8_000, interval: 16 },
+        ),
       );
       expect(turnStartAttempts).toBe(1);
 
-      (await waitForSendButton()).click();
-      await vi.waitFor(() => expect(failedRows()).toHaveLength(1), {
-        timeout: 8_000,
-        interval: 16,
-      });
-      await page.getByRole("button", { name: "Delete", exact: true }).click();
-      await vi.waitFor(() => expect(failedRows()).toHaveLength(0), {
-        timeout: 8_000,
-        interval: 16,
-      });
-      expect(composerText()).toBe("");
+      const second = await sendAndReject(2);
+      await owner.own("input", () =>
+        second.getByRole("button", { name: "Delete", exact: true }).click(),
+      );
+      await owner.own("closed", () =>
+        vi.waitFor(() => expect(failedRows()).toHaveLength(0), {
+          timeout: 8_000,
+          interval: 16,
+        }),
+      );
+      checkDraft("");
       expect(turnStartAttempts).toBe(2);
-    } finally {
-      await mounted.cleanup();
-    }
+    });
   });
 
   it("restores composer focus after a send completes", async () => {
