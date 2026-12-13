@@ -127,6 +127,15 @@ export interface WsRpcClient {
   readonly server: {
     readonly usageReset: RpcUnaryMethod<typeof WS_METHODS.serverUsageReset>;
     readonly getMcpStatus: RpcUnaryNoArgMethod<typeof WS_METHODS.serverGetMcpStatus>;
+    readonly listGlobalMcp: RpcUnaryNoArgMethod<typeof WS_METHODS.globalMcpList>;
+    readonly saveGlobalMcp: RpcUnaryMethod<typeof WS_METHODS.globalMcpSave>;
+    readonly deleteGlobalMcp: RpcUnaryMethod<typeof WS_METHODS.globalMcpDelete>;
+    readonly setGlobalMcpEnabled: RpcUnaryMethod<typeof WS_METHODS.globalMcpSetEnabled>;
+    readonly testGlobalMcp: RpcUnaryMethod<typeof WS_METHODS.globalMcpTest>;
+    readonly probeGlobalMcp: RpcUnaryMethod<typeof WS_METHODS.globalMcpProbe>;
+    readonly startGlobalMcpOAuth: RpcUnaryMethod<typeof WS_METHODS.globalMcpStartOAuth>;
+    readonly completeGlobalMcpOAuth: RpcUnaryMethod<typeof WS_METHODS.globalMcpCompleteOAuth>;
+    readonly disconnectGlobalMcpOAuth: RpcUnaryMethod<typeof WS_METHODS.globalMcpDisconnectOAuth>;
     readonly respondToInteraction: RpcUnaryMethod<typeof WS_METHODS.providerRespondToInteraction>;
     readonly resolveInteractionUrl: RpcUnaryMethod<typeof WS_METHODS.providerResolveInteractionUrl>;
     readonly getConfig: RpcUnaryNoArgMethod<typeof WS_METHODS.serverGetConfig>;
@@ -364,6 +373,23 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
         transport.request((client) => client[WS_METHODS.providerResolveInteractionUrl](input)),
       getConfig: () => transport.request((client) => client[WS_METHODS.serverGetConfig]({})),
       getMcpStatus: () => transport.request((client) => client[WS_METHODS.serverGetMcpStatus]({})),
+      listGlobalMcp: () => transport.request((client) => client[WS_METHODS.globalMcpList]({})),
+      saveGlobalMcp: (input) =>
+        transport.request((client) => client[WS_METHODS.globalMcpSave](input)),
+      deleteGlobalMcp: (input) =>
+        transport.request((client) => client[WS_METHODS.globalMcpDelete](input)),
+      setGlobalMcpEnabled: (input) =>
+        transport.request((client) => client[WS_METHODS.globalMcpSetEnabled](input)),
+      testGlobalMcp: (input) =>
+        transport.request((client) => client[WS_METHODS.globalMcpTest](input)),
+      probeGlobalMcp: (input) =>
+        transport.request((client) => client[WS_METHODS.globalMcpProbe](input)),
+      startGlobalMcpOAuth: (input) =>
+        transport.request((client) => client[WS_METHODS.globalMcpStartOAuth](input)),
+      completeGlobalMcpOAuth: (input) =>
+        transport.request((client) => client[WS_METHODS.globalMcpCompleteOAuth](input)),
+      disconnectGlobalMcpOAuth: (input) =>
+        transport.request((client) => client[WS_METHODS.globalMcpDisconnectOAuth](input)),
       refreshProviders: (input) =>
         transport.request((client) => client[WS_METHODS.serverRefreshProviders](input ?? {})),
       listProviderSkills: (input) =>

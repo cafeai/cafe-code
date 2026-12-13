@@ -1,5 +1,8 @@
 import { httpSecurityLayer } from "./httpSecurity.ts";
 import { ManagementSessionRuntimeLive } from "./mcp/sessionRuntime.ts";
+import { GlobalMcpProxyRuntimeLive } from "./mcp/remoteMcpProxy.ts";
+import { GlobalMcpServiceLive } from "./mcp/GlobalMcpService.ts";
+import { globalMcpOAuthCallbackRouteLayer } from "./mcp/globalMcpOAuthHttp.ts";
 import { SchedulingSessionRuntimeLive } from "./scheduledFollowups/sessionRuntime.ts";
 import { VisualizationSessionRuntimeLive } from "./visualizations/sessionRuntime.ts";
 import { VisualizationArtifactsLive } from "./visualizations/service.ts";
@@ -337,6 +340,7 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
       ManagementSessionRuntimeLive,
+      GlobalMcpProxyRuntimeLive,
       SchedulingSessionRuntimeLive,
       VisualizationSessionRuntimeLive,
     ),
@@ -425,6 +429,7 @@ export const makeRoutesLayer = Layer.mergeAll(
   brandingSidebarImageUploadRouteLayer,
   clientDebugLogRouteLayer,
   cafeMcpRouteLayer,
+  globalMcpOAuthCallbackRouteLayer,
   schedulingMcpRouteLayer,
   visualizationMcpRouteLayer,
   orchestrationDispatchRouteLayer,
@@ -442,7 +447,11 @@ export const makeRoutesLayer = Layer.mergeAll(
   nativePushRegisterRouteLayer,
   nativePushUnregisterRouteLayer,
   websocketRpcRouteLayer.pipe(Layer.provide(DictationLayerLive)),
-).pipe(Layer.provide(httpSecurityLayer), Layer.provide(browserApiCorsLayer));
+).pipe(
+  Layer.provide(GlobalMcpServiceLive),
+  Layer.provide(httpSecurityLayer),
+  Layer.provide(browserApiCorsLayer),
+);
 
 export const makeServerLayer = Layer.unwrap(
   Effect.gen(function* () {

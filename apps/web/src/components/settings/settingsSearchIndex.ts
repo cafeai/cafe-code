@@ -541,6 +541,34 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       ),
   },
 
+  // Global MCP servers
+  {
+    id: "page:mcp",
+    path: "/settings/mcp",
+    kind: "page",
+    title: (locale) => uiText("MCP servers", undefined, undefined, locale),
+    keywords: (locale) =>
+      uiText(
+        "MCP, model context protocol, remote, stdio, OAuth, tools",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+  {
+    id: "mcp.globalServers",
+    path: "/settings/mcp",
+    kind: "setting",
+    title: (locale) => uiText("Configured servers", undefined, undefined, locale),
+    keywords: (locale) =>
+      uiText(
+        "global MCP, add server, OAuth, remote HTTP, local stdio",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+
   // Cafe tools
   {
     id: "mcp.managementTools",

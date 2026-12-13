@@ -1,4 +1,5 @@
 import type { ManagementMcpBinding } from "../mcp/sessionConnection.ts";
+import type { GlobalMcpSessionServerBinding } from "../mcp/remoteMcpProxy.ts";
 import { pathToFileURL } from "node:url";
 
 import type { ChatAttachment, ProviderApprovalDecision, RuntimeMode } from "@cafecode/contracts";
@@ -34,21 +35,58 @@ import * as NetService from "@cafecode/shared/Net";
 const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.UnknownFromJsonString);
 // Official runtime overrides: https://docs.opencode.ai/docs/config/
 // Local stdio shape: https://docs.opencode.ai/docs/mcp-servers/
-export function openCodeSessionConfig(binding?: Pick<ManagementMcpBinding, "name" | "launch">) {
-  return JSON.stringify(
-    binding
-      ? {
-          mcp: {
-            [binding.name]: {
-              type: "local",
-              command: [binding.launch.command, ...binding.launch.args],
-              environment: binding.launch.env,
-              enabled: true,
-            },
-          },
-        }
-      : {},
-  );
+export function openCodeSessionConfig(
+  binding?: Pick<ManagementMcpBinding, "name" | "launch">,
+  globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding>,
+  existingConfigContent?: string,
+) {
+  let base: Record<string, unknown> = {};
+  if (typeof existingConfigContent === "string" && existingConfigContent.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(existingConfigContent);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        base = { ...(parsed as Record<string, unknown>) };
+      }
+    } catch {
+      // Malformed inherited OPENCODE_CONFIG_CONTENT is not re-serialized.
+    }
+  }
+  const existingMcp =
+    typeof base.mcp === "object" && base.mcp !== null && !Array.isArray(base.mcp)
+      ? { ...(base.mcp as Record<string, unknown>) }
+      : {};
+  const mcp: Record<string, unknown> = { ...existingMcp };
+  if (binding) {
+    mcp[binding.name] = {
+      type: "local",
+      command: [binding.launch.command, ...binding.launch.args],
+      environment: binding.launch.env,
+      enabled: true,
+    };
+  }
+  for (const server of globalMcpServers ?? []) {
+    if (server.name in mcp) continue;
+    if (server.transport === "stdio") {
+      mcp[server.name] = {
+        type: "local",
+        command: [server.command, ...server.args],
+        ...(Object.keys(server.env).length > 0 ? { environment: { ...server.env } } : {}),
+        enabled: true,
+      };
+    } else {
+      mcp[server.name] = {
+        type: "remote",
+        url: server.url,
+        ...(Object.keys(server.headers).length > 0 ? { headers: { ...server.headers } } : {}),
+        oauth: false,
+        enabled: true,
+      };
+    }
+  }
+  if (Object.keys(mcp).length > 0) {
+    base.mcp = mcp;
+  }
+  return JSON.stringify(base);
 }
 
 const OPENCODE_SERVER_READY_PREFIX = "opencode server listening";
@@ -158,6 +196,7 @@ export interface OpenCodeRuntimeShape {
   readonly startOpenCodeServerProcess: (input: {
     readonly binaryPath: string;
     readonly managementMcp?: Pick<ManagementMcpBinding, "name" | "launch">;
+    readonly globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding> | undefined;
     readonly environment?: NodeJS.ProcessEnv;
     readonly port?: number;
     readonly hostname?: string;
@@ -172,6 +211,7 @@ export interface OpenCodeRuntimeShape {
     readonly binaryPath: string;
     readonly serverUrl?: string | null;
     readonly managementMcp?: Pick<ManagementMcpBinding, "name" | "launch">;
+    readonly globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding> | undefined;
     readonly environment?: NodeJS.ProcessEnv;
     readonly port?: number;
     readonly hostname?: string;
@@ -440,7 +480,11 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
             shell: process.platform === "win32",
             env: {
               ...(input.environment ?? process.env),
-              OPENCODE_CONFIG_CONTENT: openCodeSessionConfig(input.managementMcp),
+              OPENCODE_CONFIG_CONTENT: openCodeSessionConfig(
+                input.managementMcp,
+                input.globalMcpServers,
+                (input.environment ?? process.env).OPENCODE_CONFIG_CONTENT,
+              ),
             },
           }),
         )
@@ -572,6 +616,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
     return startOpenCodeServerProcess({
       binaryPath: input.binaryPath,
       ...(input.managementMcp ? { managementMcp: input.managementMcp } : {}),
+      ...(input.globalMcpServers ? { globalMcpServers: input.globalMcpServers } : {}),
       ...(input.environment !== undefined ? { environment: input.environment } : {}),
       ...(input.port !== undefined ? { port: input.port } : {}),
       ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),

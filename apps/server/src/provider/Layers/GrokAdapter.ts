@@ -29,6 +29,8 @@ import {
 } from "@cafecode/contracts";
 import type { AuthSessionId } from "@cafecode/contracts/auth";
 import { toMcpAttachmentProcessError } from "../../mcp/sessionConnection.ts";
+import { makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
+import { toAcpGlobalMcpServers } from "../acp/GeminiAcpRuntime.ts";
 import { getModelSelectionStringOptionValue } from "@cafecode/shared/model";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -1619,6 +1621,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               });
             }
             const schedulingBroker = readSchedulingSessionBroker();
+            const globalMcpBindings = yield* Effect.acquireRelease(
+              makeGlobalMcpSessionBindings({
+                provider: "grok",
+              }).pipe(Effect.provideService(ServerConfig, serverConfig)),
+              (bindings) => bindings.dispose,
+            ).pipe(Effect.provideService(Scope.Scope, sessionScope));
             const schedulingBinding = schedulingBroker
               ? yield* Effect.acquireRelease(
                   Effect.tryPromise({
@@ -1644,6 +1652,40 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     ),
                 ).pipe(Effect.provideService(Scope.Scope, sessionScope))
               : undefined;
+            const baseMcpServers: ReadonlyArray<EffectAcpSchema.McpServer> = [
+              {
+                type: "http" as const,
+                name: "cafe-code",
+                // Desktop adapters live in the detached provider daemon. Its
+                // own transport is not the Cafe MCP listener, so desktop
+                // bootstrap supplies the main backend port explicitly.
+                url: resolveGrokCafeMcpUrl(serverConfig),
+                headers: [
+                  {
+                    name: "Authorization",
+                    value: `Bearer ${mcpToken}`,
+                  },
+                ],
+              },
+              // ACP 0.11.3 supplies stdio servers on both session/new and
+              // session/load. Append the independent scheduling catalog while
+              // preserving the existing management MCP and native permissions.
+              // A staged replacement can discover tools but cannot invoke
+              // them until activation transfers the exact generation below.
+              ...(schedulingBinding
+                ? [
+                    {
+                      name: schedulingBinding.name,
+                      command: schedulingBinding.launch.command,
+                      args: [...schedulingBinding.launch.args],
+                      env: Object.entries(schedulingBinding.launch.env).map(([name, value]) => ({
+                        name,
+                        value,
+                      })),
+                    },
+                  ]
+                : []),
+            ];
             const acp = yield* (options?.makeRuntime ?? makeGrokAcpRuntime)({
               grokSettings,
               ...(options?.environment ? { environment: options.environment } : {}),
@@ -1655,40 +1697,13 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
               ...(resumeSessionId ? { resumeSessionId } : {}),
               clientInfo: { name: "cafe-code", version: "0.0.0" },
-              mcpServers: [
-                {
-                  type: "http" as const,
-                  name: "cafe-code",
-                  // Desktop adapters live in the detached provider daemon. Its
-                  // own transport is not the Cafe MCP listener, so desktop
-                  // bootstrap supplies the main backend port explicitly.
-                  url: resolveGrokCafeMcpUrl(serverConfig),
-                  headers: [
-                    {
-                      name: "Authorization",
-                      value: `Bearer ${mcpToken}`,
-                    },
-                  ],
-                },
-                // ACP 0.11.3 supplies stdio servers on both session/new and
-                // session/load. Append the independent scheduling catalog while
-                // preserving the existing management MCP and native permissions.
-                // A staged replacement can discover tools but cannot invoke
-                // them until activation transfers the exact generation below.
-                ...(schedulingBinding
-                  ? [
-                      {
-                        name: schedulingBinding.name,
-                        command: schedulingBinding.launch.command,
-                        args: [...schedulingBinding.launch.args],
-                        env: Object.entries(schedulingBinding.launch.env).map(([name, value]) => ({
-                          name,
-                          value,
-                        })),
-                      },
+              mcpServers:
+                globalMcpBindings.servers.length > 0
+                  ? (initializeResult) => [
+                      ...baseMcpServers,
+                      ...toAcpGlobalMcpServers(globalMcpBindings.servers, initializeResult),
                     ]
-                  : []),
-              ],
+                  : baseMcpServers,
               ...acpNativeLoggers,
             }).pipe(
               Effect.provideService(Scope.Scope, sessionScope),

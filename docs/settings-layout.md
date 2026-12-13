@@ -1,7 +1,6 @@
 # Settings layout
 
-The Settings sidebar groups pages by what they control. Route paths are
-unchanged from earlier releases; only titles and grouping moved.
+The Settings sidebar groups pages by what they control.
 
 | Group  | Page (route)                            | Controls                                                                                                |
 | ------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -11,6 +10,7 @@ unchanged from earlier releases; only titles and grouping moved.
 | App    | Chat history (`/settings/archived`)     | Archive and Trash tabs; Trash keeps its own `/settings/recently-deleted` route                          |
 | App    | Notifications, Keyboard                 | Unchanged pages; Keyboard is the former Keybindings page                                                |
 | Agents | Agents (`/settings/providers`)          | Defaults (custom instructions, chat & branch names), accounts, Agent access (Let agents manage Cafe)    |
+| Agents | MCP servers (`/settings/mcp`)           | Global local (`stdio`) and remote (`http` / OAuth 2.1) MCP servers shared across supported providers    |
 | Agents | Voice (`/settings/dictation`)           | Former Dictation page                                                                                   |
 | Agents | Git (`/settings/source-control`)        | Former Source control page                                                                              |
 | Access | Remote access (`/settings/connections`) | Servers you connect to (first), This computer (network, relay, HTTPS), sign-in security, paired devices |
@@ -19,7 +19,7 @@ Usage (`/settings/stats`) sits below the groups and keeps its own page,
 including the Activity heatmap. About & diagnostics is in the Settings sidebar
 footer. Archive and Trash are two tabs of the Chat history page; their routes
 (`/settings/archived`, `/settings/recently-deleted`) are unchanged.
-`/settings/mcp`, `/settings/ambiance`, `/settings/files` and `/settings/system`
+`/settings/ambiance`, `/settings/files` and `/settings/system`
 redirect to their current owning page.
 
 Archiving a chat or moving it to Trash acts immediately on desktop and mobile.

@@ -56,6 +56,7 @@ import {
   makeManagementMcpSession,
   toMcpAttachmentProcessError,
 } from "../../mcp/sessionConnection.ts";
+import { makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
 import { buildCafeInstructions } from "../CafeInstructions.ts";
 import {
   ProviderAdapterProcessError,
@@ -1374,6 +1375,12 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           ),
           (binding) => binding?.dispose ?? Effect.void,
         ).pipe(Effect.provideService(Scope.Scope, scope));
+        const globalMcpBindings = yield* Effect.acquireRelease(
+          makeGlobalMcpSessionBindings({
+            provider: "gemini",
+          }).pipe(Effect.provideService(ServerConfig, config)),
+          (bindings) => bindings.dispose,
+        ).pipe(Effect.provideService(Scope.Scope, scope));
         const runtime = yield* native(
           input.threadId,
           "process/spawn",
@@ -1409,6 +1416,9 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
               };
             },
             ...(managementMcp ? { managementMcp } : {}),
+            ...(globalMcpBindings.servers.length > 0
+              ? { globalMcpServers: globalMcpBindings.servers }
+              : {}),
             ...(resume
               ? { resumeSessionId: resume.sessionId, resumeSessionPolicy: "acknowledged" }
               : {}),

@@ -11,6 +11,8 @@ import { isAbsolute, join } from "node:path";
 import { createHash } from "node:crypto";
 
 import type { ManagementMcpBinding } from "../../mcp/sessionConnection.ts";
+import type { GlobalMcpSessionServerBinding } from "../../mcp/remoteMcpProxy.ts";
+import type * as EffectAcpSchema from "effect-acp/schema";
 import { expandHomePath } from "../../pathExpansion.ts";
 import { collectUint8StreamText } from "../../stream/collectUint8StreamText.ts";
 import { terminateProbeChild } from "../providerSnapshot.ts";
@@ -176,7 +178,34 @@ type GeminiRuntimeOptions = Omit<
   readonly environment: NodeJS.ProcessEnv;
   readonly childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly managementMcp?: ManagementMcpBinding;
+  readonly globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding> | undefined;
 };
+
+export function toAcpGlobalMcpServers(
+  servers: ReadonlyArray<GlobalMcpSessionServerBinding>,
+  initializeResult: EffectAcpSchema.InitializeResponse,
+): ReadonlyArray<EffectAcpSchema.McpServer> {
+  const supportsHttp = initializeResult.agentCapabilities?.mcpCapabilities?.http === true;
+  const result: Array<EffectAcpSchema.McpServer> = [];
+  for (const server of servers) {
+    if (server.transport === "stdio") {
+      result.push({
+        name: server.name,
+        command: server.command,
+        args: [...server.args],
+        env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
+      });
+    } else if (supportsHttp) {
+      result.push({
+        type: "http",
+        name: server.name,
+        url: server.url,
+        headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
+      });
+    }
+  }
+  return result;
+}
 
 export function makeGeminiAcpRuntime({
   binaryPath,
@@ -185,24 +214,30 @@ export function makeGeminiAcpRuntime({
   environment,
   childProcessSpawner,
   managementMcp,
+  globalMcpServers,
   ...options
 }: GeminiRuntimeOptions) {
   return AcpSessionRuntime.make({
     ...options,
     // Session setup receives only the bridge's structured launch. Credentials
     // stay in its private connection file, outside ACP frames and profile config.
-    ...(managementMcp
+    ...(managementMcp || (globalMcpServers && globalMcpServers.length > 0)
       ? {
-          mcpServers: [
-            {
-              name: managementMcp.name,
-              command: managementMcp.launch.command,
-              args: [...managementMcp.launch.args],
-              env: Object.entries(managementMcp.launch.env).map(([name, value]) => ({
-                name,
-                value,
-              })),
-            },
+          mcpServers: (initializeResult) => [
+            ...(managementMcp
+              ? [
+                  {
+                    name: managementMcp.name,
+                    command: managementMcp.launch.command,
+                    args: [...managementMcp.launch.args],
+                    env: Object.entries(managementMcp.launch.env).map(([name, value]) => ({
+                      name,
+                      value,
+                    })),
+                  } satisfies EffectAcpSchema.McpServer,
+                ]
+              : []),
+            ...(globalMcpServers ? toAcpGlobalMcpServers(globalMcpServers, initializeResult) : []),
           ],
         }
       : {}),

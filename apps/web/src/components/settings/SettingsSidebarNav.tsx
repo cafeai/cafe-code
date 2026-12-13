@@ -22,6 +22,7 @@ import {
   MessagesSquareIcon,
   MicIcon,
   PaletteIcon,
+  PlugIcon,
   Settings2Icon,
 } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -148,8 +149,14 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
         },
         to: "/settings/providers",
         icon: BotIcon,
-        activePaths: ["/settings/mcp"],
         activePrefixes: ["/settings/providers/"],
+      },
+      {
+        get label() {
+          return uiText("MCP servers");
+        },
+        to: "/settings/mcp",
+        icon: PlugIcon,
       },
       {
         get label() {

@@ -525,6 +525,31 @@ The bridge rereads its connection on every call, uses only the exact authenticat
 
 On desktop upgrade, Cafe recognizes its old private connection and retires matching legacy registrations from the previous default profile locations. This is removal-only compatibility code. It compares original bytes before writing, preserves unrelated settings/comments/full-range TOML values, and refuses malformed, unsafe or conflicting entries. The HTTP endpoint rejects the old installer credential subject regardless of whether a registration can safely be removed. The old installer/renewal path cannot issue new credentials. Custom account authentication selection is unchanged; see [Claude authentication selection](claude-authentication.md).
 
+## Global MCP servers
+
+**Settings → Agents → MCP servers** lets an owner define local (`stdio`) and remote Streamable HTTP (`http`) MCP servers once in Cafe Code and attach them automatically across supported providers without modifying native provider config files. Only an owner connection over a secure transport can view or manage the list.
+
+- **Supported providers**: Claude (`claudeAgent`), Codex (`codex`), Gemini (`gemini`), Grok (`grok`), and Cafe-owned local OpenCode (`opencode` when no external `serverUrl` is configured). Servers can be disabled globally or per provider.
+- **Not attached automatically**: Axiom and external OpenCode servers do not receive global MCP servers.
+- **Session lifecycle**: Global MCP definitions are resolved fresh from disk when a provider session starts or resumes. Saving or disabling a server does not silently restart running chats; however, disabling, deleting, or disconnecting OAuth revokes active loopback proxy streams and rejects further proxied requests immediately.
+
+### Storage, secrets and OAuth 2.1 proxy
+
+Global MCP metadata is stored per data profile at `<stateDir>/global-mcp.json` (`0o600` on POSIX), completely separate from `settings.json` and isolated between Debug and Production profiles. Sensitive environment variables, sensitive HTTP headers, and OAuth 2.1 tokens/registrations are encrypted at rest with AES-256-GCM inside `<secretsDir>/global-mcp/` and never appear in renderer snapshots, `ProviderSessionStartInput`, SQLite command ledgers, or provider diagnostic logs.
+
+For remote HTTP servers, Cafe Code supports OAuth 2.1 (`PKCE S256`, RFC 9728 Protected Resource Metadata discovery, RFC 8414 server metadata, RFC 7591 Dynamic Client Registration, and optional manual client ID/scope). Signing in once through `/api/mcp/oauth/callback` (or the manual callback URL/code fallback for remote/relayed servers) authorizes every supported provider through a per-runtime loopback reverse proxy (`127.0.0.1` ephemeral port):
+
+- Each provider session receives an ephemeral, server-bound bearer token pointing at the loopback proxy instead of raw OAuth or API credentials.
+- The proxy transparently forwards Streamable HTTP `POST`, `GET` (SSE), and `DELETE`, enforces a 16 MiB body cap, refuses upstream redirects (`redirect: "error"`), and performs single-flight token refresh (with a cross-process lockfile so the main backend and detached provider daemon never double-spend a rotating refresh token).
+- Stopping a session revokes its proxy grant and aborts open SSE streams immediately.
+
+### Provider delivery details
+
+- **Claude**: Built-in Cafe MCP servers retain `alwaysLoad: true`; global MCP servers are merged into `queryOptions.mcpServers` without `alwaysLoad`. On Claude CLI `< 2.1.326` (`argv` delivery), secret-bearing global stdio and authenticated remote servers are omitted with a warning so credentials never appear on command-line arguments.
+- **Codex**: Emits individual dotted `config["mcp_servers.<name>"]` keys with `enabled: true, required: false` on both `thread/start` and `thread/resume` (never a nested `mcp_servers` table, which in Codex replaces process-level `-c` built-in servers). A bounded `config/read` preflight skips global names that collide with the user's native `config.toml` `mcp_servers`, and protocol diagnostics redact `mcp_servers.*` payloads.
+- **Gemini and Grok (ACP)**: Passes `stdio` entries unconditionally and gates `McpServerHttp` entries on the runtime's `initialize` response advertising `agentCapabilities.mcpCapabilities.http === true`.
+- **Local OpenCode**: Merges local (`type: "local"`) and proxied remote (`type: "remote"`, `oauth: false`) entries into `OPENCODE_CONFIG_CONTENT` while preserving any inherited keys and user-defined MCPs of the same name.
+
 ## Qualification
 
 Credential-free tests cover private publication, independent session cleanup, missing assets, rotation/revocation, namespace replacement, exact legacy registration retirement, configuration preservation, bounds, cancellation, image results, and endpoint access checks. Provider launch fixtures verify structured overrides without starting a provider or reading a real provider profile. Browser fixtures verify automatic-connection copy, owner/remote toggle authority, retained translated failures and absence of installation controls. This is source/isolated-runtime evidence, not live provider or native Windows qualification.

@@ -1,4 +1,5 @@
 import { ManagementSessionRuntimeLive } from "../mcp/sessionRuntime.ts";
+import { GlobalMcpProxyRuntimeLive } from "../mcp/remoteMcpProxy.ts";
 import { SchedulingSessionRuntimeLive } from "../scheduledFollowups/sessionRuntime.ts";
 import { VisualizationSessionRuntimeLive } from "../visualizations/sessionRuntime.ts";
 import { VisualizationArtifactsLive } from "../visualizations/service.ts";
@@ -83,6 +84,7 @@ export const ProviderDaemonRuntimeLive = Layer.unwrap(
   }),
 ).pipe(
   Layer.provideMerge(ManagementSessionRuntimeLive),
+  Layer.provideMerge(GlobalMcpProxyRuntimeLive),
   Layer.provideMerge(SchedulingSessionRuntimeLive),
   Layer.provideMerge(VisualizationSessionRuntimeLive),
   Layer.provideMerge(VisualizationArtifactsLive),

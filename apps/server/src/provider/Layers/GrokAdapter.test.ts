@@ -496,11 +496,12 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
           );
           assert.equal(launch.permissionMode, "default");
           assert.equal(launch.sandboxProfile, "read-only");
+          assert.ok(Array.isArray(launch.mcpServers));
           assert.deepEqual(
-            launch.mcpServers?.map((server) => server.name),
+            launch.mcpServers.map((server) => server.name),
             ["cafe-code", "cafe-scheduling"],
           );
-          assert.deepEqual(launch.mcpServers?.[1], {
+          assert.deepEqual(launch.mcpServers[1], {
             name: "cafe-scheduling",
             command: process.execPath,
             args: [NodePath.join(process.cwd(), "synthetic-scheduling-bridge.mjs")],
@@ -542,12 +543,13 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
           cwd: process.cwd(),
           runtimeMode: "approval-required",
         });
-        const cafeMcpServer = fixture.launches[0]?.mcpServers?.find(
-          (server) => server.name === "cafe-code",
-        );
+        const launchServers = fixture.launches[0]?.mcpServers;
+        assert.ok(Array.isArray(launchServers));
+        const cafeMcpServer = launchServers.find((server) => server.name === "cafe-code");
         assert.ok(cafeMcpServer && "headers" in cafeMcpServer);
         const authHeader = cafeMcpServer.headers?.find(
-          (header) => header.name === "Authorization",
+          (header: { readonly name: string; readonly value: string }) =>
+            header.name === "Authorization",
         )?.value;
         assert.ok(authHeader);
         assert.ok(authHeader.startsWith(`Bearer ${MANAGEMENT_SESSION_TOKEN_PREFIX}`));
