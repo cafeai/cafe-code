@@ -929,8 +929,15 @@ function costHeading(reported: boolean, withCurrency: boolean, locale: UiLocale)
 }
 
 /** What the estimate includes and excludes, shared by both layouts. */
-function CostEstimateExplanation({ reported }: { reported: boolean }) {
+function CostEstimateExplanation({
+  reported,
+  unknownCacheWriteTokens,
+}: {
+  reported: boolean;
+  unknownCacheWriteTokens: number | undefined;
+}) {
   const uiLocale = useUiLocale();
+  const unknownCacheWrite = unknownCacheWriteNote(unknownCacheWriteTokens, uiLocale);
   return (
     <>
       {reported
@@ -952,6 +959,7 @@ function CostEstimateExplanation({ reported }: { reported: boolean }) {
         undefined,
         uiLocale,
       )}
+      {unknownCacheWrite ? <> {unknownCacheWrite}</> : null}
     </>
   );
 }
@@ -983,18 +991,13 @@ function modelTimeExplanation(recordingUtc: string | undefined, locale: UiLocale
       );
 }
 
-function UnknownCacheTtlNote({ tokens }: { tokens: number | undefined }) {
-  const uiLocale = useUiLocale();
+function unknownCacheWriteNote(tokens: number | undefined, locale: UiLocale): string | null {
   if (tokens === undefined) return null;
-  return (
-    <p className="mt-1 text-xs text-muted-foreground" data-usage-unknown-cache-ttl>
-      {uiText(
-        "Cache-write duration is unknown for {tokens} tokens; the estimate uses the regular cache-write rate for those tokens.",
-        { tokens: formatFullTokenCount(tokens) },
-        undefined,
-        uiLocale,
-      )}
-    </p>
+  return uiText(
+    "Cache-write duration is unknown for {tokens} tokens, so they use the regular rate.",
+    { tokens: formatFullTokenCount(tokens) },
+    undefined,
+    locale,
   );
 }
 
@@ -1129,8 +1132,17 @@ function CostQualityTerms({
  * Priced share describes recorded volume only (AGENTS.md); the visible line
  * keeps that caveat at the figures, details on demand.
  */
-function CostCoverageLine({ reported, className }: { reported: boolean; className?: string }) {
+function CostCoverageLine({
+  reported,
+  unknownCacheWriteTokens,
+  className,
+}: {
+  reported: boolean;
+  unknownCacheWriteTokens: number | undefined;
+  className?: string;
+}) {
   const uiLocale = useUiLocale();
+  const unknownCacheWrite = unknownCacheWriteNote(unknownCacheWriteTokens, uiLocale);
   const details = (
     <InfoTip label={uiText("About cost estimates", undefined, undefined, uiLocale)}>
       {uiText(
@@ -1139,6 +1151,7 @@ function CostCoverageLine({ reported, className }: { reported: boolean; classNam
         undefined,
         uiLocale,
       )}
+      {unknownCacheWrite ? <> {unknownCacheWrite}</> : null}
     </InfoTip>
   );
   return (
@@ -1217,7 +1230,10 @@ function UsageCostMetrics({
           <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
             <span>{costHeading(figures.reported, labelCurrency, uiLocale)}</span>
             <InfoTip label={uiText("About estimated cost", undefined, undefined, uiLocale)}>
-              <CostEstimateExplanation reported={figures.reported} />
+              <CostEstimateExplanation
+                reported={figures.reported}
+                unknownCacheWriteTokens={view.rollup.unknownCacheWriteTokens}
+              />
             </InfoTip>
           </div>
           <div
@@ -1226,7 +1242,6 @@ function UsageCostMetrics({
           >
             {formatUsd(figures.costDisplay)}
           </div>
-          <UnknownCacheTtlNote tokens={view.rollup.unknownCacheWriteTokens} />
 
           <div className="mt-5 flex flex-col gap-3">
             {view.providers.length === 0 ? (
@@ -1408,6 +1423,7 @@ function UsageCostMetrics({
           <CostQualityTerms figures={figures} className="mt-2 flex flex-col gap-1.5 text-sm" />
           <CostCoverageLine
             reported={figures.reported}
+            unknownCacheWriteTokens={view.rollup.unknownCacheWriteTokens}
             className="mt-3 text-2xs text-subtle-foreground"
           />
         </div>
@@ -1491,7 +1507,12 @@ function UsageDashboardMetrics({
         <UsageKpiCard
           label={costHeading(figures.reported, true, uiLocale)}
           infoLabel={uiText("About estimated cost", undefined, undefined, uiLocale)}
-          info={<CostEstimateExplanation reported={figures.reported} />}
+          info={
+            <CostEstimateExplanation
+              reported={figures.reported}
+              unknownCacheWriteTokens={view.rollup.unknownCacheWriteTokens}
+            />
+          }
           value={
             <div className={KPI_VALUE_CLASS} data-usage-cost-hero-value="true">
               {formatUsd(figures.costDisplay)}
@@ -1696,13 +1717,15 @@ function UsageDashboardMetrics({
         </div>
         <div className="flex flex-col gap-2 border-t border-border-subtle px-4 py-3 text-2xs text-subtle-foreground sm:px-5">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <CostCoverageLine reported={figures.reported} />
+            <CostCoverageLine
+              reported={figures.reported}
+              unknownCacheWriteTokens={view.rollup.unknownCacheWriteTokens}
+            />
             <CostQualityTerms
               figures={figures}
               className="flex flex-wrap items-baseline gap-x-4 gap-y-1"
             />
           </div>
-          <UnknownCacheTtlNote tokens={view.rollup.unknownCacheWriteTokens} />
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <ModelTimeCoverage figures={figures} />
             <ShowAllModelsButton figures={figures} />
