@@ -533,6 +533,7 @@ const make = Effect.gen(function* () {
   return {
     start,
     drain: worker.drain,
+    requestEvaluation: enqueueThread,
     setEditHold,
     releaseConnectionEditHolds,
     clearThreadEditHolds,

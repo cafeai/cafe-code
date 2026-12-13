@@ -119,6 +119,13 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   attachments: Schema.Array(PersistedComposerImageAttachment),
   files: Schema.optionalKey(Schema.Array(PersistedComposerFileAttachment)),
   queueEditingItemId: Schema.optionalKey(Schema.String),
+  queueEditingRevision: Schema.optionalKey(
+    Schema.Number.check(
+      Schema.isInt(),
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
+    ),
+  ),
   axiomWebEnabled: Schema.optionalKey(Schema.Boolean),
   axiomCommand: Schema.optionalKey(AxiomCommand),
   axiomMcpRevision: Schema.optionalKey(
@@ -261,6 +268,10 @@ export interface ComposerThreadDraftState {
   images: ComposerImageAttachment[];
   files: ComposerFileAttachment[];
   queueEditingItemId?: string;
+  /** Server revision the user actually opened, even across a reload. */
+  queueEditingRevision?: number;
+  /** Volatile identity prevents an old save from settling a later edit of the same item. */
+  queueEditingOwner?: object;
   nonPersistedImageIds: string[];
   persistedAttachments: PersistedComposerImageAttachment[];
   /**
@@ -528,6 +539,7 @@ interface ComposerDraftStoreState {
     threadRef: ComposerThreadTarget,
     itemId: string,
     content: {
+      queueEditingRevision?: number;
       prompt: string;
       images: ComposerImageAttachment[];
       files: ComposerFileAttachment[];
@@ -537,6 +549,12 @@ interface ComposerDraftStoreState {
       axiomCommand?: AxiomCommand;
     },
   ) => boolean;
+  advanceQueueEditingRevision: (
+    threadRef: ComposerThreadTarget,
+    itemId: string,
+    expectedRevision: number,
+    nextRevision: number,
+  ) => void;
   finishQueueEdit: (threadRef: ComposerThreadTarget, retainImages?: boolean) => void;
   clearPersistedAttachments: (threadRef: ComposerThreadTarget) => void;
   syncPersistedAttachments: (
@@ -1791,6 +1809,12 @@ function normalizePersistedDraftsByThreadId(
       ...(typeof draftCandidate.queueEditingItemId === "string"
         ? { queueEditingItemId: draftCandidate.queueEditingItemId }
         : {}),
+      ...(draftCandidate.queueEditingItemId &&
+      typeof draftCandidate.queueEditingRevision === "number" &&
+      Number.isSafeInteger(draftCandidate.queueEditingRevision) &&
+      draftCandidate.queueEditingRevision > 0
+        ? { queueEditingRevision: draftCandidate.queueEditingRevision }
+        : {}),
       ...(typeof draftCandidate.axiomWebEnabled === "boolean"
         ? {
             axiomWebEnabled: draftCandidate.axiomWebEnabled,
@@ -2002,6 +2026,9 @@ function partializeComposerDraftStoreState(
       attachments: draft.persistedAttachments,
       files: draft.files.map(persistComposerFile),
       ...(draft.queueEditingItemId ? { queueEditingItemId: draft.queueEditingItemId } : {}),
+      ...(draft.queueEditingItemId && draft.queueEditingRevision !== undefined
+        ? { queueEditingRevision: draft.queueEditingRevision }
+        : {}),
       ...(draft.axiomWebEnabled !== undefined ? { axiomWebEnabled: draft.axiomWebEnabled } : {}),
       ...(draft.axiomCommand && matchesAxiomCommand(draft.prompt, draft.axiomCommand)
         ? { axiomCommand: draft.axiomCommand }
@@ -2210,7 +2237,13 @@ function toHydratedThreadDraft(
       return file ? [file] : [];
     }),
     ...(persistedDraft.queueEditingItemId
-      ? { queueEditingItemId: persistedDraft.queueEditingItemId }
+      ? {
+          queueEditingItemId: persistedDraft.queueEditingItemId,
+          queueEditingOwner: {},
+          ...(persistedDraft.queueEditingRevision !== undefined
+            ? { queueEditingRevision: persistedDraft.queueEditingRevision }
+            : {}),
+        }
       : {}),
     ...(persistedDraft.axiomWebEnabled !== undefined
       ? { axiomWebEnabled: persistedDraft.axiomWebEnabled }
@@ -3234,6 +3267,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   persistedAttachments: [],
                   nonPersistedImageIds: [],
                   queueEditingItemId: itemId,
+                  queueEditingOwner: {},
+                  ...(content.queueEditingRevision !== undefined
+                    ? { queueEditingRevision: content.queueEditingRevision }
+                    : {}),
                   modelSelectionByProvider: {
                     ...existing.modelSelectionByProvider,
                     [content.modelSelection.instanceId]: content.modelSelection,
@@ -3244,6 +3281,27 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             };
           });
           return admitted;
+        },
+        // Only an acknowledged update can advance the draft's base. Reading
+        // the latest projection here could silently adopt a remote edit.
+        advanceQueueEditingRevision: (threadRef, itemId, expectedRevision, nextRevision) => {
+          const key = resolveComposerDraftKey(get(), threadRef);
+          if (!key || nextRevision !== expectedRevision + 1 || !Number.isSafeInteger(nextRevision))
+            return;
+          set((state) => {
+            const draft = state.draftsByThreadKey[key];
+            if (
+              draft?.queueEditingItemId !== itemId ||
+              draft.queueEditingRevision !== expectedRevision
+            )
+              return state;
+            return {
+              draftsByThreadKey: {
+                ...state.draftsByThreadKey,
+                [key]: { ...draft, queueEditingRevision: nextRevision },
+              },
+            };
+          });
         },
         finishQueueEdit: (threadRef, retainImages = false) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef);

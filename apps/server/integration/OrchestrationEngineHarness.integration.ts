@@ -383,6 +383,7 @@ export const makeOrchestrationIntegrationHarness = (
         Layer.succeed(FollowUpQueueReactor, {
           start: () => Effect.void,
           drain: Effect.void,
+          requestEvaluation: () => Effect.void,
           setEditHold: () => Effect.void,
           releaseConnectionEditHolds: () => Effect.void,
           clearThreadEditHolds: () => Effect.void,

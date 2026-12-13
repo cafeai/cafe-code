@@ -13,6 +13,7 @@
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 
+import type { VcsRestoreCheckpointInput } from "../../vcs/VcsDriver.ts";
 import type { CheckpointStoreError } from "../Errors.ts";
 import { CheckpointRef } from "@cafecode/contracts";
 
@@ -21,11 +22,7 @@ export interface CaptureCheckpointInput {
   readonly checkpointRef: CheckpointRef;
 }
 
-export interface RestoreCheckpointInput {
-  readonly cwd: string;
-  readonly checkpointRef: CheckpointRef;
-  readonly fallbackToHead?: boolean;
-}
+export type RestoreCheckpointInput = VcsRestoreCheckpointInput;
 
 export interface DiffCheckpointsInput {
   readonly cwd: string;
@@ -62,13 +59,11 @@ export interface CheckpointStoreShape {
    * Check whether a checkpoint ref exists.
    */
   readonly hasCheckpointRef: (
-    input: Omit<RestoreCheckpointInput, "fallbackToHead">,
+    input: CaptureCheckpointInput,
   ) => Effect.Effect<boolean, CheckpointStoreError>;
 
   /**
-   * Restore workspace/staging state to a checkpoint.
-   *
-   * Optionally falls back to current `HEAD` when the checkpoint ref is missing.
+   * Apply the tracked delta between two exact snapshots, preserving the user's index.
    */
   readonly restoreCheckpoint: (
     input: RestoreCheckpointInput,

@@ -17,6 +17,7 @@ import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { TaskAtriumOverlay } from "../components/atrium/TaskAtriumOverlay";
 import { ThreadSecretsDialogHost } from "../components/ThreadSecretsDialog";
 import { APP_DISPLAY_NAME } from "../branding";
+import { ComposerOutboxProvider } from "../composerOutbox";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { usePrimaryEnvironmentId } from "../environments/primary";
 import {
@@ -233,7 +234,9 @@ function RootRouteView() {
         {primaryEnvironmentAuthenticated ? <DesktopNotificationWatcher /> : null}
         <CommandPalette>
           <AppSidebarLayout>
-            <Outlet />
+            <ComposerOutboxProvider>
+              <Outlet />
+            </ComposerOutboxProvider>
           </AppSidebarLayout>
         </CommandPalette>
       </RenderPlugins>

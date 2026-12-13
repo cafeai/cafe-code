@@ -1394,6 +1394,172 @@ describe("UsageStatsService", () => {
     ),
   );
 
+  it.effect("does not borrow counters or a witnessed start across drivers on one chat", () =>
+    withHarness((harness) =>
+      Effect.gen(function* () {
+        const grok = ProviderDriverKind.make("grok");
+        yield* harness.emitProvider({
+          ...providerEventBase(THREAD_1, "start", CODEX),
+          type: "session.started",
+          payload: {},
+        });
+        yield* harness.emitProvider(tokenUsageEvent(THREAD_1, "codex", { totalOutputTokens: 50 }));
+        // Reattaching to another driver's running session must seed its own
+        // baseline. Its per-message cache writes still count immediately.
+        yield* harness.emitProvider(
+          tokenUsageEvent(
+            THREAD_1,
+            "grok",
+            {
+              totalOutputTokens: 500,
+              cacheWriteInputTokens: 10,
+              inputTokens: 20,
+            },
+            grok,
+          ),
+        );
+        yield* harness.emitProvider(
+          tokenUsageEvent(THREAD_1, "growth", { totalOutputTokens: 505 }, grok),
+        );
+        const snapshot = yield* harness.service.snapshot;
+        assert.equal(snapshot.totals.outputTokens, 55);
+        assert.equal(snapshot.totals.cacheWriteInputTokens, 10);
+      }),
+    ),
+  );
+
+  it.effect("counts only new Grok usage after a persisted resume and replayed starts", () =>
+    withHarness((harness) =>
+      Effect.gen(function* () {
+        const grok = ProviderDriverKind.make("grok");
+        const baseline = {
+          inputTokens: 100,
+          outputTokens: 50,
+          cachedInputTokens: 10,
+          cacheWriteInputTokens: 20,
+          reasoningOutputTokens: 15,
+        };
+        const prior = {
+          totalInputTokens: 100,
+          totalOutputTokens: 50,
+          totalCachedInputTokens: 10,
+          totalCacheWriteInputTokens: 20,
+          totalReasoningOutputTokens: 15,
+        };
+        const current = {
+          totalInputTokens: 110,
+          totalOutputTokens: 55,
+          totalCachedInputTokens: 11,
+          totalCacheWriteInputTokens: 22,
+          totalReasoningOutputTokens: 17,
+        };
+        const threadStarted = {
+          ...providerEventBase(THREAD_1, "thread", grok),
+          type: "thread.started",
+          payload: {},
+        };
+        yield* harness.emitProvider({
+          ...providerEventBase(THREAD_1, "original", grok),
+          type: "session.started",
+          payload: { resume: { resumed: false } },
+        });
+        yield* harness.emitProvider(threadStarted);
+        yield* harness.emitProvider({
+          ...providerEventBase(THREAD_1, "original-turn", grok),
+          type: "turn.started",
+          payload: { model: "original" },
+        });
+        yield* harness.emitProvider(tokenUsageEvent(THREAD_1, "history", prior, grok));
+        yield* harness.closeService;
+
+        // Rebuild against the same database, with no in-memory watermark.
+        // Reusing a live service would mask the original overcount.
+        const service = yield* harness.rebuildService;
+        assert.equal((yield* service.snapshot).totals.outputTokens, 50);
+        const resume = {
+          ...providerEventBase(THREAD_1, "resume", grok),
+          type: "session.started",
+          payload: { resume: { resumed: true, usageBaseline: baseline } },
+        };
+        yield* harness.emitProvider(resume);
+        yield* harness.emitProvider(threadStarted);
+        yield* harness.emitProvider({
+          ...providerEventBase(THREAD_1, "new-turn", grok),
+          type: "turn.started",
+          payload: { model: "replacement" },
+        });
+        yield* harness.emitProvider(tokenUsageEvent(THREAD_1, "current", current, grok));
+        yield* harness.emitProvider(resume);
+        yield* harness.emitProvider(threadStarted);
+        yield* harness.emitProvider(tokenUsageEvent(THREAD_1, "old", prior, grok));
+        yield* harness.emitProvider(tokenUsageEvent(THREAD_1, "duplicate", current, grok));
+        yield* service.flush;
+        assert.deepInclude(
+          (yield* service.get).tokenBreakdown.find((row) => row.model === "replacement") ?? {},
+          {
+            provider: grok,
+            inputTokens: 10,
+            outputTokens: 5,
+            cachedInputTokens: 1,
+            cacheWriteInputTokens: 2,
+            reasoningOutputTokens: 2,
+          },
+        );
+        assert.deepInclude((yield* harness.repository.listDays)[0] ?? {}, {
+          inputTokens: 110,
+          outputTokens: 55,
+          cachedInputTokens: 11,
+          cacheWriteInputTokens: 22,
+          reasoningOutputTokens: 17,
+        });
+      }),
+    ),
+  );
+
+  it.effect("seeds Grok counters when resume evidence is missing, malformed or incomplete", () =>
+    withHarness((harness) =>
+      Effect.gen(function* () {
+        const grok = ProviderDriverKind.make("grok");
+        const invalid = {
+          inputTokens: 100,
+          outputTokens: 1,
+          cachedInputTokens: 10,
+          cacheWriteInputTokens: 20,
+          reasoningOutputTokens: 0.5,
+        };
+        const cases = [
+          { resumed: true },
+          { resumed: true, usageBaseline: invalid },
+          { resumed: true, usageBaseline: { outputTokens: 1 } },
+          { resumed: "false" },
+          undefined,
+        ];
+        for (const [index, resume] of cases.entries()) {
+          const thread = ThreadId.make(`missing-baseline-${index}`);
+          if (resume !== undefined) {
+            yield* harness.emitProvider({
+              ...providerEventBase(thread, "session", grok),
+              type: "session.started",
+              payload: { resume },
+            });
+          }
+          yield* harness.emitProvider({
+            ...providerEventBase(thread, "thread", grok),
+            type: "thread.started",
+            payload: {},
+          });
+          yield* harness.emitProvider(
+            tokenUsageEvent(thread, "seed", { totalOutputTokens: 500 }, grok),
+          );
+          yield* harness.emitProvider(
+            tokenUsageEvent(thread, "growth", { totalOutputTokens: 503 }, grok),
+          );
+        }
+        assert.equal((yield* harness.service.snapshot).totals.outputTokens, cases.length * 3);
+      }),
+    ),
+  );
+
   it.effect("seeds unwitnessed session-cumulative counters instead of recounting history", () =>
     withHarness((harness) =>
       Effect.gen(function* () {

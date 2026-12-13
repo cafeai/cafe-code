@@ -1923,6 +1923,11 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         sessionId: "mock-session-1",
         sandboxProfile: "off",
       });
+      // A legacy cursor with no usage cannot supply a fabricated zero
+      // baseline. Its first cumulative observation must seed the reader.
+      const started = runtimeEvents.find((event) => event.type === "session.started");
+      assert.deepInclude(started?.payload.resume as object, { resumed: true });
+      assert.notProperty(started?.payload.resume as object, "usageBaseline");
       assert.isFalse(
         runtimeEvents.some(
           (event) => event.type === "item.completed" && event.payload.title === "Replay tool",
@@ -2411,9 +2416,13 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         totalProcessedTokens: 30,
         maxTokens: 500_000,
         inputTokens: 20,
+        totalInputTokens: 20,
+        totalCachedInputTokens: 2,
+        totalCacheWriteInputTokens: 4,
         outputTokens: 5,
         totalOutputTokens: 10,
         reasoningOutputTokens: 2,
+        totalReasoningOutputTokens: 4,
       });
       const requests = yield* Effect.promise(() => readJsonLines(requestLogPath));
       assert.isTrue(requests.some((entry) => entry.method === "_x.ai/session/usage"));
@@ -2422,6 +2431,60 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       assert.deepInclude(session?.resumeCursor as Record<string, unknown>, {
         schemaVersion: 1,
         sessionId: "mock-session-1",
+      });
+      yield* Fiber.interrupt(eventsFiber);
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect("announces the resumed Grok offset separately from final-call context", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("grok-usage-resumed");
+      const wrapperPath = yield* Effect.promise(() => makeMockGrokWrapper());
+      const adapter = yield* makeTestAdapter(wrapperPath);
+      const events: ProviderRuntimeEvent[] = [];
+      const eventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        Effect.sync(() => {
+          events.push(event);
+        }),
+      ).pipe(Effect.forkChild);
+      const baseline = {
+        inputTokens: 100,
+        outputTokens: 50,
+        cachedInputTokens: 10,
+        cacheWriteInputTokens: 20,
+        reasoningOutputTokens: 15,
+      };
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("grok"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        resumeCursor: {
+          schemaVersion: 1,
+          sessionId: "mock-session-1",
+          usage: { ...baseline, totalTokens: 150, durationMs: 500, extra: "private" },
+          lastContextTokens: 80,
+        },
+      });
+      yield* adapter.sendTurn({ threadId, input: "after resume", attachments: [] });
+      yield* waitForSessionReady(adapter, threadId);
+      const start = events.find((event) => event.type === "session.started");
+      // Project only the five accounting values. Raw cursor fields, provider
+      // identifiers, timing and the previous context must stay outside them.
+      assert.deepInclude(start?.payload.resume as object, {
+        resumed: true,
+        usageBaseline: baseline,
+      });
+      const usage = events.find((event) => event.type === "thread.token-usage.updated");
+      assert.deepInclude(usage?.payload.usage ?? {}, {
+        usedTokens: 15,
+        totalProcessedTokens: 165,
+        totalInputTokens: 110,
+        totalOutputTokens: 55,
+        totalCachedInputTokens: 11,
+        totalCacheWriteInputTokens: 22,
+        totalReasoningOutputTokens: 17,
       });
       yield* Fiber.interrupt(eventsFiber);
       yield* adapter.stopSession(threadId);

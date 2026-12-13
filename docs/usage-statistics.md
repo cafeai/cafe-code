@@ -54,6 +54,15 @@ Source semantics were checked against the pinned upstream
 [completed-step publication](https://github.com/anomalyco/opencode/blob/127bdb30784d508cc556c71a0f32b508a3061517/packages/opencode/src/session/processor.ts#L435-L456)
 and [context calculation](https://github.com/anomalyco/opencode/blob/127bdb30784d508cc556c71a0f32b508a3061517/packages/app/src/components/session/session-context-metrics.ts#L28-L59).
 
+## Resuming a Grok chat
+
+Grok carries previous token totals into a resumed chat. Cafe subtracts the
+saved input, output, cache read, cache write and reasoning counts before
+crediting new work to the current model. The context meter still shows the
+last call. If the saved counts are missing or invalid, Cafe uses the first
+cumulative report as a starting point. This can omit work before that report.
+Previously saved usage stays unchanged.
+
 ## Calendar and data boundaries
 
 A finite period includes the server's current local day and the preceding N−1 calendar days. It is anchored to `today.day` in the detailed usage response, not the browser's timezone. Quiet days count toward the range and appear as zero activity. All includes all recorded history, including authoritative lifetime counters whose older daily or model detail may be unavailable.

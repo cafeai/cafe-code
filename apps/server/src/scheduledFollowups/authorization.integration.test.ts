@@ -19,6 +19,7 @@ import { ServerConfig } from "../config.ts";
 import { OrchestrationEngineLive } from "../orchestration/Layers/OrchestrationEngine.ts";
 import { OrchestrationProjectionPipelineLive } from "../orchestration/Layers/ProjectionPipeline.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "../orchestration/Layers/ProjectionSnapshotQuery.ts";
+import { FollowUpQueueReactor } from "../orchestration/Services/FollowUpQueueReactor.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { seedScheduledFollowUp } from "../orchestration/scheduledFollowUp.testSupport.ts";
@@ -80,6 +81,7 @@ async function harness() {
   );
   const runtime = ManagedRuntime.make(
     ScheduledFollowupsLive.pipe(
+      Layer.provide(Layer.mock(FollowUpQueueReactor)({ requestEvaluation: () => Effect.void })),
       Layer.provideMerge(orchestration),
       Layer.provideMerge(
         Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([provider]) }),

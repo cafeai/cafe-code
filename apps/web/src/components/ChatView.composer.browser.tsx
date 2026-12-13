@@ -184,6 +184,93 @@ vi.mock("../attachments/fileAttachments", async (importOriginal) => {
 describe("ChatView full app (composer)", () => {
   registerChatViewBrowserHooks();
 
+  it("keeps text and files entered after a pending /goal command", async (context) => {
+    let release!: () => void;
+    const held = new Promise<{ sequence: number }>((resolve) => {
+      release = () => resolve({ sequence: 2 });
+    });
+    let restore: (() => void) | undefined;
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "composer-single-workflow",
+      beforeDrain: release,
+      afterUnmount: () => {
+        restore?.();
+        __resetEnvironmentApiOverridesForTests();
+      },
+    });
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: createSnapshotForTargetUser({
+          targetMessageId: MessageId.make("goal-ack-source"),
+          targetText: "Current chat",
+          history: "essential",
+        }),
+        configureFixture: (fixture) => {
+          fixture.serverConfig = {
+            ...fixture.serverConfig,
+            providers: fixture.serverConfig.providers.map((entry) => ({
+              ...entry,
+              runtimeCapabilities: { liveSteer: "unsupported", threadGoals: "supported" },
+            })),
+          };
+        },
+        resolveRpc: (body) => (body.type === "thread.goal.set" ? held : undefined),
+      });
+      const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
+      const dispatch = api.orchestration.dispatchCommand;
+      let receipt: ReturnType<typeof dispatch> | undefined;
+      const spy = vi.spyOn(api.orchestration, "dispatchCommand").mockImplementation((command) => {
+        const result = owner.own("ack", () => dispatch(command));
+        if (command.type === "thread.goal.set") receipt = result;
+        return result;
+      });
+      restore = () => spy.mockRestore();
+      __setEnvironmentApiOverrideForTests(LOCAL_ENVIRONMENT_ID, api);
+      const editor = page.getByTestId("composer-editor");
+      await owner.own("editor", () => waitForComposerEditor());
+      await owner.own("draft", () => editor.fill("/goal Finish the report"));
+      await owner.own("send", () =>
+        page.getByRole("button", { name: "Send message", exact: true }).click(),
+      );
+      await owner.own("request", () =>
+        vi.waitFor(() =>
+          expect(wsRequests.find((body) => body.type === "thread.goal.set")).toMatchObject({
+            threadId: THREAD_ID,
+            objective: "Finish the report",
+          }),
+        ),
+      );
+      const newer = "Next instruction";
+      owner.assertActive();
+      const store = useComposerDraftStore.getState();
+      store.setPrompt(THREAD_REF, newer);
+      store.setFiles(THREAD_REF, [
+        {
+          id: "goal-later-file",
+          name: "report.txt",
+          mimeType: "text/plain",
+          sizeBytes: 4,
+          environmentId: LOCAL_ENVIRONMENT_ID,
+          targetThreadId: THREAD_ID,
+          status: "uploading",
+        },
+      ]);
+      await owner.own("draft", () => expect.element(editor).toHaveTextContent(newer));
+      // Observe the actual WebSocket round trip, not the server-side release.
+      release();
+      expect(receipt).toBeDefined();
+      await owner.own("receipt", () => receipt!);
+      await owner.own("layout", () => waitForLayout());
+      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)).toMatchObject({
+        prompt: newer,
+        files: [{ id: "goal-later-file" }],
+      });
+      expect(editor.element().textContent).toBe(newer);
+      expect(wsRequests.some((body) => body.type === "thread.turn.start")).toBe(false);
+    });
+  });
+
   for (const busy of [false, true]) {
     it(`keeps a failed response's work log anchored and resends exact content only on request (busy=${busy})`, async (context) => {
       let release!: () => void;

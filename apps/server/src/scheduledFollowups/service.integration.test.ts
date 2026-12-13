@@ -38,6 +38,7 @@ import { makeSqlitePersistenceLive } from "../persistence/Layers/Sqlite.ts";
 import { OrchestrationEngineLive } from "../orchestration/Layers/OrchestrationEngine.ts";
 import { OrchestrationProjectionPipelineLive } from "../orchestration/Layers/ProjectionPipeline.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "../orchestration/Layers/ProjectionSnapshotQuery.ts";
+import { FollowUpQueueReactor } from "../orchestration/Services/FollowUpQueueReactor.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { RepositoryIdentityResolverLive } from "../project/Layers/RepositoryIdentityResolver.ts";
@@ -133,8 +134,17 @@ async function harness(persistence?: { readonly dbPath: string; readonly baseDir
     ),
     Layer.provideMerge(NodeServices.layer),
   );
+  const queueEvaluations: ThreadId[] = [];
   const runtime = ManagedRuntime.make(
     ScheduledFollowupsLive.pipe(
+      Layer.provideMerge(
+        Layer.mock(FollowUpQueueReactor)({
+          requestEvaluation: (threadId) =>
+            Effect.sync(() => {
+              queueEvaluations.push(threadId);
+            }),
+        }),
+      ),
       Layer.provideMerge(orchestration),
       Layer.provideMerge(
         Layer.mock(ProviderRegistry)({ getProviders: Effect.sync(() => providers) }),
@@ -242,6 +252,7 @@ async function harness(persistence?: { readonly dbPath: string; readonly baseDir
   };
   return {
     run,
+    queueEvaluations,
     service,
     engine,
     sql,
@@ -879,6 +890,7 @@ describe("scheduled follow-up real-SQL service", () => {
       }),
     );
     expect((await h.history(schedule)).runs[0]?.state).toBe("skipped");
+    expect(h.queueEvaluations).toEqual([]);
     const resumed = await h.run(
       h.service.setStatus({
         threadId,
@@ -901,6 +913,26 @@ describe("scheduled follow-up real-SQL service", () => {
     expect((await h.read(threadId)).schedules[0]?.state).toBe("paused");
     expect((await h.history(schedule)).runs.every((run) => run.state === "skipped")).toBe(true);
   });
+
+  it.each(["paused", "deleted", "edited"] as const)(
+    "wakes the queue when an unattempted admission is %s",
+    async (action) => {
+      const h = await harness();
+      const threadId = await h.createThread("schedule-revoked");
+      const schedule = await h.run(h.service.save({ ...draft, threadId }));
+      h.setTime(FIVE_MINUTES);
+      await h.run(h.service.tick);
+      expect((await h.history(schedule)).runs[0]?.state).toBe("dispatching");
+      const target = { threadId, id: schedule.id, expectedRevision: schedule.revision };
+      if (action === "edited")
+        await h.run(h.service.save({ ...draft, ...target, name: "Adjusted follow-up" }));
+      else await h.run(h.service.setStatus({ ...target, state: action }));
+      expect(h.queueEvaluations).toEqual([threadId]);
+      const [run] = await h.run(h.sql<{ state: string; attempt_at: string | null }>`
+        SELECT state, attempt_at FROM scheduled_followup_runs WHERE schedule_id = ${schedule.id}`);
+      expect(run).toEqual({ state: "skipped", attempt_at: null });
+    },
+  );
 
   it("binds model overrides to the approved account and never accepts an unavailable model", async () => {
     const h = await harness();
@@ -1030,6 +1062,56 @@ describe("scheduled follow-up real-SQL service", () => {
       runCount: 1,
     });
   });
+
+  it.each(["accepted", "other-message", "other-turn", "other-intent", "no-ack"] as const)(
+    "reconciles a missing scheduled message binding only from the exact accepted run (%s)",
+    async (evidence) => {
+      const h = await harness();
+      const threadId = await h.createThread("scheduled-missing-binding");
+      const schedule = await h.run(h.service.save({ ...draft, threadId, maxRuns: 1 }));
+      h.setTime(FIVE_MINUTES);
+      await h.run(h.service.tick);
+      const occurrence = (await h.history(schedule)).runs[0]!;
+      // Reproduce startup cleanup through the real projection. The turn then
+      // completes before a session ACK can fill in its pending message ID.
+      await h.session(threadId, null, "ready");
+      const { turnId } = await h.finish(schedule, occurrence, footer(occurrence));
+      const turns = await h.run(h.sql<{ pending_message_id: string | null; state: string }>`
+        SELECT pending_message_id,state FROM projection_turns WHERE thread_id = ${threadId}
+          AND turn_id = ${turnId}`);
+      expect(turns).toEqual([{ pending_message_id: null, state: "completed" }]);
+      if (evidence !== "no-ack") {
+        // The worker persisted a native ACK after the paid-attempt CAS. Only
+        // this occurrence's own accepted identity may fill the missing link.
+        await h.run(h.sql`UPDATE scheduled_followup_runs SET state = 'running',
+          turn_id = ${evidence === "other-turn" ? "unrelated" : turnId}
+          WHERE id = ${occurrence.id} AND attempt_at IS NOT NULL`);
+      }
+      if (evidence === "other-message")
+        await h.run(h.sql`UPDATE projection_turns SET pending_message_id = 'different-input'
+          WHERE thread_id = ${threadId} AND turn_id = ${turnId}`);
+      if (evidence === "other-intent")
+        await h.run(h.sql`UPDATE scheduled_followup_runs SET intent_sequence = intent_sequence - 1
+          WHERE id = ${occurrence.id}`);
+
+      const restarted = await h.anotherService();
+      const eventsBefore = await h.run(h.engine.readEvents(0).pipe(Stream.runCollect));
+      await h.run(restarted.tick);
+      await h.run(restarted.tick);
+      expect(h.queueEvaluations).toEqual(evidence === "accepted" ? [threadId] : []);
+      const history = (await h.history(schedule)).runs;
+      expect(history).toHaveLength(1);
+      expect(history[0]).toMatchObject({
+        id: occurrence.id,
+        messageId: occurrence.messageId,
+        state:
+          evidence === "accepted" ? "completed" : evidence === "no-ack" ? "dispatching" : "running",
+        result: evidence === "accepted" ? "no-change" : null,
+      });
+      expect((await h.read(threadId)).schedules[0]?.runCount).toBe(1);
+      expect(await h.run(h.engine.readEvents(0).pipe(Stream.runCollect))).toEqual(eventsBefore);
+    },
+  );
 
   it("completes an expired inactive schedule rather than repeatedly claiming rejected work", async () => {
     const h = await harness();

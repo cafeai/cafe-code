@@ -193,7 +193,6 @@ const ReactorLayerLive = Layer.empty.pipe(
   Layer.provideMerge(ProviderRuntimeIngestionLive),
   Layer.provideMerge(ProviderCommandReactorLive),
   Layer.provideMerge(ThreadDeletionReactorLive),
-  Layer.provideMerge(FollowUpQueueReactorLive),
   Layer.provideMerge(NotificationCoordinatorLive),
   Layer.provideMerge(NativePushRegistryLive),
   Layer.provideMerge(FcmPushTransportLive),
@@ -201,6 +200,8 @@ const ReactorLayerLive = Layer.empty.pipe(
   Layer.provideMerge(ThreadReadStateLive),
   Layer.provideMerge(WebPushNotificationsLive),
   Layer.provideMerge(ScheduledFollowupsLive),
+  // The scheduler and orchestration share the same queue worker and holds.
+  Layer.provideMerge(FollowUpQueueReactorLive),
   Layer.provideMerge(RuntimeReceiptBusLive),
   // Self-starting daemon: forks a consumer of ProviderService.streamEvents that merges
   // Claude's `rate_limit_event`-sourced usage windows into the provider snapshot.

@@ -13,16 +13,15 @@ import {
   type ThreadOriginClassification,
 } from "@cafecode/contracts";
 import { isCodexHistoryRecoveryRequiredError } from "@cafecode/shared/codexHistorySafety";
-import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { useCallback, useLayoutEffect, useRef } from "react";
 
 import { getFallbackThreadIdAfterDelete } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
+import { retireComposerOutbox } from "../composerOutbox";
 import { useDeskStore } from "../deskStore";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { ensureEnvironmentApi, readEnvironmentApi } from "../environmentApi";
-import { invalidateGitQueries } from "../lib/gitReactQuery";
 import { refreshArchivedThreadsForEnvironment } from "../lib/archivedThreadsState";
 import { refreshDeletedThreadsForEnvironment } from "../lib/deletedThreadsState";
 import { newCommandId, newThreadId } from "../lib/utils";
@@ -34,14 +33,12 @@ import {
 import { readWorkspaceEnvironmentId, useWorkspaceSelection } from "../environments/workspace";
 import { readLocalApi } from "../localApi";
 import {
-  selectProjectByRef,
   selectSidebarThreadSummaryByRef,
   selectThreadByRef,
   selectThreadsForEnvironment,
   useStore,
 } from "../store";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
-import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "../worktreeCleanup";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useSettings } from "./useSettings";
 
@@ -64,9 +61,6 @@ export function useThreadActions() {
 
   const sidebarThreadSortOrder = useSettings((settings) => settings.sidebarThreadSortOrder);
   const clearComposerDraftForThread = useComposerDraftStore((store) => store.clearDraftThread);
-  const clearProjectDraftThreadById = useComposerDraftStore(
-    (store) => store.clearProjectDraftThreadById,
-  );
   const router = useRouter();
   // A completed destructive command owns its captured chat, not later route
   // intent or a replacement mounted action surface. Retire navigation authority
@@ -88,7 +82,6 @@ export function useThreadActions() {
   handleNewThreadRef.current = handleNewThread;
   const handleNewStandaloneChatRef = useRef(handleNewStandaloneChat);
   handleNewStandaloneChatRef.current = handleNewStandaloneChat;
-  const queryClient = useQueryClient();
   const uncertainHistoryRecovery = useRef<{
     key: string;
     command: {
@@ -508,7 +501,14 @@ export function useThreadActions() {
         }
       }
 
-      await api.orchestration.hardDeleteThread({ threadId: target.threadId });
+      // Only confirmed permanent deletion invalidates an unsent composer.
+      const result = await api.orchestration.hardDeleteThread({ threadId: target.threadId });
+      if (!result.deleted) {
+        throw new Error(
+          uiText("Permanent deletion was not confirmed.", undefined, undefined, uiLocale),
+        );
+      }
+      retireComposerOutbox(target.environmentId, target.threadId);
       clearComposerDraftForThread(target);
       if (opts.refresh !== false) {
         refreshDeletedThreadsForEnvironment(target.environmentId);
@@ -517,6 +517,13 @@ export function useThreadActions() {
     [clearComposerDraftForThread, uiLocale],
   );
 
+  /**
+   * Deleting a chat gives no authority to remove Git files. The active list omits archived
+   * forks, and a sibling selected for Trash can still fail to move. Even the
+   * last visible chat may be restored with its original worktree path. Never
+   * infer filesystem ownership from these rows or remove the checkout as a
+   * side effect of a chat action, including a later permanent purge.
+   */
   const deleteThread = useCallback(
     async (target: ScopedThreadRef, opts: { deletedThreadKeys?: ReadonlySet<string> } = {}) => {
       const api = readEnvironmentApi(target.environmentId);
@@ -545,8 +552,8 @@ export function useThreadActions() {
         return;
       }
       const { thread, threadRef } = resolved;
-      // Capture before any worktree confirmation or session-stop await. A newer
-      // navigation, including away-and-back to this same URL, must win over this
+      // Capture before waiting for session stop or deletion. Later navigation,
+      // including away-and-back to this same URL, must win over this
       // action's eventual delete ACK. Router locations are immutable snapshots.
       const originalNavigationOwner = navigationOwner.current;
       const originalLocation = router.state.location;
@@ -556,13 +563,6 @@ export function useThreadActions() {
         originalRouteThreadRef.environmentId === threadRef.environmentId;
       const state = useStore.getState();
       const threads = selectThreadsForEnvironment(state, threadRef.environmentId);
-      const threadProject =
-        thread.projectId === null
-          ? undefined
-          : selectProjectByRef(state, {
-              environmentId: threadRef.environmentId,
-              projectId: thread.projectId,
-            });
       const deletedIds =
         opts.deletedThreadKeys && opts.deletedThreadKeys.size > 0
           ? new Set<ThreadId>(
@@ -572,35 +572,6 @@ export function useThreadActions() {
               }),
             )
           : undefined;
-      const survivingThreads =
-        deletedIds && deletedIds.size > 0
-          ? threads.filter((entry) => entry.id === threadRef.threadId || !deletedIds.has(entry.id))
-          : threads;
-      const orphanedWorktreePath = getOrphanedWorktreePathForThread(
-        survivingThreads,
-        threadRef.threadId,
-      );
-      const displayWorktreePath = orphanedWorktreePath
-        ? formatWorktreePathForDisplay(orphanedWorktreePath)
-        : null;
-      const canDeleteWorktree = orphanedWorktreePath !== null && threadProject !== undefined;
-      const localApi = readLocalApi();
-      const shouldDeleteWorktree =
-        canDeleteWorktree &&
-        localApi &&
-        (await localApi.dialogs.confirm(
-          [
-            uiText(
-              "This chat is the only one using this worktree:",
-              undefined,
-              undefined,
-              uiLocale,
-            ),
-            displayWorktreePath ?? orphanedWorktreePath,
-            "",
-            uiText("Delete the worktree too?", undefined, undefined, uiLocale),
-          ].join("\n"),
-        ));
 
       if (thread.session && thread.session.status !== "closed") {
         await api.orchestration
@@ -627,13 +598,8 @@ export function useThreadActions() {
       });
       refreshArchivedThreadsForEnvironment(threadRef.environmentId);
       refreshDeletedThreadsForEnvironment(threadRef.environmentId);
-      clearComposerDraftForThread(threadRef);
-      if (thread.projectId !== null)
-        clearProjectDraftThreadById(
-          scopeProjectRef(threadRef.environmentId, thread.projectId),
-          threadRef,
-        );
-
+      // Moving to Trash is reversible. Keep the draft and any parked queue
+      // edit available for Undo just as for an archived conversation.
       const currentRouteThreadRef = getCurrentRouteThreadRef();
       if (
         wasCurrentChat &&
@@ -644,7 +610,7 @@ export function useThreadActions() {
         currentRouteThreadRef.environmentId === threadRef.environmentId
       ) {
         // The server has acknowledged deletion. Presentation failure must not
-        // strand owned cleanup or the caller's separately confirmed hard purge.
+        // prevent the caller's separately confirmed hard purge.
         // Catch only navigation: mutation failures still reject and are never
         // replayed. Keep the owner checks and navigation invocation synchronous
         // with respect to each other, including a synchronous router refusal.
@@ -673,63 +639,8 @@ export function useThreadActions() {
           }
         } catch {}
       }
-
-      if (!shouldDeleteWorktree || !orphanedWorktreePath || !threadProject) {
-        return;
-      }
-
-      try {
-        await ensureEnvironmentApi(threadRef.environmentId).vcs.removeWorktree({
-          cwd: threadProject.cwd,
-          path: orphanedWorktreePath,
-          force: true,
-        });
-        await invalidateGitQueries(queryClient, {
-          environmentId: threadRef.environmentId,
-        });
-      } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : uiText("Unknown error removing worktree.", undefined, undefined, uiLocale);
-        console.error("Failed to remove orphaned worktree after thread deletion", {
-          threadId: threadRef.threadId,
-          projectCwd: threadProject.cwd,
-          worktreePath: orphanedWorktreePath,
-          error,
-        });
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText(
-              "Chat deleted, but the worktree couldn't be removed",
-              undefined,
-              undefined,
-              uiLocale,
-            ),
-            description: uiText(
-              "Could not remove {value1}. {message}",
-              {
-                value1: displayWorktreePath ?? orphanedWorktreePath,
-                message: message,
-              },
-              undefined,
-              uiLocale,
-            ),
-          }),
-        );
-      }
     },
-    [
-      clearComposerDraftForThread,
-      clearProjectDraftThreadById,
-      getCurrentRouteThreadRef,
-      router,
-      queryClient,
-      resolveThreadTarget,
-      sidebarThreadSortOrder,
-      uiLocale,
-    ],
+    [getCurrentRouteThreadRef, router, resolveThreadTarget, sidebarThreadSortOrder, uiLocale],
   );
 
   /**
@@ -851,10 +762,10 @@ export function useThreadActions() {
 
   /**
    * Move chats to Trash (soft delete) immediately, then offer one Undo for
-   * every chat that was moved. The existing worktree-cleanup question, exact
-   * session stop and navigation stay inside `deleteThread`. A missing exact
-   * environment refuses the whole gesture before anything is mutated; a later
-   * failure still offers Undo for the chats already moved, then rejects.
+   * every chat that was moved. The exact session stop and navigation stay
+   * inside `deleteThread`. A missing environment refuses the whole gesture
+   * before anything is mutated. A later failure still offers Undo for the
+   * chats already moved, then rejects.
    */
   const moveThreadsToTrash = useCallback(
     async (targets: readonly ScopedThreadRef[]) => {
@@ -871,8 +782,8 @@ export function useThreadActions() {
           );
         }
       }
-      // A batch tells each deletion about its siblings so fallback navigation
-      // and orphaned-worktree detection never pick another chat being removed.
+      // Exclude batch siblings from fallback navigation only. Until the server
+      // acknowledges each operation, a selected chat can still survive.
       const batch =
         targets.length > 1
           ? { deletedThreadKeys: new Set(targets.map((target) => scopedThreadKey(target))) }

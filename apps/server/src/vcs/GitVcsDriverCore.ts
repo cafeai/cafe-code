@@ -1959,12 +1959,70 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const removeWorktree: GitVcsDriver.GitVcsDriverShape["removeWorktree"] = Effect.fn(
     "removeWorktree",
-  )(function* (input) {
-    const args = ["worktree", "remove"];
-    if (input.force) {
-      args.push("--force");
+  )(function* (input, checkOwnership) {
+    const refuse = (detail: string) =>
+      createGitCommandError(
+        "GitVcsDriver.removeWorktree",
+        input.cwd,
+        ["worktree", "remove"],
+        detail,
+      );
+    // Older chat menus sent force=true even for clean checkouts. Reject that
+    // request outright, so a delayed menu cannot remove an unclaimed directory
+    // after a permanent purge. Git also accepts ambiguous path suffixes.
+    if (input.force || !path.isAbsolute(input.path)) {
+      return yield* refuse("Worktree removal requires an explicit absolute path without force.");
     }
-    args.push(input.path);
+    const target = yield* fileSystem
+      .realPath(input.path)
+      .pipe(Effect.mapError(() => refuse("Cannot verify the worktree directory.")));
+    const listing = yield* executeGit(
+      "GitVcsDriver.removeWorktree.list",
+      input.cwd,
+      ["worktree", "list", "--porcelain", "-z"],
+      { timeoutMs: 15_000 },
+    );
+    // Git lists the main checkout first. Accept only an exact registered
+    // linked directory. NUL delimiters preserve spaces and embedded newlines.
+    const registered = listing.stdout
+      .split("\0\0")
+      .slice(1)
+      .some((record) => {
+        const field = record.split("\0", 1)[0];
+        return (
+          field?.startsWith("worktree ") &&
+          path.normalize(field.slice("worktree ".length)) === target
+        );
+      });
+    if (!registered) return yield* refuse("The selected directory is not a linked worktree.");
+
+    // Native non-force removal protects tracked and ordinary untracked edits,
+    // but can discard ignored files. Ask for those explicitly as well, bypass
+    // display settings and treat any output or uncertainty as a refusal.
+    const status = yield* executeGit(
+      "GitVcsDriver.removeWorktree.status",
+      target,
+      [
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=normal",
+        "--ignored=matching",
+        "--ignore-submodules=none",
+      ],
+      { timeoutMs: 15_000, maxOutputBytes: 4096, appendTruncationMarker: true },
+    );
+    if (
+      status.stdout.length ||
+      status.stderr.length ||
+      status.stdoutTruncated ||
+      status.stderrTruncated
+    ) {
+      return yield* refuse(
+        "Cannot remove a worktree with local changes, untracked or ignored files.",
+      );
+    }
+    yield* checkOwnership(target);
+    const args = ["worktree", "remove", "--", target];
     yield* executeGit("GitVcsDriver.removeWorktree", input.cwd, args, {
       timeoutMs: 15_000,
       fallbackErrorMessage: "git worktree remove failed",

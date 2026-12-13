@@ -44,6 +44,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { FollowUpQueueReactor } from "../orchestration/Services/FollowUpQueueReactor.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
@@ -138,6 +139,7 @@ const publicBoundary = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         : failure("Scheduled follow-up could not be updated. Refresh and try again."),
     ),
   );
+const decodeStatusInput = Schema.decodeUnknownEffect(ScheduledFollowupSetStatusInput);
 const decodeDraft = Schema.decodeUnknownEffect(Schema.fromJsonString(ScheduledFollowupDraft));
 // The SQL commitment stores the complete already-admitted command/draft, in its
 // original key order. Do not re-decode through a shape that could strip fields.
@@ -176,6 +178,7 @@ const decodeRun = (row: RunRow) =>
 export const makeScheduledFollowups = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const engine = yield* OrchestrationEngineService;
+  const queue = yield* FollowUpQueueReactor;
   const projections = yield* ProjectionSnapshotQuery;
   const providers = yield* ProviderRegistry;
   const mutex = yield* Semaphore.make(1);
@@ -272,12 +275,17 @@ export const makeScheduledFollowups = Effect.gen(function* () {
       catch: () =>
         failure("This recurrence has no valid upcoming date. Review its calendar settings."),
     });
-  const invalidateUnattempted = (
-    id: string,
-    timestamp: string,
-  ) => sql`UPDATE scheduled_followup_runs
-    SET state = 'skipped', completed_at = ${timestamp}, error_code = 'schedule-changed'
-    WHERE schedule_id = ${id} AND state IN ('waiting','dispatching') AND attempt_at IS NULL`;
+  // Only an admitted occurrence held the manual queue. Return its thread to
+  // the caller so a pause, edit or deletion can wake it after the outer commit.
+  const invalidateUnattempted = (id: string, timestamp: string) =>
+    sql<{ thread_id: ThreadId; intent_sequence: number | null }>`UPDATE scheduled_followup_runs
+      SET state = 'skipped', completed_at = ${timestamp}, error_code = 'schedule-changed'
+      WHERE schedule_id = ${id} AND state IN ('waiting','dispatching') AND attempt_at IS NULL
+      RETURNING thread_id, intent_sequence`.pipe(
+      Effect.map(([row]) => (row?.intent_sequence != null ? row.thread_id : undefined)),
+    );
+  const wakeReleasedQueue = (threadId: ThreadId | undefined) =>
+    threadId === undefined ? Effect.void : queue.requestEvaluation(threadId);
 
   const list: ScheduledFollowupsShape["list"] = (input, authority) =>
     publicBoundary(
@@ -326,7 +334,7 @@ export const makeScheduledFollowups = Effect.gen(function* () {
             return yield* failure("Choose a future run time before the schedule's end date.");
           const state = source === "owner" ? "active" : "pending_confirmation";
           const selectedId = id ?? ScheduledFollowupId.make(Crypto.randomUUID());
-          yield* sql.withTransaction(
+          const released = yield* sql.withTransaction(
             Effect.gen(function* () {
               // The no-op write takes the database writer before checking bounds and
               // revisions. A second backend cannot bypass either by racing a read.
@@ -362,7 +370,7 @@ export const makeScheduledFollowups = Effect.gen(function* () {
           WHERE id = ${id} AND thread_id = ${threadId} AND revision = ${expectedRevision ?? -1} AND state <> 'deleted' RETURNING id`;
                 if (rows.length !== 1)
                   return yield* failure("This schedule changed elsewhere. Refresh before saving.");
-                yield* invalidateUnattempted(id, timestamp);
+                return yield* invalidateUnattempted(id, timestamp);
               } else {
                 const [count] = yield* sql<{
                   total: number;
@@ -376,6 +384,7 @@ export const makeScheduledFollowups = Effect.gen(function* () {
               }
             }),
           );
+          yield* wakeReleasedQueue(released);
           return yield* record(yield* getRow(selectedId, threadId));
         }),
       ),
@@ -384,65 +393,67 @@ export const makeScheduledFollowups = Effect.gen(function* () {
   const setStatus: ScheduledFollowupsShape["setStatus"] = (raw, authority) =>
     publicBoundary(
       mutex.withPermits(1)(
-        sql.withTransaction(
-          Effect.gen(function* () {
-            const input = yield* Schema.decodeUnknownEffect(ScheduledFollowupSetStatusInput)(raw);
-            yield* sql`UPDATE projection_threads SET thread_id = thread_id WHERE thread_id = ${input.threadId}`;
-            if (authority) {
-              yield* requireSession(input.threadId, authority);
-              if (input.state !== "paused")
-                return yield* failure("Agent scheduling can only pause an existing schedule.");
-            }
-            const row = yield* getRow(input.id, input.threadId);
-            const draft = yield* decodeDraft(row.definition_json);
-            const timestamp = yield* nowIso;
-            let next: string | null = null;
-            let instanceId = row.authorized_instance_id;
-            let ceiling = row.permission_ceiling;
-            if (input.state === "active") {
-              const thread = yield* getThread(input.threadId);
-              if (
-                input.expectedInstanceId &&
-                input.expectedInstanceId !== thread.modelSelection.instanceId
-              )
-                return yield* failure(
-                  "This chat's account changed. Review the executing account before enabling.",
-                );
-              yield* validateProvider(thread, draft);
-              instanceId = thread.modelSelection.instanceId;
-              ceiling = thread.runtimeMode;
-              if (draft.maxRuns !== null && row.run_count >= draft.maxRuns)
-                return yield* failure(
-                  "This schedule reached its run limit. Edit the limit before resuming.",
-                );
-              const [ambiguous] = yield* sql<{
-                id: string;
-              }>`SELECT id FROM scheduled_followup_runs WHERE schedule_id = ${input.id} AND state = 'unknown' LIMIT 1`;
-              if (ambiguous)
-                return yield* failure(
-                  "A previous run has an uncertain outcome. Wait for reconciliation before resuming.",
-                );
-              next = yield* nextAt(draft, timestamp);
-              if (!next)
-                return yield* failure("No future run remains. Edit the schedule before resuming.");
-            }
-            const updated = yield* sql.withTransaction(
-              Effect.gen(function* () {
-                const rows =
-                  yield* sql<ScheduleRow>`UPDATE scheduled_followups SET state = ${input.state}, revision = revision + 1,
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const input = yield* decodeStatusInput(raw);
+              yield* sql`UPDATE projection_threads SET thread_id = thread_id WHERE thread_id = ${input.threadId}`;
+              if (authority) {
+                yield* requireSession(input.threadId, authority);
+                if (input.state !== "paused")
+                  return yield* failure("Agent scheduling can only pause an existing schedule.");
+              }
+              const row = yield* getRow(input.id, input.threadId);
+              const draft = yield* decodeDraft(row.definition_json);
+              const timestamp = yield* nowIso;
+              let next: string | null = null;
+              let instanceId = row.authorized_instance_id;
+              let ceiling = row.permission_ceiling;
+              if (input.state === "active") {
+                const thread = yield* getThread(input.threadId);
+                if (
+                  input.expectedInstanceId &&
+                  input.expectedInstanceId !== thread.modelSelection.instanceId
+                )
+                  return yield* failure(
+                    "This chat's account changed. Review the executing account before enabling.",
+                  );
+                yield* validateProvider(thread, draft);
+                instanceId = thread.modelSelection.instanceId;
+                ceiling = thread.runtimeMode;
+                if (draft.maxRuns !== null && row.run_count >= draft.maxRuns)
+                  return yield* failure(
+                    "This schedule reached its run limit. Edit the limit before resuming.",
+                  );
+                const [ambiguous] = yield* sql<{
+                  id: string;
+                }>`SELECT id FROM scheduled_followup_runs WHERE schedule_id = ${input.id} AND state = 'unknown' LIMIT 1`;
+                if (ambiguous)
+                  return yield* failure(
+                    "A previous run has an uncertain outcome. Wait for reconciliation before resuming.",
+                  );
+                next = yield* nextAt(draft, timestamp);
+                if (!next)
+                  return yield* failure(
+                    "No future run remains. Edit the schedule before resuming.",
+                  );
+              }
+              const [updated] =
+                yield* sql<ScheduleRow>`UPDATE scheduled_followups SET state = ${input.state}, revision = revision + 1,
         authorized_instance_id = ${instanceId},permission_ceiling = ${ceiling},next_run_at = ${next},updated_at = ${timestamp}
         WHERE id = ${input.id} AND thread_id = ${input.threadId} AND revision = ${input.expectedRevision} AND state <> 'deleted' RETURNING *`;
-                if (!rows[0])
-                  return yield* failure(
-                    "This schedule changed elsewhere. Refresh before updating it.",
-                  );
-                yield* invalidateUnattempted(input.id, timestamp);
-                return rows[0];
-              }),
-            );
-            return yield* record(updated);
-          }),
-        ),
+              if (!updated)
+                return yield* failure(
+                  "This schedule changed elsewhere. Refresh before updating it.",
+                );
+              const released = yield* invalidateUnattempted(input.id, timestamp);
+              return { released, schedule: yield* record(updated) };
+            }),
+          )
+          .pipe(
+            Effect.tap(({ released }) => wakeReleasedQueue(released)),
+            Effect.map(({ schedule }) => schedule),
+          ),
       ),
     );
 
@@ -654,7 +665,35 @@ export const makeScheduledFollowups = Effect.gen(function* () {
 
   const readOutcome = (run: RunRow) =>
     Effect.gen(function* () {
-      const [turn] = yield* sql<{
+      if (run.attempt_at === null) return { turn: undefined, report: null };
+      // Before the native ACK, only the exact pending message can identify
+      // this occurrence. After binding a native turn, never switch to another
+      // turn or overwrite a conflicting message. Older ACKs (and native
+      // completion racing an ACK) can leave the projected message NULL.
+      // Accept that one case only with the original server admission, exact
+      // paid attempt and an unambiguous same-thread native identity.
+      const binding =
+        run.turn_id === null
+          ? sql`t.pending_message_id = ${run.message_id}`
+          : sql`t.turn_id = ${run.turn_id} AND (
+              t.pending_message_id = ${run.message_id} OR (
+                t.pending_message_id IS NULL
+                AND EXISTS (
+                  SELECT 1 FROM orchestration_events e
+                  WHERE e.sequence = ${run.intent_sequence} AND e.command_id = ${run.command_id}
+                    AND e.actor_kind = 'server' AND e.aggregate_kind = 'thread'
+                    AND e.stream_id = t.thread_id AND e.event_type = 'thread.turn-start-requested'
+                    AND json_extract(e.payload_json, '$.messageId') = ${run.message_id}
+                    AND json_extract(e.payload_json, '$.scheduledFollowUp.runId') = ${run.id}
+                    AND json_extract(e.payload_json, '$.scheduledFollowUp.scheduleId') = ${run.schedule_id}
+                    AND json_extract(e.payload_json, '$.scheduledFollowUp.revision') = ${run.revision})
+                AND NOT EXISTS (SELECT 1 FROM projection_turns other
+                  WHERE other.thread_id = t.thread_id AND other.pending_message_id = ${run.message_id}
+                    AND other.turn_id IS NOT NULL AND other.turn_id <> t.turn_id)
+                AND NOT EXISTS (SELECT 1 FROM scheduled_followup_runs other
+                  WHERE other.thread_id = t.thread_id AND other.turn_id = t.turn_id AND other.id <> ${run.id})
+              ))`;
+      const turns = yield* sql<{
         turn_id: string | null;
         state: string;
         started_at: string | null;
@@ -667,7 +706,9 @@ export const makeScheduledFollowups = Effect.gen(function* () {
             AND m.message_id = t.assistant_message_id AND m.role = 'assistant' AND m.is_streaming = 0 LIMIT 1) AS text,
         EXISTS(SELECT 1 FROM orchestration_runtime_recovery_controls c
           WHERE c.thread_id = t.thread_id AND c.sequence > ${run.intent_sequence ?? -1}) AS changed_control
-      FROM projection_turns t WHERE t.thread_id = ${run.thread_id} AND t.pending_message_id = ${run.message_id} LIMIT 1`;
+      FROM projection_turns t WHERE t.thread_id = ${run.thread_id} AND ${binding}
+        AND t.turn_id IS NOT NULL LIMIT 2`;
+      const turn = turns.length === 1 ? turns[0] : undefined;
       // Only a canonical final assistant response for this exact occurrence may
       // influence quiet notifications or automatic finish. MCP callers cannot
       // report by a public run ID, and later human steering revokes this policy.
@@ -677,12 +718,15 @@ export const makeScheduledFollowups = Effect.gen(function* () {
           : null;
       return { turn, report };
     });
-  const reconcile = (run: RunRow, timestamp: string) =>
+  const reconcile = (candidate: RunRow, timestamp: string) =>
     sql.withTransaction(
       Effect.gen(function* () {
-        // Settlement and schedule completion are one commit. A crash must not
-        // retire the occurrence before recording its once/max-run/finish outcome.
-        yield* sql`UPDATE scheduled_followup_runs SET id = id WHERE id = ${run.id}`;
+        // Take the writer and re-read the occurrence. A native ACK or another
+        // sweep may have bound or settled it since the bounded candidate scan.
+        // Settlement and schedule completion remain one commit.
+        const [run] = yield* sql<RunRow>`UPDATE scheduled_followup_runs SET id = id
+          WHERE id = ${candidate.id} AND state IN ('dispatching','running','unknown') RETURNING *`;
+        if (!run) return;
         const { turn, report } = yield* readOutcome(run);
         if (turn?.turn_id) {
           const terminal = ["completed", "error", "interrupted"].includes(turn.state);
@@ -705,6 +749,9 @@ export const makeScheduledFollowups = Effect.gen(function* () {
             WHEN ${finished || exhausted ? 1 : 0} = 1 OR next_run_at IS NULL THEN 'completed' ELSE state END,
           next_run_at = CASE WHEN ${state !== "completed" || finished || exhausted ? 1 : 0} = 1 THEN NULL ELSE next_run_at END,
           updated_at = ${timestamp} WHERE id = ${row.id} AND revision = ${run.revision} AND state = 'active'`;
+            // This occurrence no longer blocks a manual follow-up, even if
+            // the owner edited or paused its schedule during execution.
+            return run.thread_id as ThreadId;
           }
         } else if (
           run.attempt_at !== null &&
@@ -734,7 +781,10 @@ export const makeScheduledFollowups = Effect.gen(function* () {
           (run) =>
             Effect.gen(function* () {
               yield* sql`UPDATE scheduled_followup_runs SET inspected_at = ${timestamp} WHERE id = ${run.id}`;
-              yield* reconcile(run, timestamp);
+              // A terminal native event can precede this SQL commit. Only
+              // after commit may the ordinary queue worker re-read all its
+              // barriers. Unknown/running attempts never signal a release.
+              yield* wakeReleasedQueue(yield* reconcile(run, timestamp));
             }),
           { discard: true },
         );
@@ -818,6 +868,7 @@ export const makeScheduledFollowups = Effect.gen(function* () {
         }
         if (
           !outcome.turn ||
+          outcome.turn.turn_id !== turnId ||
           outcome.turn.state !== "completed" ||
           outcome.turn.changed_control !== 0
         )

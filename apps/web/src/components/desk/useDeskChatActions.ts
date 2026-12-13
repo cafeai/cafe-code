@@ -104,8 +104,8 @@ export function useDeskChatActions() {
         if (metadata.working) return true;
         await archiveThreadWithUndo(ref);
       } else if (action === "delete") {
-        // Moving to Trash acts at once and offers Undo. Worktree consent, exact
-        // session stop and navigation remain owned by the existing chat action.
+        // Moving to Trash acts at once and offers Undo. The shared action
+        // handles the exact session stop and leaves worktree files in place.
         await moveThreadToTrash(ref);
         return true;
       } else {
@@ -131,7 +131,7 @@ export function useDeskChatActions() {
           ))
         )
           return true;
-        // Retain the established soft-delete navigation/stop/worktree boundary.
+        // Retain the established soft-delete navigation and session stop.
         // If final purge fails, recovery evidence remains in Trash;
         // do not silently retry an indeterminate destructive acknowledgement.
         await deleteThread(ref);

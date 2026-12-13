@@ -29,6 +29,7 @@ import {
   isThreadOwnedHiddenCheckpointRef,
   resolveThreadWorkspaceCwd,
 } from "../../checkpointing/Utils.ts";
+import type { CheckpointRestoreReceipt } from "../../vcs/VcsDriver.ts";
 import { CheckpointStore } from "../../checkpointing/Services/CheckpointStore.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
 import {
@@ -41,6 +42,7 @@ import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts"
 import { RuntimeReceiptBus } from "../Services/RuntimeReceiptBus.ts";
 import { ProviderRuntimeIngestionService } from "../Services/ProviderRuntimeIngestion.ts";
 import { makeConversationRewindStore } from "../../persistence/Layers/ConversationRewinds.ts";
+import { CHECKPOINT_REVERT_SETTLED_PREFIX } from "../../persistence/threadFollowUpQueue.ts";
 import {
   CheckpointInvariantError,
   CheckpointUnavailableError,
@@ -50,6 +52,13 @@ import type { OrchestrationDispatchError } from "../Errors.ts";
 import { isGitRepository } from "../../git/Utils.ts";
 import { VcsStatusBroadcaster } from "../../vcs/VcsStatusBroadcaster.ts";
 import { WorkspaceEntries } from "../../workspace/Services/WorkspaceEntries.ts";
+
+// Each request owns its own evidence. An unconfirmed mutation must never
+// inherit an earlier or later revert's ability to release queued prompts.
+interface RevertAttempt {
+  readonly request: Extract<OrchestrationEvent, { type: "thread.checkpoint-revert-requested" }>;
+  safeFailure: "unchanged" | "compensated" | undefined;
+}
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const CHECKPOINT_REFS_RETAINED_PER_THREAD = 3;
@@ -181,29 +190,36 @@ const make = Effect.gen(function* () {
     Scope.close(scope, Exit.void),
   );
 
-  const appendRevertFailureActivity = (input: {
-    readonly threadId: ThreadId;
-    readonly turnCount: number;
-    readonly detail: string;
-    readonly createdAt: string;
-  }) =>
+  const appendRevertFailureActivity = (
+    { request, safeFailure }: RevertAttempt,
+    detail: string,
+    createdAt: string,
+  ) =>
     orchestrationEngine.dispatch({
       type: "thread.activity.append",
-      commandId: serverCommandId("checkpoint-revert-failure"),
-      threadId: input.threadId,
+      // One journal commit both records the outcome and wakes the queue. A
+      // server-only activity for this exact request is the receipt. Legacy
+      // failures, retained recovery refs and unknown ACKs carry no release.
+      commandId: safeFailure
+        ? CommandId.make(
+            `${CHECKPOINT_REVERT_SETTLED_PREFIX}${request.sequence}:${request.eventId}`,
+          )
+        : serverCommandId("checkpoint-revert-failure"),
+      threadId: request.payload.threadId,
       activity: {
         id: EventId.make(crypto.randomUUID()),
         tone: "error",
         kind: "checkpoint.revert.failed",
         summary: "Checkpoint revert failed",
         payload: {
-          turnCount: input.turnCount,
-          detail: input.detail,
+          turnCount: request.payload.turnCount,
+          detail,
+          ...(safeFailure ? { requestSequence: request.sequence, outcome: safeFailure } : {}),
         },
         turnId: null,
-        createdAt: input.createdAt,
+        createdAt,
       },
-      createdAt: input.createdAt,
+      createdAt,
     });
 
   const appendCaptureFailureActivity = (input: {
@@ -1031,19 +1047,16 @@ const make = Effect.gen(function* () {
   });
 
   const handleRevertRequested = Effect.fn("handleRevertRequested")(function* (
-    event: Extract<OrchestrationEvent, { type: "thread.checkpoint-revert-requested" }>,
+    attempt: RevertAttempt,
   ) {
+    const event = attempt.request;
     const now = DateTime.formatIso(yield* DateTime.now);
+    const refuse = (detail: string) =>
+      appendRevertFailureActivity(attempt, detail, now).pipe(Effect.ignore);
 
     const thread = yield* resolveThreadDetail(event.payload.threadId);
     if (!thread) {
-      yield* appendRevertFailureActivity({
-        threadId: event.payload.threadId,
-        turnCount: event.payload.turnCount,
-        detail: "Thread was not found in read model.",
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse("Thread was not found in read model.");
     }
 
     const checkpointContext = yield* projectionSnapshotQuery.getThreadCheckpointContext(thread.id);
@@ -1052,35 +1065,20 @@ const make = Effect.gen(function* () {
       thread.projectId === null ||
       (workspaceFence && event.payload.turnCount < workspaceFence.invalidThroughTurnCount)
     ) {
-      yield* appendRevertFailureActivity({
-        threadId: thread.id,
-        turnCount: event.payload.turnCount,
-        detail:
-          "This checkpoint belongs to an earlier project association or a standalone chat and cannot be restored into the current workspace.",
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse(
+        "This checkpoint belongs to an earlier project association or a standalone chat and cannot be restored into the current workspace.",
+      );
     }
 
     if (Option.isNone(checkpointContext)) {
-      yield* appendRevertFailureActivity({
-        threadId: thread.id,
-        turnCount: event.payload.turnCount,
-        detail: "Current workspace context is unavailable for this thread.",
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse("Current workspace context is unavailable for this thread.");
     }
 
     const sessionRuntime = yield* resolveSessionRuntimeForThread(event.payload.threadId);
     if (Option.isNone(sessionRuntime)) {
-      yield* appendRevertFailureActivity({
-        threadId: event.payload.threadId,
-        turnCount: event.payload.turnCount,
-        detail: "No active provider session with workspace cwd is bound to this thread.",
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse(
+        "No active provider session with workspace cwd is bound to this thread.",
+      );
     }
 
     const expectedWorkspaceCwd =
@@ -1090,25 +1088,16 @@ const make = Effect.gen(function* () {
       resolveCanonicalWorkspacePath(expectedWorkspaceCwd),
     ]);
     if (canonicalSessionCwd !== canonicalExpectedCwd) {
-      yield* appendRevertFailureActivity({
-        threadId: thread.id,
-        turnCount: event.payload.turnCount,
-        detail:
-          "Active provider session workspace does not match the thread's current workspace. Start a new session before reverting checkpoints.",
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse(
+        "Active provider session workspace does not match the thread's current workspace. Start a new session before reverting checkpoints.",
+      );
     }
 
     const cwd = expectedWorkspaceCwd;
     if (!isGitWorkspace(cwd)) {
-      yield* appendRevertFailureActivity({
-        threadId: event.payload.threadId,
-        turnCount: event.payload.turnCount,
-        detail: "Checkpoints are unavailable because this project is not a git repository.",
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse(
+        "Checkpoints are unavailable because this project is not a git repository.",
+      );
     }
 
     const currentTurnCount = thread.checkpoints.reduce(
@@ -1117,13 +1106,9 @@ const make = Effect.gen(function* () {
     );
 
     if (event.payload.turnCount > currentTurnCount) {
-      yield* appendRevertFailureActivity({
-        threadId: event.payload.threadId,
-        turnCount: event.payload.turnCount,
-        detail: `Checkpoint turn count ${event.payload.turnCount} exceeds current turn count ${currentTurnCount}.`,
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse(
+        `Checkpoint turn count ${event.payload.turnCount} exceeds current turn count ${currentTurnCount}.`,
+      );
     }
 
     const targetCheckpointRef =
@@ -1140,13 +1125,9 @@ const make = Effect.gen(function* () {
             )?.checkpointRef;
 
     if (!targetCheckpointRef) {
-      yield* appendRevertFailureActivity({
-        threadId: event.payload.threadId,
-        turnCount: event.payload.turnCount,
-        detail: `Checkpoint ref for turn ${event.payload.turnCount} is unavailable in read model.`,
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse(
+        `Checkpoint ref for turn ${event.payload.turnCount} is unavailable in read model.`,
+      );
     }
     if (
       workspaceFence &&
@@ -1157,19 +1138,12 @@ const make = Effect.gen(function* () {
           workspaceFence.associationSequence,
         )
     ) {
-      yield* appendRevertFailureActivity({
-        threadId: thread.id,
-        turnCount: event.payload.turnCount,
-        createdAt: now,
-        detail: "This checkpoint is not bound to the current project association.",
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse("This checkpoint is not bound to the current project association.");
     }
 
-    // Capture the exact pre-revert workspace/index state before touching the
-    // filesystem. Provider rewind is a second independent transaction; if it
-    // definitely fails, restoring this private recovery ref prevents Cafe's
-    // workspace from moving behind a provider conversation that stayed ahead.
+    // Capture tracked working files in a private index. Provider rewind is
+    // a separate operation. A definitive failure reverses only the patch
+    // applied for this request, leaving unrelated files and staging alone.
     // An uncertain mutation must preserve both the target files and recovery
     // ref instead: the provider may already have discarded the later history.
     const recoveryCheckpointRef = checkpointRefForThreadTurn(
@@ -1182,20 +1156,16 @@ const make = Effect.gen(function* () {
     // Never overwrite that evidence on retry, or infer that either side of the
     // two independent transactions committed. Explicit inspection/recovery is
     // required before another rewind can safely claim this reserved ref.
+    attempt.safeFailure = undefined;
     if (
       yield* checkpointStore.hasCheckpointRef({
         cwd,
         checkpointRef: recoveryCheckpointRef,
       })
     ) {
-      yield* appendRevertFailureActivity({
-        threadId: event.payload.threadId,
-        turnCount: event.payload.turnCount,
-        detail: CHECKPOINT_REVERT_RECOVERY_REQUIRED_MESSAGE,
-        createdAt: now,
-      });
-      return;
+      return yield* refuse(CHECKPOINT_REVERT_RECOVERY_REQUIRED_MESSAGE);
     }
+    attempt.safeFailure = "unchanged";
     const rolledBackTurns = Math.max(0, currentTurnCount - event.payload.turnCount);
     const prepareRollback = providerService.prepareConversationRollback;
     const commitRollback = providerService.commitConversationRollback;
@@ -1247,6 +1217,7 @@ const make = Effect.gen(function* () {
             : error,
         ),
       );
+      attempt.safeFailure = undefined;
       // Admission is now durably fenced and the native source tree is retired.
       // Drain any event whose ingestion began before that fence, so it cannot
       // append old-generation history across the upcoming checkpoint restore.
@@ -1258,8 +1229,11 @@ const make = Effect.gen(function* () {
       );
     }
 
+    // Even a typed error can follow a partial restore. Only the successful
+    // abort path below can make a subsequent failure safe for queue dispatch.
+    attempt.safeFailure = undefined;
     let recoveryCaptured = false;
-    let restoreAttempted = false;
+    let restoreReceipt: CheckpointRestoreReceipt | undefined;
     yield* Effect.gen(function* () {
       const latestContext = yield* projectionSnapshotQuery.getThreadCheckpointContext(thread.id);
       const latestExpectedCwd = Option.match(latestContext, {
@@ -1288,21 +1262,33 @@ const make = Effect.gen(function* () {
 
       yield* checkpointStore.captureCheckpoint({ cwd, checkpointRef: recoveryCheckpointRef });
       recoveryCaptured = true;
-      // A restore can mutate files before reporting an error. Record the attempt
-      // first, and compensate even a false/failed target restore from the exact
-      // pre-operation snapshot; never assume that an error implies no mutation.
-      restoreAttempted = true;
+      // The live working tree can contain edits made outside this conversation.
+      // Apply only the difference between its two recorded turn snapshots.
+      // A missing baseline is never interchangeable with today's HEAD.
       const restored = yield* checkpointStore.restoreCheckpoint({
         cwd,
         checkpointRef: targetCheckpointRef,
-        fallbackToHead: event.payload.turnCount === 0,
+        change: {
+          mode: "restore",
+          fromCheckpointRef: checkpointRefForThreadTurn(
+            thread.id,
+            currentTurnCount,
+            workspaceFence?.associationSequence,
+          ),
+          recoveryCheckpointRef,
+          beforeWrite: (receipt) => {
+            // Even a failed Git write may have applied part of the patch.
+            restoreReceipt = receipt;
+          },
+        },
       });
       if (!restored) {
         return yield* Effect.fail(
           new CheckpointUnavailableError({
             threadId: event.payload.threadId,
             turnCount: event.payload.turnCount,
-            detail: "The filesystem checkpoint could not be restored.",
+            detail:
+              "The saved checkpoints are missing or conflict with local changes. Check your working files before reverting. No files were changed.",
           }),
         );
       }
@@ -1324,12 +1310,12 @@ const make = Effect.gen(function* () {
           // Defects/interruption also bypass this typed-error compensation path
           // and leave the recovery evidence for explicit inspection.
           if (isProviderRewindOutcomeUnknown(error)) return;
-          if (recoveryCaptured && restoreAttempted) {
+          if (recoveryCaptured && restoreReceipt) {
             const recovered = yield* checkpointStore
               .restoreCheckpoint({
                 cwd,
                 checkpointRef: recoveryCheckpointRef,
-                fallbackToHead: false,
+                change: { mode: "compensate", receipt: restoreReceipt },
               })
               .pipe(
                 Effect.catch(() =>
@@ -1359,6 +1345,7 @@ const make = Effect.gen(function* () {
           if (usesPreparedRollback && finishRollback) {
             yield* finishRollback({ ...operation, outcome: "aborted" });
           }
+          attempt.safeFailure = restoreReceipt ? "compensated" : "unchanged";
           if (recoveryCaptured) {
             yield* checkpointStore
               .deleteCheckpointRefs({ cwd, checkpointRefs: [recoveryCheckpointRef] })
@@ -1432,17 +1419,16 @@ const make = Effect.gen(function* () {
     }
 
     if (event.type === "thread.checkpoint-revert-requested") {
-      yield* handleRevertRequested(event).pipe(
-        Effect.catch((error) =>
-          Effect.flatMap(nowIso, (createdAt) =>
-            appendRevertFailureActivity({
-              threadId: event.payload.threadId,
-              turnCount: event.payload.turnCount,
-              detail: error.message,
-              createdAt,
-            }),
-          ),
-        ),
+      const attempt: RevertAttempt = { request: event, safeFailure: "unchanged" };
+      yield* handleRevertRequested(attempt).pipe(
+        Effect.catch((error) => {
+          // An ambiguous preparation may already have reserved the provider,
+          // even though Cafe has not begun restoring the workspace.
+          if (isProviderRewindOutcomeUnknown(error)) attempt.safeFailure = undefined;
+          return Effect.flatMap(nowIso, (createdAt) =>
+            appendRevertFailureActivity(attempt, error.message, createdAt),
+          );
+        }),
       );
       return;
     }

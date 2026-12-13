@@ -1439,6 +1439,36 @@ describe("ProviderCommandReactor", () => {
               ? { state: "skipped", attempt_at: null }
               : { state: "dispatching", attempt_at: "2026-10-04T10:00:01.000Z" },
         );
+        if (state === "unattempted") {
+          // Startup publishes ready/null for an orphaned start. Its pending
+          // projection is disposable, but the immutable occurrence survives.
+          // Require an explicit ACK binding even if the placeholder survived
+          // due to a fixture clock earlier than the original request.
+          const events = await Effect.runPromise(
+            harness.engine.readEvents(0).pipe(Stream.runCollect),
+          );
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              type: "thread.session-set",
+              payload: expect.objectContaining({
+                threadId,
+                pendingMessageId: command.message.messageId,
+                session: expect.objectContaining({ status: "running", activeTurnId: "turn-1" }),
+              }),
+            }),
+          );
+          await harness.markThreadReady(threadId, "2026-10-04T10:00:02.000Z");
+          await harness.drain();
+          const completed = await Effect.runPromise(harness.sql<{
+            state: string;
+            pending_message_id: string | null;
+          }>`SELECT state,pending_message_id FROM projection_turns
+             WHERE thread_id = ${threadId} AND turn_id = 'turn-1'`);
+          expect(completed).toEqual([
+            { state: "completed", pending_message_id: command.message.messageId },
+          ]);
+          expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+        }
       },
     );
 

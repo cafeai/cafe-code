@@ -399,6 +399,40 @@ describe("retainThreadDetailSubscription", () => {
     vi.useRealTimers();
   });
 
+  it("preserves a parked composer and queue edit when archive or Trash removes the shell", async () => {
+    const { useComposerDraftStore } = await import("../../composerDraftStore");
+    const environmentId = EnvironmentId.make("env-1");
+    const threadId = ThreadId.make("reversible-removal");
+    const ref = { environmentId, threadId };
+    const stop = environmentService.startEnvironmentConnectionService(new QueryClient());
+    const connection = mockCreateEnvironmentConnection.mock.calls[0]![0];
+    const shell = makeThreadShellSnapshot({ threadId, sessionStatus: "idle" });
+    const drafts = useComposerDraftStore.getState();
+    try {
+      connection.syncShellSnapshot(shell, environmentId);
+      drafts.setPrompt(ref, "unsent work");
+      expect(
+        drafts.beginQueueEdit(ref, "pending", {
+          prompt: "editing",
+          images: [],
+          files: [],
+          modelSelection: shell.threads[0]!.modelSelection,
+        }),
+      ).toBe(true);
+      connection.applyShellEvent({ kind: "thread-removed", threadId, sequence: 2 }, environmentId);
+      connection.applyShellEvent(
+        { kind: "thread-upserted", thread: shell.threads[0]!, sequence: 3 },
+        environmentId,
+      );
+      expect(drafts.getComposerDraft(ref)?.prompt).toBe("editing");
+      drafts.finishQueueEdit(ref);
+      expect(drafts.getComposerDraft(ref)?.prompt).toBe("unsent work");
+    } finally {
+      drafts.clearDraftThread(ref);
+      stop();
+    }
+  });
+
   it("keeps thread detail subscriptions warm across releases until idle eviction", async () => {
     const {
       retainThreadDetailSubscription,

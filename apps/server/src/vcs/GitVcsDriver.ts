@@ -207,7 +207,13 @@ export interface GitVcsDriverShape {
   readonly setBranchUpstream: (
     input: GitSetBranchUpstreamInput,
   ) => Effect.Effect<void, GitCommandError>;
-  readonly removeWorktree: (input: VcsRemoveWorktreeInput) => Effect.Effect<void, GitCommandError>;
+  /** Run the workflow's fresh ownership check after Git inspection and directly
+   * before removal. Keeping this callback server-local prevents a serialized
+   * renderer snapshot from standing in for the durable workspace bindings. */
+  readonly removeWorktree: (
+    input: VcsRemoveWorktreeInput,
+    checkOwnership: (canonicalPath: string) => Effect.Effect<void, GitCommandError>,
+  ) => Effect.Effect<void, GitCommandError>;
   readonly renameBranch: (
     input: GitRenameBranchInput,
   ) => Effect.Effect<GitRenameBranchResult, GitCommandError>;
@@ -739,6 +745,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const commitEnv: NodeJS.ProcessEnv = {
         ...process.env,
         GIT_INDEX_FILE: tempIndexPath,
+        GIT_LITERAL_PATHSPECS: "1",
         GIT_AUTHOR_NAME: "Cafe Code",
         GIT_AUTHOR_EMAIL: "cafecode@users.noreply.github.com",
         GIT_COMMITTER_NAME: "Cafe Code",
@@ -780,6 +787,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ],
             maxOutputBytes: CHECKPOINT_CHANGED_PATHS_MAX_OUTPUT_BYTES,
           });
+          // A partial list would silently produce a different snapshot. Keep
+          // even pathspec-looking filenames literal in the isolated index.
+          if (changedPathsResult.stdoutTruncated || changedPathsResult.stdout.includes("\uFFFD")) {
+            return yield* new VcsProcessExitError({
+              operation,
+              cwd: input.cwd,
+              command: "git diff --name-only",
+              exitCode: 1,
+              detail: "Cannot capture a complete list of tracked checkpoint paths.",
+            });
+          }
           const changedTrackedPaths = splitNullSeparatedPaths(
             changedPathsResult.stdout,
             changedPathsResult.stdoutTruncated,
@@ -870,36 +888,89 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (input) {
       const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
 
-      let commitOid = yield* resolveCheckpointCommit(input.cwd, input.checkpointRef);
-
-      if (!commitOid && input.fallbackToHead === true) {
-        commitOid = yield* resolveHeadCommit(input.cwd);
+      const { cwd, change } = input;
+      const destination = yield* resolveCheckpointCommit(cwd, input.checkpointRef);
+      if (!destination) return false;
+      let receipt: VcsDriver.CheckpointRestoreReceipt;
+      if (change.mode === "restore") {
+        const from = yield* resolveCheckpointCommit(cwd, change.fromCheckpointRef);
+        const recovery = yield* resolveCheckpointCommit(cwd, change.recoveryCheckpointRef);
+        if (!from || !recovery) return false;
+        receipt = { from, to: destination, recovery };
+      } else {
+        receipt = change.receipt;
+        if (receipt.recovery !== destination) return false;
       }
 
-      if (!commitOid) {
-        return false;
-      }
-
-      yield* execute({
-        operation,
-        cwd: input.cwd,
-        args: ["restore", "--source", commitOid, "--worktree", "--staged", "--", "."],
-      });
-      yield* execute({
-        operation,
-        cwd: input.cwd,
-        args: ["clean", "-fd", "--", "."],
-      });
-
-      const headExists = yield* hasHeadCommit(input.cwd);
-      if (headExists) {
-        yield* execute({
+      // A checkpoint contains tracked files only. A whole-tree checkout or
+      // clean would therefore discard user files that were never captured.
+      // Compare complete NUL-delimited path lists, including any edits that
+      // arrived after the recovery capture, before applying either direction.
+      const diff = ["diff", "--no-relative", "--no-renames", "--no-ext-diff", "--no-textconv"];
+      const paths = (revisions: readonly string[]) =>
+        execute({
           operation,
-          cwd: input.cwd,
-          args: ["reset", "--quiet", "--", "."],
-        });
+          cwd,
+          args: [...diff, "--name-only", "-z", ...revisions, "--", "."],
+          maxOutputBytes: CHECKPOINT_CHANGED_PATHS_MAX_OUTPUT_BYTES,
+        }).pipe(
+          Effect.map((result) =>
+            result.stdoutTruncated || result.stdout.includes("\uFFFD")
+              ? undefined
+              : splitNullSeparatedPaths(result.stdout, false),
+          ),
+        );
+      const affected = yield* paths([receipt.from, receipt.to]);
+      if (!affected) return false;
+      if (!affected.length) return true;
+      const modified = new Set(affected);
+      const reverse = change.mode === "compensate";
+      const expected = reverse ? receipt.to : receipt.from;
+      // Preserve the real index exactly. Refuse overlapping staging, even
+      // if its content currently happens to equal the working file.
+      for (const revisions of [
+        ...(!reverse ? [[receipt.from, receipt.recovery]] : []),
+        ["--cached"],
+        [expected],
+      ]) {
+        const local = yield* paths(revisions);
+        if (!local || local.some((name) => modified.has(name))) return false;
       }
 
+      // Full binary patches support renames as delete/add pairs and preserve
+      // file modes. Never apply truncated or lossy process output. Check the
+      // entire patch first, including untracked files obstructing additions.
+      const patch = yield* execute({
+        operation,
+        cwd,
+        args: [
+          ...diff,
+          "--binary",
+          "--full-index",
+          "--no-color",
+          "--src-prefix=a/",
+          "--dst-prefix=b/",
+          receipt.from,
+          receipt.to,
+          "--",
+          ".",
+        ],
+        maxOutputBytes: CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+      });
+      if (!patch.stdout || patch.stdoutTruncated || patch.stdout.includes("\uFFFD")) return false;
+      const args = ["apply", "--whitespace=nowarn", ...(reverse ? ["--reverse"] : [])];
+      const check = yield* execute({
+        operation,
+        cwd,
+        args: [...args, "--check", "-"],
+        stdin: patch.stdout,
+        allowNonZeroExit: true,
+      });
+      if (check.exitCode !== 0) return false;
+      // Arm compensation only after preflight. Reversing this exact delta
+      // cannot expand the write set to unrelated work during rollback.
+      if (change.mode === "restore") change.beforeWrite(receipt);
+      yield* execute({ operation, cwd, args: [...args, "-"], stdin: patch.stdout });
       return true;
     }),
 

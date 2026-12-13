@@ -13,6 +13,7 @@ import { describe, expect } from "vitest";
 import { checkpointRefForThreadTurn } from "../Utils.ts";
 import { CheckpointStoreLive } from "./CheckpointStore.ts";
 import { CheckpointStore } from "../Services/CheckpointStore.ts";
+import type * as VcsDriver from "../../vcs/VcsDriver.ts";
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import type { VcsError } from "@cafecode/contracts";
@@ -95,6 +96,115 @@ function buildLargeText(lineCount = 5_000): string {
 }
 
 it.layer(TestLayer)("CheckpointStoreLive", (it) => {
+  describe("restoreCheckpoint", () => {
+    it.effect(
+      "reverts and compensates only checkpoint changes without cleaning files or resetting staging",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          const store = yield* CheckpointStore;
+          const fs = yield* FileSystem.FileSystem;
+          const thread = ThreadId.make("safe-restore");
+          const ref = (turn: number) => checkpointRefForThreadTurn(thread, turn);
+          const save = (turn: number) => store.captureCheckpoint({ cwd, checkpointRef: ref(turn) });
+          const read = (name: string) => fs.readFileString(path.join(cwd, name));
+          const write = (name: string, content: string) =>
+            writeTextFile(path.join(cwd, name), content);
+          yield* write("other", "original");
+          yield* git(cwd, ["add", "other"]);
+          yield* git(cwd, ["commit", "-m", "other tracked file"]);
+          yield* save(0);
+          yield* write("README.md", "turn edit\n");
+          yield* save(1);
+          yield* write("other", "later edit");
+          yield* write("draft.txt", "never tracked");
+          yield* write("staged.txt", "index content");
+          yield* git(cwd, ["add", "staged.txt"]);
+          yield* write("staged.txt", "separate working copy");
+          const index = yield* git(cwd, ["write-tree"]);
+          yield* save(2);
+          const writes: VcsDriver.CheckpointRestoreReceipt[] = [];
+          const verify = Effect.gen(function* () {
+            expect(yield* read("other")).toBe("later edit");
+            expect(yield* read("draft.txt")).toBe("never tracked");
+            expect(yield* read("staged.txt")).toBe("separate working copy");
+            expect(yield* git(cwd, ["write-tree"])).toBe(index);
+          });
+          expect(
+            yield* store.restoreCheckpoint({
+              cwd,
+              checkpointRef: ref(0),
+              change: {
+                mode: "restore",
+                fromCheckpointRef: ref(1),
+                recoveryCheckpointRef: ref(2),
+                beforeWrite: (receipt) => writes.push(receipt),
+              },
+            }),
+          ).toBe(true);
+          expect(yield* read("README.md")).toBe("# test\n");
+          yield* verify;
+          const [receipt] = writes;
+          if (!receipt) return yield* Effect.die("missing write receipt");
+          expect(
+            yield* store.restoreCheckpoint({
+              cwd,
+              checkpointRef: ref(2),
+              change: { mode: "compensate", receipt },
+            }),
+          ).toBe(true);
+          expect(yield* read("README.md")).toBe("turn edit\n");
+          yield* verify;
+        }),
+    );
+
+    it.effect(
+      "refuses missing snapshots, overlapping edits and untracked obstacles before any write",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          const store = yield* CheckpointStore;
+          const fs = yield* FileSystem.FileSystem;
+          const file = path.join(cwd, "README.md");
+          const thread = ThreadId.make("conflict");
+          const ref = (turn: number) => checkpointRefForThreadTurn(thread, turn);
+          const save = (turn: number) => store.captureCheckpoint({ cwd, checkpointRef: ref(turn) });
+          let writes = 0;
+          const restore = (target: number) =>
+            store.restoreCheckpoint({
+              cwd,
+              checkpointRef: ref(target),
+              change: {
+                mode: "restore",
+                fromCheckpointRef: ref(1),
+                recoveryCheckpointRef: ref(2),
+                beforeWrite: () => {
+                  writes++;
+                },
+              },
+            });
+          yield* save(0);
+          yield* writeTextFile(file, "provider edit");
+          yield* save(1);
+          yield* save(2);
+          expect(yield* restore(3)).toBe(false);
+          yield* writeTextFile(file, "newer work");
+          expect(yield* restore(0)).toBe(false);
+          expect(yield* fs.readFileString(file)).toBe("newer work");
+          yield* fs.remove(file);
+          yield* git(cwd, ["commit", "-am", "delete original"]);
+          yield* save(1);
+          yield* save(2);
+          yield* writeTextFile(file, "untracked replacement");
+          expect(yield* restore(0)).toBe(false);
+          expect(yield* fs.readFileString(file)).toBe("untracked replacement");
+          expect(writes).toBe(0);
+        }),
+    );
+  });
+
   describe("diffCheckpoints", () => {
     it.effect("returns full oversized checkpoint diffs without truncation", () =>
       Effect.gen(function* () {

@@ -27,6 +27,7 @@ import {
 } from "@cafecode/contracts";
 
 import { GitManager } from "./GitManager.ts";
+import { makeWorktreeOwnershipCheck } from "./worktreeOwnership.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { VcsDriverRegistry } from "../vcs/VcsDriverRegistry.ts";
 
@@ -127,6 +128,7 @@ export const make = Effect.fn("makeGitWorkflowService")(function* () {
   const registry = yield* VcsDriverRegistry;
   const git = yield* GitVcsDriver;
   const gitManager = yield* GitManager;
+  const checkWorktreeOwnership = yield* makeWorktreeOwnershipCheck;
 
   const ensureGit = Effect.fn("GitWorkflowService.ensureGit")(function* (
     operation: string,
@@ -286,7 +288,9 @@ export const make = Effect.fn("makeGitWorkflowService")(function* () {
       ),
     removeWorktree: (input) =>
       ensureGitCommand("GitWorkflowService.removeWorktree", input.cwd).pipe(
-        Effect.andThen(git.removeWorktree(input)),
+        Effect.andThen(
+          git.removeWorktree(input, (target) => checkWorktreeOwnership(input.cwd, target)),
+        ),
       ),
     createRef: (input) =>
       ensureGitCommand("GitWorkflowService.createRef", input.cwd).pipe(

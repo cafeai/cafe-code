@@ -126,6 +126,7 @@ import {
   XAiSessionUsageResponse,
 } from "../acp/XAiAcpExtension.ts";
 import { readGrokLastCallUsageFromUnifiedLog } from "../grokContextUsageLog.ts";
+import { grokUsageProperty, readGrokUsageBaseline } from "../grokUsageBaseline.ts";
 import { type GrokAdapterShape } from "../Services/GrokAdapter.ts";
 import { type EventNdjsonLogger, makeEventNdjsonLogger } from "./EventNdjsonLogger.ts";
 
@@ -457,17 +458,17 @@ function nonNegativeFinite(value: unknown): number {
 
 function parseGrokUsage(raw: unknown): GrokUsageTotals {
   if (!isRecord(raw)) return EMPTY_GROK_USAGE;
-  const inputTokens = nonNegativeFinite(raw.inputTokens);
-  const outputTokens = nonNegativeFinite(raw.outputTokens);
-  const totalTokens = nonNegativeFinite(raw.totalTokens);
+  const inputTokens = nonNegativeFinite(grokUsageProperty(raw, "inputTokens"));
+  const outputTokens = nonNegativeFinite(grokUsageProperty(raw, "outputTokens"));
+  const totalTokens = nonNegativeFinite(grokUsageProperty(raw, "totalTokens"));
   return {
     totalTokens: totalTokens > 0 ? totalTokens : inputTokens + outputTokens,
     inputTokens,
     outputTokens,
-    cachedInputTokens: nonNegativeFinite(raw.cachedInputTokens),
-    cacheWriteInputTokens: nonNegativeFinite(raw.cacheWriteInputTokens),
-    reasoningOutputTokens: nonNegativeFinite(raw.reasoningOutputTokens),
-    durationMs: nonNegativeFinite(raw.durationMs),
+    cachedInputTokens: nonNegativeFinite(grokUsageProperty(raw, "cachedInputTokens")),
+    cacheWriteInputTokens: nonNegativeFinite(grokUsageProperty(raw, "cacheWriteInputTokens")),
+    reasoningOutputTokens: nonNegativeFinite(grokUsageProperty(raw, "reasoningOutputTokens")),
+    durationMs: nonNegativeFinite(grokUsageProperty(raw, "durationMs")),
   };
 }
 
@@ -475,6 +476,7 @@ function parseGrokResume(raw: unknown): GrokResumeCursor | undefined {
   if (!isRecord(raw)) return undefined;
   if (raw.schemaVersion !== GROK_RESUME_VERSION) return undefined;
   if (typeof raw.sessionId !== "string" || !raw.sessionId.trim()) return undefined;
+  const rawUsage = grokUsageProperty(raw, "usage");
   const sandboxProfile =
     raw.sandboxProfile === "read-only" ||
     raw.sandboxProfile === "workspace" ||
@@ -489,7 +491,7 @@ function parseGrokResume(raw: unknown): GrokResumeCursor | undefined {
       ? { reasoningEffort: raw.reasoningEffort.trim() }
       : {}),
     ...(sandboxProfile ? { sandboxProfile } : {}),
-    ...(isRecord(raw.usage) ? { usage: parseGrokUsage(raw.usage) } : {}),
+    ...(isRecord(rawUsage) ? { usage: parseGrokUsage(rawUsage) } : {}),
     ...(nonNegativeFinite(raw.lastContextTokens) > 0
       ? { lastContextTokens: nonNegativeFinite(raw.lastContextTokens) }
       : {}),
@@ -1358,7 +1360,14 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               cacheWriteInputTokens: Math.floor(
                 lastCall?.cacheWriteInputTokens ?? current.cacheWriteInputTokens,
               ),
+              // Keep the final call for the context meter, but give every
+              // accounting category the same session horizon. Two successive
+              // calls can report identical reasoning or cached-token counts
+              // even though both contributed to the provider's totals.
+              totalInputTokens: Math.floor(cumulative.inputTokens),
+              totalCachedInputTokens: Math.floor(cumulative.cachedInputTokens),
               totalCacheWriteInputTokens: Math.floor(cumulative.cacheWriteInputTokens),
+              totalReasoningOutputTokens: Math.floor(cumulative.reasoningOutputTokens),
               outputTokens: Math.floor(lastCall?.outputTokens ?? current.outputTokens),
               totalOutputTokens: Math.floor(cumulative.outputTokens),
               reasoningOutputTokens: Math.floor(
@@ -1505,6 +1514,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               interactionMode,
             );
             const resumeCursor = parseGrokResume(input.resumeCursor);
+            // Capture the accounting offset before starting the child. Keep
+            // legacy display parsing, but never treat its synthesized zeros
+            // as evidence that the previous process used no tokens.
+            const usageBaseline = resumeCursor
+              ? readGrokUsageBaseline(grokUsageProperty(input.resumeCursor, "usage"))
+              : undefined;
             const grokModelSelection =
               input.modelSelection?.instanceId === boundInstanceId
                 ? input.modelSelection
@@ -2266,6 +2281,9 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 resume: {
                   protocolVersion: started.initializeResult.protocolVersion,
                   resumed: resumeSessionId !== undefined,
+                  ...(usageBaseline && resumeSessionId === started.sessionId
+                    ? { usageBaseline }
+                    : {}),
                 },
               },
             });

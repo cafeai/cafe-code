@@ -1,3 +1,4 @@
+import { retireComposerOutbox } from "../../composerOutbox";
 import { activateSavedRelay, pairSavedRelay } from "../relay/saved";
 import type { ActiveRelay } from "../relay/active";
 import { readSavedEnvironmentSecret } from "./catalog";
@@ -1334,7 +1335,8 @@ function applyRecoveredEventBatch(
     // other channel's older deletion arrived. Preserve its local view state.
     if (useStore.getState().environmentStateById[environmentId]?.threadShellById[threadId])
       continue;
-    draftStore.clearDraftThread(scopeThreadRef(environmentId, threadId));
+    // thread.deleted is the reversible move to Trash. Only a confirmed
+    // hard delete can discard local text, attachments and parked edits.
     useUiStateStore
       .getState()
       .clearThreadUi(scopedThreadKey(scopeThreadRef(environmentId, threadId)));
@@ -1408,7 +1410,7 @@ function applyShellEvent(event: OrchestrationShellStreamEvent, environmentId: En
         return;
       if (threadRef) {
         disposeThreadDetailSubscriptionByKey(scopedThreadKey(threadRef));
-        useComposerDraftStore.getState().clearDraftThread(threadRef);
+        // Shell removal also covers archive. It proves no permanent deletion.
         useUiStateStore.getState().clearThreadUi(scopedThreadKey(threadRef));
       }
       syncThreadUiStateFromStore();
@@ -2271,6 +2273,7 @@ export async function removeSavedEnvironment(environmentId: EnvironmentId): Prom
   await disconnectSavedEnvironment(environmentId);
   disposeThreadDetailSubscriptionsForEnvironment(environmentId);
   await removeSavedEnvironmentBearerToken(environmentId);
+  retireComposerOutbox(environmentId);
   useSavedEnvironmentRegistryStore.getState().remove(environmentId);
   useSavedEnvironmentRuntimeStore.getState().clear(environmentId);
   useStore.getState().removeEnvironmentState(environmentId);

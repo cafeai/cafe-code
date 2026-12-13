@@ -17,6 +17,10 @@ import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import { attachmentRelativePath } from "../attachmentStore.ts";
 import { readAcceptedCodexSteerRecoveryBarriers } from "../orchestration/codexSteerIntentLedger.ts";
 
+// A deterministic indexed journal lookup binds a server-only failure
+// activity to both the global control sequence and the minted request UUID.
+export const CHECKPOINT_REVERT_SETTLED_PREFIX = "server:checkpoint-revert-settled:";
+
 export interface ThreadFollowUpProjectionState {
   readonly items: readonly OrchestrationQueuedFollowUp[];
   readonly paused: boolean;
@@ -589,7 +593,25 @@ export const isThreadBusyForFollowUpDispatch = Effect.fn("isThreadBusyForFollowU
           AND NOT EXISTS (SELECT 1 FROM orchestration_runtime_recovery_controls rv
             WHERE rv.thread_id = c.thread_id
               AND rv.event_type = 'thread.reverted'
-              AND rv.sequence > c.sequence))
+              AND rv.sequence > c.sequence)
+          -- The retained activity tail and human-readable error text are
+          -- never authority. Require this request's durable safe failure,
+          -- without rewriting the control that also fences runtime recovery.
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_events request
+            JOIN orchestration_events failure INDEXED BY idx_orch_events_command_id
+              ON failure.command_id = ${CHECKPOINT_REVERT_SETTLED_PREFIX} || c.sequence || ':' || request.event_id
+            WHERE request.sequence = c.sequence AND request.stream_id = c.thread_id
+              AND request.aggregate_kind = 'thread' AND request.event_type = c.event_type
+              AND failure.sequence > c.sequence AND failure.stream_id = c.thread_id
+              AND failure.aggregate_kind = 'thread' AND failure.actor_kind = 'server'
+              AND failure.event_type = 'thread.activity-appended'
+              AND json_extract(failure.payload_json, '$.threadId') = c.thread_id
+              AND json_extract(failure.payload_json, '$.activity.kind') = 'checkpoint.revert.failed'
+              AND json_type(failure.payload_json, '$.activity.payload.requestSequence') = 'integer'
+              AND json_extract(failure.payload_json, '$.activity.payload.requestSequence') = c.sequence
+              AND json_extract(failure.payload_json, '$.activity.payload.outcome') IN ('unchanged','compensated')
+          ))
       OR EXISTS (SELECT 1 FROM projection_thread_sessions session
         WHERE session.thread_id = ${threadId}
           AND (session.active_turn_id IS NOT NULL OR session.status IN ('starting','running'))

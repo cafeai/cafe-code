@@ -280,10 +280,73 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
         assert.equal(created.worktree.refName, "feature/worktree");
         assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), "feature/worktree");
 
-        yield* driver.removeWorktree({ cwd, path: worktreePath });
         const fileSystem = yield* FileSystem.FileSystem;
+        const canonical = yield* fileSystem.realPath(worktreePath);
+        const checked: string[] = [];
+        const check = (target: string) =>
+          Effect.sync(() => {
+            checked.push(target);
+          });
+
+        // Even after the last chat is purged, an old forced request cannot
+        // remove a clean worktree. A current explicit request must run the
+        // ownership check on the canonical registered path.
+        const forced = yield* Effect.flip(
+          driver.removeWorktree({ cwd, path: worktreePath, force: true }, check),
+        );
+        assert.include(forced.detail, "without force");
+        assert.deepStrictEqual(checked, []);
+        assert.equal(yield* fileSystem.exists(worktreePath), true);
+        yield* driver.removeWorktree({ cwd, path: worktreePath }, check);
+        assert.deepStrictEqual(checked, [canonical]);
         assert.equal(yield* fileSystem.exists(worktreePath), false);
       }),
+    );
+    it.effect(
+      "protects tracked edits, untracked files and ignored files during explicit removal",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const target = path.join(yield* makeTmpDir(), "worktree with spaces");
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* driver.createWorktree({
+            cwd,
+            path: target,
+            refName: initialBranch,
+            newRefName: "protect-files",
+          });
+          yield* writeTextFile(cwd, ".git/info/exclude", "ignored.local\n");
+          for (const name of ["README.md", "scratch.txt", "ignored.local"]) {
+            // Isolate each kind of local data. A tracked edit cannot mask an
+            // accidental deletion of an ignored file in the next iteration.
+            const contents = `local ${name}\n`;
+            yield* writeTextFile(target, name, contents);
+            const refusal = yield* Effect.flip(
+              driver.removeWorktree({ cwd, path: target }, () => Effect.void),
+            );
+            assert.include(refusal.detail, "local changes");
+            assert.equal(yield* fs.readFileString(path.join(target, name)), contents);
+            if (name === "README.md") yield* writeTextFile(target, name, "# test\n");
+            else yield* fs.remove(path.join(target, name));
+          }
+
+          // A late ownership refusal after a clean status must reach the caller
+          // without Git removal or a retry.
+          const refusal = new GitCommandError({
+            operation: "test.removeWorktree",
+            command: "git worktree remove",
+            cwd,
+            detail: "Ownership changed",
+          });
+          const failure = yield* Effect.flip(
+            driver.removeWorktree({ cwd, path: target }, () => Effect.fail(refusal)),
+          );
+          assert.strictEqual(failure, refusal);
+          assert.equal(yield* fs.exists(target), true);
+        }),
     );
   });
 

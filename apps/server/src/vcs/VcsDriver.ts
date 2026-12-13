@@ -17,10 +17,25 @@ export interface VcsCaptureCheckpointInput {
   readonly checkpointRef: CheckpointRef;
 }
 
+/** Pinned before the first write. Compensation never resolves a moving HEAD
+ * or infers the set of paths to touch from a newly modified working tree. */
+export interface CheckpointRestoreReceipt {
+  readonly from: string;
+  readonly to: string;
+  readonly recovery: string;
+}
+
 export interface VcsRestoreCheckpointInput {
   readonly cwd: string;
   readonly checkpointRef: CheckpointRef;
-  readonly fallbackToHead?: boolean;
+  readonly change:
+    | {
+        readonly mode: "restore";
+        readonly fromCheckpointRef: CheckpointRef;
+        readonly recoveryCheckpointRef: CheckpointRef;
+        readonly beforeWrite: (receipt: CheckpointRestoreReceipt) => void;
+      }
+    | { readonly mode: "compensate"; readonly receipt: CheckpointRestoreReceipt };
 }
 
 export interface VcsDiffCheckpointsInput {
@@ -38,9 +53,7 @@ export interface VcsDeleteCheckpointRefsInput {
 
 export interface VcsCheckpointOps {
   readonly captureCheckpoint: (input: VcsCaptureCheckpointInput) => Effect.Effect<void, VcsError>;
-  readonly hasCheckpointRef: (
-    input: Omit<VcsRestoreCheckpointInput, "fallbackToHead">,
-  ) => Effect.Effect<boolean, VcsError>;
+  readonly hasCheckpointRef: (input: VcsCaptureCheckpointInput) => Effect.Effect<boolean, VcsError>;
   readonly restoreCheckpoint: (
     input: VcsRestoreCheckpointInput,
   ) => Effect.Effect<boolean, VcsError>;
