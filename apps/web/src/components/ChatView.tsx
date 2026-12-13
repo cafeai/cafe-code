@@ -228,6 +228,7 @@ import {
   type SteeringFollowUpViewItem,
 } from "./chat/ChatComposer";
 import { readyComposerFiles, composerFileFromAttachment } from "../attachments/composerFiles";
+import { validateComposerAttachmentsForProvider } from "../attachments/providerImagePolicy";
 import {
   createFollowUpQueuePersistence,
   type FollowUpQueueClaim,
@@ -396,8 +397,6 @@ import {
 // Recognize old saved messages when restoring retries; new image-only messages use empty text.
 const LEGACY_IMAGE_ONLY_BOOTSTRAP_PROMPT =
   "[User attached one or more images without additional text. Respond using the conversation context and the attached image(s).]";
-const FILE_ONLY_BOOTSTRAP_PROMPT =
-  "[User attached files without additional text. Use the conversation context and the attached file copies.]";
 const EMPTY_ACTIVITIES: OrchestrationThreadActivity[] = [];
 const EMPTY_PROPOSED_PLANS: Thread["proposedPlans"] = [];
 const TIMELINE_USER_SCROLL_INTENT_SETTLE_MS = 250;
@@ -5096,6 +5095,16 @@ export default function ChatView(props: ChatViewProps) {
       );
       return null;
     }
+    const attachmentIssue = validateComposerAttachmentsForProvider({
+      provider: sendCtx.selectedProvider,
+      images: sendCtx.images,
+      files,
+      locale: uiLocale,
+    });
+    if (attachmentIssue) {
+      setThreadError(activeThread.id, attachmentIssue);
+      return null;
+    }
     return {
       promptText: promptRef.current,
       images: [...sendCtx.images],
@@ -5134,7 +5143,7 @@ export default function ChatView(props: ChatViewProps) {
       model: snapshot.model,
       models: snapshot.providerModels,
       effort: snapshot.promptEffort,
-      text: snapshot.promptText || (snapshot.files.length > 0 ? FILE_ONLY_BOOTSTRAP_PROMPT : ""),
+      text: snapshot.promptText,
     });
 
   const clearActiveComposerContent = (expected: ComposerThreadDraftState | null) => {
@@ -6625,6 +6634,18 @@ export default function ChatView(props: ChatViewProps) {
       model: ctxSelectedModel,
       modelSelection: ctxSelectedModelSelection,
     } = snapshot;
+    if (resend) {
+      const attachmentIssue = validateComposerAttachmentsForProvider({
+        provider: ctxSelectedProvider,
+        images: composerImages,
+        files: snapshot.files,
+        locale: uiLocale,
+      });
+      if (attachmentIssue) {
+        setThreadError(activeThread.id, attachmentIssue);
+        return;
+      }
+    }
     const promptForSend = snapshot.promptText;
     const { trimmedPrompt: trimmed, hasSendableContent } = deriveComposerSendState({
       prompt: promptForSend,

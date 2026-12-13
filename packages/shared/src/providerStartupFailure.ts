@@ -6,7 +6,12 @@ export type ProviderStartupFailureCategory =
   | "management-tools-attach"
   | "glide-attach"
   | "glide-activate"
-  | "glide-capacity";
+  | "glide-capacity"
+  | "image-attachment-too-large"
+  | "image-attachments-total-too-large"
+  | "image-attachment-unsupported-format"
+  | "image-attachments-unsupported"
+  | "attachments-exceed-limit";
 
 export function readProviderStartupFailureCategory(
   value: unknown,
@@ -17,6 +22,11 @@ export function readProviderStartupFailureCategory(
     case "glide-attach":
     case "glide-activate":
     case "glide-capacity":
+    case "image-attachment-too-large":
+    case "image-attachments-total-too-large":
+    case "image-attachment-unsupported-format":
+    case "image-attachments-unsupported":
+    case "attachments-exceed-limit":
       return value;
     default:
       return undefined;
@@ -50,6 +60,41 @@ export function providerStartupFailureDetail(
     case "glide-capacity":
       return uiText(
         "Glide reached its computer use connection limit.",
+        undefined,
+        undefined,
+        locale,
+      );
+    case "image-attachment-too-large":
+      return uiText(
+        "An attached image exceeds this provider's size limit. Remove or shrink it and try again.",
+        undefined,
+        undefined,
+        locale,
+      );
+    case "image-attachments-total-too-large":
+      return uiText(
+        "The attached images exceed this provider's combined per-message size limit. Remove some images and try again.",
+        undefined,
+        undefined,
+        locale,
+      );
+    case "image-attachment-unsupported-format":
+      return uiText(
+        "This provider does not accept one of the attached image formats. Use PNG, JPEG, or WebP and try again.",
+        undefined,
+        undefined,
+        locale,
+      );
+    case "image-attachments-unsupported":
+      return uiText(
+        "This provider session or model does not accept image attachments. Remove the images or switch models and try again.",
+        undefined,
+        undefined,
+        locale,
+      );
+    case "attachments-exceed-limit":
+      return uiText(
+        "These attachments exceed this provider's attachment count or size limit. Remove some attachments and try again.",
         undefined,
         undefined,
         locale,

@@ -1110,6 +1110,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             provider: PROVIDER,
             operation: method,
             issue: `A Grok prompt accepts at most ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} attachments.`,
+            startupFailureCategory: "attachments-exceed-limit",
           });
         }
         const fileManifest = yield* Effect.tryPromise({
@@ -1157,10 +1158,18 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 bytes.byteLength,
               );
               if (attachmentIssue) {
+                const startupFailureCategory = !attachment.mimeType
+                  .toLowerCase()
+                  .startsWith("image/")
+                  ? ("image-attachment-unsupported-format" as const)
+                  : bytes.byteLength > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+                    ? ("image-attachment-too-large" as const)
+                    : undefined;
                 return yield* new ProviderAdapterRequestError({
                   provider: PROVIDER,
                   method,
                   detail: attachmentIssue,
+                  ...(startupFailureCategory !== undefined ? { startupFailureCategory } : {}),
                 });
               }
               return {

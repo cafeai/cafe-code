@@ -74,6 +74,7 @@ import { codexFailedRootPreparationCommitment } from "../../provider/codexFailed
 import {
   ProviderAdapterProcessError,
   ProviderAdapterRequestError,
+  ProviderAdapterValidationError,
   type ProviderServiceError,
 } from "../../provider/Errors.ts";
 import {
@@ -8575,6 +8576,77 @@ describe("ProviderCommandReactor", () => {
         detail: expectedDetail,
         messageId: "startup-temp-storage-full-message",
         startupFailureCategory: "temp-storage-full",
+      });
+      expect(encodeJsonString(payload)).not.toContain("/private/");
+      expect(thread?.session?.lastError).toBe(expectedDetail);
+    },
+  );
+
+  it.each(["local", "daemon"] as const)(
+    "propagates typed image-attachment-too-large startupFailureCategory from validation error over %s transport",
+    async (transport) => {
+      const harness = await createHarness();
+      const threadId = ThreadId.make("thread-1");
+      const validationError = new ProviderAdapterValidationError({
+        provider: "gemini",
+        operation: "sendTurn",
+        issue: "Private validation prose /private/path/secret.png",
+        startupFailureCategory: "image-attachment-too-large",
+      });
+      const error =
+        transport === "local"
+          ? validationError
+          : toRemoteRequestError(
+              "sendTurn",
+              new ProviderDaemonRpcResponseError(
+                "ProviderAdapterValidationError",
+                `${validationError.message}\n    at /private/synthetic-daemon-stack:1:1`,
+                undefined,
+                undefined,
+                "image-attachment-too-large",
+              ),
+            );
+      const failedSend = Effect.runSync(Deferred.make<boolean>());
+      harness.sendTurn.mockImplementationOnce(() =>
+        Effect.fail(error).pipe(
+          Effect.onExit((exit) => Deferred.succeed(failedSend, Exit.isFailure(exit))),
+        ),
+      );
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make("startup-image-too-large"),
+          threadId,
+          message: {
+            messageId: asMessageId("startup-image-too-large-message"),
+            role: "user",
+            text: "Synthetic oversized image request",
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          createdAt: "2026-01-01T00:00:00.000Z",
+        }),
+      );
+      expect(await harness.awaitOwnedObserver(Deferred.await(failedSend))).toBe(true);
+      await waitFor(async () =>
+        Boolean(
+          (await harness.readThreadDetail(threadId))?.activities.some(
+            (activity) => activity.kind === "provider.turn.start.failed",
+          ),
+        ),
+      );
+      await harness.drain();
+      const thread = await harness.readThreadDetail(threadId);
+      const expectedDetail =
+        "An attached image exceeds this provider's size limit. Remove or shrink it and try again.";
+      const payload = thread?.activities.find(
+        (activity) => activity.kind === "provider.turn.start.failed",
+      )?.payload;
+      expect(payload).toMatchObject({
+        detail: expectedDetail,
+        messageId: "startup-image-too-large-message",
+        startupFailureCategory: "image-attachment-too-large",
       });
       expect(encodeJsonString(payload)).not.toContain("/private/");
       expect(thread?.session?.lastError).toBe(expectedDetail);

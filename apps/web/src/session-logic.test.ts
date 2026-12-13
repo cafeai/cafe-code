@@ -4296,6 +4296,26 @@ describe("unstarted message failure visibility", () => {
     ["glide-attach", "Glide desktop tools could not be attached."],
     ["glide-activate", "Glide desktop tools could not be activated."],
     ["glide-capacity", "Glide reached its computer use connection limit."],
+    [
+      "image-attachment-too-large",
+      "An attached image exceeds this provider's size limit. Remove or shrink it and try again.",
+    ],
+    [
+      "image-attachments-total-too-large",
+      "The attached images exceed this provider's combined per-message size limit. Remove some images and try again.",
+    ],
+    [
+      "image-attachment-unsupported-format",
+      "This provider does not accept one of the attached image formats. Use PNG, JPEG, or WebP and try again.",
+    ],
+    [
+      "image-attachments-unsupported",
+      "This provider session or model does not accept image attachments. Remove the images or switch models and try again.",
+    ],
+    [
+      "attachments-exceed-limit",
+      "These attachments exceed this provider's attachment count or size limit. Remove some attachments and try again.",
+    ],
   ] as const)("shows only fixed public guidance for %s", (startupFailureCategory, detail) => {
     const activity = failure({
       payload: {

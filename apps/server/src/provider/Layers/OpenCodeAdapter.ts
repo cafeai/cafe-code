@@ -1875,6 +1875,7 @@ export function makeOpenCodeAdapter(
           operation: "sendTurn",
           issue:
             "Image attachments require a locally managed OpenCode runtime. The configured server cannot read this backend's private image files.",
+          startupFailureCategory: "image-attachments-unsupported",
         });
       }
       const fileManifest = yield* Effect.tryPromise({

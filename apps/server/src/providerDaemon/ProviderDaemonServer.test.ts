@@ -52,8 +52,9 @@ import { ProviderAdapterRegistry } from "../provider/Services/ProviderAdapterReg
 import {
   ProviderAdapterRequestError,
   ProviderAdapterRewindOutcomeUnknownError,
+  ProviderAdapterValidationError,
+  ProviderValidationError,
 } from "../provider/Errors.ts";
-import { ProviderValidationError } from "../provider/Errors.ts";
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
 import {
   ProviderService,
@@ -4494,5 +4495,115 @@ describe("ProviderDaemonServer", () => {
           }
         }).pipe(Effect.scoped, TestClock.withLive, Effect.provide(sharedBaseLayer));
       }),
+  );
+
+  it.effect(
+    "propagates startupFailureCategory only from exact ProviderAdapterValidationError on sendTurn",
+    () => {
+      const privateDetail = "private-validation-path-never-leaks";
+      let getterReads = 0;
+      const cases = [
+        {
+          name: "valid-category",
+          error: () =>
+            new ProviderAdapterValidationError({
+              provider: "gemini",
+              operation: "sendTurn",
+              issue: `Too large (${privateDetail})`,
+              startupFailureCategory: "image-attachment-too-large",
+            }),
+          expectedCategory: "image-attachment-too-large",
+        },
+        {
+          name: "unknown-category",
+          error: () =>
+            Object.assign(
+              new ProviderAdapterValidationError({
+                provider: "gemini",
+                operation: "sendTurn",
+                issue: "Bad image",
+              }),
+              { startupFailureCategory: "unrecognized-category" },
+            ),
+          expectedCategory: undefined,
+        },
+        {
+          name: "accessor-category",
+          error: () => {
+            const error = new ProviderAdapterValidationError({
+              provider: "gemini",
+              operation: "sendTurn",
+              issue: "Bad image",
+            });
+            Object.defineProperty(error, "startupFailureCategory", {
+              get: () => {
+                getterReads += 1;
+                return "image-attachment-too-large";
+              },
+            });
+            return error;
+          },
+          expectedCategory: undefined,
+        },
+        {
+          name: "inherited-category",
+          error: () => {
+            const error = new ProviderAdapterValidationError({
+              provider: "gemini",
+              operation: "sendTurn",
+              issue: "Bad image",
+            });
+            const proto = Object.create(Object.getPrototypeOf(error));
+            Object.defineProperty(proto, "startupFailureCategory", {
+              value: "image-attachment-too-large",
+            });
+            Object.setPrototypeOf(error, proto);
+            return error;
+          },
+          expectedCategory: undefined,
+        },
+      ] as const;
+      let index = 0;
+      const providerService: ProviderServiceShape = {
+        ...mockProviderService,
+        sendTurn: () => Effect.suspend(() => Effect.fail(cases[index]!.error())),
+      };
+      return Effect.gen(function* () {
+        const port = yield* startProviderDaemonServerOnEphemeralPort({
+          host: "127.0.0.1",
+          token: TEST_TOKEN,
+          version: "0.0.0-test",
+        });
+        for (index = 0; index < cases.length; index += 1) {
+          const testCase = cases[index]!;
+          const response = yield* Effect.promise(() =>
+            fetch(`http://127.0.0.1:${port}/api/provider-daemon/rpc`, {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${TEST_TOKEN}`,
+                "content-type": "application/json",
+              },
+              body: encodeProviderDaemonRpcRequestJson({
+                method: "sendTurn",
+                commandId: `validation-category-case-${index}`,
+                payload: {
+                  threadId: ThreadId.make("validation-category-thread"),
+                  input: "Check attachment",
+                },
+              }),
+            }),
+          );
+          assert.equal(response.status, 400);
+          const envelope = decodeProviderDaemonRpcEnvelopeJson(
+            yield* Effect.promise(() => response.text()),
+          );
+          assert.isFalse(envelope.ok);
+          if (envelope.ok) return yield* Effect.die("Expected failed RPC envelope");
+          assert.equal(envelope.error.tag, "ProviderAdapterValidationError");
+          assert.equal(envelope.error.startupFailureCategory, testCase.expectedCategory);
+        }
+        assert.equal(getterReads, 0);
+      }).pipe(Effect.scoped, Effect.provide(makeProviderDaemonServerTestLayer(providerService)));
+    },
   );
 });

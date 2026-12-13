@@ -34,9 +34,6 @@ import {
   CHAT_IMAGE_MAX_BYTES,
   ProviderDriverKind,
   ProviderInstanceId,
-  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES,
 } from "@cafecode/contracts";
 import { createModelSelection, normalizeModelSlug } from "@cafecode/shared/model";
@@ -68,6 +65,7 @@ import {
 import { deriveComposerSendState, readFileAsDataUrl } from "../ChatView.logic";
 import {
   type ComposerImageAttachment,
+  type ComposerThreadTarget,
   type DraftId,
   type PersistedComposerImageAttachment,
   useComposerDraftStore,
@@ -103,6 +101,15 @@ import { ComposerAttachImageButton } from "./ComposerAttachImageButton";
 import { FileAttachmentPendingPill, FileAttachmentPill } from "./FileAttachmentPill";
 import { uploadFileAttachment } from "../../attachments/fileAttachments";
 import { isComposerImageFile, type ComposerFileAttachment } from "../../attachments/composerFiles";
+import {
+  isOptimizableComposerImageFile,
+  optimizeComposerImageFile,
+} from "../../attachments/imageOptimization";
+import {
+  formatAttachmentSizeLimitLabel,
+  getImageOptimizeTargetBytes,
+  getProviderAttachmentPolicy,
+} from "../../attachments/providerImagePolicy";
 import { ComposerDictationButton } from "./ComposerDictationButton";
 import { ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { ComposerPendingApprovalPanel } from "./ComposerPendingApprovalPanel";
@@ -198,13 +205,17 @@ import { ProviderUsageResetButton } from "../ProviderUsageResetButton";
 import { dictationStatusQueryOptions } from "../../lib/dictationReactQuery";
 import { domSnapshot, mobileDebugLog } from "../../lib/mobileDebugLog";
 
-function getIMAGE_SIZE_LIMIT_LABEL() {
-  return uiText("{value0}MB", {
-    value0: Math.round(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES / (1024 * 1024)),
-  });
-}
-
 const COMPOSER_PATH_QUERY_DEBOUNCE_MS = 120;
+
+function isSameComposerDraftTarget(
+  left: ComposerThreadTarget,
+  right: ComposerThreadTarget,
+): boolean {
+  if (typeof left === "string" || typeof right === "string") {
+    return left === right;
+  }
+  return left.environmentId === right.environmentId && left.threadId === right.threadId;
+}
 function getPENDING_ANSWER_PLACEHOLDER() {
   return uiText("Type an answer, or leave blank to use the selection");
 }
@@ -1238,6 +1249,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerImages = composerDraft.images;
   const composerFiles = composerDraft.files;
   const [fileDraftPersistenceFailed, setFileDraftPersistenceFailed] = useState(false);
+  const [optimizingImageCount, setOptimizingImageCount] = useState(0);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+  const latestComposerOwnerRef = useRef<{
+    target: ComposerThreadTarget;
+    threadId: ThreadId | null;
+  }>({
+    target: composerDraftTarget,
+    threadId: activeThreadId,
+  });
+  latestComposerOwnerRef.current = {
+    target: composerDraftTarget,
+    threadId: activeThreadId,
+  };
   useEffect(() => {
     if (composerFiles.length === 0) {
       setFileDraftPersistenceFailed(false);
@@ -1251,11 +1281,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       file.environmentId !== environmentId ||
       file.targetThreadId !== activeThreadId,
   );
+  const blockedComposerAttachments = blockedComposerFiles || optimizingImageCount > 0;
   const nonPersistedComposerImageIds = composerDraft.nonPersistedImageIds;
 
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
-  const addComposerDraftImage = useComposerDraftStore((store) => store.addImage);
-  const addComposerDraftImages = useComposerDraftStore((store) => store.addImages);
   const removeComposerDraftImage = useComposerDraftStore((store) => store.removeImage);
   const clearComposerDraftPersistedAttachments = useComposerDraftStore(
     (store) => store.clearPersistedAttachments,
@@ -2359,20 +2388,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [composerDraftTarget, setComposerDraftPrompt],
   );
 
-  const addComposerImage = useCallback(
-    (image: ComposerImageAttachment) => {
-      addComposerDraftImage(composerDraftTarget, image);
-    },
-    [composerDraftTarget, addComposerDraftImage],
-  );
-
-  const addComposerImagesToDraft = useCallback(
-    (images: ComposerImageAttachment[]) => {
-      addComposerDraftImages(composerDraftTarget, images);
-    },
-    [composerDraftTarget, addComposerDraftImages],
-  );
-
   const removeComposerImageFromDraft = useCallback(
     (imageId: string) => {
       removeComposerDraftImage(composerDraftTarget, imageId);
@@ -2759,7 +2774,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // Dictation owns its own connecting/recording/finalizing state. Reusing its
   // transcript edit lock as the send button's busy state incorrectly rendered
   // a "Sending" spinner before Cafe had dispatched any message.
-  const isComposerPrimaryActionBusy = isSendBusy || blockedComposerFiles;
+  const isComposerPrimaryActionBusy = isSendBusy || blockedComposerAttachments;
   const previousComposerEditorDisabledRef = useRef(composerEditorDisabled);
 
   const resolveActiveComposerTrigger = useCallback((): {
@@ -3024,7 +3039,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const runSubmitComposer = useCallback(
     async (event?: { preventDefault: () => void }) => {
-      if (blockedComposerFiles || props.queueEditing) {
+      if (blockedComposerAttachments || props.queueEditing) {
         event?.preventDefault();
         return;
       }
@@ -3048,7 +3063,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onSend,
       requestComposerEditorFocus,
       settlePostSubmitInterruptGuard,
-      blockedComposerFiles,
+      blockedComposerAttachments,
       props.queueEditing,
     ],
   );
@@ -3074,7 +3089,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const runSteerComposer = useCallback(
     async (event?: { preventDefault: () => void }) => {
-      if (blockedComposerFiles || props.queueEditing) {
+      if (blockedComposerAttachments || props.queueEditing) {
         event?.preventDefault();
         return;
       }
@@ -3094,7 +3109,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       isOnScreenKeyboardDevice,
       onSteer,
       requestComposerEditorFocus,
-      blockedComposerFiles,
+      blockedComposerAttachments,
       props.queueEditing,
     ],
   );
@@ -3404,6 +3419,133 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
   };
 
+  const commitComposerFiles = (
+    files: File[],
+    owner: {
+      readonly target: ComposerThreadTarget;
+      readonly threadId: ThreadId;
+      readonly environmentId: EnvironmentId;
+      readonly provider: ProviderDriverKind;
+    },
+  ) => {
+    const policy = getProviderAttachmentPolicy(owner.provider);
+    const nextImages: ComposerImageAttachment[] = [];
+    const store = useComposerDraftStore.getState();
+    const currentDraft = store.getComposerDraft(owner.target);
+    const nextFiles: ComposerFileAttachment[] = [];
+    let nextAttachmentCount =
+      (currentDraft?.images.length ?? 0) + (currentDraft?.files.length ?? 0);
+    let totalImageBytes = (currentDraft?.images ?? []).reduce(
+      (sum, image) => sum + image.sizeBytes,
+      0,
+    );
+    let totalBytes =
+      totalImageBytes + (currentDraft?.files ?? []).reduce((sum, file) => sum + file.sizeBytes, 0);
+    let error: string | null = null;
+    for (const file of files) {
+      const isImage = isComposerImageFile(file);
+      if (isImage && !policy.allowedImageMimeTypes.has(file.type.toLowerCase())) {
+        error = uiText(
+          "''{name}'' uses an image format not supported by this provider. Use PNG, JPEG, or WebP.",
+          { name: file.name || "image" },
+          undefined,
+          uiLocale,
+        );
+        continue;
+      }
+      const limit = isImage ? policy.maxImageBytes : policy.maxFileBytes;
+      if (file.size > limit) {
+        error = uiText(
+          "''{name}'' exceeds the {limit} attachment limit.",
+          {
+            name: file.name,
+            limit: formatAttachmentSizeLimitLabel(limit, uiLocale),
+          },
+          undefined,
+          uiLocale,
+        );
+        continue;
+      }
+      if (nextAttachmentCount >= policy.maxAttachments) {
+        error = uiText(
+          "You can attach up to {limit} files or images per message.",
+          {
+            limit: policy.maxAttachments,
+          },
+          undefined,
+          uiLocale,
+        );
+        break;
+      }
+      if (
+        isImage &&
+        policy.maxTurnImageBytes < policy.maxTotalAttachmentBytes &&
+        totalImageBytes + file.size > policy.maxTurnImageBytes
+      ) {
+        error = uiText(
+          "Combined images exceed this provider's {limit} limit.",
+          { limit: formatAttachmentSizeLimitLabel(policy.maxTurnImageBytes, uiLocale) },
+          undefined,
+          uiLocale,
+        );
+        continue;
+      }
+      if (totalBytes + file.size > policy.maxTotalAttachmentBytes) {
+        error =
+          policy.maxTotalAttachmentBytes === PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES
+            ? uiText("Combined attachments exceed the 80MB limit.", undefined, undefined, uiLocale)
+            : uiText(
+                "Combined attachments exceed this provider's {limit} limit.",
+                { limit: formatAttachmentSizeLimitLabel(policy.maxTotalAttachmentBytes, uiLocale) },
+                undefined,
+                uiLocale,
+              );
+        continue;
+      }
+      totalBytes += file.size;
+      if (isImage) {
+        totalImageBytes += file.size;
+      }
+      nextAttachmentCount += 1;
+      if (!isImage) {
+        nextFiles.push({
+          id: randomUUID(),
+          environmentId: owner.environmentId,
+          targetThreadId: owner.threadId,
+          name: file.name || "file",
+          mimeType: file.type || "application/octet-stream",
+          sizeBytes: file.size,
+          status: "uploading",
+          file,
+        });
+        continue;
+      }
+      const previewUrl = URL.createObjectURL(file);
+      nextImages.push({
+        type: "image",
+        id: randomUUID(),
+        name: file.name || "image",
+        mimeType: file.type,
+        sizeBytes: file.size,
+        previewUrl,
+        file,
+      });
+    }
+    if (nextImages.length === 1 && nextImages[0]) {
+      store.addImage(owner.target, nextImages[0]);
+    } else if (nextImages.length > 1) {
+      store.addImages(owner.target, nextImages);
+    }
+    if (nextFiles.length > 0) {
+      store.setFiles(owner.target, [
+        ...(store.getComposerDraft(owner.target)?.files ?? []),
+        ...nextFiles,
+      ]);
+      for (const file of nextFiles) queueFileUpload(file);
+    }
+    setThreadError(owner.threadId, error);
+  };
+
   const addComposerImages = (files: File[]) => {
     if (!activeThreadId || files.length === 0) return;
     if (isSendBusy) {
@@ -3430,92 +3572,58 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       });
       return;
     }
-    const nextImages: ComposerImageAttachment[] = [];
-    const currentDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
-    const nextFiles: ComposerFileAttachment[] = [];
-    let nextImageCount = (currentDraft?.images.length ?? 0) + (currentDraft?.files.length ?? 0);
-    let totalBytes = [...(currentDraft?.images ?? []), ...(currentDraft?.files ?? [])].reduce(
-      (sum, file) => sum + file.sizeBytes,
-      0,
+    const owner = {
+      target: composerDraftTarget,
+      threadId: activeThreadId,
+      environmentId,
+      provider: selectedProvider,
+    } as const;
+    const policy = getProviderAttachmentPolicy(owner.provider);
+    const targetMaxBytes = getImageOptimizeTargetBytes(owner.provider);
+    const needsOptimization = files.some(
+      (file) =>
+        isComposerImageFile(file) &&
+        policy.allowedImageMimeTypes.has(file.type.toLowerCase()) &&
+        isOptimizableComposerImageFile(file, targetMaxBytes),
     );
-    let error: string | null = null;
-    for (const file of files) {
-      const isImage = isComposerImageFile(file);
-      const limit = isImage
-        ? PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
-        : PROVIDER_SEND_TURN_MAX_FILE_BYTES;
-      if (file.size > limit) {
-        error = uiText(
-          "''{name}'' exceeds the {limit} attachment limit.",
-          {
-            name: file.name,
-            limit: isImage ? uiPresentation.getIMAGE_SIZE_LIMIT_LABEL() : "25MB",
-          },
-          undefined,
-          uiLocale,
-        );
-        continue;
-      }
-      if (nextImageCount >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
-        error = uiText(
-          "You can attach up to {limit} files or images per message.",
-          {
-            limit: PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-          },
-          undefined,
-          uiLocale,
-        );
-        break;
-      }
-      if (totalBytes + file.size > PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES) {
-        error = uiText(
-          "Combined attachments exceed the 80MB limit.",
-          undefined,
-          undefined,
-          uiLocale,
-        );
-        continue;
-      }
-      totalBytes += file.size;
-      nextImageCount += 1;
-      if (!isImage) {
-        nextFiles.push({
-          id: randomUUID(),
-          environmentId,
-          targetThreadId: activeThreadId,
-          name: file.name || "file",
-          mimeType: file.type || "application/octet-stream",
-          sizeBytes: file.size,
-          status: "uploading",
-          file,
-        });
-        continue;
-      }
-      const previewUrl = URL.createObjectURL(file);
-      nextImages.push({
-        type: "image",
-        id: randomUUID(),
-        name: file.name || "image",
-        mimeType: file.type,
-        sizeBytes: file.size,
-        previewUrl,
-        file,
-      });
+    if (!needsOptimization) {
+      commitComposerFiles(files, owner);
+      return;
     }
-    if (nextImages.length === 1 && nextImages[0]) {
-      addComposerImage(nextImages[0]);
-    } else if (nextImages.length > 1) {
-      addComposerImagesToDraft(nextImages);
-    }
-    if (nextFiles.length > 0) {
-      const store = useComposerDraftStore.getState();
-      store.setFiles(composerDraftTarget, [
-        ...(store.getComposerDraft(composerDraftTarget)?.files ?? []),
-        ...nextFiles,
-      ]);
-      for (const file of nextFiles) queueFileUpload(file);
-    }
-    setThreadError(activeThreadId, error);
+    setOptimizingImageCount((count) => count + 1);
+    void (async () => {
+      try {
+        const preparedFiles: File[] = [];
+        for (const file of files) {
+          if (
+            isComposerImageFile(file) &&
+            policy.allowedImageMimeTypes.has(file.type.toLowerCase()) &&
+            isOptimizableComposerImageFile(file, targetMaxBytes)
+          ) {
+            const result = await optimizeComposerImageFile(file, {
+              targetMaxBytes,
+              hardMaxBytes: policy.maxImageBytes,
+              allowedMimeTypes: policy.allowedImageMimeTypes,
+            });
+            preparedFiles.push(result.file);
+          } else {
+            preparedFiles.push(file);
+          }
+        }
+        if (
+          !isMountedRef.current ||
+          !isSameComposerDraftTarget(latestComposerOwnerRef.current.target, owner.target) ||
+          latestComposerOwnerRef.current.threadId !== owner.threadId
+        ) {
+          return;
+        }
+        commitComposerFiles(preparedFiles, owner);
+      } finally {
+        if (isMountedRef.current) {
+          setOptimizingImageCount((count) => Math.max(0, count - 1));
+        }
+      }
+    })();
   };
 
   const removeComposerImage = (imageId: string) => {
@@ -4306,7 +4414,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   type="button"
                   size="sm"
                   disabled={
-                    isSendBusy || blockedComposerFiles || !composerSendState.hasSendableContent
+                    isSendBusy ||
+                    blockedComposerAttachments ||
+                    !composerSendState.hasSendableContent
                   }
                   onClick={props.onSaveQueueEdit}
                 >
@@ -4748,7 +4858,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 const UI_PRESENTATION_SOURCES = {
   STEERING_DELIVERY_PRESENTATION,
   automaticSteerRetryStatus,
-  getIMAGE_SIZE_LIMIT_LABEL,
   getPENDING_ANSWER_PLACEHOLDER,
   queuedAutomaticSteerCountLabel,
   queuedMessageCountLabel,

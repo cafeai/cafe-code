@@ -5429,7 +5429,7 @@ describe("ChatView full app (composer)", () => {
     }
   });
 
-  it("keeps pending and failed document uploads visible and blocks sending until retry succeeds", async (context) => {
+  it("blocks pending and failed uploads, then sends the retried document without text", async (context) => {
     let releaseFailure: (() => void) | undefined;
     const failureGate = new Promise<void>((resolve) => {
       releaseFailure = resolve;
@@ -5610,6 +5610,8 @@ describe("ChatView full app (composer)", () => {
       await owner.own("layout", () => waitForLayout());
       expect(turnRequests()).toHaveLength(0);
       owner.assertActive();
+      // Keep the typed prompt for both blocked submissions, then send only the file.
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, "");
       buttonWithText("Retry upload")!.click();
       const retry = await owner.own("request", () => retryAdmission);
       // The original short state poll is meaningful after the exact existing
@@ -5635,7 +5637,16 @@ describe("ChatView full app (composer)", () => {
       await owner.own("receipt", () =>
         vi.waitFor(() => {
           expect(turnRequests()).toHaveLength(1);
-          expect(turnRequests()[0]).toMatchObject({ message: { attachments: [attachment] } });
+          expect(turnRequests()[0]).toMatchObject({
+            message: { text: "", attachments: [attachment] },
+          });
+          const pill = document.querySelector(
+            '[data-message-role="user"] [data-file-attachment="true"]',
+          );
+          expect(pill?.textContent).toContain(attachment.name);
+          expect(
+            pill?.closest("[data-message-id]")?.querySelector("[data-user-message-body]"),
+          ).toBeNull();
         }),
       );
     });

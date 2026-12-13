@@ -440,6 +440,63 @@ describe("RemoteProviderService", () => {
     }
   });
 
+  it("preserves startupFailureCategory only from an own decoded sendTurn or startSession RPC error", () => {
+    const validResponse = new ProviderDaemonRpcResponseError(
+      "ProviderAdapterValidationError",
+      "Validation failed.",
+      undefined,
+      undefined,
+      "image-attachment-too-large",
+    );
+    assert.equal(
+      toRemoteRequestError("sendTurn", validResponse).startupFailureCategory,
+      "image-attachment-too-large",
+    );
+    assert.equal(
+      toRemoteRequestError("startSession", validResponse).startupFailureCategory,
+      "image-attachment-too-large",
+    );
+    assert.equal(
+      toRemoteRequestError("steerTurn", validResponse).startupFailureCategory,
+      undefined,
+    );
+
+    const foreignTag = new ProviderDaemonRpcResponseError(
+      "ProviderValidationError",
+      "Validation failed.",
+      undefined,
+      undefined,
+      "image-attachment-too-large",
+    );
+    assert.equal(toRemoteRequestError("sendTurn", foreignTag).startupFailureCategory, undefined);
+
+    let getterReads = 0;
+    const accessor = new ProviderDaemonRpcResponseError(
+      "ProviderAdapterValidationError",
+      "Validation failed.",
+    );
+    Object.defineProperty(accessor, "startupFailureCategory", {
+      get: () => {
+        getterReads += 1;
+        return "image-attachment-too-large";
+      },
+    });
+    assert.equal(toRemoteRequestError("sendTurn", accessor).startupFailureCategory, undefined);
+
+    const inherited = new ProviderDaemonRpcResponseError(
+      "ProviderAdapterValidationError",
+      "Validation failed.",
+    );
+    Object.setPrototypeOf(
+      inherited,
+      Object.create(Object.getPrototypeOf(inherited), {
+        startupFailureCategory: { value: "image-attachment-too-large" },
+      }),
+    );
+    assert.equal(toRemoteRequestError("sendTurn", inherited).startupFailureCategory, undefined);
+    assert.equal(getterReads, 0);
+  });
+
   it.effect(
     "cold failed-root RPC requires the exact authenticated owner capability and complete failure identity before delivery",
     () =>

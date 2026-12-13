@@ -4690,6 +4690,7 @@ const buildUserMessageEffect = Effect.fn("buildUserMessageEffect")(function* (
         provider: PROVIDER,
         method: dependencies.method,
         detail: `Unsupported Claude image attachment type '${attachment.mimeType}'.`,
+        startupFailureCategory: "image-attachment-unsupported-format",
       });
     }
 

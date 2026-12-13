@@ -64,7 +64,11 @@ import {
   resolveThreadWorkspaceDirectories,
 } from "../../checkpointing/Utils.ts";
 import { increment, orchestrationEventsProcessedTotal } from "../../observability/Metrics.ts";
-import { ProviderAdapterProcessError, ProviderAdapterRequestError } from "../../provider/Errors.ts";
+import {
+  ProviderAdapterProcessError,
+  ProviderAdapterRequestError,
+  ProviderAdapterValidationError,
+} from "../../provider/Errors.ts";
 import type { ProviderServiceError } from "../../provider/Errors.ts";
 import { hasLiveProviderRuntimeOwner } from "../../provider/providerRuntimeOwnerEvidence.ts";
 import { sessionLifecycleSnapshot, isSupersededSessionLifecycle } from "../sessionLifecycle.ts";
@@ -163,6 +167,7 @@ class ManualCompactionUnavailableError extends Data.TaggedError(
 
 const isProviderAdapterRequestError = Schema.is(ProviderAdapterRequestError);
 const isProviderAdapterProcessError = Schema.is(ProviderAdapterProcessError);
+const isProviderAdapterValidationError = Schema.is(ProviderAdapterValidationError);
 const isProviderDriverKind = Schema.is(ProviderDriverKind);
 
 /**
@@ -496,6 +501,13 @@ function findProviderAdapterProcessError(
     }
   }
   return undefined;
+}
+
+function findProviderAdapterValidationError(
+  cause: Cause.Cause<unknown>,
+): ProviderAdapterValidationError | undefined {
+  const failReason = cause.reasons.find(Cause.isFailReason);
+  return isProviderAdapterValidationError(failReason?.error) ? failReason.error : undefined;
 }
 
 function sanitizeProviderFailureDetail(detail: string, processFailure = false): string {
@@ -3809,13 +3821,16 @@ const make = Effect.gen(function* () {
         // an arbitrary defect into the persisted work log or session banner.
         const requestError = findProviderAdapterRequestError(cause);
         const processError = findProviderAdapterProcessError(cause);
+        const validationError = findProviderAdapterValidationError(cause);
         const startupFailureCategory = readProviderStartupFailureCategory(
-          processError?.startupFailureCategory ?? requestError?.startupFailureCategory,
+          processError?.startupFailureCategory ??
+            requestError?.startupFailureCategory ??
+            validationError?.startupFailureCategory,
         );
         const detail =
           startupFailureCategory !== undefined
             ? providerStartupFailureDetail(startupFailureCategory)
-            : requestError || processError
+            : requestError || processError || validationError
               ? formatFailureDetail(cause)
               : "Cafe Code could not start this turn. Check the provider connection before trying again.";
         return setThreadSessionErrorOnTurnStartFailure({

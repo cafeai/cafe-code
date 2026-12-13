@@ -12,6 +12,7 @@ import {
   TurnId,
   type AxiomSettings,
   type ProviderApprovalDecision,
+  type ProviderDaemonStartupFailureCategory,
   type ProviderRuntimeEvent,
   type ProviderSession,
   type ProviderSecurityNativeRefreshInput,
@@ -368,8 +369,17 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             new ProviderAdapterSessionNotFoundError({ provider: PROVIDER, threadId: id }),
           );
     });
-  const invalid = (operation: string, issue: string) =>
-    new ProviderAdapterValidationError({ provider: PROVIDER, operation, issue });
+  const invalid = (
+    operation: string,
+    issue: string,
+    startupFailureCategory?: ProviderDaemonStartupFailureCategory,
+  ) =>
+    new ProviderAdapterValidationError({
+      provider: PROVIDER,
+      operation,
+      issue,
+      ...(startupFailureCategory !== undefined ? { startupFailureCategory } : {}),
+    });
   const native = <A>(
     ctx: SessionContext,
     method: string,
@@ -1544,11 +1554,22 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
           if (!model || !isAdmittedAxiomProvider(model.providerId))
             return yield* invalid("sendTurn", "Select a model in Axiom's current catalog.");
           yield* native(ctx, "session/config", applyAxiomSelection(ctx.runtime, selection, model));
+          const requestedAttachments = input.attachments ?? [];
           if (
-            (input.attachments?.length ?? 0) > 8 ||
-            (input.attachments ?? []).reduce((sum, attachment) => sum + attachment.sizeBytes, 0) >
+            requestedAttachments.some(
+              (attachment) => attachment.type === "image" && attachment.sizeBytes > 5 * 1024 * 1024,
+            )
+          )
+            return yield* invalid(
+              "sendTurn",
+              "Axiom accepts up to eight attachments: 5 MiB per image, 10 MiB per file and 16 MiB in total.",
+              "image-attachment-too-large",
+            );
+          if (
+            requestedAttachments.length > 8 ||
+            requestedAttachments.reduce((sum, attachment) => sum + attachment.sizeBytes, 0) >
               16 * 1024 * 1024 ||
-            (input.attachments ?? []).some(
+            requestedAttachments.some(
               (attachment) =>
                 attachment.sizeBytes > (attachment.type === "image" ? 5 : 10) * 1024 * 1024,
             )
@@ -1556,12 +1577,13 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
             return yield* invalid(
               "sendTurn",
               "Axiom accepts up to eight attachments: 5 MiB per image, 10 MiB per file and 16 MiB in total.",
+              "attachments-exceed-limit",
             );
           const attachments: Array<
             | { kind: "image"; name: string; image: { mimeType: string; data: string } }
             | { kind: "file"; name: string; file: { name: string; mimeType: string; data: string } }
           > = [];
-          for (const attachment of input.attachments ?? []) {
+          for (const attachment of requestedAttachments) {
             if (
               attachment.type === "image"
                 ? !model.supportsImages
@@ -1570,6 +1592,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
               return yield* invalid(
                 "sendTurn",
                 "The selected Axiom model does not accept this attachment type.",
+                attachment.type === "image" ? "image-attachments-unsupported" : undefined,
               );
             const path = resolveAttachmentPath({
               attachmentsDir: serverConfig.attachmentsDir,

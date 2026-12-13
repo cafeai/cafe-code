@@ -1164,4 +1164,28 @@ describe("Axiom scoped ACP adapter", () => {
       });
     }).pipe(Effect.provide(layer), Effect.scoped),
   );
+  it.effect("classifies oversized Axiom image attachments with startupFailureCategory", () =>
+    Effect.gen(function* () {
+      const { adapter } = yield* setup;
+      const failure = yield* adapter
+        .sendTurn({
+          threadId,
+          input: "Check image",
+          attachments: [
+            {
+              type: "image",
+              id: `${threadId}-00000000-0000-4000-8000-000000000001`,
+              name: "oversized.png",
+              mimeType: "image/png",
+              sizeBytes: 5 * 1024 * 1024 + 1,
+            },
+          ],
+        })
+        .pipe(Effect.flip);
+      expect(failure).toMatchObject({
+        _tag: "ProviderAdapterValidationError",
+        startupFailureCategory: "image-attachment-too-large",
+      });
+    }).pipe(Effect.provide(layer), Effect.scoped),
+  );
 });
