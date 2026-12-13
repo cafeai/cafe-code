@@ -1,12 +1,25 @@
 import { DEFAULT_BRAND_WORDMARK_PREFIX } from "@cafecode/contracts/settings";
 import { uiText } from "@cafecode/shared/i18n";
 
+import { APP_STAGE_LABEL } from "~/branding";
 import { useUiLocale } from "~/i18n";
 import { useSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 
-export const SIDEBAR_STAGE_BADGE_CLASS_NAME =
-  "rounded-full bg-muted px-1.5 py-0.5 text-2xs leading-none font-medium text-subtle-foreground";
+export function SidebarReleaseBadge({ className }: { className?: string }) {
+  if (APP_STAGE_LABEL === "Dev") return null;
+
+  return (
+    <span
+      className={cn(
+        "rounded-full bg-muted px-1.5 py-0.5 text-2xs leading-none font-medium text-subtle-foreground",
+        className,
+      )}
+    >
+      {APP_STAGE_LABEL}
+    </span>
+  );
+}
 
 /**
  * The sidebar wordmark: the branding prefix in bold, then "Code". Pass

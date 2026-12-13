@@ -82,8 +82,8 @@ import { useWorkspaceProjects, useWorkspaceSidebarThreads } from "../environment
 import { WorkspaceEnvironmentSelector } from "./WorkspaceEnvironmentSelector";
 import { isElectron } from "../env";
 import { getLocalShellCapabilities } from "../localCapabilities";
-import { APP_STAGE_LABEL, APP_VERSION } from "../branding";
-import { CafeCodeWordmark, SIDEBAR_STAGE_BADGE_CLASS_NAME } from "./CafeCodeWordmark";
+import { APP_VERSION } from "../branding";
+import { CafeCodeWordmark, SidebarReleaseBadge } from "./CafeCodeWordmark";
 import { useSidebarImage } from "../hooks/useSidebarImage";
 import { useSidebarGlow } from "../sidebarGlow";
 import { cn, isMacPlatform, newCommandId, newThreadId } from "../lib/utils";
@@ -4031,9 +4031,6 @@ function SortableProjectItem({
   );
 }
 
-/** The release-stage chip beside the wordmark. Sentence case at the 11px
- * minimum keeps it readable instead of an 8px letter-spaced caption. */
-
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
 }: {
@@ -4067,14 +4064,9 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
                 )}
               >
                 <CafeCodeWordmark className={cn(isMacDesktop && "min-w-0 shrink truncate")} />
-                <span
-                  className={cn(
-                    SIDEBAR_STAGE_BADGE_CLASS_NAME,
-                    isMacDesktop && "shrink-0 @max-[150px]/sidebar-header:hidden",
-                  )}
-                >
-                  {APP_STAGE_LABEL}
-                </span>
+                <SidebarReleaseBadge
+                  className={cn(isMacDesktop && "shrink-0 @max-[150px]/sidebar-header:hidden")}
+                />
               </span>
             ) : (
               <Link
@@ -4083,7 +4075,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
                 to="/"
               >
                 <CafeCodeWordmark />
-                <span className={SIDEBAR_STAGE_BADGE_CLASS_NAME}>{APP_STAGE_LABEL}</span>
+                <SidebarReleaseBadge />
               </Link>
             )
           }
