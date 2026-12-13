@@ -783,4 +783,78 @@ describe("GlobalMcpOAuthCoordinator & testGlobalMcpServer", () => {
       suggestedName: null,
     });
   });
+
+  it("preserves refresh tokens across transient refresh errors and wipes tokens/client only on permanent OAuth rejections", async (context) => {
+    const store = makeTempStore(context);
+    const mock = await startMockOAuthMcpServer(context, { rotateRefreshToken: true });
+    const coordinator = new GlobalMcpOAuthCoordinator(store);
+
+    const saved = await store.save({
+      name: GlobalMcpServerName.make("linear"),
+      enabled: true,
+      transport: "http",
+      url: mock.mcpUrl,
+      authMode: "oauth",
+      headers: [],
+    });
+    const flow = await coordinator.startOAuth({
+      id: saved.id,
+      defaultOrigin: "http://127.0.0.1:3773",
+    });
+    const issued = mock.issueAuthorizationCode(flow.authorizationUrl);
+    await coordinator.handleCallback({ state: issued.state, code: issued.code, iss: mock.issuer });
+    const initialToken = mock.getCurrentAccessToken();
+
+    // 1) Transient timeout / network failure during refresh must throw connection_failed
+    //    AND keep the refresh_token intact so the next request recovers automatically.
+    await expect(
+      ensureFreshOAuthAccessToken({
+        store,
+        serverId: saved.id,
+        forceRefresh: true,
+        failedAccessToken: initialToken,
+        fetchFn: async () => {
+          throw new Error("Request timed out.");
+        },
+      }),
+    ).rejects.toMatchObject({ code: "connection_failed" });
+
+    const afterTransient = await store.getResolved(saved.id);
+    expect(afterTransient?.transport).toBe("http");
+    if (afterTransient?.transport === "http") {
+      expect(afterTransient.oauth?.tokens?.refresh_token).toBeTruthy();
+      expect(afterTransient.oauth?.clientInformation).toBeDefined();
+    }
+
+    // Next attempt against healthy server succeeds using the preserved refresh_token!
+    const recovered = await ensureFreshOAuthAccessToken({
+      store,
+      serverId: saved.id,
+      forceRefresh: true,
+      failedAccessToken: initialToken,
+    });
+    expect(recovered.refreshed).toBe(true);
+    expect(recovered.accessToken).toBe(mock.getCurrentAccessToken());
+
+    // 2) Permanent invalid_client clears BOTH tokens AND stale DCR clientInformation.
+    await expect(
+      ensureFreshOAuthAccessToken({
+        store,
+        serverId: saved.id,
+        forceRefresh: true,
+        failedAccessToken: recovered.accessToken,
+        fetchFn: async () =>
+          new Response(JSON.stringify({ error: "invalid_client" }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          }),
+      }),
+    ).rejects.toMatchObject({ code: "oauth_failed" });
+
+    const afterInvalidClient = await store.getResolved(saved.id);
+    if (afterInvalidClient?.transport === "http") {
+      expect(afterInvalidClient.oauth?.tokens).toBeUndefined();
+      expect(afterInvalidClient.oauth?.clientInformation).toBeUndefined();
+    }
+  });
 });

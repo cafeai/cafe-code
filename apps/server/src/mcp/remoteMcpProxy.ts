@@ -5,18 +5,21 @@
 import { createHash, randomBytes } from "node:crypto";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
-import type {
-  GlobalMcpProviderKind,
-  GlobalMcpServerId,
-  GlobalMcpServerName,
+import {
+  GlobalMcpError,
+  type GlobalMcpProviderKind,
+  type GlobalMcpServerId,
+  type GlobalMcpServerName,
 } from "@cafecode/contracts";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import { ServerConfig } from "../config.ts";
 import { ensureFreshOAuthAccessToken } from "./globalMcpOAuth.ts";
 import { GlobalMcpStore, type ResolvedGlobalMcpHttpServer } from "./globalMcpStore.ts";
 
+const isGlobalMcpError = Schema.is(GlobalMcpError);
 export const GLOBAL_MCP_PROXY_TOKEN_PREFIX = "cafe-global-mcp:";
 const GLOBAL_MCP_PROXY_TOKEN_PATTERN = /^cafe-global-mcp:[a-f0-9]{64}$/;
 const PROXY_PATH_PREFIX = "/mcp/remote/";
@@ -337,7 +340,11 @@ export async function startRemoteMcpProxy(input: {
         };
         try {
           attemptHeaders = await buildUpstreamHeaders(false);
-        } catch {
+        } catch (error) {
+          if (isGlobalMcpError(error) && error.code === "connection_failed") {
+            writeJsonError(res, 503, error.message);
+            return;
+          }
           writeJsonError(res, 401, "OAuth sign-in is required for this global MCP server.");
           return;
         }
@@ -363,7 +370,11 @@ export async function startRemoteMcpProxy(input: {
           try {
             const refreshed = await buildUpstreamHeaders(true, attemptHeaders.accessToken);
             upstream = await dispatchUpstream(refreshed.headers);
-          } catch {
+          } catch (error) {
+            if (isGlobalMcpError(error) && error.code === "connection_failed") {
+              writeJsonError(res, 503, error.message);
+              return;
+            }
             writeJsonError(res, 401, "OAuth authorization expired. Sign in again.");
             return;
           }

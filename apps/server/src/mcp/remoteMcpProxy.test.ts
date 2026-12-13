@@ -470,4 +470,94 @@ describe("startRemoteMcpProxy", () => {
     expect(geminiBindings.servers.map((entry) => entry.name)).toEqual(["local_cli"]);
     await Effect.runPromise(geminiBindings.dispose);
   });
+
+  it("returns 503 (not 401) on transient OAuth refresh failure and recovers on the next request", async (context) => {
+    const { store } = makeTempDirs(context);
+    let failTokenEndpoint = true;
+    let currentAccessToken = "at_expired";
+
+    const upstream = await startUpstreamServer(context, (req, res) => {
+      const chunks: Array<Buffer> = [];
+      req.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      req.on("end", () => {
+        if (req.url === "/token") {
+          if (failTokenEndpoint) {
+            res.writeHead(503, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: "temporarily_unavailable" }));
+            return;
+          }
+          currentAccessToken = "at_recovered";
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              access_token: currentAccessToken,
+              token_type: "Bearer",
+              expires_in: 3600,
+              refresh_token: "rt_recovered",
+            }),
+          );
+          return;
+        }
+        if (req.headers.authorization !== `Bearer ${currentAccessToken}`) {
+          res.writeHead(401, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "unauthorized" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+
+    const saved = await store.save({
+      name: GlobalMcpServerName.make("transient_oauth"),
+      enabled: true,
+      transport: "http",
+      url: `${upstream.baseUrl}/mcp`,
+      authMode: "oauth",
+      headers: [],
+    });
+    await store.withOAuthLock(saved.id, async ({ updateOAuth }) => {
+      await updateOAuth({
+        clientInformation: { client_id: "cid_transient" },
+        discoveryState: {
+          authorizationServerUrl: upstream.baseUrl,
+          authorizationServerMetadata: {
+            issuer: upstream.baseUrl,
+            authorization_endpoint: `${upstream.baseUrl}/authorize`,
+            token_endpoint: `${upstream.baseUrl}/token`,
+            response_types_supported: ["code"],
+          },
+        },
+        tokens: {
+          access_token: "at_expired",
+          token_type: "Bearer",
+          refresh_token: "rt_still_good",
+        },
+        // Already expired -> forces proactive refresh
+        expiresAt: "2020-01-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+    });
+
+    const proxy = await startOwnedProxy(context, { store });
+    const grant = proxy.issueGrant({ serverId: saved.id, provider: "gemini" });
+
+    // Transient 503 at /token -> proxy returns 503 (NOT 401) and keeps rt_still_good.
+    const duringOutage = await fetch(grant.url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${grant.token}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(duringOutage.status).toBe(503);
+
+    // Once /token recovers, the very next request refreshes cleanly and succeeds with 200!
+    failTokenEndpoint = false;
+    const afterRecovery = await fetch(grant.url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${grant.token}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(afterRecovery.status).toBe(200);
+    expect(await afterRecovery.json()).toEqual({ ok: true });
+  });
 });

@@ -39,6 +39,7 @@ import type {
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type {
   GlobalMcpStore,
@@ -139,22 +140,85 @@ function extractSavedIssuer(
   return typeof record.issuer === "string" ? record.issuer : undefined;
 }
 
+interface ClassifiedOAuthFailure {
+  readonly kind: "permanent_grant" | "permanent_client" | "transient";
+  readonly errorCode: string | null;
+  readonly errorName: string;
+  readonly message: string;
+}
+
+function readOAuthErrorCode(error: unknown): string | null {
+  if (typeof error !== "object" || error === null || !("errorCode" in error)) return null;
+  const code = (error as { errorCode?: unknown }).errorCode;
+  return typeof code === "string" && code.length > 0 ? code : null;
+}
+
+function readErrorName(error: unknown): string {
+  if (typeof error !== "object" || error === null || !("constructor" in error)) return "Error";
+  const name = (error.constructor as { name?: unknown }).name;
+  return typeof name === "string" && name.length > 0 ? name : "Error";
+}
+
+function classifyOAuthRefreshFailure(error: unknown): ClassifiedOAuthFailure {
+  const errorName = readErrorName(error);
+  const errorCode = readOAuthErrorCode(error);
+
+  if (errorCode === "invalid_grant" || errorName === "InvalidGrantError") {
+    return {
+      kind: "permanent_grant",
+      errorCode: errorCode ?? "invalid_grant",
+      errorName,
+      message: "The authorization session expired or was revoked. Sign in again.",
+    };
+  }
+  if (
+    errorCode === "invalid_client" ||
+    errorCode === "unauthorized_client" ||
+    errorName === "InvalidClientError" ||
+    errorName === "UnauthorizedClientError"
+  ) {
+    return {
+      kind: "permanent_client",
+      errorCode: errorCode ?? "invalid_client",
+      errorName,
+      message: "The OAuth client registration was rejected. Sign in again.",
+    };
+  }
+  if (errorCode === "access_denied" || errorName === "AccessDeniedError") {
+    return {
+      kind: "permanent_grant",
+      errorCode: errorCode ?? "access_denied",
+      errorName,
+      message: "Access was denied by the OAuth server. Sign in again.",
+    };
+  }
+  return {
+    kind: "transient",
+    errorCode,
+    errorName,
+    message: "Temporary error refreshing OAuth tokens. Will retry automatically.",
+  };
+}
+
 function sanitizedOAuthFailure(error: unknown, fallback: string): string {
   if (isGlobalMcpError(error)) return error.message;
-  const name =
-    typeof error === "object" && error !== null && "constructor" in error
-      ? String((error.constructor as { name?: unknown }).name ?? "")
-      : "";
-  if (name === "InvalidGrantError") {
+  const errorCode = readOAuthErrorCode(error);
+  const name = readErrorName(error);
+  if (errorCode === "invalid_grant" || name === "InvalidGrantError") {
     return "The authorization session expired or was revoked. Sign in again.";
   }
-  if (name === "InvalidClientError" || name === "UnauthorizedClientError") {
+  if (
+    errorCode === "invalid_client" ||
+    errorCode === "unauthorized_client" ||
+    name === "InvalidClientError" ||
+    name === "UnauthorizedClientError"
+  ) {
     return "The OAuth client registration was rejected. Sign in again.";
   }
-  if (name === "AccessDeniedError") {
+  if (errorCode === "access_denied" || name === "AccessDeniedError") {
     return "Access was denied during authorization.";
   }
-  if (name === "InvalidScopeError") {
+  if (errorCode === "invalid_scope" || name === "InvalidScopeError") {
     return "The requested OAuth scopes were rejected by the server.";
   }
   return fallback;
@@ -255,6 +319,7 @@ export async function ensureFreshOAuthAccessToken(input: {
     }
 
     const boundedFetch = makeBoundedFetch(input.fetchFn);
+    const refreshStartedMs = nowMillis();
     try {
       const discovery: OAuthDiscoveryState =
         currentOAuth?.discoveryState ??
@@ -285,18 +350,37 @@ export async function ensureFreshOAuthAccessToken(input: {
       });
       return { accessToken: mergedTokens.access_token, refreshed: true };
     } catch (error) {
-      const message = sanitizedOAuthFailure(
-        error,
-        "OAuth token refresh failed. Sign in again to reconnect.",
+      const classified = classifyOAuthRefreshFailure(error);
+      const durationMs = Math.max(0, nowMillis() - refreshStartedMs);
+      Effect.runSync(
+        Effect.logWarning("global-mcp.oauth.refresh-failed", {
+          serverId: server.id,
+          kind: classified.kind,
+          errorCode: classified.errorCode,
+          errorName: classified.errorName,
+          durationMs,
+        }),
       );
+      if (classified.kind === "transient") {
+        // Preserve stored tokens (especially rotating refresh_token) across
+        // transient network/timeout/5xx glitches so the next request recovers
+        // automatically instead of forcing a fresh browser sign-in.
+        await updateOAuth({
+          ...currentOAuth,
+          lastError: classified.message,
+          updatedAt: nowIso(),
+        }).catch(() => undefined);
+        throw new GlobalMcpError({ code: "connection_failed", message: classified.message });
+      }
       await updateOAuth({
         ...currentOAuth,
+        ...(classified.kind === "permanent_client" ? { clientInformation: undefined } : {}),
         tokens: undefined,
         expiresAt: undefined,
-        lastError: message,
+        lastError: classified.message,
         updatedAt: nowIso(),
       }).catch(() => undefined);
-      throw new GlobalMcpError({ code: "oauth_failed", message });
+      throw new GlobalMcpError({ code: "oauth_failed", message: classified.message });
     }
   });
 }
@@ -987,11 +1071,12 @@ export async function testGlobalMcpServer(input: {
       }
       headers.Authorization = `Bearer ${accessToken}`;
     } catch (error) {
+      const transient = isGlobalMcpError(error) && error.code === "connection_failed";
       return {
-        status: "needs_auth",
+        status: transient ? "failed" : "needs_auth",
         tools: [],
         toolsTruncated: false,
-        oauthDetected: true,
+        oauthDetected: !transient,
         error: isGlobalMcpError(error)
           ? error.message
           : "Sign in again to reconnect this OAuth MCP server.",
@@ -1069,11 +1154,13 @@ export async function testGlobalMcpServer(input: {
           server: await refreshSummary(),
         };
       } catch (refreshError) {
+        const transient =
+          isGlobalMcpError(refreshError) && refreshError.code === "connection_failed";
         return {
-          status: "needs_auth",
+          status: transient ? "failed" : "needs_auth",
           tools: [],
           toolsTruncated: false,
-          oauthDetected: true,
+          oauthDetected: !transient,
           error: isGlobalMcpError(refreshError)
             ? refreshError.message
             : "Authorization expired. Sign in again.",
