@@ -1897,6 +1897,87 @@ describe("Cafe Code MCP server", () => {
     });
   });
 
+  // Simulate an update_thread accepted between the MCP shell lookup and
+  // dispatch. Use the real management command and the serialized decision so
+  // the test also catches stale shell data being copied into the command.
+  async function decideMcpMessage(
+    context: TestContext,
+    previous: OrchestrationThread["modelSelection"],
+    current: OrchestrationThread,
+  ) {
+    const dispatched: NonNullable<Parameters<typeof makeDependencies>[0]>["dispatched"] = [];
+    const result = await withClient(
+      context,
+      makeDependencies({ dispatched, threads: [{ ...thread, modelSelection: previous }] }),
+      (client) => client.callTool({ name: "send_message", arguments: { threadId, message: "Go" } }),
+    );
+    expect(result.isError).not.toBe(true);
+    expect(dispatched).toHaveLength(1);
+    return Effect.runPromise(
+      decideOrchestrationCommand({
+        command: dispatched[0]!,
+        readModel: { ...snapshot, threads: [current] },
+      }),
+    );
+  }
+
+  const persistent = {
+    instanceId: selectedInstanceId,
+    model: "gpt-6.3-astra",
+    options: [
+      { id: "reasoningEffort", value: "persistent" },
+      { id: "serviceTier", value: "priority" },
+    ],
+  };
+  it.for([
+    { label: "new Persistent selection", previous: thread.modelSelection, current: persistent },
+    {
+      label: "lower effort and Standard on the same account",
+      previous: persistent,
+      current: {
+        ...persistent,
+        options: [
+          { id: "reasoningEffort", value: "medium" },
+          { id: "serviceTier", value: "default" },
+        ],
+      },
+    },
+    {
+      label: "another provider",
+      previous: persistent,
+      current: {
+        instanceId: claudeUsageProvider.instanceId,
+        model: "claude-fable-5-2",
+        options: [{ id: "effort", value: "high" }],
+      },
+    },
+  ])("uses the idle destination's $label at admission", async ({ previous, current }, context) => {
+    const decision = await decideMcpMessage(context, previous, {
+      ...thread,
+      modelSelection: current,
+    });
+    expect(decision).toMatchObject([
+      { type: "thread.message-sent" },
+      { type: "thread.turn-start-requested", payload: { threadId, modelSelection: current } },
+    ]);
+  });
+
+  it("steers the active turn even if the saved account differs", async (context) => {
+    // The active turn belongs to the previous account. A model/account change
+    // attached to the command would bypass the decider's steer branch.
+    const activeTurnId = TurnId.make("current-root");
+    const decision = await decideMcpMessage(context, persistent, {
+      ...thread,
+      modelSelection: persistent,
+      session: { ...usageThread().session!, activeTurnId },
+    });
+    expect(decision).toMatchObject([
+      { type: "thread.message-sent", payload: { turnId: activeTurnId } },
+      { type: "thread.turn-steer-requested", payload: { expectedTurnId: activeTurnId } },
+    ]);
+    expect(decision).not.toHaveProperty("1.payload.modelSelection");
+  });
+
   it("prefers Cafe provider settings over a project default when creating MCP threads while preserving thread selections on update", async (context) => {
     const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
     const claudeDriver = ProviderDriverKind.make("claudeAgent");

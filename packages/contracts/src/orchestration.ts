@@ -1447,6 +1447,10 @@ export const ThreadTurnStartCommand = Schema.Struct({
     attachments: Schema.Array(ChatAttachment),
   }),
   modelSelection: Schema.optional(ModelSelection),
+  // Internal management sends name a destination, never a provider override.
+  // Resolve its selection only after the serialized decider has ruled out a
+  // steer. This is intentionally absent from ClientThreadTurnStartCommand.
+  useThreadModelSelection: Schema.optional(Schema.Literal(true)),
   subagentLimits: Schema.optional(SubagentLimits),
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
   titleSeed: Schema.optional(TrimmedNonEmptyString),

@@ -2287,6 +2287,19 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           updatedAt: command.createdAt,
         },
       };
+      // An MCP send can wait behind a model/account edit. Bind the canonical
+      // selection here, after the active-turn branch, so it never becomes a
+      // provider switch on an in-flight turn or reverts a newer selection.
+      // This snapshot also supplies per-turn controls that opening or resuming
+      // a native session alone does not set (notably Codex reasoning effort).
+      const modelSelection =
+        command.modelSelection ??
+        (command.useThreadModelSelection === true &&
+        command.runtimeRecovery === undefined &&
+        command.scheduledFollowUp === undefined &&
+        command.queuedFollowUp === undefined
+          ? targetThread.modelSelection
+          : undefined);
       const turnStartRequestedEvent: Omit<OrchestrationEvent, "sequence"> = {
         ...withEventBase({
           aggregateKind: "thread",
@@ -2309,9 +2322,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             ? { deliveryPriority: command.deliveryPriority }
             : {}),
           messageId: command.message.messageId,
-          ...(command.modelSelection !== undefined
-            ? { modelSelection: command.modelSelection }
-            : {}),
+          ...(modelSelection !== undefined ? { modelSelection } : {}),
           ...(command.subagentLimits !== undefined
             ? { subagentLimits: command.subagentLimits }
             : {}),
