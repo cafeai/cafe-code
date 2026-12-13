@@ -4740,9 +4740,16 @@ describe("settings panels", () => {
       await page.getByRole("button", { name: "Add account", exact: true }).click();
       await page.getByRole("radio", { name: "Axiom", exact: true }).click();
       await page.getByLabelText(/Display name/).fill("Personal Axiom");
-      await page.getByRole("button", { name: /^Advanced/ }).click();
+      const advanced = page.getByRole("button", { name: /^Advanced/ });
+      await advanced.click();
       await page.getByRole("textbox", { name: /^Instance ID/ }).fill(instanceId);
-      await page.getByLabelText("Binary path").fill("axiomcli");
+      const binaryPath = page.getByLabelText("Binary path");
+      await binaryPath.fill("axiomcli");
+      // The submit row moves as Advanced expands. Close it and observe the panel
+      // unmount before the single native click. The saved patch below also proves
+      // the account keeps both advanced values when those fields are collapsed.
+      await advanced.click();
+      await expect.element(binaryPath).not.toBeInTheDocument();
       await page.getByRole("button", { name: "Add account", exact: true }).click();
 
       const axiomInstance = {

@@ -1567,7 +1567,7 @@ describe("ChatView full app (composer)", () => {
     });
   }
 
-  const readResponseLimitCaretText = (editor: HTMLElement) => {
+  const readComposerCaretText = (editor: HTMLElement) => {
     const selection = editor.ownerDocument.getSelection();
     expect(editor.isConnected).toBe(true);
     expect(editor.ownerDocument.activeElement).toBe(editor);
@@ -1598,7 +1598,7 @@ describe("ChatView full app (composer)", () => {
       CLAUDE_SHORTER_CONTINUATION_PROMPT,
     );
     expect(
-      readResponseLimitCaretText(editor),
+      readComposerCaretText(editor),
       "Response-limit composer caret has not committed at the prepared prompt's end.",
     ).toEqual({ beforeCaret: CLAUDE_SHORTER_CONTINUATION_PROMPT, afterCaret: "" });
   };
@@ -1625,7 +1625,7 @@ describe("ChatView full app (composer)", () => {
       // that state rather than treating activeElement as selection evidence.
       await userEvent.keyboard("{ArrowLeft}");
       await vi.waitFor(() =>
-        expect(readResponseLimitCaretText(editor)).toEqual({
+        expect(readComposerCaretText(editor)).toEqual({
           beforeCaret: CLAUDE_SHORTER_CONTINUATION_PROMPT.slice(0, -1),
           afterCaret: CLAUDE_SHORTER_CONTINUATION_PROMPT.slice(-1),
         }),
@@ -4831,12 +4831,33 @@ describe("ChatView full app (composer)", () => {
       const first = await sendAndReject(1);
       // Edit waits for an empty composer so it never overwrites a new draft.
       const edit = first.getByRole("button", { name: "Edit", exact: true });
-      await owner.own("draft", () => editor.fill("Another draft"));
-      await owner.own("controls", () => expect.element(edit).toBeDisabled());
-      checkDraft("Another draft");
-      await owner.own("draft-cleared", () => editor.fill(""));
-      await owner.own("controls", () => expect.element(edit).toBeEnabled());
-      checkDraft("");
+      // Empty fill selects and deletes in separate native steps. Lexical can
+      // reconcile the selection in between. Use one real key at an observed
+      // caret so both eligibility transitions exercise the ordinary editor.
+      await owner.own("draft", () => editor.fill("x"));
+      await owner.own("controls", () =>
+        vi.waitFor(
+          () => {
+            checkDraft("x");
+            expect(edit.element().matches(":disabled")).toBe(true);
+            expect(readComposerCaretText(editor.element() as HTMLElement)).toEqual({
+              beforeCaret: "x",
+              afterCaret: "",
+            });
+          },
+          { timeout: 8_000, interval: 16 },
+        ),
+      );
+      await owner.own("draft-cleared", () => userEvent.keyboard("{Backspace}"));
+      await owner.own("controls", () =>
+        vi.waitFor(
+          () => {
+            checkDraft("");
+            expect(edit.element().matches(":enabled")).toBe(true);
+          },
+          { timeout: 8_000, interval: 16 },
+        ),
+      );
       await owner.own("input", () => edit.click());
       await owner.own("value", () =>
         vi.waitFor(
