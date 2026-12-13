@@ -1,3 +1,7 @@
+import {
+  compactPersistentEarlier,
+  persistentCompactionLimit,
+} from "@cafecode/shared/codexCompaction";
 import { validCodexContextWindowOverride, type ProviderSession } from "@cafecode/contracts";
 
 /**
@@ -27,6 +31,8 @@ export function resolveCodexContextWindowPolicy(input: {
   readonly chatOverride?: number | null | undefined;
   readonly accountDefault?: unknown;
   readonly accountAutoCompactTokenLimit?: unknown;
+  readonly accountConfig?: unknown;
+  readonly modelOptions?: unknown;
 }): {
   readonly requested: number | undefined;
   readonly configured: number | null;
@@ -52,10 +58,15 @@ export function resolveCodexContextWindowPolicy(input: {
     validCodexContextWindowOverride(input.accountAutoCompactTokenLimit)
       ? input.accountAutoCompactTokenLimit
       : undefined;
+  const preset = persistentCompactionLimit(
+    input.driver === "codex" && compactPersistentEarlier(input.accountConfig),
+    requested,
+    input.modelOptions,
+  );
   return {
     requested,
     configured: requested ?? null,
-    configuredAutoCompactTokenLimit: explicitAutoCompactTokenLimit ?? requested ?? null,
+    configuredAutoCompactTokenLimit: explicitAutoCompactTokenLimit ?? preset ?? requested ?? null,
   };
 }
 

@@ -18,6 +18,60 @@ function contextSession(): ProviderSession {
 }
 
 describe("Codex context-window requested policy", () => {
+  it("keeps the full window and reconciles a Persistent preset only at a changed opening", () => {
+    const input = {
+      driver: "codex",
+      chatOverride: 1_000_000,
+      accountConfig: { compactPersistentEarlier: true },
+      modelOptions: [{ id: "reasoningEffort", value: "persistent" }],
+    };
+    const policy = resolveCodexContextWindowPolicy(input);
+    expect(policy).toEqual({
+      requested: 1_000_000,
+      configured: 1_000_000,
+      configuredAutoCompactTokenLimit: 272_000,
+    });
+    const adopted = {
+      ...contextSession(),
+      codexContextWindowOverride: 1_000_000,
+      codexAutoCompactTokenLimit: 272_000,
+    };
+    expect(hasCodexContextWindowChange(adopted, policy)).toBe(false);
+    expect(
+      hasCodexContextWindowChange({ ...adopted, codexAutoCompactTokenLimit: 1_000_000 }, policy),
+    ).toBe(true);
+    for (const change of [
+      { accountConfig: {} },
+      { accountConfig: { compactPersistentEarlier: "true" } },
+      { modelOptions: [{ id: "reasoningEffort", value: "high" }] },
+      { modelOptions: [] },
+    ]) {
+      const normal = resolveCodexContextWindowPolicy({ ...input, ...change });
+      expect(normal.configuredAutoCompactTokenLimit).toBe(1_000_000);
+      expect(hasCodexContextWindowChange(adopted, normal)).toBe(true);
+    }
+    expect(
+      resolveCodexContextWindowPolicy({ ...input, accountAutoCompactTokenLimit: 600_000 })
+        .configuredAutoCompactTokenLimit,
+    ).toBe(600_000);
+    expect(
+      resolveCodexContextWindowPolicy({ ...input, chatOverride: 128_000 })
+        .configuredAutoCompactTokenLimit,
+    ).toBe(128_000);
+    expect(
+      resolveCodexContextWindowPolicy({ ...input, chatOverride: null })
+        .configuredAutoCompactTokenLimit,
+    ).toBeNull();
+    expect(
+      resolveCodexContextWindowPolicy({ ...input, chatOverride: null, accountDefault: 900_000 })
+        .configuredAutoCompactTokenLimit,
+    ).toBe(272_000);
+    expect(
+      resolveCodexContextWindowPolicy({ ...input, driver: "claudeAgent" })
+        .configuredAutoCompactTokenLimit,
+    ).toBeNull();
+  });
+
   it("admits only own numeric data configuration without executing accessors", () => {
     expect(readCodexAutoCompactTokenLimit({ autoCompactTokenLimit: 150_000 })).toBe(150_000);
     for (const invalid of [

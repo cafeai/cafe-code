@@ -245,7 +245,13 @@ export function getTraitsTriggerEffortLabel(
     (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "select" }> =>
       descriptor.type === "select" && !NON_EFFORT_SELECT_DESCRIPTOR_IDS.has(descriptor.id),
   );
-  if (effort) return getProviderOptionCurrentLabel(effort) ?? "";
+  if (effort) {
+    const label = getProviderOptionCurrentLabel(effort);
+    if (!label && effort.id === "reasoningEffort" && effort.currentValue === "persistent") {
+      return uiText("Persistent (saved)");
+    }
+    return label ?? "";
+  }
   const thinking = descriptors.find(
     (descriptor) => descriptor.type === "boolean" && descriptor.id === "thinking",
   );
@@ -371,6 +377,19 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
                 ? uiText("Daybreak level", undefined, undefined, uiLocale)
                 : descriptor.label}
             </div>
+            {provider === "codex" &&
+            descriptor.id === "reasoningEffort" &&
+            descriptor.currentValue === "persistent" &&
+            !descriptor.options.some((option) => option.id === "persistent") ? (
+              <p role="status" className="px-2 pb-1.5 text-muted-foreground text-xs">
+                {uiText(
+                  "Persistent is saved. Codex has not confirmed the available efforts yet.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )}
+              </p>
+            ) : null}
             {descriptor.id === "serviceTier" &&
             descriptor.currentValue &&
             !descriptor.options.some((option) => option.id === descriptor.currentValue) ? (
@@ -419,7 +438,18 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
                   value={option.id}
                   disabled={ultrathinkInBodyText && descriptor.id === primarySelectDescriptor?.id}
                   title={
-                    descriptor.id === "cyberAccessProgram" ? descriptor.description : undefined
+                    provider === "codex" &&
+                    descriptor.id === "reasoningEffort" &&
+                    option.id === "persistent"
+                      ? uiText(
+                          "Keeps working across multiple steps and can use substantially more tokens.",
+                          undefined,
+                          undefined,
+                          uiLocale,
+                        )
+                      : descriptor.id === "cyberAccessProgram"
+                        ? descriptor.description
+                        : undefined
                   }
                 >
                   {uiText(

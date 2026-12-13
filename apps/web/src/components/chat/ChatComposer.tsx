@@ -120,6 +120,7 @@ import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { searchSlashCommandItems } from "./composerSlashCommandSearch";
 import {
   getComposerProviderState,
+  getComposerTraitModels,
   getModelOptionsForModelChange,
   renderProviderTraitsMenuContent,
 } from "./composerProviderState";
@@ -1507,6 +1508,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     () => selectedProviderEntry?.models ?? [],
     [selectedProviderEntry],
   );
+  const traitModels = useMemo(
+    () =>
+      getComposerTraitModels({
+        provider: selectedProvider,
+        source: selectedProviderStatus?.codexModelCatalogSource,
+        models: selectedProviderModels,
+        model: selectedModel,
+        modelOptions: selectedComposerModelOptions,
+      }),
+    [
+      selectedProvider,
+      selectedProviderStatus?.codexModelCatalogSource,
+      selectedProviderModels,
+      selectedModel,
+      selectedComposerModelOptions,
+    ],
+  );
   // Open state is bound to the exact pane/account identity. A route or picker
   // change closes the editor in the same render, before any user event can
   // reach a different target; an effect would leave one transient open frame.
@@ -1690,6 +1708,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedProvider === "codex" &&
     selectedProviderStatus?.runtimeCapabilities?.codexContextWindow === true &&
     selectedProviderStatus.runtimeCapabilities.codexContextCompaction === true;
+  const composerProviderState = useMemo(
+    () =>
+      getComposerProviderState({
+        provider: selectedProvider,
+        model: selectedModel,
+        models: traitModels,
+        prompt,
+        modelOptions: selectedComposerModelOptions,
+      }),
+    [prompt, selectedComposerModelOptions, selectedModel, selectedProvider, traitModels],
+  );
+
   const contextPresentation =
     selectedProvider === "codex"
       ? deriveCodexContextWindowPresentation({
@@ -1703,6 +1733,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             settings,
             selectedInstanceId,
             selectedProvider,
+            desiredContextOverride,
+            composerProviderState.modelOptionsForDispatch,
           ),
           configured:
             activeThread?.session?.providerInstanceId === selectedInstanceId &&
@@ -1744,18 +1776,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         {uiText("Context window…", undefined, undefined, uiLocale)}
       </MenuItem>
     ) : null;
-
-  const composerProviderState = useMemo(
-    () =>
-      getComposerProviderState({
-        provider: selectedProvider,
-        model: selectedModel,
-        models: selectedProviderModels,
-        prompt,
-        modelOptions: selectedComposerModelOptions,
-      }),
-    [prompt, selectedComposerModelOptions, selectedModel, selectedProvider, selectedProviderModels],
-  );
 
   const selectedPromptEffort = composerProviderState.promptEffort;
   const selectedModelOptionsForDispatch = composerProviderState.modelOptionsForDispatch;
@@ -2350,7 +2370,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ...(routeKind === "server" ? { threadRef: routeThreadRef } : {}),
     ...(routeKind === "draft" && draftId ? { draftId } : {}),
     model: selectedModel,
-    models: selectedProviderModels,
+    models: traitModels,
     modelOptions: selectedComposerModelOptions,
     prompt,
     onPromptChange: setPromptFromTraits,

@@ -6,6 +6,10 @@ import {
 import { makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
 import { redactCodexDesktopToolPayload } from "../archivedToolPrivacy.ts";
 import { redactCodexImageGenerationMetadata } from "../codexImageGenerationPrivacy.ts";
+import {
+  compactPersistentEarlier,
+  persistentCompactionLimit,
+} from "@cafecode/shared/codexCompaction";
 import { readCodexAutoCompactTokenLimit } from "../codexContextWindowPolicy.ts";
 
 import {
@@ -5357,7 +5361,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   // Capture one admitted own scalar for this immutable adapter owner. An
   // inherited setting or accessor cannot supply opening policy, and later
   // config-object mutation cannot make usage describe a different request.
-  const autoCompactTokenLimit = readCodexAutoCompactTokenLimit(codexConfig);
+  const explicitAutoCompactTokenLimit = readCodexAutoCompactTokenLimit(codexConfig);
+  const earlierPersistent = compactPersistentEarlier(codexConfig);
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -5762,6 +5767,17 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // Validate and qualify before any close/retirement. A null Reset is a
         // Cafe control value only; native start/resume receives an omitted key.
         const contextWindowOverride = input.codexContextWindowOverride ?? null;
+        // Resolve per opening, never per streamed event. Concurrent chats on
+        // the same account may request different effort and window settings.
+        const autoCompactTokenLimit =
+          explicitAutoCompactTokenLimit ??
+          persistentCompactionLimit(
+            earlierPersistent,
+            contextWindowOverride,
+            input.modelSelection?.instanceId === boundInstanceId
+              ? input.modelSelection.options
+              : undefined,
+          );
         if (
           contextWindowOverride !== null &&
           (!validCodexContextWindowOverride(contextWindowOverride) ||

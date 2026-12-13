@@ -6,7 +6,12 @@ import {
   validCodexContextWindowOverride,
 } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
-import { CODEX_AUTO_COMPACT_POLICY_SOURCE } from "@cafecode/shared/codexCompaction";
+import {
+  CODEX_AUTO_COMPACT_POLICY_SOURCE,
+  compactPersistentEarlier,
+  persistentCompactionLimit,
+  selectedCodexCompactionConfig,
+} from "@cafecode/shared/codexCompaction";
 import { readCodexCompactionObservation } from "@cafecode/shared/codexCompactionDiagnostics";
 import { readProviderTaskOwnerPayload } from "@cafecode/shared/providerTaskOwnership";
 import { deriveCodexContextWindowPresentation } from "../../codexContextWindow";
@@ -326,10 +331,17 @@ export function summarizeDebugCodexSavedPolicy(thread: Thread, settings?: Server
     "instanceId",
   );
   const instances = ownCompactionField(settings, "providerInstances");
-  const instance =
+  const explicitAccount =
     typeof selectedAccount === "string"
       ? ownCompactionField(instances, selectedAccount)
       : undefined;
+  const config =
+    typeof selectedAccount === "string"
+      ? selectedCodexCompactionConfig(settings, selectedAccount)
+      : undefined;
+  const instance =
+    explicitAccount ??
+    (selectedAccount === "codex" && config !== undefined ? { driver: "codex" } : undefined);
   if (
     !boundedCompactionIdentity(selectedAccount) ||
     ownCompactionField(instance, "driver") !== "codex" ||
@@ -340,7 +352,7 @@ export function summarizeDebugCodexSavedPolicy(thread: Thread, settings?: Server
     ownCompactionField(instance, "defaultCodexContextWindowOverride"),
   );
   const explicitValue = debugRecordedCodexRequest(
-    ownCompactionField(ownCompactionField(instance, "config"), "autoCompactTokenLimit"),
+    ownCompactionField(config, "autoCompactTokenLimit"),
   );
   const inherited = typeof inheritedValue === "number" ? inheritedValue : undefined;
   const explicit = typeof explicitValue === "number" ? explicitValue : undefined;
@@ -348,7 +360,12 @@ export function summarizeDebugCodexSavedPolicy(thread: Thread, settings?: Server
     ownCompactionField(thread, "codexContextWindowOverride"),
   );
   const requested = typeof override === "number" ? override : (inherited ?? null);
-  const desiredCompaction = explicit ?? requested;
+  const preset = persistentCompactionLimit(
+    compactPersistentEarlier(config),
+    requested,
+    ownCompactionField(ownCompactionField(thread, "modelSelection"), "options"),
+  );
+  const desiredCompaction = explicit ?? preset ?? requested;
   const session = ownCompactionField(thread, "session");
   const selectedAccountMatchesRuntime =
     hasCurrentCompactionOwner(session) &&
@@ -365,7 +382,7 @@ export function summarizeDebugCodexSavedPolicy(thread: Thread, settings?: Server
   const presentation = deriveCodexContextWindowPresentation({
     requested: override,
     inherited,
-    requestedAutoCompactTokenLimit: explicit,
+    requestedAutoCompactTokenLimit: explicit ?? preset,
     configured,
     configuredAutoCompactTokenLimit: configuredCompaction,
   });

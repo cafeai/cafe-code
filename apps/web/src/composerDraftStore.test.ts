@@ -2060,6 +2060,37 @@ describe("composerDraftStore provider-scoped option updates", () => {
     resetComposerDraftStore();
   });
 
+  it("keeps Persistent on its saved model and account across hydration and model-only edits", () => {
+    const store = useComposerDraftStore.getState();
+    const model = "gpt-6.3-astra";
+    const options = toSelections({ reasoningEffort: "persistent", fastMode: false });
+    const threadModelSelection = createModelSelection(CODEX_ZKM_INSTANCE, model, options);
+    const readSelection = (selectedInstanceId: ProviderInstanceId) =>
+      deriveEffectiveComposerModelState({
+        draft: draftFor(threadId, TEST_ENVIRONMENT_ID),
+        providers: [],
+        selectedProvider: CODEX_DRIVER,
+        selectedInstanceId,
+        threadModelSelection,
+        projectModelSelection: null,
+        settings: DEFAULT_UNIFIED_SETTINGS,
+      }).modelOptions?.[selectedInstanceId];
+    expect(readSelection(CODEX_ZKM_INSTANCE)).toEqual(options);
+    expect(readSelection(CODEX_INSTANCE)).toBeUndefined();
+
+    const switchModel = (slug: string) =>
+      store.setModelSelection(threadRef, createModelSelection(CODEX_ZKM_INSTANCE, slug));
+    // First exercise a model-only draft falling through to thread settings.
+    switchModel("gpt-6.2-sol");
+    expect(readSelection(CODEX_ZKM_INSTANCE)).toEqual(toSelections({ fastMode: false }));
+    // A draft with its own options must not rebind them to a new model either.
+    store.setModelSelection(threadRef, threadModelSelection);
+    switchModel(model);
+    expect(readSelection(CODEX_ZKM_INSTANCE)).toEqual(options);
+    switchModel("gpt-6.2-sol");
+    expect(readSelection(CODEX_ZKM_INSTANCE)).toEqual(toSelections({ fastMode: false }));
+  });
+
   it("keeps persisted custom-instance effort when another Codex draft bucket exists", () => {
     const customThreadSelection = createModelSelection(
       CODEX_ZKM_INSTANCE,

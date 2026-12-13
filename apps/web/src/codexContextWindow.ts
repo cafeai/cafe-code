@@ -1,3 +1,8 @@
+import {
+  compactPersistentEarlier,
+  selectedCodexCompactionConfig,
+  persistentCompactionLimit,
+} from "@cafecode/shared/codexCompaction";
 import { uiText, type UiLocale } from "@cafecode/shared/i18n";
 import {
   validCodexContextWindowOverride,
@@ -47,16 +52,20 @@ export function requestedCodexAutoCompactTokenLimit(
   settings: ServerSettings,
   instanceId: ProviderInstanceId,
   provider: string,
+  chatWindow?: number | null,
+  modelOptions?: unknown,
 ): number | undefined {
-  const instances = settings.providerInstances;
-  if (provider !== "codex" || !instances || !Object.hasOwn(instances, instanceId)) return undefined;
-  const instance = instances[instanceId];
-  if (!instance || instance.driver !== "codex" || instance.enabled === false) return undefined;
-  const config = instance.config;
+  if (provider !== "codex") return undefined;
+  const config = selectedCodexCompactionConfig(settings, instanceId);
   if (config === null || typeof config !== "object" || Array.isArray(config)) return undefined;
   const descriptor = Object.getOwnPropertyDescriptor(config, "autoCompactTokenLimit");
   const value: unknown = descriptor && "value" in descriptor ? descriptor.value : undefined;
-  return typeof value === "number" && validCodexContextWindowOverride(value) ? value : undefined;
+  if (typeof value === "number" && validCodexContextWindowOverride(value)) return value;
+  return persistentCompactionLimit(
+    compactPersistentEarlier(config),
+    chatWindow ?? inheritedCodexContextWindowOverride(settings, instanceId, provider),
+    modelOptions,
+  );
 }
 
 export function codexContextWindowSourceLabel(source: CodexContextWindowPresentation["source"]) {

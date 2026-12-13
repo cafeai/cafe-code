@@ -87,6 +87,7 @@ import {
   hasCodexContextWindowChange,
   readCodexAutoCompactTokenLimit,
 } from "../../provider/codexContextWindowPolicy.ts";
+import { selectedCodexCompactionConfig } from "@cafecode/shared/codexCompaction";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
 import { ProviderAdapterRegistry } from "../../provider/Services/ProviderAdapterRegistry.ts";
@@ -1977,6 +1978,10 @@ const make = Effect.gen(function* () {
               : undefined,
         })
       : { requested: undefined, configured: null };
+    const codexCompactionConfig =
+      desiredDriverKind === "codex"
+        ? selectedCodexCompactionConfig(settingsForConcurrency, desiredInstanceId)
+        : undefined;
     const contextWindowPolicy = applySubagentPolicyForTurn
       ? resolveCodexContextWindowPolicy({
           driver: desiredDriverKind,
@@ -1985,10 +1990,11 @@ const make = Effect.gen(function* () {
             concurrencyInstance?.driver === "codex" && concurrencyInstance.enabled !== false
               ? concurrencyInstance.defaultCodexContextWindowOverride
               : undefined,
-          accountAutoCompactTokenLimit:
-            concurrencyInstance?.driver === "codex" && concurrencyInstance.enabled !== false
-              ? readCodexAutoCompactTokenLimit(concurrencyInstance.config)
-              : undefined,
+          // Use the same selected account and turn options as the adapter.
+          // A change in effort can change compaction even at a fixed window.
+          modelOptions: desiredModelSelection.options,
+          accountConfig: codexCompactionConfig,
+          accountAutoCompactTokenLimit: readCodexAutoCompactTokenLimit(codexCompactionConfig),
         })
       : { requested: undefined, configured: null, configuredAutoCompactTokenLimit: null };
     const desiredCapabilities = yield* providerService.getCapabilities(desiredInstanceId);
@@ -2616,6 +2622,7 @@ const make = Effect.gen(function* () {
     readonly axiomMcpRevision?: number;
     readonly deliveryPriority?: ProviderSendTurnInput["deliveryPriority"];
     readonly inputOrigin?: ProviderSendTurnInput["inputOrigin"];
+    readonly ordinaryDirectStart?: boolean;
     readonly allowCodexContextPolicyContinuation?: boolean;
     readonly messageId?: MessageId;
     readonly intentSequence?: ProviderSendTurnInput["intentSequence"];
@@ -2773,6 +2780,20 @@ const make = Effect.gen(function* () {
     }
     const sessionModelSwitch = (yield* providerService.getCapabilities(instanceId))
       .sessionModelSwitch;
+    // Restart-and-resume and async answers can have no explicit picker
+    // selection. Match the selection used by ensureSessionForThread above.
+    // The command cache may still contain an earlier effort or tier. Keep
+    // this after bootstrap so it cannot authorize a context transfer, and
+    // leave native policy continuations, queues and recovery untouched.
+    const inheritedCodexSelection =
+      input.ordinaryDirectStart === true &&
+      input.modelSelection === undefined &&
+      expectedSubagentPolicySession === undefined &&
+      ensuredSession.provider === "codex" &&
+      sessionModelSwitch === "in-session" &&
+      thread.modelSelection.instanceId === instanceId
+        ? thread.modelSelection
+        : undefined;
     const modelForTurn =
       sessionModelSwitch === "unsupported" && input.modelSelection === undefined
         ? ensuredSession.model !== undefined
@@ -2781,7 +2802,7 @@ const make = Effect.gen(function* () {
               model: ensuredSession.model,
             }
           : requestedModelSelection
-        : input.modelSelection;
+        : (input.modelSelection ?? inheritedCodexSelection);
 
     const request: ProviderSendTurnInput = {
       threadId: input.threadId,
@@ -4294,7 +4315,12 @@ const make = Effect.gen(function* () {
         return;
       }
 
+      const ordinaryDirectStart =
+        terminalSteerRecovery === undefined &&
+        event.payload.scheduledFollowUp === undefined &&
+        event.payload.queuedFollowUp === undefined;
       const sendTurnRequest = yield* buildSendTurnRequestForThread({
+        ordinaryDirectStart,
         ...(event.payload.axiomCommand !== undefined
           ? { axiomCommand: event.payload.axiomCommand }
           : {}),
@@ -4316,10 +4342,7 @@ const make = Effect.gen(function* () {
         ...(terminalSteerRecovery !== undefined ? { allowActiveTurnSteerFallback: false } : {}),
         // The persisted follow-up queue has its own delivery authority. Only a
         // direct new message can use this existing-session context exception.
-        allowCodexContextPolicyContinuation:
-          terminalSteerRecovery === undefined &&
-          event.payload.scheduledFollowUp === undefined &&
-          event.payload.queuedFollowUp === undefined,
+        allowCodexContextPolicyContinuation: ordinaryDirectStart,
         messageText: message.text,
         ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
         ...(event.payload.modelSelection !== undefined

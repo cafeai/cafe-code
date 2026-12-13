@@ -4516,6 +4516,25 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
 
   for (const request of [
     { label: "explicit compaction", autoCompactTokenLimit: 150_000 },
+    {
+      label: "Persistently compacting earlier",
+      autoCompactTokenLimit: 272_000,
+      preset: true,
+      effort: "persistent",
+    },
+    {
+      label: "manual precedence over Persistent",
+      autoCompactTokenLimit: 460_000,
+      preset: true,
+      effort: "persistent",
+      manual: 460_000,
+    },
+    {
+      label: "high effort with the preset enabled",
+      autoCompactTokenLimit: undefined,
+      preset: true,
+      effort: "high",
+    },
     { label: "no separate compaction setting", autoCompactTokenLimit: undefined },
     { label: "inherited compaction ignored", autoCompactTokenLimit: undefined, inherited: true },
     { label: "accessor compaction ignored", autoCompactTokenLimit: undefined, accessor: true },
@@ -4530,7 +4549,14 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
           CodexAdapter,
           Effect.gen(function* () {
             const codexConfig = decodeCodexSettings(
-              autoCompactTokenLimit !== undefined ? { autoCompactTokenLimit } : {},
+              "preset" in request
+                ? {
+                    compactPersistentEarlier: true,
+                    ...("manual" in request ? { autoCompactTokenLimit: request.manual } : {}),
+                  }
+                : autoCompactTokenLimit !== undefined
+                  ? { autoCompactTokenLimit }
+                  : {},
             );
             if ("inherited" in request) {
               Object.setPrototypeOf(codexConfig, { autoCompactTokenLimit: 150_000 });
@@ -4566,6 +4592,15 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
             threadId,
             runtimeMode: "full-access",
             codexContextWindowOverride: 800_000,
+            ...("effort" in request
+              ? {
+                  modelSelection: createModelSelection(
+                    ProviderInstanceId.make("codex"),
+                    "gpt-6.3-astra",
+                    [{ id: "reasoningEffort", value: request.effort }],
+                  ),
+                }
+              : {}),
           });
           const runtime = customRuntimeFactory.lastRuntime;
           assert.ok(runtime);

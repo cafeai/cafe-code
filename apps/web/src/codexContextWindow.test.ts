@@ -48,6 +48,67 @@ describe("Codex context-window preference presentation", () => {
       ),
     ).toBeUndefined();
   });
+  it("uses the legacy mirror only for an absent built-in Codex account", () => {
+    const id = ProviderInstanceId.make("codex");
+    const legacy = {
+      ...settings,
+      providers: {
+        ...settings.providers,
+        codex: { ...settings.providers.codex, compactPersistentEarlier: true },
+      },
+    };
+    const options = [{ id: "reasoningEffort", value: "persistent" }];
+    expect(requestedCodexAutoCompactTokenLimit(legacy, id, "codex", 1_000_000, options)).toBe(
+      272_000,
+    );
+    expect(
+      requestedCodexAutoCompactTokenLimit(legacy, account, "codex", 1_000_000, options),
+    ).toBeUndefined();
+    expect(
+      requestedCodexAutoCompactTokenLimit(
+        {
+          ...legacy,
+          providerInstances: { [id]: { driver: ProviderDriverKind.make("codex"), config: {} } },
+        },
+        id,
+        "codex",
+        1_000_000,
+        options,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("previews the exact Persistent account setting without treating it as applied", () => {
+    const selected = (config: object) => ({
+      ...settings,
+      providerInstances: { [account]: { ...settings.providerInstances[account]!, config } },
+    });
+    const pick = (config: object, context: number | null, effort = "persistent") =>
+      requestedCodexAutoCompactTokenLimit(selected(config), account, "codex", context, [
+        { id: "reasoningEffort", value: effort },
+      ]);
+    const preset = { compactPersistentEarlier: true };
+    expect(pick(preset, null)).toBe(272_000);
+    expect(pick(preset, 128_000)).toBeUndefined();
+    expect(pick(preset, 1_000_000, "high")).toBeUndefined();
+    expect(pick({ ...preset, autoCompactTokenLimit: 500_000 }, 1_000_000)).toBe(500_000);
+    expect(pick(Object.create(preset), 1_000_000)).toBeUndefined();
+    const getter = Object.defineProperty({}, "compactPersistentEarlier", {
+      get() {
+        throw new Error("must not run");
+      },
+    });
+    expect(pick(getter, 1_000_000)).toBeUndefined();
+    const window = deriveCodexContextWindowPresentation({
+      requested: 1_000_000,
+      requestedAutoCompactTokenLimit: pick(preset, 1_000_000),
+      configured: 1_000_000,
+      configuredAutoCompactTokenLimit: 1_000_000,
+    });
+    expect(window.pendingCompaction).toBe(true);
+    expect(estimateCodexContextCompactionThreshold(window)).toBe(272_000);
+  });
+
   it("lets chat intent win while Reset tracks later live account edits", () => {
     const first = deriveCodexContextWindowPresentation({
       requested: 1_000_000,

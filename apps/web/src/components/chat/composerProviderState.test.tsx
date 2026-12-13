@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { persistentCompactionLimit } from "@cafecode/shared/codexCompaction";
 import {
   ProviderDriverKind,
   ProviderInstanceId,
@@ -8,6 +9,7 @@ import {
 } from "@cafecode/contracts";
 import {
   getComposerProviderState,
+  getComposerTraitModels,
   getModelOptionsForModelChange,
   renderProviderTraitsMenuContent,
   renderProviderTraitsPicker,
@@ -62,6 +64,63 @@ const ULTRATHINK_FRAME_CLASSES = {
   composerSurfaceClassName: "shadow-[0_0_0_1px_rgba(255,255,255,0.04)_inset]",
   modelPickerIconClassName: "ultrathink-chroma",
 } as const;
+
+describe("saved Codex Persistent requests", () => {
+  const model = "gpt-6.3-astra";
+  const effort = selectDescriptor("reasoningEffort", [{ id: "high", label: "High" }]);
+  const models = [
+    {
+      slug: model,
+      name: model,
+      isCustom: false,
+      capabilities: { optionDescriptors: [effort, booleanDescriptor("fastMode")] },
+    },
+  ];
+  const input = {
+    provider: PROVIDER,
+    model,
+    models,
+    modelOptions: selections(["reasoningEffort", "persistent"], ["fastMode", false]),
+    prompt: "",
+  };
+
+  it.each(["fallback", undefined] as const)(
+    "keeps the saved effort on a %s catalogue without adding a picker choice",
+    (source) => {
+      const traits = getComposerTraitModels({ ...input, source });
+      const result = getComposerProviderState({ ...input, models: traits });
+      expect(result.promptEffort).toBe("persistent");
+      expect(result.traitsTriggerLabel).toBe("Persistent (saved)");
+      expect(result.modelOptionsForDispatch).toEqual(input.modelOptions);
+      expect(persistentCompactionLimit(true, 1_000_000, result.modelOptionsForDispatch)).toBe(
+        272_000,
+      );
+      expect(traits[0]?.capabilities?.optionDescriptors?.[0]).toEqual({
+        ...effort,
+        currentValue: "persistent",
+      });
+      expect(effort.currentValue).toBeUndefined();
+    },
+  );
+
+  it("defers to a fresh native list and never promotes an absent or unrelated selection", () => {
+    const confirmed = getComposerTraitModels({ ...input, source: "native" });
+    expect(confirmed).toBe(models);
+    const options = getComposerProviderState({
+      ...input,
+      models: confirmed,
+    }).modelOptionsForDispatch;
+    expect(options).toEqual(selections(["fastMode", false]));
+    expect(persistentCompactionLimit(true, 1_000_000, options)).toBeUndefined();
+    for (const change of [
+      { modelOptions: undefined },
+      { model: "gpt-6.2-sol" },
+      { provider: ProviderDriverKind.make("gemini") },
+    ]) {
+      expect(getComposerTraitModels({ ...input, ...change, source: "fallback" })).toBe(models);
+    }
+  });
+});
 
 describe("Daybreak model changes", () => {
   it.each([

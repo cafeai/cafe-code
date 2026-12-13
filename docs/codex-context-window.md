@@ -67,6 +67,19 @@ Resetting a chat still pairs an inherited provider context default; clearing the
 final context choice removes only the derived request, not a separate compaction
 setting. No global Codex config file is changed.
 
+For long Persistent chats, the Codex account's **Advanced** tab offers
+**Compact earlier in Persistent mode**. It is off by default. With an explicit
+Persistent effort and a requested chat or inherited window above 272,000 tokens,
+it requests compaction at 272,000 while keeping the full window. Manual
+**Auto-compact override** values take priority. A smaller window or native
+inheritance without a number keeps its normal behavior. Saving Advanced
+settings can reload the account, so wait for active work to finish.
+
+The preset can reduce repeated input. Compaction itself consumes tokens and
+can discard details. The request is neither a native capacity measurement nor
+a guarantee of lower quota use. Returning to another effort restores normal
+pairing at the next safe opening.
+
 Cafe separately records the nominal automatic-compaction request after an actual
 successful native opening. Missing older evidence stays unknown; it is not
 backfilled from the saved 800K choice. At the next ordinary send, an older session

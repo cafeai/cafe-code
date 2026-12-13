@@ -230,6 +230,7 @@ import {
   type FollowUpQueueViewItem,
   type SteeringFollowUpViewItem,
 } from "./chat/ChatComposer";
+import { getComposerProviderState, getComposerTraitModels } from "./chat/composerProviderState";
 import { useComposerOutboxState, type OutboxReservation } from "../composerOutbox";
 import { readyComposerFiles, composerFileFromAttachment } from "../attachments/composerFiles";
 import { validateComposerAttachmentsForProvider } from "../attachments/providerImagePolicy";
@@ -9926,6 +9927,56 @@ export default function ChatView(props: ChatViewProps) {
   const contextPolicyStatus = providerStatuses.find(
     (status) => status.instanceId === subagentPolicyInstanceId && status.driver === "codex",
   );
+  const sessionRailProviderInstanceId = subagentPolicyInstanceId;
+  const sessionRailProviderStatus =
+    subagentPolicyEntries.find((entry) => entry.instanceId === sessionRailProviderInstanceId)
+      ?.snapshot ??
+    providerStatuses.find((status) => status.instanceId === sessionRailProviderInstanceId) ??
+    null;
+  const sessionRailQuotaDriver = selectedQuotaDriver({
+    instanceId: sessionRailProviderInstanceId,
+    configuredDriver: settings.providerInstances?.[sessionRailProviderInstanceId]?.driver,
+    snapshot: sessionRailProviderStatus,
+    session: activeThread.session,
+  });
+  const { selectedModel: sessionRailSelectedModel, modelOptions: sessionRailModelOptions } =
+    deriveEffectiveComposerModelState({
+      draft: {
+        activeProvider: composerActiveProvider,
+        modelSelectionByProvider: composerQuotaModels ?? {},
+      },
+      providers: providerStatuses,
+      selectedProvider: sessionRailQuotaDriver ?? subagentPolicyDriver,
+      selectedInstanceId: sessionRailProviderInstanceId,
+      threadModelSelection: activeThread.modelSelection,
+      projectModelSelection: activeProject?.defaultModelSelection,
+      settings,
+    });
+  // Use the options the composer would actually dispatch. A fallback
+  // catalogue may retain a saved effort that a fresh native list supersedes.
+  // Codex has no prompt-injected effort, so the rail needs no text subscription.
+  const railCodexOptions =
+    subagentPolicyDriver === "codex"
+      ? (() => {
+          const input = {
+            provider: subagentPolicyDriver,
+            model: sessionRailSelectedModel,
+            models:
+              subagentPolicyEntries.find(
+                (entry) => entry.instanceId === sessionRailProviderInstanceId,
+              )?.models ?? [],
+            modelOptions: sessionRailModelOptions?.[sessionRailProviderInstanceId],
+          };
+          return getComposerProviderState({
+            ...input,
+            models: getComposerTraitModels({
+              ...input,
+              source: sessionRailProviderStatus?.codexModelCatalogSource,
+            }),
+            prompt: "",
+          }).modelOptionsForDispatch;
+        })()
+      : undefined;
   const sessionRailContextOverride =
     subagentPolicyDriver === "codex"
       ? deriveCodexContextWindowPresentation({
@@ -9942,6 +9993,10 @@ export default function ChatView(props: ChatViewProps) {
             settings,
             subagentPolicyInstanceId,
             subagentPolicyDriver,
+            composerContextOverride !== undefined
+              ? composerContextOverride
+              : activeThread.codexContextWindowOverride,
+            railCodexOptions,
           ),
           configured:
             activeThread.session?.providerInstanceId === subagentPolicyInstanceId &&
@@ -9959,30 +10014,6 @@ export default function ChatView(props: ChatViewProps) {
             contextPolicyStatus.runtimeCapabilities.codexContextCompaction === true,
         })
       : null;
-  const sessionRailProviderInstanceId = subagentPolicyInstanceId;
-  const sessionRailProviderStatus =
-    subagentPolicyEntries.find((entry) => entry.instanceId === sessionRailProviderInstanceId)
-      ?.snapshot ??
-    providerStatuses.find((status) => status.instanceId === sessionRailProviderInstanceId) ??
-    null;
-  const sessionRailQuotaDriver = selectedQuotaDriver({
-    instanceId: sessionRailProviderInstanceId,
-    configuredDriver: settings.providerInstances?.[sessionRailProviderInstanceId]?.driver,
-    snapshot: sessionRailProviderStatus,
-    session: activeThread.session,
-  });
-  const sessionRailSelectedModel = deriveEffectiveComposerModelState({
-    draft: {
-      activeProvider: composerActiveProvider,
-      modelSelectionByProvider: composerQuotaModels ?? {},
-    },
-    providers: providerStatuses,
-    selectedProvider: sessionRailQuotaDriver ?? subagentPolicyDriver,
-    selectedInstanceId: sessionRailProviderInstanceId,
-    threadModelSelection: activeThread.modelSelection,
-    projectModelSelection: activeProject?.defaultModelSelection,
-    settings,
-  }).selectedModel;
   const sessionRailRateLimits = shouldSurfaceProviderAccountRateLimits(sessionRailProviderStatus)
     ? (sessionRailProviderStatus?.accountRateLimits ?? null)
     : null;

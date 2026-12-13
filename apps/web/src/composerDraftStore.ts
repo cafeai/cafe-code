@@ -706,6 +706,14 @@ function mergeProviderOptionSelectionLayers(
   return Object.keys(merged).length > 0 ? merged : null;
 }
 
+/** Ordinary traits can follow a model change. Persistent is an explicit
+ * model-specific request and must never migrate via that implicit path. */
+function withoutInheritedPersistentEffort(options: ReadonlyArray<ProviderOptionSelection>) {
+  return options.filter(
+    (option) => option.id !== "reasoningEffort" || option.value !== "persistent",
+  );
+}
+
 function cloneModelSelection(selection: ModelSelection): DeepMutable<ModelSelection> {
   const { options: rawOptions, ...rest } = selection;
   const options = coerceProviderOptionSelections(rawOptions)?.map((option) => ({ ...option }));
@@ -1186,6 +1194,26 @@ export function deriveEffectiveComposerModelState(input: {
     providerSelectionsFromModelSelection(input.threadModelSelection),
     modelSelectionByProviderToOptions(input.draft?.modelSelectionByProvider),
   );
+
+  // A model-only draft may inherit a lower layer's options even when it
+  // selected a different model. Match the winning nonempty layer to its
+  // exact owner before retaining a request through catalogue hydration.
+  const selectedOptions = modelOptions?.[draftInstanceId];
+  if (
+    input.selectedProvider === "codex" &&
+    modelOptions &&
+    selectedOptions?.some(
+      (option) => option.id === "reasoningEffort" && option.value === "persistent",
+    )
+  ) {
+    const owner = [draftSelection, input.threadModelSelection, input.projectModelSelection].find(
+      (selection) => selection?.instanceId === draftInstanceId && selection.options?.length,
+    );
+    const ownerModel = owner?.model ?? instanceDefaults?.defaultModel;
+    if (normalizeModelSlug(ownerModel, input.selectedProvider) !== selectedModel) {
+      modelOptions[draftInstanceId] = withoutInheritedPersistentEffort(selectedOptions);
+    }
+  }
 
   return {
     selectedModel,
@@ -2954,11 +2982,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 // Explicit options provided → use them
                 nextMap[normalized.instanceId] = normalized as ModelSelection;
               } else {
-                // No options in selection → preserve existing options, update provider+model
+                // A model-only switch inherits ordinary traits, never the
+                // previous model's explicit Persistent request.
                 nextMap[normalized.instanceId] = createModelSelection(
                   normalized.instanceId,
                   normalized.model,
-                  current?.options,
+                  current?.options && current.model !== normalized.model
+                    ? withoutInheritedPersistentEffort(current.options)
+                    : current?.options,
                 );
               }
             }

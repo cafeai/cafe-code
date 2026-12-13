@@ -754,6 +754,18 @@ export const CodexSettings = makeProviderSettingsSchema(
         },
       }),
     ),
+    // This opt-in is separate from the numeric override, so toggling the
+    // preset never rewrites an existing account threshold or chat window.
+    compactPersistentEarlier: Schema.optionalKey(Schema.Boolean).pipe(
+      Schema.annotateKey({
+        title: "Compact earlier in Persistent mode",
+        description:
+          "Request compaction at 272k tokens for larger windows. A manual override takes priority.",
+        documentation:
+          "Keeps the selected context window. Shorter histories can reduce repeated input, but summaries cost tokens and may lose detail. Codex determines when to compact.",
+        providerSettingsForm: { control: "switch", clearWhenEmpty: "omit" },
+      }),
+    ),
     autoCompactTokenLimit: Schema.optionalKey(CodexAutoCompactTokenLimit).pipe(
       Schema.annotateKey({
         title: "Auto-compact override",
@@ -778,6 +790,7 @@ export const CodexSettings = makeProviderSettingsSchema(
       "shadowHomePath",
       "maxConcurrentSubagents",
       "autoCompactTokenLimit",
+      "compactPersistentEarlier",
     ],
   },
 );
@@ -1222,6 +1235,7 @@ const CodexSettingsPatch = Schema.Struct({
   customModels: Schema.optionalKey(Schema.Array(Schema.String)),
   maxConcurrentSubagents: Schema.optionalKey(CodexMaxConcurrentSubagents),
   autoCompactTokenLimit: Schema.optionalKey(CodexAutoCompactTokenLimit),
+  compactPersistentEarlier: Schema.optionalKey(Schema.Boolean),
 });
 
 const ClaudeSettingsPatch = Schema.Struct({

@@ -3121,6 +3121,22 @@ describe("ProviderCommandReactor", () => {
       );
     }
 
+    it("uses the saved Codex effort on a direct start without a picker payload", async () => {
+      const selection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6.3-astra",
+        options: [{ id: "reasoningEffort", value: "persistent" }],
+      };
+      const harness = await createHarness({
+        standalone: true,
+        sessionModelSwitch: "in-session",
+        threadModelSelection: selection,
+      });
+      await send(harness, "direct-without-picker");
+      expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({ modelSelection: selection });
+      expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({ modelSelection: selection });
+    });
+
     async function compactionOverride(
       harness: Awaited<ReturnType<typeof createHarness>>,
       value: number | undefined,
