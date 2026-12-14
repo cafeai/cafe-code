@@ -1480,27 +1480,37 @@ describe("ProviderCommandReactor", () => {
       const command = await seed(harness);
       // A schedule carries an explicit model selection too. Even with a quiet
       // old root, the occurrence cannot authorize stopping its child work.
-      harness.runtimeSessions.push({
+      // An existing native session needs the same account in the read model.
+      // Without that binding the reactor correctly refuses preparation before
+      // it can exercise the distinction between a schedule and a direct send.
+      const previous = ProviderInstanceId.make("codex-other-account");
+      const ready = {
         threadId,
-        provider: ProviderDriverKind.make("codex"),
-        providerInstanceId: ProviderInstanceId.make("codex-other-account"),
+        providerInstanceId: previous,
         status: "ready",
         runtimeMode: "full-access",
-        createdAt: command.createdAt,
         updatedAt: command.createdAt,
-      });
-      const opened = Effect.runSync(Deferred.make<ProviderSession>());
-      const original = harness.startSession.getMockImplementation()!;
-      harness.startSession.mockImplementationOnce((...args) =>
-        original(...args).pipe(Effect.tap((session) => Deferred.succeed(opened, session))),
+      } as const;
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("scheduled-previous-owner"),
+          threadId,
+          session: { ...ready, providerName: "codex", activeTurnId: null, lastError: null },
+          createdAt: command.createdAt,
+        }),
       );
-      await Effect.runPromise(harness.engine.dispatch(command));
-      expect(await harness.awaitOwnedObserver(Deferred.await(opened))).toMatchObject({
-        threadId,
-        providerInstanceId: selection.instanceId,
+      harness.runtimeSessions.push({
+        ...ready,
+        provider: ProviderDriverKind.make("codex"),
+        createdAt: command.createdAt,
       });
+      const turn = harness.observeNextProviderTurn(command.message.messageId);
+      await Effect.runPromise(harness.engine.dispatch(command));
+      await turn.waitForRunning();
       await harness.drain();
       expect(harness.startSession).toHaveBeenCalledTimes(1);
+      expect(harness.startSession.mock.calls[0]?.[1].providerInstanceId).toBe(selection.instanceId);
       expect(harness.startSession.mock.calls[0]?.[2]).toBeUndefined();
       expect(harness.stopSession).not.toHaveBeenCalled();
     });
