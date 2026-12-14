@@ -66,7 +66,7 @@ import {
   type DeskStatusFilter,
 } from "./deskSidebar.logic";
 import { useDeskTabMetadata } from "./useDeskTabMetadata";
-import { useDeskChatActions } from "./useDeskChatActions";
+import { useDeskChatActions, useDeskDeletionLabel } from "./useDeskChatActions";
 import { useOpenDeskSidebarChat } from "./useOpenDeskSidebarChat";
 
 type SidebarMenuOwnership = {
@@ -104,6 +104,7 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
   const uiLocale = useUiLocale();
 
   const metadata = useDeskTabMetadata(target);
+  const deletionLabel = useDeskDeletionLabel(metadata.threadRef);
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -314,6 +315,8 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
                 ref={buttonRef}
                 type="button"
                 aria-label={metadata.title}
+                aria-description={deletionLabel}
+                aria-busy={deletionLabel ? true : undefined}
                 aria-current={selected ? "page" : undefined}
                 onClick={onActivate}
                 onDoubleClick={onKeepOpen}
@@ -383,6 +386,12 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
                 </TooltipPopup>
               </Tooltip>
             )}
+            {/* Keep progress visible when hover swaps the time for row actions. */}
+            {deletionLabel ? (
+              <span role="status" className="shrink-0 text-2xs text-muted-foreground">
+                {deletionLabel}
+              </span>
+            ) : null}
           </div>
           <div
             className={`ml-auto flex min-w-12 shrink-0 justify-end ${!isTouchDevice ? "max-md:min-w-20" : ""}`}
@@ -391,7 +400,9 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
               data-desk-row-meta
               className={`pointer-events-none text-2xs tabular-nums transition-opacity duration-(--duration-fast) ${!isTouchDevice ? "group-hover/desk-row:opacity-0 group-has-focus-visible/desk-row:opacity-0 [@media(hover:none)_and_(pointer:coarse)]:opacity-0" : ""} ${editing ? "opacity-0" : ""} ${selected ? "text-muted-foreground" : "text-subtle-foreground"}`}
             >
-              {metadata.activityAt ? formatRelativeTimeLabel(metadata.activityAt) : null}
+              {!deletionLabel && metadata.activityAt
+                ? formatRelativeTimeLabel(metadata.activityAt)
+                : null}
             </span>
           </div>
         </SidebarMenuSubButton>

@@ -128,6 +128,7 @@ import {
 import { ContextWindowMeter } from "./ContextWindowMeter";
 import { SubagentConcurrencyControl } from "./SubagentConcurrencyControl";
 import { CodexContextWindowControl } from "./CodexContextWindowControl";
+import { useCodexModelRefresh } from "./useCodexModelRefresh";
 import { useCodexContextWindowOverride } from "./useCodexContextWindowOverride";
 import {
   buildCodexContextWindowEditorKey,
@@ -1480,33 +1481,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const selectedAccountRateLimits = shouldSurfaceProviderAccountRateLimits(selectedProviderStatus)
     ? (selectedProviderStatus?.accountRateLimits ?? null)
     : null;
-  const requestProviderModelsRefresh = useCallback(
-    (instanceId: ProviderInstanceId) => {
-      const entry = providerInstanceEntries.find(
-        (candidate) => candidate.instanceId === instanceId,
-      );
-      if (entry?.driverKind !== ProviderDriverKind.make("codex")) {
-        return;
-      }
-
-      try {
-        // Returned only so the picker can show a delayed progress line.
-        return (
-          requireEnvironmentConnection(environmentId)
-            .client.server.refreshProviders({ instanceId, scope: "models" })
-            // The picker intentionally keeps its stale catalogue on failure.
-            // The server records a redacted phase marker; avoid surfacing raw
-            // provider causes in the renderer console or a disruptive toast.
-            .catch(() => undefined)
-        );
-      } catch {
-        // A connection can disappear between the pointer event and this
-        // lookup. The next picker open will retry after reconnect.
-        return;
-      }
-    },
-    [environmentId, providerInstanceEntries],
-  );
+  const { requestProviderModelsRefresh, persistentCheck } = useCodexModelRefresh({
+    environmentId,
+    connected: environmentUnavailable === null,
+    entries: providerInstanceEntries,
+    selectedInstanceId,
+    selected: selectedProviderEntry,
+    model: selectedModel,
+  });
   const selectedProviderModels = useMemo<ReadonlyArray<ServerProvider["models"][number]>>(
     () => selectedProviderEntry?.models ?? [],
     [selectedProviderEntry],
@@ -1686,21 +1668,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     model: selectedModel,
     isServerThread,
   });
-  const [contextEditorState, setContextEditorState] = useState({
-    key: contextEditorKey,
-    open: false,
-  });
+  // The direct compaction entry edits only the percentage. Both panels
+  // share the same account, chat and model ownership checks.
+  type ContextPanel = "window" | "compaction";
+  const [contextEditorState, setContextEditorState] = useState<{
+    key: string;
+    panel: ContextPanel | null;
+  }>({ key: contextEditorKey, panel: null });
   const contextEditorOwnerRef = useRef({ key: contextEditorKey });
   if (contextEditorOwnerRef.current.key !== contextEditorKey)
     contextEditorOwnerRef.current = { key: contextEditorKey };
   const contextEditorOwner = contextEditorOwnerRef.current;
   if (contextEditorState.key !== contextEditorKey)
-    setContextEditorState({ key: contextEditorKey, open: false });
-  const contextEditorOpen = contextEditorState.key === contextEditorKey && contextEditorState.open;
-  const setContextEditorOpen = (open: boolean) => {
+    setContextEditorState({ key: contextEditorKey, panel: null });
+  const contextPanel =
+    contextEditorState.key === contextEditorKey ? contextEditorState.panel : null;
+  const setContextPanel = (panel: ContextPanel | null) => {
     // Identity, not just the tuple string, also fences an away-and-back late save.
     if (contextEditorOwnerRef.current !== contextEditorOwner) return;
-    setContextEditorState({ key: contextEditorKey, open });
+    setContextEditorState({ key: contextEditorKey, panel });
   };
   // Null is a deliberate inherited reset and must never fall through to older canonical numeric intent.
   const desiredContextOverride =
@@ -1781,21 +1767,32 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isServerThread,
     supported: contextSupported,
   });
+  const canEditCompaction =
+    postTurn !== undefined &&
+    (normalizeModelSlug(selectedModel, selectedProvider) === "gpt-6.3-astra" ||
+      desiredPostTurnPercent != null);
   const contextMenuItem =
     selectedProvider === "codex" ? (
-      <MenuItem
-        inset
-        disabled={
-          !contextSupported &&
-          desiredContextOverride == null &&
-          desiredPostTurnPercent == null &&
-          contextPresentation?.configured == null &&
-          contextPresentation?.requested == null
-        }
-        onClick={() => setContextEditorOpen(true)}
-      >
-        {uiText("Context window…", undefined, undefined, uiLocale)}
-      </MenuItem>
+      <>
+        <MenuItem
+          inset
+          disabled={
+            !contextSupported &&
+            desiredContextOverride == null &&
+            desiredPostTurnPercent == null &&
+            contextPresentation?.configured == null &&
+            contextPresentation?.requested == null
+          }
+          onClick={() => setContextPanel("window")}
+        >
+          {uiText("Context window…", undefined, undefined, uiLocale)}
+        </MenuItem>
+        {canEditCompaction ? (
+          <MenuItem inset onClick={() => setContextPanel("compaction")}>
+            {uiText("Compaction limit…", undefined, undefined, uiLocale)}
+          </MenuItem>
+        ) : null}
+      </>
     ) : null;
 
   const selectedPromptEffort = composerProviderState.promptEffort;
@@ -2399,6 +2396,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const providerTraitsMenuContent = uiPresentation.renderProviderTraitsMenuContent({
     ...providerTraitsInput,
     section: "model",
+    persistentCheck,
   });
   const providerDaybreakMenuContent = uiPresentation.renderProviderTraitsMenuContent({
     ...providerTraitsInput,
@@ -4902,8 +4900,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {selectedProvider === "codex" && contextPresentation ? (
         <CodexContextWindowControl
           key={contextEditorKey}
-          open={contextEditorOpen}
-          onOpenChange={setContextEditorOpen}
+          open={contextPanel === "window" || (contextPanel === "compaction" && canEditCompaction)}
+          compactionOnly={contextPanel === "compaction"}
+          onOpenChange={(open) => {
+            if (!open) setContextPanel(null);
+          }}
           supported={contextSupported}
           override={desiredContextOverride}
           inherited={inheritedContext}

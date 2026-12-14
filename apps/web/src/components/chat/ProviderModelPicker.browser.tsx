@@ -1011,7 +1011,7 @@ describe("ProviderModelPicker", () => {
     }
   });
 
-  it("keeps an instance sidebar in locked mode when that provider has multiple instances", async () => {
+  it("refreshes only the visited Codex accounts once each in a locked picker", async () => {
     const defaultCodexModels: ServerProvider["models"] = [
       {
         slug: "gpt-work",
@@ -1083,12 +1083,24 @@ describe("ProviderModelPicker", () => {
         expect(getVisibleModelNames()).toEqual(["GPT Work"]);
       });
 
+      expect(mounted.onRequestModelsRefresh).toHaveBeenCalledExactlyOnceWith(CODEX_INSTANCE_ID);
       await page.getByRole("button", { name: "Codex Personal" }).click();
 
       await vi.waitFor(() => {
         expect(getModelPickerListText()).not.toContain("Codex Personal");
         expect(getVisibleModelNames()).toEqual(["GPT Personal"]);
       });
+      expect(mounted.onRequestModelsRefresh).toHaveBeenCalledTimes(2);
+      expect(mounted.onRequestModelsRefresh).toHaveBeenLastCalledWith("codex_personal");
+      expect(mounted.onInstanceModelChange).not.toHaveBeenCalled();
+      await page.getByRole("button", { name: "Codex Work" }).click();
+      await page.getByRole("button", { name: "Codex Personal" }).click();
+      await page.getByText("GPT Personal", { exact: true }).click();
+      expect(mounted.onInstanceModelChange).toHaveBeenCalledExactlyOnceWith(
+        "codex_personal",
+        personalCodexModels[0]!.slug,
+      );
+      expect(mounted.onRequestModelsRefresh).toHaveBeenCalledTimes(2);
     } finally {
       await mounted.cleanup();
     }
@@ -1305,7 +1317,7 @@ describe("ProviderModelPicker", () => {
     }
   });
 
-  it("searches models by provider name", async () => {
+  it("refreshes a Codex search result on selection without probing search matches", async () => {
     const mounted = await mountPicker({
       activeInstanceId: CLAUDE_INSTANCE_ID,
       model: "claude-opus-4-6",
@@ -1330,6 +1342,13 @@ describe("ProviderModelPicker", () => {
         expect(listText).toContain("GPT-5 Codex");
         expect(listText).not.toContain("Claude Opus 4.6");
       });
+      expect(mounted.onRequestModelsRefresh).not.toHaveBeenCalledWith(CODEX_INSTANCE_ID);
+      await page.getByText("GPT-5 Codex", { exact: true }).click();
+      expect(mounted.onRequestModelsRefresh).toHaveBeenLastCalledWith(CODEX_INSTANCE_ID);
+      expect(mounted.onInstanceModelChange).toHaveBeenCalledExactlyOnceWith(
+        CODEX_INSTANCE_ID,
+        "gpt-5-codex",
+      );
     } finally {
       await mounted.cleanup();
     }

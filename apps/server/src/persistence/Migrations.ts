@@ -140,6 +140,7 @@ import Migration0115 from "./Migrations/115_WorkspaceState.ts";
 import Migration0116 from "./Migrations/116_ThreadReadState.ts";
 import Migration0117 from "./Migrations/117_NotificationLedger.ts";
 import Migration0118 from "./Migrations/118_CodexPostTurnPercent.ts";
+import Migration0119 from "./Migrations/119_SubagentLifecycleSourceIndex.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -274,6 +275,7 @@ export const migrationEntries = [
   [116, "ThreadReadState", Migration0116],
   [117, "NotificationLedger", Migration0117],
   [118, "CodexPostTurnPercent", Migration0118],
+  [119, "SubagentLifecycleSourceIndex", Migration0119],
 ] as const;
 
 export const makeMigrationLoader = (
