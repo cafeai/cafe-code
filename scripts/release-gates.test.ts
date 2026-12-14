@@ -95,6 +95,7 @@ describe("release publication gates", () => {
     );
     expect(signed.if).toBe("runner.os == 'macOS'");
     expect(signed.env).toEqual({
+      YARN_GLOBAL_FOLDER: "${{ runner.temp }}/cafecode-yarn",
       CAFE_CODE_DESKTOP_SIGNED: "true",
       CSC_IDENTITY_AUTO_DISCOVERY: "true",
       CSC_LINK: "${{ secrets.MACOS_CERTIFICATE_BASE64 }}",
