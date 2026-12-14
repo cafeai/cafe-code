@@ -4848,16 +4848,26 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             sendTurn: () => Effect.die("quota must not submit prompts"),
           },
           serverSettings: {
-            getSettings: Effect.sync(() => ({
-              ...DEFAULT_SERVER_SETTINGS,
-              providerInstances: {
-                [instanceId]: {
-                  driver: ProviderDriverKind.make("claudeAgent"),
-                  enabled,
-                  config: DEFAULT_SERVER_SETTINGS.providers.claudeAgent,
+            getSettings: Effect.sync(() => {
+              const snapshot = {
+                ...DEFAULT_SERVER_SETTINGS,
+                providerInstances: {
+                  [instanceId]: {
+                    driver: ProviderDriverKind.make("claudeAgent"),
+                    enabled,
+                    config: DEFAULT_SERVER_SETTINGS.providers.claudeAgent,
+                  },
                 },
-              },
-            })),
+              };
+              // Change the actual selected configuration between the two
+              // observations. Native reads must not require chat inventory.
+              if (disableDuringAssembly) {
+                disableDuringAssembly = false;
+                enabled = false;
+              }
+              if (retireDuringRecheck && calls === 3) nativeReadingCurrent = false;
+              return snapshot;
+            }),
           },
           projectionSnapshotQuery: {
             getShellSnapshot: () =>
@@ -4869,11 +4879,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 };
                 // Another chat commits after every coherent shell transaction.
                 sequence++;
-                if (disableDuringAssembly) {
-                  disableDuringAssembly = false;
-                  enabled = false;
-                }
-                if (retireDuringRecheck && calls === 3) nativeReadingCurrent = false;
                 return snapshot;
               }),
             getSnapshotSequence: () => Effect.sync(() => ({ snapshotSequence: sequence })),
@@ -4901,7 +4906,9 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             ),
           ),
         );
+      const scansBeforeRead = sequence;
       assert.deepEqual(yield* first(wsUrl, { instanceId }), [reading]);
+      assert.equal(sequence, scansBeforeRead);
       assert.equal(calls, 1);
       disableDuringAssembly = true;
       assert.deepEqual(yield* first(wsUrl, { instanceId }), [{ report: null }]);

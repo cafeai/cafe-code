@@ -3357,7 +3357,14 @@ describe("ChatView full app (composer)", () => {
       ),
     };
 
-    const pickProviderModel = async (instanceId: string, modelName: string) => {
+    const claudeQuota = WS_METHODS.serverSubscribeProviderQuota;
+    const activeClaudeQuota = () => rpcHarness.activeStreamRequests(claudeQuota);
+    const allClaudeQuota = () => wsRequests.filter((request) => request._tag === claudeQuota);
+    const pickProviderModel = async (
+      instanceId: string,
+      modelName: string,
+      beforePick?: () => Promise<void>,
+    ) => {
       const trigger = await waitForElement(
         () => document.querySelector<HTMLElement>('[data-chat-provider-model-picker="true"]'),
         "Unable to find composer model picker.",
@@ -3368,6 +3375,7 @@ describe("ChatView full app (composer)", () => {
         `Unable to find provider tab ${instanceId} in model picker.`,
       );
       await owner.own("picker", () => page.elementLocator(tab).click());
+      await beforePick?.();
       const modelItem = await waitForElement(
         () =>
           Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((option) =>
@@ -3499,26 +3507,50 @@ describe("ChatView full app (composer)", () => {
         }),
       );
 
-      await pickProviderModel("claudeAgent", "Claude Opus 5.5");
+      // Let the picker preview a real account observation before selection.
+      // It must not replace the still-selected Codex rail or outlive the picker.
+      await pickProviderModel("claudeAgent", "Claude Opus 5.5", async () => {
+        await owner.own("picker", () =>
+          vi.waitFor(() => expect(activeClaudeQuota()).toHaveLength(1)),
+        );
+        rpcHarness.emitStreamValue(claudeQuota, {
+          report: {
+            source: "claude-cli",
+            observedAt: new Date().toISOString(),
+            meters: [
+              {
+                kind: "session",
+                group: "session",
+                usedPercent: 13,
+                resetsAt: null,
+                severity: "normal",
+                isActive: true,
+              },
+            ],
+          },
+        });
+        await owner.own("picker", () =>
+          vi.waitFor(() => {
+            expect(document.querySelector("[data-model-picker-quota]")?.textContent).toContain(
+              "87% left",
+            );
+            expect(findSessionRail()?.textContent).toContain("81% left");
+          }),
+        );
+      });
 
       await owner.own("rail", () =>
         vi.waitFor(() => {
           const railText = findSessionRail()?.textContent ?? "";
           expect(railText).not.toContain("81% left");
           expect(railText).not.toContain("42,277.62");
-          expect(
-            wsRequests.filter(
-              (request) => request._tag === WS_METHODS.serverSubscribeProviderQuota,
-            ),
-          ).toHaveLength(1);
+          expect(document.querySelector("[data-model-picker-quota]")).toBeNull();
+          expect(allClaudeQuota()).toHaveLength(2);
+          expect(activeClaudeQuota()).toHaveLength(1);
+          expect(activeClaudeQuota()[0]).toBe(allClaudeQuota()[1]);
         }),
       );
-      expect(
-        wsRequests.find((request) => request._tag === WS_METHODS.serverSubscribeProviderQuota),
-      ).toMatchObject({ instanceId: "claudeAgent" });
-      expect(
-        wsRequests.find((request) => request._tag === WS_METHODS.serverSubscribeProviderQuota),
-      ).not.toHaveProperty("session");
+      const railRequest = activeClaudeQuota()[0];
       expect(wsRequests.some((request) => request.type === "thread.turn.start")).toBe(false);
 
       rpcHarness.emitStreamValue(WS_METHODS.serverSubscribeProviderQuota, {
@@ -3572,11 +3604,13 @@ describe("ChatView full app (composer)", () => {
           expect(railText).toContain("Weekly · Fable");
           expect(railText).toContain("90% left");
           expect(railText).not.toContain("60% left");
+          // The temporary preview may also have subscribed while open. The
+          // same rail handler must survive the model-only switch, with its
+          // existing reading and without an additional active subscriber.
+          expect(activeClaudeQuota()).toHaveLength(1);
+          expect(activeClaudeQuota()[0]).toBe(railRequest);
         }),
       );
-      expect(
-        wsRequests.filter((request) => request._tag === WS_METHODS.serverSubscribeProviderQuota),
-      ).toHaveLength(1);
 
       await pickProviderModel("gemini", "Gemini 4 Neon");
 
@@ -3587,13 +3621,10 @@ describe("ChatView full app (composer)", () => {
           expect(railText).toContain("88% left");
           expect(railText).not.toContain("75% left");
           expect(railText).not.toContain("Weekly · Fable");
+          expect(activeClaudeQuota()).toHaveLength(0);
           expect(
-            wsRequests.some(
-              (request) =>
-                request._tag === WS_METHODS.serverSubscribeGeminiQuotaRefresh &&
-                request.instanceId === "gemini",
-            ),
-          ).toBe(true);
+            rpcHarness.activeStreamRequests(WS_METHODS.serverSubscribeGeminiQuotaRefresh),
+          ).toEqual([{ _tag: WS_METHODS.serverSubscribeGeminiQuotaRefresh, instanceId: "gemini" }]);
         }),
       );
 
@@ -3605,8 +3636,16 @@ describe("ChatView full app (composer)", () => {
           expect(railText).toContain("81% left");
           expect(railText).toContain("42,277.62");
           expect(railText).not.toContain("Gemini Models");
+          expect(activeClaudeQuota()).toHaveLength(0);
+          expect(
+            rpcHarness.activeStreamRequests(WS_METHODS.serverSubscribeGeminiQuotaRefresh),
+          ).toHaveLength(0);
         }),
       );
+      for (const request of allClaudeQuota()) {
+        expect(request).toEqual({ _tag: claudeQuota, instanceId: "claudeAgent" });
+        expect(request).not.toHaveProperty("session");
+      }
       expect(wsRequests.some((request) => request.type === "thread.turn.start")).toBe(false);
     });
   });
@@ -7482,6 +7521,7 @@ describe("ChatView full app (composer)", () => {
         expect(steeringRows()).toHaveLength(2);
       }
 
+      expect(document.querySelector("[data-steer-receipt]")).toBeNull();
       // The exact native lifecycle receipt, not assistant text or root
       // completion, retires this row while background work remains active.
       emitProcessing("claude-first-consumed");
@@ -7489,6 +7529,10 @@ describe("ChatView full app (composer)", () => {
         vi.waitFor(() => {
           expect(steeringRows()).toHaveLength(1);
           expect(steeringRows()[0]?.textContent).toContain("Second Claude follow-up");
+          const confirmed = document.querySelectorAll('[data-steer-receipt="picked-up"]');
+          expect(confirmed).toHaveLength(1);
+          expect(confirmed[0]?.textContent).toContain("Picked up by Claude");
+          expect(confirmed[0]?.textContent).toContain("Turn at");
         }),
       );
       expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.session?.status).toBe("running");
@@ -7585,7 +7629,14 @@ describe("ChatView full app (composer)", () => {
       await owner.own("layout", () => waitForLayout());
       expect(steeringRows()).toHaveLength(1);
       releaseSecondAck();
-      await owner.own("processing", () => vi.waitFor(() => expect(steeringRows()).toHaveLength(0)));
+      await owner.own("processing", () =>
+        vi.waitFor(() => {
+          expect(steeringRows()).toHaveLength(0);
+          const confirmed = document.querySelectorAll('[data-steer-receipt="picked-up"]');
+          expect(confirmed).toHaveLength(2);
+          expect(confirmed[1]?.textContent).toContain("New turn at");
+        }),
+      );
       expect(wsRequests.filter((request) => request.type === "thread.turn.steer")).toHaveLength(2);
       expect(
         wsRequests.some(
@@ -8316,10 +8367,28 @@ describe("ChatView full app (composer)", () => {
         vi.waitFor(() => {
           expect(steeringRows()).toHaveLength(1);
           expect(steeringRows()[0]?.textContent).toContain(prompts[1]);
+          expect(document.querySelector('[data-steer-receipt="submitted"]')?.textContent).toContain(
+            "Submitted to Gemini",
+          );
+          expect(document.querySelector('[data-steer-receipt="picked-up"]')).toBeNull();
         }),
       );
       publishReceipt({ ...second, outcome: "unconfirmed" });
-      await owner.own("processing", () => vi.waitFor(() => expect(steeringRows()).toHaveLength(0)));
+      await owner.own("processing", () =>
+        vi.waitFor(() => {
+          expect(steeringRows()).toHaveLength(0);
+          expect(document.querySelectorAll('[data-steer-receipt="unconfirmed"]')).toHaveLength(1);
+        }),
+      );
+      // An ACP submission is a real handoff, never an assertion of pickup.
+      // Only that same request's later uncertain outcome may replace it.
+      publishReceipt({ ...first, outcome: "unconfirmed" });
+      await owner.own("processing", () =>
+        vi.waitFor(() => {
+          expect(document.querySelectorAll('[data-steer-receipt="unconfirmed"]')).toHaveLength(2);
+          expect(document.querySelector('[data-steer-receipt="submitted"]')).toBeNull();
+        }),
+      );
       expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.session?.activeTurnId).toBe(
         activeTurnId,
       );

@@ -10851,6 +10851,78 @@ describe("ProviderCommandReactor", () => {
     });
   });
 
+  it("compares Claude settings with the live query after reattachment and a scheduled override", async () => {
+    const threadId = ThreadId.make("thread-1");
+    const account = ProviderInstanceId.make("claudeAgent");
+    const selection = (fastMode: boolean) =>
+      createModelSelection(account, "claude-opus-5-5", [{ id: "fastMode", value: fastMode }]);
+    const harness = await createHarness({
+      threadModelSelection: selection(false),
+      distinctNativeTurns: true,
+    });
+
+    // First simulate a retained query with a cold reactor cache. Then model a
+    // scheduled opening that changed a launch-only setting without changing
+    // the user's saved selection or the last manual command in that cache.
+    for (const fastMode of [false, true]) {
+      const now = fastMode ? "2026-01-01T00:00:02.000Z" : "2026-01-01T00:00:01.000Z";
+      const subagentRuntimeId = SubagentRuntimeId.make(crypto.randomUUID());
+      const session = {
+        threadId,
+        providerInstanceId: account,
+        subagentRuntimeId,
+        status: "ready" as const,
+        runtimeMode: "full-access" as const,
+        updatedAt: now,
+      };
+      harness.runtimeSessions.splice(0, 1, {
+        ...session,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        model: selection(fastMode).model,
+        modelSelection: selection(fastMode),
+        cwd: "/tmp/provider-project",
+        resumeCursor: { opaque: "retained-query" },
+        createdAt: now,
+      });
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make(`cmd-claude-query-${subagentRuntimeId}`),
+          threadId,
+          session: {
+            ...session,
+            providerName: "claudeAgent",
+            activeTurnId: null,
+            lastError: null,
+          },
+          createdAt: now,
+        }),
+      );
+
+      const messageId = asMessageId(`message-claude-query-${subagentRuntimeId}`);
+      const turn = harness.observeNextProviderTurn(messageId);
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-claude-send-${subagentRuntimeId}`),
+          threadId,
+          message: { messageId, role: "user", text: "Continue", attachments: [] },
+          modelSelection: selection(false),
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          createdAt: now,
+        }),
+      );
+      await harness.markThreadReady(threadId, now, turn);
+      expect(harness.startSession).toHaveBeenCalledTimes(fastMode ? 1 : 0);
+    }
+    expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({
+      modelSelection: selection(false),
+      resumeCursor: { opaque: "retained-query" },
+    });
+    expect(harness.sendTurn).toHaveBeenCalledTimes(2);
+  });
+
   it("restarts claude sessions when claude effort changes", async () => {
     const harness = await createHarness({
       distinctNativeTurns: true,

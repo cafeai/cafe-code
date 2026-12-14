@@ -1385,7 +1385,12 @@ const makeProviderRegistry = (options?: ProviderRegistryOptions) =>
           listSessions,
         }),
       readInstanceAccountQuota: (instanceId) =>
-        readBoundInstanceQuota(instanceRegistry.getInstance(instanceId)),
+        readBoundInstanceQuota(
+          instanceRegistry.getInstance(instanceId),
+          awaitInstanceInitialRefresh(instanceId).pipe(
+            Effect.catch(() => Effect.succeed(undefined)),
+          ),
+        ),
       streamInstanceAccountQuotaUpdates: (instanceId) =>
         Stream.fromPubSub(accountQuotaUpdatesPubSub).pipe(
           Stream.filter((updatedInstanceId) => updatedInstanceId === instanceId),

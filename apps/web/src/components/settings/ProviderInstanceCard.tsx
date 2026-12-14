@@ -1126,8 +1126,19 @@ export function ProviderInstanceCard({
       ? providerDataProfile?.nativeHome
       : undefined;
 
-  const sessionQuota = useProviderQuota(quotaContext, true, instance.driver === "claudeAgent");
   const enabled = instance.enabled ?? true;
+  // A signed-out account already has one actionable login row. Do not open a
+  // quota stream for it or spend the native cache interval before sign-in.
+  const showClaudeQuota =
+    instance.driver === "claudeAgent" &&
+    enabled &&
+    liveProvider?.enabled !== false &&
+    liveProvider?.auth.status !== "unauthenticated";
+  const sessionQuota = useProviderQuota(
+    showClaudeQuota ? quotaContext : undefined,
+    showClaudeQuota,
+    showClaudeQuota,
+  );
   // The server-reported status wins when present; otherwise fall back to
   // "disabled"/"checking" based on the local `enabled` flag so the dot
   // reflects the persisted intent even before the first probe completes.

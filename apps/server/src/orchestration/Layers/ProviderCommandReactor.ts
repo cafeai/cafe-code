@@ -2405,7 +2405,23 @@ const make = Effect.gen(function* () {
         requestedModelSelection !== undefined &&
         activeSession?.providerInstanceId !== requestedModelSelection.instanceId;
       const shouldRestartForModelChange = modelChanged && sessionModelSwitch === "unsupported";
-      const previousModelSelection = threadModelSelections.get(threadId);
+      // The command cache starts empty on backend reattachment and deliberately
+      // ignores scheduled overrides. Claude records the selection on its live
+      // query, so prefer that exact owner's settings when comparing launch
+      // options (including fast mode). This never establishes permission mode
+      // or changes any of the independent session replacement checks below.
+      // Older or inconsistent inventories retain the previous comparison.
+      const previousModelSelection =
+        preferredProvider === "claudeAgent" &&
+        activeSession.provider === preferredProvider &&
+        activeSession.providerInstanceId === desiredInstanceId &&
+        activeThreadSession?.providerInstanceId === desiredInstanceId &&
+        activeSession.subagentRuntimeId !== undefined &&
+        activeSession.subagentRuntimeId === activeThreadSession.subagentRuntimeId &&
+        activeSession.modelSelection?.instanceId === desiredInstanceId &&
+        activeSession.modelSelection.model === activeSession.model
+          ? activeSession.modelSelection
+          : threadModelSelections.get(threadId);
       const restartResumeModelSelectionChanged =
         sessionModelSwitch === "restart-resume" &&
         requestedModelSelection !== undefined &&

@@ -321,17 +321,17 @@ function decodeCumulativeDurations(
     if (!usage) return undefined;
     const model = attributedModelName(rawModel, usage, published);
     const total = count(usage.cacheCreationInputTokens);
-    const five = count(usage.cacheCreationEphemeral5mInputTokens);
-    const hour = count(usage.cacheCreationEphemeral1hInputTokens);
-    if (
-      !model ||
-      total === undefined ||
-      five === undefined ||
-      hour === undefined ||
-      five > total ||
-      hour !== total - five
-    )
-      return undefined;
+    if (!model || total === undefined) return undefined;
+    // SDK ModelUsage reports optional, disjoint subsets. Omission means zero
+    // *known* writes of that lifetime. Any unclassified remainder stays in the
+    // aggregate, even when the SDK uses the 5m rate to estimate its price.
+    const rawFive = usage.cacheCreationEphemeral5mInputTokens;
+    const rawHour = usage.cacheCreationEphemeral1hInputTokens;
+    const five = rawFive === undefined ? 0 : count(rawFive);
+    const hour = rawHour === undefined ? 0 : count(rawHour);
+    // Validate before combining aliases. A malformed row cannot borrow write
+    // capacity from a sibling or erase a sibling's independently proven split.
+    if (five === undefined || hour === undefined || five > total || hour > total - five) continue;
     const previous = result.get(model) ?? { five: 0, hour: 0 };
     if (!Number.isSafeInteger(previous.five + five) || !Number.isSafeInteger(previous.hour + hour))
       return undefined;

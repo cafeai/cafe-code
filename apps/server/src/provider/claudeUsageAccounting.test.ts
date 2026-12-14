@@ -115,6 +115,112 @@ describe("Claude billing accounting", () => {
       "cacheWrite1hInputTokens",
     );
   });
+  it("settles only known child durations and never reclassifies the unknown remainder", () => {
+    const state = makeClaudeUsageAccounting(SCOPE);
+    const primary = assistant("primary", 10, { cached: 5, written: 10 });
+    const observed = observeClaudeAssistantUsage(state, {
+      ...primary,
+      message: {
+        ...primary.message,
+        usage: {
+          ...primary.message.usage,
+          cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 10 },
+        },
+      },
+    });
+    expect(observed?.models[0]).toMatchObject({ cacheWrite1hInputTokens: 10 });
+    const initial = {
+      modelUsage: {
+        [MODEL]: {
+          ...modelUsage(10, 3, 5, 30),
+          cacheCreationEphemeral5mInputTokens: 4,
+          cacheCreationEphemeral1hInputTokens: 16,
+        },
+        "claude-haiku-4-5": modelUsage(3, 2),
+      },
+    };
+    const first = observeClaudeResultUsage(state, initial);
+    expect(first?.models.find((row) => row.model === MODEL)).toMatchObject({
+      inputTokens: 45,
+      cachedInputTokens: 5,
+      cacheWriteInputTokens: 30,
+      cacheWrite5mInputTokens: 4,
+      cacheWrite1hInputTokens: 16,
+    });
+    expect(observeClaudeResultUsage(state, initial)).toBeUndefined();
+    // This cumulative report now covers the ten previously unknown writes.
+    // It cannot distinguish them from the two new writes for daily accounting.
+    const next = observeClaudeResultUsage(state, {
+      modelUsage: {
+        ...initial.modelUsage,
+        [MODEL]: {
+          ...modelUsage(10, 4, 5, 32),
+          cacheCreationEphemeral5mInputTokens: 4,
+          cacheCreationEphemeral1hInputTokens: 28,
+        },
+      },
+    });
+    expect(next?.models.find((row) => row.model === MODEL)).toMatchObject({
+      cacheWriteInputTokens: 32,
+      cacheWrite5mInputTokens: 4,
+      cacheWrite1hInputTokens: 16,
+    });
+  });
+
+  it("keeps independently reported alias durations and rejects invalid splits before summing", () => {
+    for (const invalid of [null, -1, 1.5, "1", Number.MAX_SAFE_INTEGER + 1, 8]) {
+      const snapshot = observeClaudeResultUsage(makeClaudeUsageAccounting(SCOPE), {
+        modelUsage: {
+          first: {
+            ...modelUsage(1, 1, 0, 10),
+            canonicalModel: MODEL,
+            cacheCreationEphemeral1hInputTokens: 6,
+          },
+          second: {
+            ...modelUsage(1, 1, 0, 10),
+            canonicalModel: MODEL,
+            cacheCreationEphemeral5mInputTokens: 5,
+          },
+          third: {
+            ...modelUsage(1, 1, 0, 10),
+            canonicalModel: MODEL,
+            cacheCreationEphemeral5mInputTokens: 3,
+            cacheCreationEphemeral1hInputTokens: invalid,
+          },
+        },
+      });
+      expect(snapshot?.models).toEqual([
+        expect.objectContaining({
+          model: MODEL,
+          inputTokens: 33,
+          cacheWriteInputTokens: 30,
+          cacheWrite5mInputTokens: 5,
+          cacheWrite1hInputTokens: 6,
+        }),
+      ]);
+    }
+  });
+
+  it("excludes partial historical durations even when a resumed split fits the new writes", () => {
+    const state = makeClaudeUsageAccounting(SCOPE, {
+      status: "known",
+      models: decodeClaudeCumulativeUsage({ [MODEL]: modelUsage(10, 5, 0, 30) })!,
+    });
+    configureClaudeUsageVersion(state, "2.1.332");
+    const resumed = {
+      modelUsage: {
+        [MODEL]: {
+          ...modelUsage(15, 7, 0, 40),
+          cacheCreationEphemeral1hInputTokens: 8,
+        },
+      },
+    };
+    const snapshot = observeClaudeResultUsage(state, resumed);
+    expect(snapshot?.models[0]).toMatchObject({ inputTokens: 15, cacheWriteInputTokens: 10 });
+    expect(snapshot?.models[0]).not.toHaveProperty("cacheWrite1hInputTokens");
+    expect(observeClaudeResultUsage(state, resumed)).toBeUndefined();
+  });
+
   it("keeps resumed and regressing result splits from reclassifying saved writes", () => {
     const state = makeClaudeUsageAccounting(SCOPE, {
       status: "known",

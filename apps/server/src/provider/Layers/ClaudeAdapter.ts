@@ -4,6 +4,7 @@ import {
   type ManagementMcpBinding,
 } from "../../mcp/sessionConnection.ts";
 import {
+  globalMcpSelection,
   makeGlobalMcpSessionBindings,
   type GlobalMcpSessionBindings,
 } from "../../mcp/remoteMcpProxy.ts";
@@ -3711,7 +3712,7 @@ function totalClaudeThinkingTokensFromModelUsage(
 function normalizeClaudeTokenUsage(
   value: unknown,
   contextWindow?: number,
-  options?: { readonly resetPerMessageCounters?: boolean },
+  options?: { readonly resetPerMessageCounters?: boolean; readonly messageUsage?: boolean },
 ): ThreadTokenUsageSnapshot | undefined {
   if (!value || typeof value !== "object") {
     return undefined;
@@ -3767,10 +3768,14 @@ function normalizeClaudeTokenUsage(
       ? contextWindow
       : undefined;
   const nonNegativeTotalProcessedTokens = Math.max(0, totalProcessedTokens ?? 0);
-  const usedTokens =
-    maxTokens !== undefined
-      ? Math.min(nonNegativeTotalProcessedTokens, maxTokens)
-      : nonNegativeTotalProcessedTokens;
+  // A single message can include multiple server-side tool iterations. Only
+  // the final prompt and response occupy the current window. Keep the enclosing
+  // counters for processing and cache statistics, including on turn results.
+  const iterationTokens = options?.messageUsage
+    ? lastClaudeMessageIterationTokens(usage)
+    : undefined;
+  const windowTokens = iterationTokens ?? nonNegativeTotalProcessedTokens;
+  const usedTokens = maxTokens !== undefined ? Math.min(windowTokens, maxTokens) : windowTokens;
   const includePerMessageOutput =
     reportedOutputTokens !== undefined || options?.resetPerMessageCounters === true;
   const normalizedReasoningOutputTokens =
@@ -3813,6 +3818,38 @@ const CLAUDE_MESSAGE_USAGE_COUNTER_FIELDS = [
   "output_tokens",
 ] as const;
 
+/**
+ * BetaUsage and BetaMessageDeltaUsage expose the final sampling window in
+ * iterations. Inspect just the last entry. Looking backwards past an advisor,
+ * compaction or malformed tail could present an older prompt as current.
+ */
+function lastClaudeMessageIterationTokens(usage: Record<string, unknown>): number | undefined {
+  const iterations = ownClaudeData(usage, "iterations");
+  if (nodeUtilTypes.isProxy(iterations) || !Array.isArray(iterations) || iterations.length === 0)
+    return undefined;
+  const tail = ownClaudeData(iterations, String(iterations.length - 1));
+  if (nodeUtilTypes.isProxy(tail)) return undefined;
+  const last = recordValue(tail);
+  if (!last || ownClaudeData(last, "type") !== "message") return undefined;
+
+  let total = 0;
+  for (const key of CLAUDE_MESSAGE_USAGE_COUNTER_FIELDS) {
+    const count = ownClaudeData(last, key);
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return undefined;
+    // Stream deltas may omit or null their aggregate input counters. When
+    // present, each aggregate must cover the corresponding final subset.
+    const aggregate = ownClaudeData(usage, key);
+    if (
+      aggregate !== undefined &&
+      aggregate !== null &&
+      (typeof aggregate !== "number" || !Number.isSafeInteger(aggregate) || count > aggregate)
+    )
+      return undefined;
+    total += count;
+  }
+  return Number.isSafeInteger(total) && total > 0 ? total : undefined;
+}
+
 function hasClaudeMessageUsageCounters(value: unknown): boolean {
   const usage = recordValue(value);
   if (!usage) {
@@ -3835,7 +3872,7 @@ function normalizeClaudeMessageTokenUsage(
   // current context window. Only message/result-style usage with Anthropic's
   // token fields is eligible for live context-window projection.
   return hasClaudeMessageUsageCounters(value)
-    ? normalizeClaudeTokenUsage(value, contextWindow, options)
+    ? normalizeClaudeTokenUsage(value, contextWindow, { ...options, messageUsage: true })
     : undefined;
 }
 
@@ -3873,6 +3910,7 @@ const THREAD_TOKEN_USAGE_SNAPSHOT_KEYS = [
   "maxTokens",
   "inputTokens",
   "cachedInputTokens",
+  "cacheWriteInputTokens",
   "totalReasoningOutputTokens",
   "outputTokens",
   "reasoningOutputTokens",
@@ -11613,6 +11651,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           },
         ]),
       );
+      const suppliedGlobalServers = [];
       for (const entry of globalMcpBindings?.servers ?? []) {
         if (entry.name in claudeMcpServers) continue;
         if (entry.transport === "stdio") {
@@ -11643,6 +11682,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(Object.keys(entry.headers).length > 0 ? { headers: { ...entry.headers } } : {}),
           };
         }
+        suppliedGlobalServers.push(entry);
       }
       secretRunner = yield* Effect.tryPromise({
         try: () => makeSecretRunnerSession({ threadId, secretsDir: serverConfig.secretsDir }),
@@ -11855,6 +11895,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           : undefined;
       const subagentRuntimeId = SubagentRuntimeId.make(randomUUID());
       const session: ProviderSession = {
+        globalMcpSelection: globalMcpSelection(suppliedGlobalServers),
         threadId,
         provider: PROVIDER,
         commandCatalog: {

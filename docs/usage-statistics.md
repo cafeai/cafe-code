@@ -1,8 +1,16 @@
 # Usage statistics
 
-Last updated: 2026-11-12 16:41:49 JST (UTC+0900).
+Last updated 2026-12-14 (JST).
 
-Settings → Usage has one date-range selector for its reporting statistics. The default is 30 days. Selecting 7 days, 30 days, 90 days or All updates generated tokens, chats sent, generating time, estimated USD cost, provider/model breakdowns, token composition, cache savings, cost quality and usage charts together. Activity always shows all recorded daily history, independently of this selector. Cost/Tokens changes the graph's measurement without changing the selected period. The shared detailed cost view in Atrium uses the same range semantics; Atrium's ambient lifetime counters remain lifetime counters.
+Settings → Usage has one date-range selector for its reporting statistics. The default is 30 days. Selecting 7 days, 30 days, 90 days or All updates generated tokens, messages sent, generating time, estimated USD cost, provider/model breakdowns, token composition, cache savings, cost quality and usage charts together. Activity always shows all recorded daily history, independently of this selector. Cost/Tokens changes the graph's measurement without changing the selected period. Atrium and Settings use the same dashboard and date ranges. Atrium's ambient counters remain lifetime totals.
+
+In Atrium, select **Usage** to jump directly to the report. **Back to work** returns to the task overview. The daily explorer shows messages sent, time generating and output tokens for the day under the cursor. Drag, hover or use the arrow keys to compare days. **Today** follows the server calendar again. Each line is scaled to its own peak. With **All** selected the explorer shows the most recent 90 days while the report and calendar retain all available history.
+
+The provider filter above the report controls the work cards and running count. Cache and output on the overview cover all accounts and all recorded time. In the report, **Cost** shows the priced daily subtotal in USD. **Partial** flags incomplete coverage and **Unpriced** means the recorded tokens lack a usable price. **Tokens** shows the selected range total. On the all-time chart, dates keep their calendar spacing even across gaps in the ledger. Hovering a single recorded day reveals the value for that date.
+
+If a refresh fails, both views keep the last successful report and mark it out of date. A replacement connection for the same environment owns new reports. Late replies from the previous connection cannot update them. Settings also listens for live totals. Atrium uses the shared five-second refresh while visible.
+
+Time generating measures provider activity. It cannot measure how long a person spent typing a prompt. Each sent message counts separately, including multiple messages in one chat. The collection switch stays in Settings.
 
 ## Claude plan quotas
 
@@ -69,7 +77,7 @@ A finite period includes the server's current local day and the preceding N−1 
 
 `apps/web/src/components/stats/usageRange.ts` derives the selected view from the existing decoded usage response. It independently sums generating time, chats, input/output and cache/reasoning counters, then aggregates only model observations within the same daily bounds. Cache reads and writes are subsets of input; reasoning is a subset of output and is never added again to processed tokens. Range changes reset period-specific numeric animations and generation-time floors so values from a larger period cannot briefly masquerade as a smaller period's usage. Activity instead uses the unfiltered response and All calendar bounds. Its current-day time floor, colors and scroll position survive range changes; the daily floor resets only when the detailed response advances the server calendar day.
 
-The existing shared detail resource single-flights one refresh every five seconds while visible consumers exist, and refreshes after transport reconnection. Counted dashboard figures derive from the same detailed response, including its provider/model observations. Between detailed reads, the aggregate stream supplies current generation status and the server's measured change to today's time. The headline duration and Activity update with those observations. A delayed stream leaves the last reported duration on screen until a newer server observation arrives. Date-range presentation adds no polling loop, provider calls, credentials or persistent renderer cache; prospective model timing uses the additive storage and detailed-response dimension described below.
+The existing shared detail resource single-flights one refresh every five seconds while visible consumers exist, and refreshes after transport reconnection. Counted dashboard figures derive from the same detailed response, including its provider/model observations. Between detailed reads in Settings, the aggregate stream supplies current generation status and the server's measured change to today's time. The headline duration and Activity update with those observations. A delayed stream leaves the last reported duration on screen until a newer server observation arrives. Atrium reuses its five-second detail subscription for the entire report. Both surfaces keep usable data through a failed refresh and explain a failed initial read. Date-range presentation adds no polling loop, provider calls, credentials or persistent renderer cache; prospective model timing uses the additive storage and detailed-response dimension described below.
 
 Live numeric changes in the detailed cost view use the same eased ticker as the
 headline counts: model cost, exact/compact token counts, recorded generation
@@ -107,6 +115,32 @@ interactive chat's model, provider-managed compaction or agent progress summarie
 Service tier remains independently configurable, including the legacy Fast
 choice. Omission still follows the provider's native service-tier configuration;
 Cafe does not automatically activate an advertised paid tier.
+
+## Persistent mode and cache usage
+
+Codex offers **Persistent** when the selected account's model list includes it.
+**Persistent (saved)** means the chat has a saved Astra 6.3 selection and Cafe
+is still waiting for confirmation of the available efforts. Choose a different
+effort to change the request. Switching models does not opt the next model
+into Persistent. [Persistent work](https://learn.chatgpt.com/docs/long-running-work)
+can involve many requests. Time spent resting between checks adds no model tokens.
+
+Cafe counts Codex cache writes from cumulative reports. A single request's
+write count can appear on the context meter while the total is missing.
+The next cumulative report covers that interval. Estimated full windows
+do not reset the totals. Changing provider starts a separate counter baseline.
+These rules apply to new observations and leave previously saved usage intact.
+
+The [Astra 6.3 standard estimate](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+uses $8 per million fresh input tokens, $0.40 for reads, $10 for 30-minute
+writes and $40 for output. Persistent alone does not establish the request's
+context length, cache lifetime or speed tier.
+
+For Claude messages with several server-side tool iterations, the last
+valid message iteration at the end of the report determines current context
+occupancy. Processing totals still include all iterations. When Claude reports
+only part of a cache lifetime breakdown, confirmed writes keep their reported
+duration. The remaining writes keep the estimate for unknown duration.
 
 ## Estimates and missing history
 
@@ -162,6 +196,8 @@ Long activity histories retain their complete scrollable extent while rendering 
 Money is an API-equivalent USD estimate using the shared pricing table or explicit user overrides, not a subscription invoice. Long-context and speed-tier adjustments cannot be reconstructed from aggregate counters and remain excluded. Unknown model rates and missing model attribution remain unpriced; the priced/unpriced percentages include the recorded unattributed gap. The cost table shows unattributed usage as its own unpriced row.
 
 Gemini estimates price fresh input, cache reads and output (including thinking) separately.
+Third-party models served by Antigravity keep their token counts and remain
+unpriced unless a provider receipt or user rate supplies the price.
 Cafe uses the recorded local usage day for the December 1, 2026 rate change for Gemini 4
 Carbon and Argon and the January 1, 2027 change for Gemini 3.8 Flash. Older usage without
 a recorded day stays unpriced for those models unless a user override supplies a rate.

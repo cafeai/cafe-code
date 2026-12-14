@@ -107,6 +107,7 @@ function presentEffortLabel(
   effort: string,
 ): string {
   if (provider === "gemini" && effort === "xhigh") return uiText("Extra");
+  if (provider === "codex" && effort === "persistent") return uiText("Persistent");
   return Object.hasOwn(EFFORT_LABELS, effort) ? EFFORT_LABELS[effort]! : effort;
 }
 

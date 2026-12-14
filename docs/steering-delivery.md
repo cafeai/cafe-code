@@ -1,7 +1,7 @@
 # Steer delivery status
 
 Created: 2026-10-14 01:33:41 JST (UTC+0900)
-Last updated: 2026-12-12 01:51:20 PST (UTC-0800)
+Last updated: 2026-12-14 02:24:13 JST (UTC+0900)
 
 Live follow-ups keep their delivery status beside the saved message above the
 composer. Sending means the provider has not yet confirmed acceptance. Accepted
@@ -9,6 +9,14 @@ means the exact provider call returned successfully; it does not mean the model
 has processed the message. A correlated delayed-pickup observation may change
 that status to Waiting. When active context compaction blocks delivery, show
 Waiting for compaction and retain the message and attachments.
+
+Once a steer leaves the shelf, look below its message for a receipt. **Picked
+up** means Claude or Codex reported processing that exact input. **Submitted**
+records a Gemini handoff or a Codex follow-up delivered to a new turn. A later
+Gemini result can replace the submission with a finished, cancelled, declined
+or unconfirmed status. When available, the time identifies the receiving
+turn's start. Cafe keeps the latest 64 receipts per environment in memory
+across Desk panes. Reloading clears them and leaves the saved Work log intact.
 
 The Work log also exposes the concise saved **Steer delivery attempted** and
 **Steer accepted** observations. They are available through the same bounded

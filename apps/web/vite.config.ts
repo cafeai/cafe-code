@@ -6,7 +6,10 @@ import { readCafeCodeEnv } from "@cafecode/shared/compatEnv";
 import { defineConfig } from "vite";
 import { reactCompilerConfig } from "./reactCompilerConfig.ts";
 import pkg from "./package.json" with { type: "json" };
-import { resolveApplicationBuildVersion } from "../../packages/shared/src/applicationBuildVersion.ts";
+import {
+  readSourceBuildRevision,
+  resolveApplicationBuildVersion,
+} from "../../packages/shared/src/applicationBuildVersion.ts";
 import { createApplicationBuildVersionPlugin } from "./buildVersionPlugin.ts";
 
 const port = Number(process.env.PORT ?? 5733);
@@ -91,6 +94,9 @@ export default defineConfig({
     // In dev mode, tell the renderer where the WebSocket server lives
     "import.meta.env.VITE_WS_URL": JSON.stringify(configuredWsUrl ?? ""),
     "import.meta.env.APP_VERSION": JSON.stringify(configuredAppVersion),
+    "import.meta.env.CAFE_SOURCE_REVISION": JSON.stringify(
+      readSourceBuildRevision(import.meta.dirname),
+    ),
   },
   resolve: {
     tsconfigPaths: true,

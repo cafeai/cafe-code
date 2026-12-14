@@ -1,8 +1,13 @@
 import type { ManagementMcpBinding } from "../mcp/sessionConnection.ts";
-import type { GlobalMcpSessionServerBinding } from "../mcp/remoteMcpProxy.ts";
+import { globalMcpSelection, type GlobalMcpSessionServerBinding } from "../mcp/remoteMcpProxy.ts";
 import { pathToFileURL } from "node:url";
 
-import type { ChatAttachment, ProviderApprovalDecision, RuntimeMode } from "@cafecode/contracts";
+import type {
+  ChatAttachment,
+  GlobalMcpSessionSelection,
+  ProviderApprovalDecision,
+  RuntimeMode,
+} from "@cafecode/contracts";
 import {
   createOpencodeClient,
   type Agent,
@@ -35,7 +40,16 @@ import * as NetService from "@cafecode/shared/Net";
 const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.UnknownFromJsonString);
 // Official runtime overrides: https://docs.opencode.ai/docs/config/
 // Local stdio shape: https://docs.opencode.ai/docs/mcp-servers/
-export function openCodeSessionConfig(
+export function openCodeSessionConfig(...args: Parameters<typeof resolveOpenCodeSessionConfig>) {
+  return resolveOpenCodeSessionConfig(...args).content;
+}
+
+/**
+ * Resolve the launch string and its display-only selection together. An
+ * inherited server keeps its own definition even when Cafe has one with
+ * the same name, so the supplied set is known only inside this merge.
+ */
+export function resolveOpenCodeSessionConfig(
   binding?: Pick<ManagementMcpBinding, "name" | "launch">,
   globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding>,
   existingConfigContent?: string,
@@ -64,6 +78,7 @@ export function openCodeSessionConfig(
       enabled: true,
     };
   }
+  const supplied: GlobalMcpSessionServerBinding[] = [];
   for (const server of globalMcpServers ?? []) {
     if (server.name in mcp) continue;
     if (server.transport === "stdio") {
@@ -82,22 +97,26 @@ export function openCodeSessionConfig(
         enabled: true,
       };
     }
+    supplied.push(server);
   }
   if (Object.keys(mcp).length > 0) {
     base.mcp = mcp;
   }
-  return JSON.stringify(base);
+  return { content: JSON.stringify(base), globalMcpSelection: globalMcpSelection(supplied) };
 }
 
 const OPENCODE_SERVER_READY_PREFIX = "opencode server listening";
 const DEFAULT_OPENCODE_SERVER_TIMEOUT_MS = 5_000;
 const DEFAULT_HOSTNAME = "127.0.0.1";
 export interface OpenCodeServerProcess {
+  readonly globalMcpSelection?: GlobalMcpSessionSelection;
   readonly url: string;
   readonly exitCode: Effect.Effect<number, never>;
 }
 
 export interface OpenCodeServerConnection {
+  /** Present only for a local launch that observed its exact startup bindings. */
+  readonly globalMcpSelection?: GlobalMcpSessionSelection;
   readonly url: string;
   readonly exitCode: Effect.Effect<number, never> | null;
   readonly external: boolean;
@@ -472,6 +491,12 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         ));
       const timeoutMs = input.timeoutMs ?? DEFAULT_OPENCODE_SERVER_TIMEOUT_MS;
       const args = ["serve", `--hostname=${hostname}`, `--port=${port}`];
+      const environment = input.environment ?? process.env;
+      const launch = resolveOpenCodeSessionConfig(
+        input.managementMcp,
+        input.globalMcpServers,
+        environment.OPENCODE_CONFIG_CONTENT,
+      );
 
       const child = yield* spawner
         .spawn(
@@ -479,12 +504,8 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
             detached: process.platform !== "win32",
             shell: process.platform === "win32",
             env: {
-              ...(input.environment ?? process.env),
-              OPENCODE_CONFIG_CONTENT: openCodeSessionConfig(
-                input.managementMcp,
-                input.globalMcpServers,
-                (input.environment ?? process.env).OPENCODE_CONFIG_CONTENT,
-              ),
+              ...environment,
+              OPENCODE_CONFIG_CONTENT: launch.content,
             },
           }),
         )
@@ -595,6 +616,8 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
 
       return {
         url: readyOption.value,
+        // Publish only IDs and revisions after this exact server starts.
+        globalMcpSelection: launch.globalMcpSelection,
         exitCode: child.exitCode.pipe(
           Effect.map(Number),
           Effect.orElseSucceed(() => 0),
@@ -626,6 +649,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         url: server.url,
         exitCode: server.exitCode,
         external: false,
+        ...(server.globalMcpSelection ? { globalMcpSelection: server.globalMcpSelection } : {}),
       })),
     );
   };

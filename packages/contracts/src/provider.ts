@@ -42,6 +42,7 @@ import { CodexCompactionObservation } from "./codexCompactionDiagnostics.ts";
 import { CodexTransientFailureCategory } from "./providerRuntime.ts";
 
 import { ProviderSecurityReport } from "./providerSecurity.ts";
+import { GlobalMcpSessionSelection } from "./globalMcp.ts";
 import { AxiomCommand } from "./axiomCommand.ts";
 
 const ProviderSessionStatus = Schema.Literals([
@@ -55,6 +56,7 @@ const ProviderSessionStatus = Schema.Literals([
 export const ProviderSession = Schema.Struct({
   provider: ProviderDriverKind,
   securityReport: Schema.optional(ProviderSecurityReport),
+  globalMcpSelection: Schema.optional(GlobalMcpSessionSelection),
   // Volatile metadata from this exact query, never an account-global catalog.
   commandCatalog: Schema.optional(ProviderCommandCatalog),
   // Passive metadata from this exact native query. Never persist or hydrate it

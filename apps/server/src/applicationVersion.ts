@@ -19,3 +19,12 @@ export function resolveApplicationVersion(buildVersion: string | undefined): str
 export const APPLICATION_VERSION = resolveApplicationVersion(
   typeof __CAFE_CODE_BUILD_VERSION__ === "string" ? __CAFE_CODE_BUILD_VERSION__ : undefined,
 );
+
+// Advisory source provenance never participates in protocol compatibility,
+// provider metadata, or any authentication or ownership decision.
+declare const __CAFE_SOURCE_REVISION__: string | null | undefined;
+export const SOURCE_REVISION =
+  typeof __CAFE_SOURCE_REVISION__ === "string" &&
+  /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(__CAFE_SOURCE_REVISION__)
+    ? __CAFE_SOURCE_REVISION__
+    : null;

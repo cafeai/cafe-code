@@ -30,11 +30,18 @@ export const readBoundInstanceQuota = (
   resolveInstance: Effect.Effect<
     Pick<ProviderInstance, "enabled" | "driverKind" | "readAccountQuota"> | undefined
   >,
+  // The initial health check publishes the first observed login. Waiting on
+  // that existing owner prevents a race in which it invalidates a perfectly
+  // good cold quota reply for the full negative-cache interval.
+  awaitInitial?: Effect.Effect<
+    Pick<ProviderInstance, "enabled" | "driverKind" | "readAccountQuota"> | undefined
+  >,
 ): Effect.Effect<ProviderAccountQuotaReading> =>
   Effect.gen(function* () {
     const instance = yield* resolveInstance;
     if (!instance?.enabled || instance.driverKind !== "claudeAgent" || !instance.readAccountQuota)
       return UNAVAILABLE_SESSION_QUOTA;
+    if (awaitInitial && (yield* awaitInitial) !== instance) return UNAVAILABLE_SESSION_QUOTA;
     const reading = yield* instance.readAccountQuota;
     return (yield* resolveInstance) === instance ? reading : UNAVAILABLE_SESSION_QUOTA;
   });
@@ -89,9 +96,28 @@ export const readBoundProviderQuota = (
   resolveAuthority: Effect.Effect<ProviderQuotaAuthority | undefined>,
   readSessions: Effect.Effect<ReadonlyArray<ProviderSession>>,
   readAccountQuota?: Effect.Effect<ProviderAccountQuotaReading>,
+  resolveAccountConfiguration?: Effect.Effect<string | undefined>,
 ): Effect.Effect<ProviderAccountQuotaReading> =>
   Effect.gen(function* () {
+    // An account-level native report has no session, project or cwd. A busy
+    // or unavailable unrelated chat must not suppress the account's reading.
+    // Only the native source can take this path. If it is unavailable, start
+    // the ordinary passive validation under the same configuration below.
+    let nativeConfiguration: string | undefined;
+    if (!input.session && readAccountQuota && resolveAccountConfiguration) {
+      nativeConfiguration = yield* resolveAccountConfiguration;
+      if (!nativeConfiguration) return UNAVAILABLE_SESSION_QUOTA;
+      const reading = yield* readAccountQuota;
+      if ((yield* resolveAccountConfiguration) !== nativeConfiguration)
+        return UNAVAILABLE_SESSION_QUOTA;
+      if (reading.report?.source === "claude-cli") return reading;
+    }
     const before = yield* resolveAuthority;
+    if (
+      nativeConfiguration &&
+      (before?.configuration !== nativeConfiguration || before.sessions.length === 0)
+    )
+      return UNAVAILABLE_SESSION_QUOTA;
     if (!before || (before.sessions.length === 0 && (input.session || !readAccountQuota)))
       return UNAVAILABLE_SESSION_QUOTA;
     // Duplicate saved bindings (even to different chats) cannot establish a
@@ -101,7 +127,7 @@ export const readBoundProviderQuota = (
       new Set(before.sessions.map((session) => session.runtimeId)).size !== before.sessions.length
     )
       return UNAVAILABLE_SESSION_QUOTA;
-    if (readAccountQuota) {
+    if (readAccountQuota && !nativeConfiguration) {
       const reading = yield* readAccountQuota;
       const after = yield* resolveAuthority;
       if (!after || !sameProviderQuotaAuthority(before, after)) return UNAVAILABLE_SESSION_QUOTA;
@@ -147,6 +173,9 @@ export function subscribeProviderQuota(
   read: Effect.Effect<ProviderAccountQuotaReading>,
   invalidations: ReadonlyArray<Stream.Stream<unknown>>,
   notifications: ReadonlyArray<Stream.Stream<unknown>> = [],
+  // Only sessionless subscriptions may classify session changes separately.
+  // They still revoke a passive report immediately, including an ABA change.
+  passiveInvalidations: ReadonlyArray<Stream.Stream<unknown>> = [],
 ): Stream.Stream<ProviderSessionQuotaResult> {
   return Stream.unwrap(
     Effect.gen(function* () {
@@ -157,6 +186,14 @@ export function subscribeProviderQuota(
         yield* Stream.runForEach(source, () =>
           Effect.sync(() => {
             generation++;
+          }).pipe(Effect.andThen(Queue.offer(queue, undefined))),
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+      }
+      let passiveGeneration = 0;
+      for (const source of passiveInvalidations) {
+        yield* Stream.runForEach(source, () =>
+          Effect.sync(() => {
+            passiveGeneration++;
           }).pipe(Effect.andThen(Queue.offer(queue, undefined))),
         ).pipe(Effect.forkScoped({ startImmediately: true }));
       }
@@ -175,6 +212,7 @@ export function subscribeProviderQuota(
           Effect.andThen(
             Effect.gen(function* () {
               const started = generation;
+              const passiveStarted = passiveGeneration;
               const result = yield* read.pipe(
                 // Cold account selection and the control-only read have separate
                 // finite allowances. Include their joined native cleanup plus
@@ -187,7 +225,9 @@ export function subscribeProviderQuota(
               // No await between the final generation checks and publication.
               // The reader's private guard must never enter the public stream.
               const { isCurrent, ...reading } = result;
-              return started === generation && (!isCurrent || isCurrent())
+              const bindingCurrent =
+                reading.report?.source === "claude-cli" || passiveStarted === passiveGeneration;
+              return started === generation && bindingCurrent && (!isCurrent || isCurrent())
                 ? reading
                 : UNAVAILABLE_SESSION_QUOTA;
             }),

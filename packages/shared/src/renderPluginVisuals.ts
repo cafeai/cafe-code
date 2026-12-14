@@ -53,7 +53,23 @@ const targets = [
 ] as const;
 export type VisualTarget = (typeof targets)[number];
 const local = { scheme: optional(mode) };
-const state = Schema.Literals(["hover", "focus", "running", "idle"]);
+// Additive to visualApi 1. Existing packages and stored snapshots use the same
+// decoder and retain their original bytes. An author can only name a finite
+// host observation, never supply a selector or inspect its underlying data.
+const signals = [
+  "approval",
+  "question",
+  "reasoning",
+  "tool",
+  "completed",
+  "error",
+  "quotaWarning",
+] as const;
+export type VisualSignal = (typeof signals)[number];
+const state = Schema.Literals(["hover", "focus", "running", "idle", ...signals]);
+export function isVisualSignal(value: typeof state.Type | undefined): value is VisualSignal {
+  return signals.some((signal) => signal === value);
+}
 const reactive = { ...local, state: optional(state) };
 const paintRule = Schema.Struct({
   target: Schema.Literals(targets),
@@ -151,7 +167,7 @@ export const Visuals = Schema.Struct({
       return false;
     for (const rule of [...(styles ?? []), ...layers]) {
       if (
-        (rule.state === "running" || rule.state === "idle") &&
+        (rule.state === "running" || rule.state === "idle" || isVisualSignal(rule.state)) &&
         ["app", "sidebar", "sidebarItem", "settings", "settingsCard", "menu", "dialog"].includes(
           rule.target,
         )
@@ -213,12 +229,25 @@ export const CardPreview = Schema.Struct({
       id: identifier.check(Schema.isMaxLength(32)),
       title: short.check(Schema.isMaxLength(24)),
       surface: Schema.Literals(["rail", "chat", "panel"]),
-      simulate: optional(Schema.Literal("prompt")),
+      simulate: optional(Schema.Literals(["prompt", ...signals])),
       blocks: Schema.Array(block).check(Schema.isMinLength(1), Schema.isMaxLength(6)),
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
 });
 export type CardPreview = typeof CardPreview.Type;
+// The host uses the same table to mount the corresponding art. A new
+// simulation must have somewhere to display the rule it advertises.
+export const previewFrameTargets = {
+  tools: "toolCard",
+  composer: "composer",
+  sent: "sentMessage",
+  settings: "settingsCard",
+} as const;
+
+export function simulationRuns(simulation: CardPreview["cards"][number]["simulate"]) {
+  return simulation !== "completed" && simulation !== "error" && simulation !== "quotaWarning";
+}
+
 export function validPreview(
   preview: CardPreview,
   slots: { darkTheme?: DarkTheme; visuals?: Visuals },
@@ -247,12 +276,24 @@ export function validPreview(
       types.includes("activity") ||
       (types.includes("companion") && slots.darkTheme?.railCompanion?.running !== undefined);
     if (reactive && !card.simulate) return false;
+    // Keep Play/Stop identical for existing prompt cards. A new simulation
+    // must actually exercise a rule supplied by this plugin.
+    const rules = [...(slots.visuals?.styles ?? []), ...(slots.visuals?.layers ?? [])];
+    if (card.simulate && card.simulate !== "prompt") {
+      const available = new Set<VisualTarget>(["button"]);
+      if (card.surface !== "panel") available.add(card.surface);
+      for (const block of card.blocks) {
+        if (block.type === "frame") available.add(previewFrameTargets[block.style]);
+        if (block.type === "companion") available.add("railSpace");
+        if (block.type === "meter") available.add("progress");
+        if (block.type === "activity" && simulationRuns(card.simulate)) available.add("spinner");
+      }
+      return rules.some((rule) => rule.state === card.simulate && available.has(rule.target));
+    }
     if (
       card.simulate &&
       !reactive &&
-      ![...(slots.visuals?.styles ?? []), ...(slots.visuals?.layers ?? [])].some(
-        (rule) => rule.state === "running" || rule.state === "idle",
-      )
+      !rules.some((rule) => rule.state === "running" || rule.state === "idle")
     )
       return false;
     return true;

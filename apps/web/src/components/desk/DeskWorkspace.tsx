@@ -82,7 +82,7 @@ import {
   deskDropEdge,
   deskInsertionIndex,
   deskResizeBounds,
-  fitDeskLayout,
+  fitDeskViewport,
   projectDeskLayout,
   type DeskRect,
   type DeskSize,
@@ -952,7 +952,7 @@ export default function DeskWorkspace() {
   // Fit the saved preferences to the current viewport without rewriting them.
   // Old extreme ratios and temporarily smaller windows must not turn a usable
   // split into automatic focus mode and remove its only resize handle.
-  const fittedLayout = useMemo(() => fitDeskLayout(desk.layout, area), [desk.layout, area]);
+  const fittedLayout = useMemo(() => fitDeskViewport(desk.layout, area), [desk.layout, area]);
   const geometry = useMemo(
     () => projectDeskLayout(fittedLayout ?? desk.layout),
     [fittedLayout, desk.layout],
@@ -961,7 +961,9 @@ export default function DeskWorkspace() {
   // Never squeeze unchanged composers into unusable quarter-width slivers.
   // Collapse only when the layout cannot fit at ANY admissible ratios, not
   // because one user-selected ratio made an otherwise viable pane too small.
-  const narrow = area.width > 0 && (area.width < 760 || fittedLayout === null);
+  // A vertical stack can fit even when there isn't room for two columns.
+  // Narrow web navigation remains independent of native Desk geometry.
+  const narrow = area.width > 0 && fittedLayout === null;
   const isolated = compactNavigation
     ? desk.activeGroupId
     : (desk.focusedGroupId ?? (narrow ? desk.activeGroupId : null));
@@ -972,7 +974,18 @@ export default function DeskWorkspace() {
   // reachable so the user can always restore it; the menu item is unchanged.
   const showFocusToggle = groupIds.length > 1 || desk.focusedGroupId !== null;
   const toggleGroupFocus = (groupId: string) => {
-    if (restoreGroups && !canRestoreGroups) return;
+    if (restoreGroups && groupIds.length > 1) {
+      // A native menu can stay open across window or sidebar resizes that
+      // leave the immutable Desk snapshot unchanged. Check both the offered
+      // action and the live viewport before releasing explicit focus.
+      const el = root.current;
+      if (
+        !canRestoreGroups ||
+        !el ||
+        !fitDeskViewport(desk.layout, { width: el.clientWidth, height: el.clientHeight })
+      )
+        return;
+    }
     dispatch({ type: "focus", groupId: restoreGroups ? null : groupId });
   };
   const panes = isolated
@@ -1208,6 +1221,8 @@ export default function DeskWorkspace() {
     else if (clicked === "rename-group") {
       setGroupName(group.name);
       setRenameGroup({ groupId, desk: current });
+    } else if (clicked === "focus") {
+      if (desk === current) toggleGroupFocus(groupId);
     } else if (clicked && actions.has(clicked)) dispatch(actions.get(clicked)!);
   };
 
@@ -1482,6 +1497,16 @@ export default function DeskWorkspace() {
                                     >
                                       {uiText("Restore layout", undefined, undefined, uiLocale)}
                                     </button>
+                                  )}
+                                  {!canRestoreGroups && (
+                                    <span className="self-center px-2 whitespace-nowrap text-muted-foreground">
+                                      {uiText(
+                                        "Enlarge the window to restore all groups",
+                                        undefined,
+                                        undefined,
+                                        uiLocale,
+                                      )}
+                                    </span>
                                   )}
                                 </div>
                               )}

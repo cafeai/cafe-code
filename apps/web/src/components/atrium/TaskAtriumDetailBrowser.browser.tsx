@@ -94,6 +94,7 @@ const harness = vi.hoisted(() => {
 // bootstrap graph would escape the isolated runtime/settings modules below.
 vi.mock("../../environments/workspace", () => ({
   useWorkspaceEnvironmentId: () => harness.state.activeEnvironmentId,
+  readWorkspaceEnvironmentId: () => harness.state.activeEnvironmentId,
 }));
 
 vi.mock("../../hooks/useSettings", () => ({

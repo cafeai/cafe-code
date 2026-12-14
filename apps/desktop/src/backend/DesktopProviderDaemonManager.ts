@@ -136,7 +136,12 @@ const decodeProviderDaemonStartupReadinessJson = Schema.decodeUnknownSync(
   Schema.fromJsonString(ProviderDaemonStartupReadiness),
 );
 
+// The watchdog has already verified this response against the current owner.
+// Keep only its display fields; omit them whenever a new owner takes over.
+type ObservedDaemonBuild = Pick<ProviderDaemonLivenessValue, "version" | "sourceRevision">;
+
 export interface DesktopProviderDaemonSnapshot {
+  readonly observedBuild?: ObservedDaemonBuild;
   readonly status: "idle" | "starting" | "running" | "error";
   readonly pid: Option.Option<number>;
   readonly endpoint: Option.Option<ProviderDaemonClientConfig>;
@@ -380,6 +385,7 @@ function compatibilityReason(input: {
 }
 
 interface ProviderDaemonState {
+  readonly observedBuild?: ObservedDaemonBuild;
   readonly status: "idle" | "starting" | "running" | "error";
   readonly pid: Option.Option<number>;
   readonly endpoint: Option.Option<ProviderDaemonClientConfig>;
@@ -1086,6 +1092,7 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
       endpoint: current.endpoint,
       adoptedExistingProcess: current.adoptedExistingProcess,
       lastHealth: current.lastHealth,
+      ...(current.observedBuild ? { observedBuild: current.observedBuild } : {}),
       lastError: current.lastError,
       markerPath: environment.providerDaemonMarkerPath,
       credentialPath: environment.providerDaemonCredentialPath,
@@ -2194,6 +2201,12 @@ const makeDesktopProviderDaemonManager = Effect.gen(function* () {
       yield* Ref.update(state, (latest) => ({
         ...latest,
         status: "running" as const,
+        observedBuild: {
+          version: livenessResult.success.version,
+          ...(livenessResult.success.sourceRevision !== undefined
+            ? { sourceRevision: livenessResult.success.sourceRevision }
+            : {}),
+        },
         lastError: Option.none(),
         lastHealthRefreshDurationMs: Option.some(durationMs),
         healthRefreshCount: latest.healthRefreshCount + 1,

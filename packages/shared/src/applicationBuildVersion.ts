@@ -1,3 +1,6 @@
+// The source-only build step asks Git for one bounded commit identifier.
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 // Native filesystem boundary: preserve descriptor, no-follow and bigint identity operations.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
@@ -18,6 +21,38 @@ import {
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import * as path from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
+
+/**
+ * Stamp each local bundle independently. A later checkout, a restored build
+ * cache or an already-running daemon must never relabel the loaded code.
+ * This is a revision hint only. It cannot attest uncommitted edits and is
+ * deliberately absent from versioned artifacts and CI. Ignore ambient Git
+ * selectors that could silently point the read at a different checkout.
+ */
+export function readSourceBuildRevision(directory: string): string | null {
+  if (
+    process.env.APP_VERSION !== undefined ||
+    process.env.CI ||
+    process.env.GIT_DIR ||
+    process.env.GIT_WORK_TREE ||
+    process.env.GIT_COMMON_DIR
+  )
+    return null;
+  try {
+    const head = execFileSync("git", ["rev-parse", "--verify", "HEAD"], {
+      cwd: directory,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+      maxBuffer: 256,
+      timeout: 1500,
+    }).trim();
+    return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(head) ? head : null;
+  } catch {
+    // Building from a source archive without Git is supported.
+    return null;
+  }
+}
 
 export type ApplicationBuildComponent = "web" | "server";
 export const APPLICATION_BUILD_VERSION_MANIFEST_FILENAME = "application-build-version.json";

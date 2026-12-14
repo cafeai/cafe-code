@@ -11,7 +11,11 @@ import * as Layer from "effect/Layer";
 import { describe, expect, it, type TestContext } from "vitest";
 import { ServerConfig } from "../config.ts";
 import { GlobalMcpStore } from "./globalMcpStore.ts";
-import { makeGlobalMcpSessionBindings, startRemoteMcpProxy } from "./remoteMcpProxy.ts";
+import {
+  globalMcpSelection,
+  makeGlobalMcpSessionBindings,
+  startRemoteMcpProxy,
+} from "./remoteMcpProxy.ts";
 
 function makeTempDirs(context: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "cafe-global-mcp-proxy-"));
@@ -440,6 +444,12 @@ describe("startRemoteMcpProxy", () => {
       }).pipe(Effect.provide(configLayer)),
     );
     expect(bindings.servers.map((entry) => entry.name)).toEqual(["local_cli", "remote_api"]);
+    // The UI can distinguish a later edit without receiving the proxy
+    // token, local arguments or any launch environment.
+    const configured = await store.listEnabledForProvider("claudeAgent");
+    expect(globalMcpSelection(bindings.servers)).toStrictEqual(
+      configured.map(({ id, updatedAt }) => ({ id, updatedAt })),
+    );
     const remoteBinding = bindings.servers[1]!;
     expect(remoteBinding.transport).toBe("http");
     if (remoteBinding.transport === "http") {

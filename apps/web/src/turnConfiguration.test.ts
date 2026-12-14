@@ -25,6 +25,19 @@ const configuration: ProviderTurnConfiguration = {
 };
 
 describe("accepted turn configuration presentation", () => {
+  it("names the frozen Codex Persistent effort in both the work log and Atrium", () => {
+    const saved = {
+      ...configuration,
+      model: "gpt-6.3-astra",
+      modelDisplayName: "GPT-6.3 Astra",
+      effort: "persistent",
+    };
+    expect(presentTurnConfiguration(saved).settings).toContain(
+      "GPT-6.3 Astra · Effort: Persistent",
+    );
+    expect(presentTurnConfigurationSummary(saved).summary).toContain("GPT-6.3 Astra · Persistent");
+  });
+
   it("keeps explicit requested Ultracode independent from Max effort and unknown native defaults", () => {
     const claude: ProviderTurnConfiguration = {
       ...configuration,

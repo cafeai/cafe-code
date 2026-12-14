@@ -8,7 +8,7 @@ import {
 } from "@cafecode/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 
 const CODEX_TURN_CONFIGURATION: ProviderTurnConfiguration = {
   version: 1,
@@ -2141,12 +2141,32 @@ describe("TaskAtriumBoard", () => {
       expect(usagePanel).not.toBeNull();
       expect(chart).not.toBeNull();
       if (!pane || !usagePanel || !chart) throw new Error("Complete Atrium usage layout missing");
+      expect(usagePanel.querySelector('[data-usage-overview="time"]')?.textContent).toBeTruthy();
+      expect(usagePanel.querySelector('[data-usage-overview="chats"]')?.textContent).toContain(
+        "1 message sent",
+      );
+      const cursor = usagePanel.querySelector<HTMLInputElement>(
+        'input[aria-label="Daily activity"]',
+      );
+      if (!cursor) throw new Error("Missing activity day cursor");
+      expect(cursor.getAttribute("aria-valuetext")).toContain("2026-08-25");
+      await page.getByRole("button", { name: "View usage", exact: true }).click();
+      await expect
+        .element(page.getByRole("button", { name: "Back to work", exact: true }))
+        .toBeVisible();
+      expect(document.activeElement).toBe(usagePanel);
+      cursor.focus();
+      await userEvent.keyboard("{ArrowLeft}");
+      await vi.waitFor(() => expect(cursor.getAttribute("aria-valuetext")).toContain("2026-08-24"));
+      expect(cursor.getAttribute("aria-valuetext")).toContain("Messages sent 0");
 
       expect(getComputedStyle(pane).overflowY).toBe("auto");
       expect(["auto", "scroll"]).not.toContain(getComputedStyle(usagePanel).overflowY);
       expect(usagePanel.scrollHeight).toBeLessThanOrEqual(usagePanel.clientHeight + 1);
       expect(pane.scrollHeight).toBeGreaterThan(pane.clientHeight);
 
+      await page.getByRole("button", { name: "Back to work", exact: true }).click();
+      expect(pane.scrollTop).toBe(0);
       chart.scrollIntoView({ block: "center" });
       expect(chart.getBoundingClientRect().top).toBeGreaterThanOrEqual(
         pane.getBoundingClientRect().top - 1,
@@ -2560,6 +2580,11 @@ describe("TaskAtriumBoard interaction", () => {
       await vi.waitFor(() => {
         expect(host.querySelector(clearButtonSelector)).not.toBeNull();
       });
+      // A failed card beside two running ones must stay visible in the summary.
+      expect(host.querySelector("[data-cafe-atrium-overview-headline]")?.textContent).toContain(
+        "2 working",
+      );
+      expect(host.textContent).toContain("1 chat stopped on an error");
       host.querySelector<HTMLElement>(clearButtonSelector)?.click();
 
       await vi.waitFor(() => {

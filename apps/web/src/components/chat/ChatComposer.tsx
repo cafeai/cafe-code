@@ -97,6 +97,7 @@ import { AxiomMcpControl } from "./AxiomMcpControl";
 import { AxiomWebSearchControl } from "./AxiomWebSearchControl";
 import { ComposerTab } from "./ComposerTab";
 import { useUiStateStore } from "../../uiStateStore";
+import { ComposerConnectors } from "./ComposerConnectors";
 import { ComposerAttachImageButton } from "./ComposerAttachImageButton";
 import { FileAttachmentPendingPill, FileAttachmentPill } from "./FileAttachmentPill";
 import { uploadFileAttachment } from "../../attachments/fileAttachments";
@@ -4735,7 +4736,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   disabled={pendingUserInputs.length > 0 || activeThreadId === null}
                   onClick={openComposerImagePicker}
                 />
+                <ComposerConnectors
+                  key={deliveryChoiceKey}
+                  environmentId={environmentId}
+                  threadId={activeThreadId}
+                  provider={selectedProvider}
+                  instanceId={selectedInstanceId}
+                  displayName={selectedProviderEntry?.displayName ?? selectedProvider}
+                  session={activeThread?.session ?? null}
+                  connected={commandsConnected}
+                />
                 <ProviderModelPicker
+                  quotaEnvironment={{ environmentId, connected: commandsConnected }}
                   compact={isComposerFooterCompact}
                   activeInstanceId={selectedInstanceId}
                   model={selectedModelForPickerWithCustomFallback}

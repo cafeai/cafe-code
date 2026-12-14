@@ -34,21 +34,25 @@ vi.mock("~/environments/workspace", () => ({
   readWorkspaceEnvironmentId: () => usageHarness.environmentId,
 }));
 
-vi.mock("~/environments/runtime", () => ({
-  requireEnvironmentConnection: (environmentId: EnvironmentId) => {
-    if (environmentId !== usageHarness.environmentId)
-      throw new Error("Unexpected usage fixture workspace");
-    return {
-      client: {
-        server: { getUsageStats: usageHarness.getUsageStats },
-        subscribeConnectionOpened: usageHarness.subscribeConnectionOpened,
-      },
-    };
-  },
-  getPrimaryEnvironmentConnection: () => {
-    throw new Error("Usage fixture must use its selected workspace");
-  },
-}));
+vi.mock("~/environments/runtime", () => {
+  const connection = {
+    client: {
+      server: { getUsageStats: usageHarness.getUsageStats },
+      subscribeConnectionOpened: usageHarness.subscribeConnectionOpened,
+    },
+  };
+  return {
+    requireEnvironmentConnection: (environmentId: EnvironmentId) => {
+      if (environmentId !== usageHarness.environmentId)
+        throw new Error("Unexpected usage fixture workspace");
+      return connection;
+    },
+    subscribeEnvironmentConnections: () => () => {},
+    getPrimaryEnvironmentConnection: () => {
+      throw new Error("Usage fixture must use its selected workspace");
+    },
+  };
+});
 
 vi.mock("../../hooks/useSettings", () => ({
   useSettings: (selector: (settings: { modelPricingOverrides: undefined }) => unknown) =>
@@ -101,6 +105,8 @@ function UsageSummaryProbe() {
       <span data-summary-cost="true">{summary.cost}</span>
       <span data-summary-range-cost="true">{summary.rangeCost}</span>
       <span data-summary-unpriced="true">{String(summary.hasUnpriced)}</span>
+      <span data-stale="true">{String(summary.stale)}</span>
+      <span data-load-error="true">{String(summary.loadError)}</span>
       <span data-raw-output="true">{summary.raw?.totals.outputTokens ?? "loading"}</span>
       <span data-chart-day-output="true">
         {summary.raw?.days.at(-1)?.outputTokens ?? "loading"}
@@ -164,6 +170,31 @@ describe("useUsageCostSummary", () => {
     clearIntervalSpy.mockRestore();
     visibilitySpy.mockRestore();
     document.body.innerHTML = "";
+  });
+
+  it("distinguishes initial failure from a failed refresh with usable data", async () => {
+    usageHarness.getUsageStats
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(createUsage(200, 100))
+      .mockRejectedValueOnce(new Error("offline"));
+    const screen = await render(<UsageSummaryProbe />);
+    const loadError = () => document.querySelector('[data-load-error="true"]')?.textContent;
+    try {
+      await vi.waitFor(() => expect(loadError()).toBe("true"));
+      activeIntervals.values().next().value?.();
+      await vi.waitFor(() => expect(textNumber('[data-raw-output="true"]')).toBe(200));
+      expect(loadError()).toBe("false");
+      expect(document.querySelector('[data-stale="true"]')?.textContent).toBe("false");
+      activeIntervals.values().next().value?.();
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-stale="true"]')?.textContent).toBe("true"),
+      );
+      expect(usageHarness.getUsageStats).toHaveBeenCalledTimes(3);
+      expect(loadError()).toBe("false");
+      expect(textNumber('[data-raw-output="true"]')).toBe(200);
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it("uses daily model attribution and marks missing history unpriced", async () => {

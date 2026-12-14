@@ -1,0 +1,12 @@
+{
+  "format": 2,
+  "visualApi": 1,
+  "id": "beacon",
+  "name": "Beacon",
+  "version": "1.0.0",
+  "description": "A colored edge for each stage of a reply. A gold border warns when quota is low.",
+  "contributes": {
+    "visuals": "visuals.json"
+  },
+  "preview": "preview.json"
+}

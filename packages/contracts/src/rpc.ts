@@ -78,7 +78,7 @@ import {
   ScheduledFollowupHistoryResult,
   ScheduledFollowupError,
 } from "./scheduledFollowups.ts";
-import { ThreadId, TurnId } from "./baseSchemas.ts";
+import { ThreadId, TurnId, SubagentRuntimeId } from "./baseSchemas.ts";
 import {
   ProviderUsageResetError,
   ProviderUsageResetInput,
@@ -382,7 +382,15 @@ export const WsServerGetMcpStatusRpc = Rpc.make(WS_METHODS.serverGetMcpStatus, {
 });
 
 export const WsGlobalMcpListRpc = Rpc.make(WS_METHODS.globalMcpList, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({
+    session: Schema.optional(
+      Schema.Struct({
+        threadId: ThreadId,
+        runtimeId: SubagentRuntimeId,
+        instanceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+      }),
+    ),
+  }),
   success: GlobalMcpListResult,
   error: GlobalMcpError,
 });

@@ -1,7 +1,7 @@
 # Claude subscription allowance reports
 
 Decision status: Accepted — native control-only reader with passive compatibility.
-Last updated: 2026-11-04 02:11:38 JST (UTC+0900).
+Last updated 2026-12-14.
 Decision authority: explicit user request to implement the verified Claude Code
 `get_usage` subprocess approach. Supersedes the October 9 passive-only collection
 restriction; authentication, provider turns and usage accounting stay unchanged.
@@ -97,8 +97,19 @@ query, chat surfaces accept only `claude-cli` reports, rejecting passive reports
 from other chats even when connected to an older remote owner. An exact-chat
 request still requires its saved current runtime/workspace binding. Changed
 configuration, replaced instances, duplicate bindings and stale subscriptions
-cannot publish old results under a new scope. Each authority resolution compares
-two complete selected-instance configuration/runtime/workspace observations,
+cannot publish old results under a new scope.
+
+A sessionless native account read waits for the selected instance's existing
+initial health refresh to settle. This prevents the first login observation from
+invalidating a concurrent cold read. Each side of the account read checks the
+active owner and enabled configuration twice. It requires no chat inventory.
+Only a native account report can return through this path. The renderer keeps
+credential expiry advisories outside account identity, so renewing an advisory
+cannot interrupt a pending allowance read. Sign-out, replacement and changes
+to account or configuration identity still retire the previous display.
+
+An exact-chat read or passive fallback compares two complete selected-instance
+configuration/runtime/workspace observations,
 including the existing qualified standalone-workspace lookup. Global projection
 sequence progress from other chats does not invalidate matching selected
 observations. A lasting selected change between observations refuses the read;
@@ -109,10 +120,19 @@ now also takes two observations. Reconnecting saved environments
 uses their existing server connection and never launches a competing local reader.
 
 Invalidation subscriptions start before the initial read. One trailing slot and
-an invalidation generation fence late publication, including configuration/session
-ABA. Reads retain the five-second stream bound and six-second renderer loading
-bound. A failed read does not retimestamp a passive fallback. Older remote owners
-without the capability retain their passive behavior.
+invalidation counters fence late publication, including configuration/session
+ABA. A session change still invalidates exact-chat and passive readings. It
+does not revoke an independent account-only native response. Reads retain the
+fifteen-second stream bound and sixteen-second renderer loading bound. A failed
+read does not retimestamp a passive fallback. Older remote owners without the
+capability retain their passive behavior.
+
+While the chat model picker is open, its footer follows one highlighted account
+at a time. It uses only native Claude reports, selects the lowest current
+percentage among applicable windows and pairs that window with its own reset.
+If only historical observations are available, the footer labels them out of
+date. Crossing a reset boundary updates the label without assuming a refill.
+The receipt time belongs to Cafe and carries no login or send authority.
 
 Settings, the session rail and context popover share a compact presenter. It
 omits provider provenance, receipt dates, duplicate group headings and ordinary

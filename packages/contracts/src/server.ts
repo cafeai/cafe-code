@@ -933,6 +933,7 @@ export const ServerProviderDataProfile = Schema.Struct({
 export type ServerProviderDataProfile = typeof ServerProviderDataProfile.Type;
 
 export const ServerConfig = Schema.Struct({
+  sourceRevision: Schema.optionalKey(Schema.String),
   dataProfile: Schema.optional(Schema.Literals(["production", "debug"])),
   dataDirectoryPath: Schema.optional(TrimmedNonEmptyString),
   providerDataProfiles: Schema.optional(

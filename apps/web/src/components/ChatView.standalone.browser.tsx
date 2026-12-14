@@ -3897,6 +3897,7 @@ describe("ChatView full app (standalone)", () => {
     const base = createSnapshotForTargetUser({
       targetMessageId: MessageId.make("standalone-queue"),
       targetText: "Standalone history",
+      history: "essential",
     });
     const snapshot = {
       ...base,

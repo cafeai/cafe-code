@@ -1,10 +1,23 @@
-import { createContext, useContext, useId, type CSSProperties, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useId,
+  useMemo,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 
-import type { DarkTheme, RenderSlot, Visuals } from "@cafecode/shared/renderPlugins";
+import type { DarkTheme, RenderSlot, VisualSignal, Visuals } from "@cafecode/shared/renderPlugins";
 
 interface RenderContribution {
   readonly id: string;
-  readonly visuals?: { readonly prefix: string; readonly layers: Visuals["layers"] } | undefined;
+  readonly visuals?:
+    | {
+        readonly prefix: string;
+        readonly layers: Visuals["layers"];
+        readonly signals: readonly VisualSignal[];
+      }
+    | undefined;
   readonly cornerSparkle: boolean;
   readonly railCompanion: DarkTheme["railCompanion"];
   readonly slots: Readonly<Record<RenderSlot, ReactNode>>;
@@ -13,6 +26,16 @@ interface RenderContribution {
 // Slot consumers depend only on React. Reading preferences here would pull
 // the device and environment services into every isolated meter or slider.
 export const ActivePlugins = createContext<readonly RenderContribution[]>([]);
+
+// Existing themes never incur an additional activity scan or quota timer.
+// Preview cards have their own provider and cannot subscribe to a real chat.
+export function useVisualSignals(): ReadonlySet<VisualSignal> {
+  const plugins = useContext(ActivePlugins);
+  return useMemo(
+    () => new Set(plugins.flatMap((plugin) => plugin.visuals?.signals ?? [])),
+    [plugins],
+  );
+}
 
 // The host allocates a fixed amount of room below the fill. Clip the entire
 // layer to that box so an overhanging shape can never widen a scroller or

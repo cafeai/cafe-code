@@ -1,4 +1,4 @@
-import type { EnvironmentId, UsageStatsGetResult } from "@cafecode/contracts";
+import type { EnvironmentId, UsageStatsGetResult, UsageStatsSnapshot } from "@cafecode/contracts";
 import { useSyncExternalStore } from "react";
 import { readWorkspaceEnvironmentId, useWorkspaceEnvironmentId } from "~/environments/workspace";
 
@@ -10,7 +10,15 @@ const NOOP = () => undefined;
 export type UsageStatsDetailPhase = "error" | "idle" | "loading" | "ready" | "stale";
 export type UsageStatsDetailErrorCategory = "disposed" | "timeout" | "transport" | "unknown";
 
+type Runtime = typeof import("~/environments/runtime");
+type Connection = ReturnType<Runtime["getPrimaryEnvironmentConnection"]>;
+
+/** Narrow, identity-stable live stream for the exact owner of the displayed ledger.
+ * Only Settings consumes it. No client or live subscription survives the final unmount. */
+export type UsageLiveSource = (listener: (event: UsageStatsSnapshot) => void) => () => void;
+
 export interface UsageStatsDetailSnapshot {
+  readonly source: UsageLiveSource | null;
   readonly data: UsageStatsGetResult | null;
   readonly phase: UsageStatsDetailPhase;
   readonly lastErrorCategory: UsageStatsDetailErrorCategory | null;
@@ -37,6 +45,7 @@ export interface UsageStatsDetailDiagnostics {
 }
 
 const EMPTY_SNAPSHOT: UsageStatsDetailSnapshot = Object.freeze({
+  source: null,
   data: null,
   phase: "idle",
   lastErrorCategory: null,
@@ -48,10 +57,11 @@ export function createUsageStatsDetailResource(environmentId: EnvironmentId | nu
   let active = false;
   let intervalId: number | null = null;
   let unsubscribeConnectionOpened: (() => void) | null = null;
-  let connectionPromise: Promise<
-    ReturnType<(typeof import("~/environments/runtime"))["getPrimaryEnvironmentConnection"]>
-  > | null = null;
-  let inFlight: Promise<void> | null = null;
+  let loadedRuntime: Runtime | undefined;
+  let unsubscribeRegistry: (() => void) | null = null;
+  let connection: Connection | null = null;
+  let source: UsageLiveSource | null = null;
+  let inFlight: object | null = null;
   let refreshAfterFlight = false;
   const listeners = new Set<() => void>();
 
@@ -99,30 +109,60 @@ export function createUsageStatsDetailResource(environmentId: EnvironmentId | nu
     return isTransportConnectionErrorMessage(message) ? "transport" : "unknown";
   }
 
-  async function getConnection() {
-    connectionPromise ??= import("~/environments/runtime").then((runtime) =>
-      environmentId
-        ? runtime.requireEnvironmentConnection(environmentId)
-        : runtime.getPrimaryEnvironmentConnection(),
-    );
-    try {
-      const connection = await connectionPromise;
-      if (active && unsubscribeConnectionOpened === null) {
-        // Observe the exact primary transport used by this resource. The global
-        // connection atom also receives saved-environment events, so using it
-        // here could make an unrelated remote reconnect refresh (or mask) local
-        // usage data.
-        unsubscribeConnectionOpened = connection.client.subscribeConnectionOpened((event) => {
-          if (event.reconnected) requestRefresh("reconnect");
-        });
-      }
-      return connection;
-    } catch (error) {
-      // A bootstrap failure must not poison every future refresh. The next
-      // bounded attempt gets a fresh environment-runtime resolution.
-      connectionPromise = null;
-      throw error;
+  function detachConnection(): void {
+    // Invalidate before unsubscribe. A late result, error or queued reconnect
+    // from a disposed client must not publish or release a replacement's slot.
+    inFlight = null;
+    refreshAfterFlight = false;
+    connection = null;
+    source = null;
+    unsubscribeConnectionOpened?.();
+    unsubscribeConnectionOpened = null;
+    diagnostics = { ...diagnostics, inFlight: false };
+    if (snapshot.source !== null) {
+      updateSnapshot({ ...snapshot, source: null, phase: "stale" });
     }
+  }
+
+  function observeRegistry(runtime: Runtime, id: EnvironmentId): void {
+    if (unsubscribeRegistry) return;
+    // Observe registration even when a saved workspace was initially offline.
+    // Reads here must never bootstrap a client or select a different workspace.
+    unsubscribeRegistry = runtime.subscribeEnvironmentConnections(() => {
+      const next = runtime.readEnvironmentConnection(id);
+      if (!active || next === connection) return;
+      detachConnection();
+      if (next) {
+        requestRefresh("reconnect");
+      } else if (snapshot.data === null) {
+        updateSnapshot({ ...snapshot, phase: "error", lastErrorCategory: "disposed" });
+      }
+    });
+  }
+
+  function resolveConnection(runtime: Runtime): Connection {
+    // An environment ID can outlive several connections. Resolve it afresh
+    // before each low-frequency poll and bind the reopen signal to that owner.
+    if (environmentId) observeRegistry(runtime, environmentId);
+    const current = environmentId
+      ? runtime.requireEnvironmentConnection(environmentId)
+      : runtime.getPrimaryEnvironmentConnection();
+    if (!environmentId) observeRegistry(runtime, current.environmentId);
+    if (connection !== current) {
+      unsubscribeConnectionOpened?.();
+      const bound: UsageLiveSource = (listener) => {
+        if (source !== bound) return NOOP;
+        return current.client.server.subscribeUsageStats((event) => {
+          if (source === bound) listener(event);
+        });
+      };
+      unsubscribeConnectionOpened = current.client.subscribeConnectionOpened((event) => {
+        if (source === bound && event.reconnected) requestRefresh("reconnect");
+      });
+      connection = current;
+      source = bound;
+    }
+    return current;
   }
 
   function requestRefresh(reason: "interval" | "mount" | "reconnect" | "visible"): void {
@@ -146,15 +186,22 @@ export function createUsageStatsDetailResource(environmentId: EnvironmentId | nu
       reconnectRefreshCount: diagnostics.reconnectRefreshCount + (reason === "reconnect" ? 1 : 0),
       lastStartedAt: startedAt,
     };
+    const request = {};
+    inFlight = request;
     if (snapshot.data === null) {
       updateSnapshot({ ...snapshot, phase: "loading", lastErrorCategory: null });
     }
 
-    let request!: Promise<void>;
-    request = (async () => {
+    void (async () => {
       try {
-        const connection = await getConnection();
-        const result = await connection.client.server.getUsageStats();
+        // Cache the module, never its connection lookup or a rejected import.
+        const runtime = loadedRuntime ?? (await import("~/environments/runtime"));
+        if (inFlight !== request) return;
+        loadedRuntime = runtime;
+        const current = resolveConnection(runtime);
+        if (inFlight !== request) return;
+        const result = await current.client.server.getUsageStats();
+        if (inFlight !== request || refreshAfterFlight) return;
         const finishedAt = new Date().toISOString();
         diagnostics = {
           ...diagnostics,
@@ -170,12 +217,14 @@ export function createUsageStatsDetailResource(environmentId: EnvironmentId | nu
           lastTokenBreakdownCount: result.tokenBreakdown.length,
         };
         updateSnapshot({
+          source,
           data: result,
           phase: "ready",
           lastErrorCategory: null,
           lastSuccessAt: finishedAt,
         });
       } catch (error) {
+        if (inFlight !== request || refreshAfterFlight) return;
         const category = classifyError(error);
         diagnostics = {
           ...diagnostics,
@@ -192,15 +241,15 @@ export function createUsageStatsDetailResource(environmentId: EnvironmentId | nu
           lastErrorCategory: category,
         });
       } finally {
-        if (inFlight === request) inFlight = null;
-        const shouldRefreshAgain = refreshAfterFlight;
-        refreshAfterFlight = false;
-        if (shouldRefreshAgain && active && visible()) {
-          queueMicrotask(() => requestRefresh("reconnect"));
+        if (inFlight === request) {
+          inFlight = null;
+          diagnostics = { ...diagnostics, inFlight: false };
+          const shouldRefreshAgain = refreshAfterFlight;
+          refreshAfterFlight = false;
+          if (shouldRefreshAgain) requestRefresh("reconnect");
         }
       }
     })();
-    inFlight = request;
   }
 
   function stopInterval(): void {
@@ -230,10 +279,10 @@ export function createUsageStatsDetailResource(environmentId: EnvironmentId | nu
   function stop(): void {
     if (!active) return;
     active = false;
-    refreshAfterFlight = false;
     stopInterval();
-    unsubscribeConnectionOpened?.();
-    unsubscribeConnectionOpened = null;
+    unsubscribeRegistry?.();
+    unsubscribeRegistry = null;
+    detachConnection();
     document.removeEventListener("visibilitychange", syncVisibility);
     diagnostics = { ...diagnostics, active: false, consumerCount: listeners.size };
   }
@@ -263,10 +312,6 @@ export function createUsageStatsDetailResource(environmentId: EnvironmentId | nu
     listeners.clear();
     stop();
     snapshot = EMPTY_SNAPSHOT;
-    connectionPromise = null;
-    unsubscribeConnectionOpened = null;
-    inFlight = null;
-    refreshAfterFlight = false;
     diagnostics = {
       active: false,
       consumerCount: 0,

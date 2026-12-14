@@ -29,7 +29,7 @@ import {
 } from "@cafecode/contracts";
 import type { AuthSessionId } from "@cafecode/contracts/auth";
 import { toMcpAttachmentProcessError } from "../../mcp/sessionConnection.ts";
-import { makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
+import { globalMcpSelection, makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
 import { toAcpGlobalMcpServers } from "../acp/GeminiAcpRuntime.ts";
 import { getModelSelectionStringOptionValue } from "@cafecode/shared/model";
 import * as Cause from "effect/Cause";
@@ -2002,6 +2002,13 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             const unifiedLogPath = path.join(grokHome, "logs", "unified.jsonl");
             const subagentRuntimeId = SubagentRuntimeId.make(yield* randomUUIDv4);
             const session: ProviderSession = {
+              globalMcpSelection: globalMcpSelection(
+                globalMcpBindings.servers.filter(
+                  (entry) =>
+                    entry.transport === "stdio" ||
+                    started.initializeResult.agentCapabilities?.mcpCapabilities?.http === true,
+                ),
+              ),
               provider: PROVIDER,
               providerInstanceId: boundInstanceId,
               subagentRuntimeId,

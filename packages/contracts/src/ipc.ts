@@ -335,6 +335,8 @@ export const DesktopSourceUpdateStatusSchema = Schema.Literals([
 export const DesktopSourceUpdateTrackedBranchSchema = Schema.Literals(["main", "dev"]);
 
 export interface DesktopSourceUpdateState {
+  /** Display-only observation, scoped to this desktop’s current Debug daemon. */
+  daemonBuild?: { readonly version: string; readonly revision: string | null };
   status: DesktopSourceUpdateStatus;
   branch: string | null;
   trackedBranch: DesktopSourceUpdateTrackedBranch | null;
@@ -348,6 +350,14 @@ export interface DesktopSourceUpdateState {
 }
 
 export const DesktopSourceUpdateStateSchema = Schema.Struct({
+  daemonBuild: Schema.optionalKey(
+    Schema.Struct({
+      version: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9.+-]{1,128}$/u)),
+      revision: Schema.NullOr(
+        Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u)),
+      ),
+    }),
+  ),
   status: DesktopSourceUpdateStatusSchema,
   branch: Schema.NullOr(Schema.String),
   trackedBranch: Schema.NullOr(DesktopSourceUpdateTrackedBranchSchema),

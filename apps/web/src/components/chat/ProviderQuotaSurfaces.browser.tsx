@@ -143,7 +143,7 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-function Card() {
+function Card({ snapshot = provider }: { snapshot?: ServerProvider }) {
   return (
     <ProviderInstanceCard
       instanceId={instanceId}
@@ -154,7 +154,7 @@ function Card() {
         environment: [],
       }}
       driverOption={DRIVER_OPTION_BY_VALUE[provider.driver]}
-      liveProvider={provider}
+      liveProvider={snapshot}
       quotaContext={{ ...context, input: { instanceId } }}
       isSettingsOpen={false}
       onSettingsOpenChange={() => {}}
@@ -171,6 +171,28 @@ function Card() {
   );
 }
 describe("shared passive quota surfaces", () => {
+  it("waits for sign-in and clears the exact Settings allowance on logout", async () => {
+    const close = vi.fn();
+    subscribe.mockReturnValue(close);
+    const card = (snapshot: ServerProvider) => (
+      <TooltipProvider>
+        <Card snapshot={snapshot} />
+      </TooltipProvider>
+    );
+    const signedOut = { ...provider, auth: { status: "unauthenticated" as const } };
+    mounted = await render(card(signedOut));
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-claude-session-quota]")).toBeNull();
+    await mounted.rerender(card(provider));
+    await expect.poll(() => subscribe.mock.calls.length).toBe(1);
+    subscribe.mock.calls[0]![1]({ report: { ...result().report!, source: "claude-cli" } });
+    await expect.element(page.getByText("75% left", { exact: true })).toBeVisible();
+    await mounted.rerender(card(signedOut));
+    expect(close).toHaveBeenCalledOnce();
+    expect(document.querySelector("[data-claude-session-quota]")).toBeNull();
+    expect(document.body.textContent).not.toContain("75% left");
+  });
+
   it.each(["composer", "rail"] as const)(
     "shows native Claude allowances in the %s before any context usage or native query exists",
     async (surface) => {
@@ -341,38 +363,46 @@ describe("shared passive quota surfaces", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
-  it.each([
+  // Color and scale change only root CSS. Exercise both reports on the same
+  // live surfaces so the four sizes/themes don't repeat subscriptions, render
+  // setup or the asynchronous report delivery. Each width read flushes layout.
+  const styles = [
     [false, 80],
     [false, 130],
     [true, 80],
     [true, 130],
-  ] as const)(
-    "keeps narrow shared Settings/rail rows usable (dark=%s, scale=%s)",
-    async (dark, scale) => {
-      await page.viewport(750, 800);
-      applyInterfaceScalePercent(scale);
-      document.documentElement.classList.toggle("dark", dark);
-      subscribe.mockReturnValue(vi.fn());
-      mounted = await render(
-        <TooltipProvider>
-          <div style={{ width: 270 }}>
-            <Card />
-            <div style={{ height: 380 }}>
-              <SessionRail
-                plan={null}
-                usage={usage}
-                quotaContext={context}
-                onShowInComposer={() => {}}
-              />
-            </div>
+  ] as const;
+  function applyStyle(dark: boolean, scale: number) {
+    applyInterfaceScalePercent(scale);
+    document.documentElement.classList.toggle("dark", dark);
+  }
+  it("keeps narrow shared Settings/rail rows usable across light/dark and small/large scales", async () => {
+    await page.viewport(750, 800);
+    applyStyle(...styles[0]);
+    subscribe.mockReturnValue(vi.fn());
+    mounted = await render(
+      <TooltipProvider>
+        <div style={{ width: 270 }}>
+          <Card />
+          <div style={{ height: 380 }}>
+            <SessionRail
+              plan={null}
+              usage={usage}
+              quotaContext={context}
+              onShowInComposer={() => {}}
+            />
           </div>
-        </TooltipProvider>,
-      );
-      await expect.poll(() => subscribe.mock.calls.length).toBe(2);
-      for (const call of subscribe.mock.calls) call[1]({ report: null });
+        </div>
+      </TooltipProvider>,
+    );
+    await expect.poll(() => subscribe.mock.calls.length).toBe(2);
+    for (const call of subscribe.mock.calls) call[1]({ report: null });
+    for (const [dark, scale] of styles) {
+      applyStyle(dark, scale);
       await expect
         .element(page.getByText("Claude limits are unavailable.", { exact: true }).first())
         .toBeVisible();
+      expect(document.querySelectorAll("[data-claude-session-quota]")).toHaveLength(2);
       for (const element of document.querySelectorAll<HTMLElement>("[data-claude-session-quota]")) {
         expect(element.textContent).toBe("Claude limits are unavailable.");
         expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth + 1);
@@ -381,32 +411,33 @@ describe("shared passive quota surfaces", () => {
         await page.screenshot({
           path: `../../../../../.explorations/130-claude-quota/unavailable-${dark ? "dark" : "light"}-${scale}.png`,
         });
-      const native = result();
-      const report: ProviderSessionQuotaResult = {
-        report: native.report
-          ? {
-              ...native.report,
-              source: "claude-cli",
-              extraUsage: {
-                enabled: true,
-                monthlyLimit: 10000,
-                usedCredits: 3311,
-                usedPercent: 33.11,
-                currency: "USD",
-              },
-              meters:
-                native.report.meters?.map((meter) =>
-                  meter.kind === "weekly_scoped"
-                    ? { ...meter, usedPercent: 0, modelLabel: "Fable", severity: "normal" }
-                    : meter,
-                ) ?? null,
-            }
-          : null,
-      };
-      for (const call of subscribe.mock.calls) call[1](report);
-      await expect
-        .poll(() => document.querySelectorAll("[data-claude-quota-meter]").length)
-        .toBe(4);
+    }
+    const native = result();
+    const report: ProviderSessionQuotaResult = {
+      report: native.report
+        ? {
+            ...native.report,
+            source: "claude-cli",
+            extraUsage: {
+              enabled: true,
+              monthlyLimit: 10000,
+              usedCredits: 3311,
+              usedPercent: 33.11,
+              currency: "USD",
+            },
+            meters:
+              native.report.meters?.map((meter) =>
+                meter.kind === "weekly_scoped"
+                  ? { ...meter, usedPercent: 0, modelLabel: "Fable", severity: "normal" }
+                  : meter,
+              ) ?? null,
+          }
+        : null,
+    };
+    for (const call of subscribe.mock.calls) call[1](report);
+    await expect.poll(() => document.querySelectorAll("[data-claude-quota-meter]").length).toBe(4);
+    for (const [dark, scale] of styles) {
+      applyStyle(dark, scale);
       for (const element of document.querySelectorAll<HTMLElement>("[data-claude-session-quota]")) {
         expect(element.textContent).not.toContain("Fable");
         expect(element.textContent).not.toContain("Reported by Claude Code");
@@ -434,6 +465,7 @@ describe("shared passive quota surfaces", () => {
           element: document.querySelector<HTMLElement>("[data-session-rail-usage]")!,
           path: `../../../../../.explorations/130-claude-quota/${dark ? "dark" : "light"}-${scale}.png`,
         });
-    },
-  );
+    }
+    expect(subscribe).toHaveBeenCalledTimes(2);
+  });
 });

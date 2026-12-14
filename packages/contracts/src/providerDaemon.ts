@@ -494,6 +494,8 @@ export const ProviderDaemonQualificationSummary = Schema.Struct({
 export type ProviderDaemonQualificationSummary = typeof ProviderDaemonQualificationSummary.Type;
 
 export const ProviderDaemonHealth = Schema.Struct({
+  // Optional Debug advisory. Legacy runtimes have no observed revision.
+  sourceRevision: Schema.optionalKey(Schema.String),
   ok: Schema.Literal(true),
   mode: ProviderRuntimeProcessMode,
   daemonId: Schema.optional(ProviderDaemonId),
@@ -548,6 +550,8 @@ export type ProviderDaemonHealth = typeof ProviderDaemonHealth.Type;
  * respond. Rich operational state belongs to `ProviderDaemonHealth` instead.
  */
 export const ProviderDaemonLiveness = Schema.Struct({
+  // Optional Debug advisory. Legacy runtimes have no observed revision.
+  sourceRevision: Schema.optionalKey(Schema.String),
   ok: Schema.Literal(true),
   mode: ProviderRuntimeProcessMode,
   daemonId: Schema.optional(ProviderDaemonId),

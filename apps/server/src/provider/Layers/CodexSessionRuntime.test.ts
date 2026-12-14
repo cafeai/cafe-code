@@ -5435,6 +5435,40 @@ describe("Codex thread settings reconciliation", () => {
     }
   });
 
+  it("keeps the owner of Persistent through open, admission, and an exact turn ACK", () => {
+    const model = "gpt-6.3-astra";
+    const opened = {
+      ...makeThreadOpenResponse("provider-thread-1"),
+      model,
+      reasoningEffort: "persistent",
+    };
+    const initial = observeCodexThreadOpenReasoningEffort({ current: undefined, opened });
+    assert.equal(initial.model, model);
+    const requestToken = Symbol();
+    const admitted = admitCodexReasoningEffortRequest({
+      current: initial,
+      providerThreadId: opened.thread.id,
+      requestToken,
+    });
+    assert.equal(admitted.model, model);
+    const next = acknowledgeCodexReasoningEffortRequest({
+      current: admitted,
+      providerThreadId: opened.thread.id,
+      requestToken,
+      requestedRevision: initial.revision,
+      requestedModel: "gpt-6.2-sol",
+      requestedEffort: "high",
+    });
+    assert.equal(next?.model, "gpt-6.2-sol");
+    assert.equal(next?.effort, "high");
+    const observed = observeCodexThreadSettingsReasoningEffort({
+      current: next,
+      currentProviderThreadId: opened.thread.id,
+      notification,
+    });
+    assert.equal(observed?.model, notification.threadSettings.model);
+  });
+
   it("does not let a late opening ACK replace newer matching settings", () => {
     const current = observeCodexThreadSettingsReasoningEffort({
       current: makeReasoningEffortSnapshot("low"),

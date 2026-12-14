@@ -63,6 +63,7 @@ import {
 } from "@cafecode/contracts";
 import { captureWindowsProcessIdentity } from "@cafecode/shared/windowsProcessOwnership";
 import { dataProfileIdentity } from "@cafecode/shared/dataProfileIdentity";
+import { SOURCE_REVISION } from "../applicationVersion.ts";
 import { ServerConfig } from "../config.ts";
 import { PROVIDER_PIPELINE_POLICY, utf8ByteLength } from "@cafecode/shared/providerPipelinePolicy";
 import {
@@ -2259,6 +2260,9 @@ const runProviderDaemonServerInternal = (
             pid: process.pid,
             ppid: process.ppid,
             version: options.version,
+            ...(profileIdentity.dataProfile === "debug" && SOURCE_REVISION
+              ? { sourceRevision: SOURCE_REVISION }
+              : {}),
             ...(runtimeBuildId !== undefined ? { runtimeBuildId } : {}),
             startedAt,
             transport,
@@ -2349,6 +2353,9 @@ const runProviderDaemonServerInternal = (
                 pid: process.pid,
                 ppid: process.ppid,
                 version: options.version,
+                ...(profileIdentity.dataProfile === "debug" && SOURCE_REVISION
+                  ? { sourceRevision: SOURCE_REVISION }
+                  : {}),
                 ...(runtimeBuildId !== undefined ? { runtimeBuildId } : {}),
                 ...(retirementIdentityAvailable &&
                 !retirementReserved &&

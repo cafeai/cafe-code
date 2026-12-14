@@ -6,6 +6,7 @@ import {
   ProviderDriverKind,
   ThreadGroupId,
   ThreadId,
+  TurnId,
 } from "@cafecode/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
@@ -415,6 +416,99 @@ describe("Desk sidebar", () => {
       await fixture.input(() => clear.click());
       expect(useDeskStore.getState().desk.groups[otherPane]?.tabs).toEqual([awaitingKey]);
       await expect.element(clear).toBeDisabled();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("filters across panes and collapsed groups, then opens the exact match without clearing hidden tabs", async (context) => {
+    const fixture = createDeskActionFixture(context);
+    const wave = ThreadGroupId.make("wave");
+    const review = ThreadGroupId.make("review");
+    const owner = summary("Coordinator", { ownedGroups: [{ id: wave, title: "Wave", createdAt }] });
+    const lead = summary("Lead", {
+      groupId: wave,
+      ownedGroups: [{ id: review, title: "Review", createdAt }],
+    });
+    const question = summary("Review question", { groupId: review, hasPendingUserInput: true });
+    const running = summary("Worker in another pane", {
+      groupId: wave,
+      session: readySession,
+      liveWork: { runtimeId: "runtime", taskCount: 1, agentCount: 0 },
+    });
+    const failed = summary("Failed check", {
+      groupId: wave,
+      lastReadAt: createdAt,
+      latestTurn: {
+        turnId: TurnId.make("failed"),
+        state: "error",
+        assistantMessageId: null,
+        requestedAt: createdAt,
+        startedAt: createdAt,
+        completedAt: createdAt,
+      },
+    });
+    const threads = [owner, lead, question, running, failed];
+    const { dispatch } = useDeskStore.getState();
+    dispatch({ type: "open", target: targetFor(running) });
+    dispatch({ type: "open", target: targetFor(owner) });
+    dispatch({
+      type: "split",
+      tabKey: deskTabKey(targetFor(owner)),
+      targetGroupId: "g1",
+      edge: "right",
+    });
+    const initial = useDeskStore.getState().desk;
+    const { screen, onNavigate } = await fixture.mount(threads);
+    const choose = async (name: RegExp) => {
+      await fixture.input(() =>
+        screen.getByRole("button", { name: "Filter Desk chats by status" }).click(),
+      );
+      await fixture.input(() => page.getByRole("menuitemradio", { name }).click());
+    };
+    try {
+      await choose(/Running\s*1$/);
+      // Two trees include the same worker. Its open tab keeps ownership.
+      await expect
+        .element(screen.getByRole("button", { name: running.title, exact: true }))
+        .toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Clear desk", exact: true }))
+        .not.toBeInTheDocument();
+      await expect
+        .element(screen.getByRole("button", { name: /^Activate group / }))
+        .not.toBeInTheDocument();
+      expect(useDeskStore.getState().desk).toBe(initial);
+      await fixture.input(() =>
+        screen.getByRole("button", { name: running.title, exact: true }).click(),
+      );
+      expect(useDeskStore.getState().desk.activeGroupId).toBe("g1");
+      await choose(/Failed\s*1$/);
+      await expect
+        .element(screen.getByRole("button", { name: failed.title, exact: true }))
+        .toBeVisible();
+      // New shell state updates the list without opening a transcript.
+      fixture.setThreads(
+        threads.map((thread) =>
+          thread === failed ? summary(failed.title, { groupId: wave }) : thread,
+        ),
+      );
+      await expect.element(screen.getByText("No matching chats")).toBeVisible();
+      await choose(/Needs you\s*1$/);
+      await fixture.input(() =>
+        screen.getByRole("button", { name: question.title, exact: true }).click(),
+      );
+      expect(onNavigate).toHaveBeenLastCalledWith(targetFor(question));
+      expect(useUiStateStore.getState().expandedThreadGroupKeys).toEqual([]);
+      await fixture.input(() => screen.getByRole("button", { name: "Clear Desk filter" }).click());
+      await expect
+        .element(screen.getByRole("button", { name: owner.title, exact: true }))
+        .toBeVisible();
+      expect(useDeskStore.getState().desk.groups.g1?.tabs).toContain(
+        deskTabKey(targetFor(running)),
+      );
+      expect(mocks.archive).not.toHaveBeenCalled();
+      expect(mocks.delete).not.toHaveBeenCalled();
     } finally {
       await fixture.cleanup();
     }
