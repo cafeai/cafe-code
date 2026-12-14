@@ -44,6 +44,8 @@ import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
 import { ServerConfig } from "../config.ts";
+import { ProviderSessionRuntimeRepository } from "../persistence/Services/ProviderSessionRuntime.ts";
+import { ProviderSessionRuntimeRepositoryLive } from "../persistence/Layers/ProviderSessionRuntime.ts";
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import {
@@ -1526,6 +1528,10 @@ describe("RemoteProviderService", () => {
       finish: "stop",
       name: "multiplexes primary and draining daemons across listSessions, RPC routing, idle start retirement, restart refresh, and clean ENOENT detach",
     },
+    {
+      finish: "codex",
+      name: "moves a quiet draining Codex root only after its exact native tree is idle",
+    },
     { finish: "legacy", name: "keeps stale draining owners without desktop process evidence" },
     { finish: "fresh", name: "starts a new chat after a silent drain exit on first lookup" },
     { finish: "cached", name: "finds a replacement session after its cached owner exits" },
@@ -1534,12 +1540,13 @@ describe("RemoteProviderService", () => {
     { finish: "pending", name: "ignores an old inventory reply arriving after drain exit" },
   ] as const;
   for (const { finish, name } of handoffs) {
-    if (finish !== "stop" && process.platform === "win32") continue;
+    const exerciseLiveHandoff = finish === "stop" || finish === "codex";
+    if (!exerciseLiveHandoff && process.platform === "win32") continue;
     it.effect(name, () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const outerScope = yield* Effect.scope;
-        // The explicit Stop case exercises real IPC on every host. Windows
+        // Both live handoff cases exercise real IPC on every host. Windows
         // listeners use per-test named pipes, whose names retire on close.
         // Only the POSIX cases below observe a socket file or native PID.
         const endpointPrefix =
@@ -1552,7 +1559,7 @@ describe("RemoteProviderService", () => {
         const primaryId = "aaaaaaaaaaaaaaaa";
         const drainingId = "bbbbbbbbbbbbbbbb";
         const drainingPid = 1_234_567;
-        const attested = finish !== "stop" && finish !== "legacy";
+        const attested = !exerciseLiveHandoff && finish !== "legacy";
         const streamFinished = yield* Deferred.make<void>();
         const log = Logger.make<unknown, void>(({ message }) => {
           if (
@@ -1594,6 +1601,9 @@ describe("RemoteProviderService", () => {
         const codexInstance = ProviderInstanceId.make("codex");
         const claudeInstance = ProviderInstanceId.make("claudeAgent");
         const claudeRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000d20");
+        const codexRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000d22");
+        const idleRequests: unknown[] = [];
+        let codexChildActive = true;
 
         const primarySessions = new Map<ThreadId, ProviderSession>([
           [
@@ -1618,6 +1628,7 @@ describe("RemoteProviderService", () => {
               status: "running",
               runtimeMode: "full-access",
               threadId: threadDrainBusy,
+              subagentRuntimeId: codexRuntimeId,
               activeTurnId: TurnId.make("turn-busy-1"),
               createdAt: "2026-01-01T00:00:00.000Z",
               updatedAt: "2026-01-01T00:00:00.000Z",
@@ -1723,6 +1734,16 @@ describe("RemoteProviderService", () => {
                     threadId: rpcReq.payload.threadId,
                     turnId: TurnId.make(`turn-${kind}`),
                   };
+                } else if (rpcReq.method === "reapIdleCodexSession") {
+                  idleRequests.push(rpcReq);
+                  const tid = rpcReq.payload.threadId as ThreadId;
+                  const owner = sessions.get(tid);
+                  value =
+                    !codexChildActive &&
+                    owner?.status === "ready" &&
+                    owner.providerInstanceId === rpcReq.payload.providerInstanceId &&
+                    owner.subagentRuntimeId === rpcReq.payload.runtimeId &&
+                    sessions.delete(tid);
                 } else if (rpcReq.method === "reapIdleClaudeSession") {
                   const tid = rpcReq.payload.threadId as ThreadId;
                   value = sessions.delete(tid);
@@ -1817,8 +1838,93 @@ describe("RemoteProviderService", () => {
 
         const remoteLayer = RemoteProviderServiceLive.pipe(
           Layer.provide(configLayer),
+          Layer.provideMerge(ProviderSessionRuntimeRepositoryLive),
           Layer.provide(SqlitePersistenceTest),
         );
+
+        if (finish === "codex") {
+          return yield* Effect.gen(function* () {
+            const provider = yield* ProviderService;
+            const repository = yield* ProviderSessionRuntimeRepository;
+            const threadId = threadDrainBusy;
+            const start: ProviderSessionStartInput = {
+              threadId,
+              provider: ProviderDriverKind.make("codex"),
+              providerInstanceId: ProviderInstanceId.make("codex-replacement"),
+              runtimeMode: "full-access",
+            };
+            const quiet: ProviderSession = {
+              threadId,
+              provider: ProviderDriverKind.make("codex"),
+              providerInstanceId: codexInstance,
+              status: "ready",
+              runtimeMode: "full-access",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:01:00.000Z",
+            };
+            const lastSeenAt = "2026-01-01T00:02:00.000Z";
+            yield* repository.upsert({
+              threadId,
+              providerName: "codex",
+              providerInstanceId: codexInstance,
+              adapterKey: "codex",
+              runtimeMode: "full-access",
+              status: "running",
+              lastSeenAt,
+              resumeCursor: null,
+              runtimePayload: { subagentRuntimeId: codexRuntimeId },
+            });
+            // Neither an old daemon without generation evidence nor a stale
+            // inventory entry may retire the current owner or start a rival.
+            for (const inventory of [
+              quiet,
+              { ...quiet, subagentRuntimeId: claudeRuntimeId },
+              { ...quiet, subagentRuntimeId: codexRuntimeId, providerInstanceId: claudeInstance },
+            ]) {
+              drainingSessions.set(threadId, inventory);
+              callOrder.length = 0;
+              const refused = yield* provider.startSession(threadId, start).pipe(Effect.flip);
+              assert.equal(refused._tag, "ProviderValidationError");
+              assert.deepEqual(callOrder, ["draining:listSessions"]);
+            }
+
+            drainingSessions.set(threadId, { ...quiet, subagentRuntimeId: codexRuntimeId });
+            callOrder.length = 0;
+            const busy = yield* provider.startSession(threadId, start).pipe(Effect.flip);
+            assert.equal(busy._tag, "ProviderValidationError");
+            assert.deepEqual(callOrder, ["draining:listSessions", "draining:reapIdleCodexSession"]);
+            const request = Schema.decodeUnknownSync(ProviderDaemonRpcRequest)(idleRequests[0]);
+            assert.deepEqual(request.payload, {
+              threadId,
+              providerInstanceId: codexInstance,
+              runtimeId: codexRuntimeId,
+              observedLastSeenAt: lastSeenAt,
+            });
+            assert.isFalse(primarySessions.has(threadId));
+            assert.equal(
+              Option.getOrThrow(yield* provider.getSession!(threadId)).subagentRuntimeId,
+              codexRuntimeId,
+            );
+            assert.equal(callOrder.at(-1), "draining:getSession");
+            assert.isTrue(provider.isSessionDraining?.(threadId));
+
+            // Only a new start after the child exits may transfer ownership.
+            codexChildActive = false;
+            callOrder.length = 0;
+            const moved = yield* provider.startSession(threadId, start);
+            assert.equal(moved.providerInstanceId, start.providerInstanceId);
+            assert.isFalse(drainingSessions.has(threadId));
+            assert.isFalse(provider.isSessionDraining?.(threadId));
+            assert.deepEqual(callOrder, [
+              "draining:listSessions",
+              "draining:reapIdleCodexSession",
+              "primary:startSession",
+            ]);
+            const turn = yield* provider.sendTurn({ threadId, input: "continue", attachments: [] });
+            assert.equal(turn.turnId, TurnId.make("turn-primary"));
+            assert.equal(callOrder.at(-1), "primary:sendTurn");
+          }).pipe(Effect.provide(remoteLayer));
+        }
 
         if (finish !== "stop") {
           return yield* Effect.gen(function* () {
@@ -1955,6 +2061,23 @@ describe("RemoteProviderService", () => {
           );
           assert.deepEqual(callOrder, ["primary:getSession", "draining:getSession"]);
           drainingSessions.delete(unhydratedDrainingThread);
+
+          // A stale sweep reaches the draining owner, which now has work.
+          // Refusal must preserve the route used by the next real turn.
+          const target = {
+            threadId: threadDrainBusy,
+            providerInstanceId: codexInstance,
+            runtimeId: codexRuntimeId,
+            observedLastSeenAt: "2026-01-01T00:00:00.000Z",
+          };
+          callOrder.length = 0;
+          assert.isFalse(yield* provider.reapIdleCodexSession!(target));
+          assert.deepEqual(callOrder, ["draining:reapIdleCodexSession"]);
+          const request = Schema.decodeUnknownSync(ProviderDaemonRpcRequest)(idleRequests[0]);
+          assert.equal(request.method, "reapIdleCodexSession");
+          assert.deepEqual(request.payload, target);
+          assert.isTrue("commandId" in request && typeof request.commandId === "string");
+          assert.deepEqual(providerDaemonRequestThreadIds(request), [threadDrainBusy]);
 
           // 2. Active draining thread routes sendTurn to draining daemon; new start goes to primary.
           callOrder.length = 0;

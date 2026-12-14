@@ -15,13 +15,7 @@ import type { TextGenerationShape } from "./TextGeneration.ts";
 import { makeTextGenerationFromRegistry } from "./TextGeneration.ts";
 
 const makeStubTextGeneration = (overrides: Partial<TextGenerationShape>): TextGenerationShape => ({
-  generateCommitMessage: () =>
-    Effect.die("generateCommitMessage stub not configured for this test"),
-  generatePrContent: () => Effect.die("generatePrContent stub not configured for this test"),
-  generateBranchName: () => Effect.die("generateBranchName stub not configured for this test"),
   generateThreadTitle: () => Effect.die("generateThreadTitle stub not configured for this test"),
-  generateThreadMetadata: () =>
-    Effect.die("generateThreadMetadata stub not configured for this test"),
   ...overrides,
 });
 
@@ -68,9 +62,9 @@ describe("makeTextGenerationFromRegistry", () => {
       const personal = makeStubInstance(
         personalId,
         makeStubTextGeneration({
-          generateBranchName: (input) => {
+          generateThreadTitle: (input) => {
             personalCalls.push(input.message);
-            return Effect.succeed({ branch: "personal-branch" });
+            return Effect.succeed({ title: "Personal thread title" });
           },
         }),
       );
@@ -79,19 +73,19 @@ describe("makeTextGenerationFromRegistry", () => {
       const work = makeStubInstance(
         workId,
         makeStubTextGeneration({
-          generateBranchName: () => Effect.succeed({ branch: "work-branch" }),
+          generateThreadTitle: () => Effect.succeed({ title: "Work thread title" }),
         }),
       );
 
       const tg = makeTextGenerationFromRegistry(makeStubRegistry([personal, work]));
 
-      const result = yield* tg.generateBranchName({
+      const result = yield* tg.generateThreadTitle({
         cwd: process.cwd(),
         message: "Refactor the routing layer",
         modelSelection: createModelSelection(ProviderInstanceId.make("codex_personal"), "gpt-5"),
       });
 
-      expect(result.branch).toBe("personal-branch");
+      expect(result.title).toBe("Personal thread title");
       expect(personalCalls).toEqual(["Refactor the routing layer"]);
     }),
   );
@@ -101,7 +95,7 @@ describe("makeTextGenerationFromRegistry", () => {
       const tg = makeTextGenerationFromRegistry(makeStubRegistry([]));
 
       const result = yield* tg
-        .generateBranchName({
+        .generateThreadTitle({
           cwd: process.cwd(),
           message: "anything",
           modelSelection: createModelSelection(
@@ -114,7 +108,7 @@ describe("makeTextGenerationFromRegistry", () => {
       expect(Result.isFailure(result)).toBe(true);
       if (Result.isFailure(result)) {
         expect(result.failure._tag).toBe("TextGenerationError");
-        expect(result.failure.operation).toBe("generateBranchName");
+        expect(result.failure.operation).toBe("generateThreadTitle");
         expect(result.failure.detail).toContain("missing_instance");
       }
     }),

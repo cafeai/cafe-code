@@ -14,6 +14,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ThreadId,
+  TurnId,
   ModelSelection,
   ProviderInstanceId,
 } from "@cafecode/contracts";
@@ -25,12 +26,9 @@ import * as Schema from "effect/Schema";
 
 import type { TestTurnResponse } from "./TestProviderAdapter.integration.ts";
 import {
-  gitRefExists,
-  gitShowFileAtRef,
   makeOrchestrationIntegrationHarness,
   type OrchestrationIntegrationHarness,
 } from "./OrchestrationEngineHarness.integration.ts";
-import { checkpointRefForThreadTurn } from "../src/checkpointing/Utils.ts";
 import type {
   CheckpointDiffFinalizedReceipt,
   TurnProcessingQuiescedReceipt,
@@ -172,7 +170,7 @@ const startTurn = (input: {
     createdAt: input.createdAt ?? nowIso(),
   });
 
-it.live("runs a single turn end-to-end and persists checkpoint state in sqlite + git", () =>
+it.live("runs a single turn end-to-end and persists turn boundary state in sqlite", () =>
   withHarness((harness) =>
     Effect.gen(function* () {
       yield* seedProjectAndThread(harness);
@@ -243,15 +241,9 @@ it.live("runs a single turn end-to-end and persists checkpoint state in sqlite +
       });
       assert.equal(checkpointRows.length, 1);
       assert.equal(checkpointRows[0]?.checkpointTurnCount, 1);
+      assert.equal(checkpointRows[0]?.checkpointRef, `turn:${THREAD_ID}:1`);
       assert.equal(checkpointRows[0]?.status, "ready");
       assert.deepEqual(checkpointRows[0]?.files, []);
-
-      const ref0 = checkpointRefForThreadTurn(THREAD_ID, 0);
-      const ref1 = checkpointRefForThreadTurn(THREAD_ID, 1);
-      assert.equal(gitRefExists(harness.workspaceDir, ref0), true);
-      assert.equal(gitRefExists(harness.workspaceDir, ref1), true);
-      assert.equal(gitShowFileAtRef(harness.workspaceDir, ref0, "README.md"), "v1\n");
-      assert.equal(gitShowFileAtRef(harness.workspaceDir, ref1, "README.md"), "v1\n");
     }),
   ),
 );
@@ -388,10 +380,8 @@ it.live("runs multi-turn file edits and persists checkpoint diffs", () =>
       const secondCheckpoint = secondTurnThread.checkpoints.find(
         (checkpoint) => checkpoint.checkpointTurnCount === 2,
       );
-      assert.equal(
-        secondCheckpoint?.files.some((file) => file.path === "README.md"),
-        true,
-      );
+      assert.equal(secondCheckpoint?.checkpointRef, `turn:${THREAD_ID}:2`);
+      assert.deepEqual(secondCheckpoint?.files, []);
 
       const checkpointRows = yield* harness.checkpointRepository.listByThreadId({
         threadId: THREAD_ID,
@@ -400,40 +390,9 @@ it.live("runs multi-turn file edits and persists checkpoint diffs", () =>
         checkpointRows.map((row) => row.checkpointTurnCount),
         [1, 2],
       );
-
-      const incrementalDiff = yield* harness.checkpointStore.diffCheckpoints({
-        cwd: harness.workspaceDir,
-        fromCheckpointRef: checkpointRefForThreadTurn(THREAD_ID, 1),
-        toCheckpointRef: checkpointRefForThreadTurn(THREAD_ID, 2),
-        fallbackFromToHead: false,
-        ignoreWhitespace: false,
-      });
-      assert.equal(incrementalDiff.includes("README.md"), true);
-
-      const fullDiff = yield* harness.checkpointStore.diffCheckpoints({
-        cwd: harness.workspaceDir,
-        fromCheckpointRef: checkpointRefForThreadTurn(THREAD_ID, 0),
-        toCheckpointRef: checkpointRefForThreadTurn(THREAD_ID, 2),
-        fallbackFromToHead: false,
-        ignoreWhitespace: false,
-      });
-      assert.equal(fullDiff.includes("README.md"), true);
-
-      assert.equal(
-        gitShowFileAtRef(
-          harness.workspaceDir,
-          checkpointRefForThreadTurn(THREAD_ID, 1),
-          "README.md",
-        ),
-        "v2\n",
-      );
-      assert.equal(
-        gitShowFileAtRef(
-          harness.workspaceDir,
-          checkpointRefForThreadTurn(THREAD_ID, 2),
-          "README.md",
-        ),
-        "v3\n",
+      assert.deepEqual(
+        checkpointRows.map((row) => row.checkpointRef),
+        [`turn:${THREAD_ID}:1`, `turn:${THREAD_ID}:2`],
       );
     }),
   ),
@@ -590,16 +549,13 @@ it.live("records failed turn runtime state and checkpoint status as error", () =
       assert.equal(Option.isSome(checkpointRow), true);
       if (Option.isSome(checkpointRow)) {
         assert.equal(checkpointRow.value.status, "error");
+        assert.equal(checkpointRow.value.checkpointRef, `turn:${THREAD_ID}:1`);
       }
-      assert.equal(
-        gitRefExists(harness.workspaceDir, checkpointRefForThreadTurn(THREAD_ID, 1)),
-        true,
-      );
     }),
   ),
 );
 
-it.live("reverts to an earlier checkpoint and trims checkpoint projections + git refs", () =>
+it.live("reverts conversation history to an earlier turn and trims projections", () =>
   withHarness((harness) =>
     Effect.gen(function* () {
       yield* seedProjectAndThread(harness);
@@ -768,18 +724,7 @@ it.live("reverts to an earlier checkpoint and trims checkpoint projections + git
         ),
         true,
       );
-      assert.equal(fs.readFileSync(path.join(harness.workspaceDir, "README.md"), "utf8"), "v2\n");
-      assert.equal(
-        gitRefExists(harness.workspaceDir, checkpointRefForThreadTurn(THREAD_ID, 2)),
-        false,
-      );
-      assert.equal(
-        gitRefExists(
-          harness.workspaceDir,
-          checkpointRefForThreadTurn(THREAD_ID, Number.MAX_SAFE_INTEGER),
-        ),
-        false,
-      );
+      assert.equal(fs.readFileSync(path.join(harness.workspaceDir, "README.md"), "utf8"), "v3\n");
       assert.deepEqual(harness.adapterHarness!.getRollbackCalls(THREAD_ID), [1]);
 
       const checkpointRows = yield* harness.checkpointRepository.listByThreadId({
@@ -820,7 +765,7 @@ it.live(
         assert.equal(
           String(
             (failureActivity?.payload as { readonly detail?: string } | undefined)?.detail,
-          ).includes("No active provider session"),
+          ).includes("No provider session is bound to this thread."),
           true,
         );
       }),
@@ -1351,27 +1296,12 @@ it.live("commits a prepared Claude rewind and resumes only its retained native h
         // or treating the renderer checkpoint count as proof of full commit.
         yield* harness.checkpointReactor.drain;
         assert.equal(revertedThread.checkpoints[0]?.checkpointTurnCount, 1);
-        assert.equal(
-          gitRefExists(harness.workspaceDir, checkpointRefForThreadTurn(THREAD_ID, 1)),
-          true,
-        );
-        assert.equal(
-          gitRefExists(harness.workspaceDir, checkpointRefForThreadTurn(THREAD_ID, 2)),
-          false,
-        );
-        assert.equal(
-          gitRefExists(
-            harness.workspaceDir,
-            checkpointRefForThreadTurn(THREAD_ID, Number.MAX_SAFE_INTEGER),
-          ),
-          false,
-        );
-        assert.equal(fs.readFileSync(path.join(harness.workspaceDir, "README.md"), "utf8"), "v2\n");
+        assert.equal(fs.readFileSync(path.join(harness.workspaceDir, "README.md"), "utf8"), "v3\n");
         assert.deepEqual(adapter.getRollbackCalls(THREAD_ID), []);
         assert.equal(adapter.getPreparedRollbackCalls().length, 1);
         const preparation = adapter.getPreparedRollbackCalls()[0]!;
         assert.deepEqual(preparation.boundary, {
-          firstRemovedTurnId: "turn-2",
+          firstRemovedTurnId: TurnId.make("turn-2"),
           retainedTurnCount: 1,
         });
         assert.equal(preparation.numTurns, 1);
@@ -1455,21 +1385,6 @@ it.live("commits a prepared Claude rewind and resumes only its retained native h
         assert.equal(adapter.getNativeHistory(originalSession?.resumeCursor)?.turns.length, 2);
         assert.equal(adapter.getNativeHistory(preparation.candidate.resumeCursor)?.turns.length, 2);
         assert.equal(resumed.checkpoints[1]?.checkpointTurnCount, 2);
-        assert.equal(
-          gitShowFileAtRef(
-            harness.workspaceDir,
-            checkpointRefForThreadTurn(THREAD_ID, 2),
-            "README.md",
-          ),
-          "v2\n",
-        );
-        assert.equal(
-          gitRefExists(
-            harness.workspaceDir,
-            checkpointRefForThreadTurn(THREAD_ID, Number.MAX_SAFE_INTEGER),
-          ),
-          false,
-        );
       }),
     CLAUDE_AGENT_PROVIDER,
   ),

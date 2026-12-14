@@ -44,6 +44,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ChatPaneContext, isChatSendInFlight } from "../../chatPaneContext";
 import { useDeskStore } from "../../deskStore";
 import {
+  canSplitDeskGroup,
   deskGroupIds,
   deskGroupForTab,
   deskTabKey,
@@ -76,13 +77,15 @@ import { isMacPlatform } from "../../lib/utils";
 import { isElectron } from "../../env";
 import { useMacDesktopTitlebar } from "../../hooks/useMacDesktopTitlebar";
 import { useDeskTabMetadata, readDeskTabMetadata } from "./useDeskTabMetadata";
-import { useDeskChatActions } from "./useDeskChatActions";
+import { useDeskChatActions, useDeskDeletionLabel } from "./useDeskChatActions";
+import { useDelayedFlag } from "../../hooks/useDelayedFlag";
+import { Spinner } from "../ui/spinner";
 import { useDeskOpenActions } from "./useDeskOpenActions";
 import {
   deskDropEdge,
   deskInsertionIndex,
   deskResizeBounds,
-  fitDeskLayout,
+  fitDeskViewport,
   projectDeskLayout,
   type DeskRect,
   type DeskSize,
@@ -378,6 +381,8 @@ function ChatTab({
   const uiLocale = useUiLocale();
 
   const meta = useDeskTabMetadata(target);
+  const deletionLabel = useDeskDeletionLabel(meta.threadRef);
+  const showDeleting = useDelayedFlag(Boolean(deletionLabel));
   const dispatch = useDeskStore((s) => s.dispatch);
   const selected = group.activeTabKey === tabKey;
   const drag = useDraggable({
@@ -412,11 +417,13 @@ function ChatTab({
         {...drag.attributes}
         className="desk-tab"
         role="tab"
+        aria-description={deletionLabel}
+        aria-busy={deletionLabel ? true : undefined}
         aria-selected={selected}
         tabIndex={selected || (group.activeTabKey === null && index === 0) ? 0 : -1}
         data-desk-tab-key={tabKey}
         data-preview={group.previewTabKey === tabKey}
-        title={`${meta.title}${meta.projectName ? ` · ${meta.projectName}` : ""}`}
+        title={`${meta.title}${meta.projectName ? ` · ${meta.projectName}` : ""}${deletionLabel ? ` · ${deletionLabel}` : ""}`}
         onClick={() => {
           dispatch({ type: "select", tabKey });
           focusTabAfterSelection(tabKey);
@@ -454,7 +461,11 @@ function ChatTab({
         }}
       >
         {/* Same status vocabulary as the sidebar rows and project rows. */}
-        <ThreadStatusLabel status={meta.status} />
+        {deletionLabel && showDeleting ? (
+          <Spinner aria-hidden="true" className="size-3.5" />
+        ) : (
+          <ThreadStatusLabel status={meta.status} />
+        )}
         <span className="desk-tab-title">{meta.title}</span>
       </button>
       <Tooltip>
@@ -961,7 +972,7 @@ export default function DeskWorkspace() {
   // Fit the saved preferences to the current viewport without rewriting them.
   // Old extreme ratios and temporarily smaller windows must not turn a usable
   // split into automatic focus mode and remove its only resize handle.
-  const fittedLayout = useMemo(() => fitDeskLayout(desk.layout, area), [desk.layout, area]);
+  const fittedLayout = useMemo(() => fitDeskViewport(desk.layout, area), [desk.layout, area]);
   const geometry = useMemo(
     () => projectDeskLayout(fittedLayout ?? desk.layout),
     [fittedLayout, desk.layout],
@@ -970,7 +981,9 @@ export default function DeskWorkspace() {
   // Never squeeze unchanged composers into unusable quarter-width slivers.
   // Collapse only when the layout cannot fit at ANY admissible ratios, not
   // because one user-selected ratio made an otherwise viable pane too small.
-  const narrow = area.width > 0 && (area.width < 760 || fittedLayout === null);
+  // A vertical stack can fit even when there isn't room for two columns.
+  // Narrow web navigation remains independent of native Desk geometry.
+  const narrow = area.width > 0 && fittedLayout === null;
   const isolated = compactNavigation
     ? desk.activeGroupId
     : (desk.focusedGroupId ?? (narrow ? desk.activeGroupId : null));
@@ -981,7 +994,18 @@ export default function DeskWorkspace() {
   // reachable so the user can always restore it; the menu item is unchanged.
   const showFocusToggle = groupIds.length > 1 || desk.focusedGroupId !== null;
   const toggleGroupFocus = (groupId: string) => {
-    if (restoreGroups && !canRestoreGroups) return;
+    if (restoreGroups && groupIds.length > 1) {
+      // A native menu can stay open across window or sidebar resizes that
+      // leave the immutable Desk snapshot unchanged. Check both the offered
+      // action and the live viewport before releasing explicit focus.
+      const el = root.current;
+      if (
+        !canRestoreGroups ||
+        !el ||
+        !fitDeskViewport(desk.layout, { width: el.clientWidth, height: el.clientHeight })
+      )
+        return;
+    }
     dispatch({ type: "focus", groupId: restoreGroups ? null : groupId });
   };
   const panes = isolated
@@ -1094,6 +1118,7 @@ export default function DeskWorkspace() {
         { type: "closeRight", tabKey: key },
         group.tabs.at(-1) === key,
       );
+      const canSplit = canSplitDeskGroup(current, group);
       for (const edge of ["right", "bottom"] as const)
         item(
           `split-${edge}`,
@@ -1101,8 +1126,14 @@ export default function DeskWorkspace() {
             ? uiText("Split right", undefined, undefined, uiLocale)
             : uiText("Split below", undefined, undefined, uiLocale),
           { type: "split", tabKey: key, targetGroupId: groupId, edge },
-          groupIds.length >= 4 || group.tabs.length < 2,
+          !canSplit,
         );
+      item(
+        "move-right-new-group",
+        uiText("New group from tabs to the right", undefined, undefined, uiLocale),
+        { type: "moveRightToNewGroup", tabKey: key },
+        !canSplit || group.tabs.at(-1) === key,
+      );
       for (const otherId of groupIds)
         if (otherId !== groupId)
           item(
@@ -1217,6 +1248,8 @@ export default function DeskWorkspace() {
     else if (clicked === "rename-group") {
       setGroupName(group.name);
       setRenameGroup({ groupId, desk: current });
+    } else if (clicked === "focus") {
+      if (desk === current) toggleGroupFocus(groupId);
     } else if (clicked && actions.has(clicked)) dispatch(actions.get(clicked)!);
   };
 
@@ -1491,6 +1524,16 @@ export default function DeskWorkspace() {
                                     >
                                       {uiText("Restore layout", undefined, undefined, uiLocale)}
                                     </button>
+                                  )}
+                                  {!canRestoreGroups && (
+                                    <span className="self-center px-2 whitespace-nowrap text-muted-foreground">
+                                      {uiText(
+                                        "Enlarge the window to restore all groups",
+                                        undefined,
+                                        undefined,
+                                        uiLocale,
+                                      )}
+                                    </span>
                                   )}
                                 </div>
                               )}

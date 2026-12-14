@@ -1,7 +1,6 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import {
-  type ProjectEntry,
   type ProviderDriverKind,
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
@@ -20,17 +19,8 @@ import {
   CommandList,
   CommandSeparator,
 } from "../ui/command";
-import { VscodeEntryIcon } from "./VscodeEntryIcon";
 
 export type ComposerCommandItem =
-  | {
-      id: string;
-      type: "path";
-      path: string;
-      pathKind: ProjectEntry["kind"];
-      label: string;
-      description: string;
-    }
   | {
       id: string;
       type: "slash-command";
@@ -203,12 +193,8 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
               </CommandGroup>
             ) : (
               <p className="text-muted-foreground text-xs">
-                {props.isLoading
-                  ? uiText("Searching workspace files…", undefined, undefined, uiLocale)
-                  : (props.emptyStateText ??
-                    (props.triggerKind === "path"
-                      ? uiText("No matching files or folders.", undefined, undefined, uiLocale)
-                      : uiText("No matching command.", undefined, undefined, uiLocale)))}
+                {props.emptyStateText ??
+                  uiText("No matching command.", undefined, undefined, uiLocale)}
               </p>
             )}
           </div>
@@ -250,13 +236,6 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         props.onSelect(props.item);
       }}
     >
-      {props.item.type === "path" ? (
-        <VscodeEntryIcon
-          pathValue={props.item.path}
-          kind={props.item.pathKind}
-          theme={props.resolvedTheme}
-        />
-      ) : null}
       {props.item.type === "slash-command" ? (
         <BotIcon className="size-4 shrink-0 text-muted-foreground" />
       ) : null}

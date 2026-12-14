@@ -1,38 +1,7 @@
 import * as Schema from "effect/Schema";
-import { PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-const PROJECT_SEARCH_ENTRIES_MAX_LIMIT = 200;
 const PROJECT_WRITE_FILE_PATH_MAX_LENGTH = 512;
-
-export const ProjectSearchEntriesInput = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
-  query: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
-  limit: PositiveInt.check(Schema.isLessThanOrEqualTo(PROJECT_SEARCH_ENTRIES_MAX_LIMIT)),
-});
-export type ProjectSearchEntriesInput = typeof ProjectSearchEntriesInput.Type;
-
-const ProjectEntryKind = Schema.Literals(["file", "directory"]);
-
-export const ProjectEntry = Schema.Struct({
-  path: TrimmedNonEmptyString,
-  kind: ProjectEntryKind,
-  parentPath: Schema.optional(TrimmedNonEmptyString),
-});
-export type ProjectEntry = typeof ProjectEntry.Type;
-
-export const ProjectSearchEntriesResult = Schema.Struct({
-  entries: Schema.Array(ProjectEntry),
-  truncated: Schema.Boolean,
-});
-export type ProjectSearchEntriesResult = typeof ProjectSearchEntriesResult.Type;
-
-export class ProjectSearchEntriesError extends Schema.TaggedErrorClass<ProjectSearchEntriesError>()(
-  "ProjectSearchEntriesError",
-  {
-    message: TrimmedNonEmptyString,
-    cause: Schema.optional(Schema.Defect),
-  },
-) {}
 
 export const ProjectWriteFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,

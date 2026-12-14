@@ -392,8 +392,8 @@ const ProjectionThreadIdLookupRowSchema = Schema.Struct({
 });
 const ProjectionThreadCheckpointContextThreadRowSchema = Schema.Struct({
   threadId: ThreadId,
-  projectId: ProjectId,
-  workspaceRoot: Schema.String,
+  projectId: Schema.NullOr(ProjectId),
+  workspaceRoot: Schema.NullOr(Schema.String),
   worktreePath: Schema.NullOr(Schema.String),
   invalidThroughTurnCount: Schema.NullOr(NonNegativeInt),
   associationSequence: Schema.NullOr(NonNegativeInt),
@@ -1108,6 +1108,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           subagent_limits_json AS "subagentLimits",
           codex_context_window_override AS "codexContextWindowOverride",
           codex_context_window_override_known AS "codexContextWindowOverrideKnown",
+          codex_post_turn_percent AS "codexPostTurnPercent",
+          codex_post_turn_percent_known AS "codexPostTurnPercentKnown",
           runtime_mode AS "runtimeMode",
           interaction_mode AS "interactionMode",
           branch,
@@ -1139,6 +1141,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           subagent_limits_json AS "subagentLimits",
           codex_context_window_override AS "codexContextWindowOverride",
           codex_context_window_override_known AS "codexContextWindowOverrideKnown",
+          codex_post_turn_percent AS "codexPostTurnPercent",
+          codex_post_turn_percent_known AS "codexPostTurnPercentKnown",
           runtime_mode AS "runtimeMode",
           interaction_mode AS "interactionMode",
           branch,
@@ -1172,6 +1176,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           subagent_limits_json AS "subagentLimits",
           codex_context_window_override AS "codexContextWindowOverride",
           codex_context_window_override_known AS "codexContextWindowOverrideKnown",
+          codex_post_turn_percent AS "codexPostTurnPercent",
+          codex_post_turn_percent_known AS "codexPostTurnPercentKnown",
           runtime_mode AS "runtimeMode",
           interaction_mode AS "interactionMode",
           branch,
@@ -1205,6 +1211,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           subagent_limits_json AS "subagentLimits",
           codex_context_window_override AS "codexContextWindowOverride",
           codex_context_window_override_known AS "codexContextWindowOverrideKnown",
+          codex_post_turn_percent AS "codexPostTurnPercent",
+          codex_post_turn_percent_known AS "codexPostTurnPercentKnown",
           runtime_mode AS "runtimeMode",
           interaction_mode AS "interactionMode",
           branch,
@@ -1679,7 +1687,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               AND request.association_sequence = fence.association_sequence
           ) AS "eligibleTurn"
         FROM projection_threads AS threads
-        INNER JOIN projection_projects AS projects
+        LEFT JOIN projection_projects AS projects
           ON projects.project_id = threads.project_id
         LEFT JOIN thread_checkpoint_workspace_fences AS fence
           ON fence.thread_id = threads.thread_id
@@ -1705,6 +1713,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           subagent_limits_json AS "subagentLimits",
           codex_context_window_override AS "codexContextWindowOverride",
           codex_context_window_override_known AS "codexContextWindowOverrideKnown",
+          codex_post_turn_percent AS "codexPostTurnPercent",
+          codex_post_turn_percent_known AS "codexPostTurnPercentKnown",
           runtime_mode AS "runtimeMode",
           interaction_mode AS "interactionMode",
           branch,
@@ -4033,6 +4043,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 ...(row.codexContextWindowOverride !== undefined
                   ? { codexContextWindowOverride: row.codexContextWindowOverride }
                   : {}),
+                ...(row.codexPostTurnPercent !== undefined
+                  ? { codexPostTurnPercent: row.codexPostTurnPercent }
+                  : {}),
                 runtimeMode: row.runtimeMode,
                 interactionMode: row.interactionMode,
                 branch: row.branch,
@@ -4295,6 +4308,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                   ...(row.codexContextWindowOverride !== undefined
                     ? { codexContextWindowOverride: row.codexContextWindowOverride }
                     : {}),
+                  ...(row.codexPostTurnPercent !== undefined
+                    ? { codexPostTurnPercent: row.codexPostTurnPercent }
+                    : {}),
                   runtimeMode: row.runtimeMode,
                   interactionMode: row.interactionMode,
                   branch: row.branch,
@@ -4448,6 +4464,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                     : {}),
                   ...(row.codexContextWindowOverride !== undefined
                     ? { codexContextWindowOverride: row.codexContextWindowOverride }
+                    : {}),
+                  ...(row.codexPostTurnPercent !== undefined
+                    ? { codexPostTurnPercent: row.codexPostTurnPercent }
                     : {}),
                   runtimeMode: row.runtimeMode,
                   interactionMode: row.interactionMode,
@@ -4606,6 +4625,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 ...(row.subagentLimits !== undefined ? { subagentLimits: row.subagentLimits } : {}),
                 ...(row.codexContextWindowOverride !== undefined
                   ? { codexContextWindowOverride: row.codexContextWindowOverride }
+                  : {}),
+                ...(row.codexPostTurnPercent !== undefined
+                  ? { codexPostTurnPercent: row.codexPostTurnPercent }
                   : {}),
                 runtimeMode: row.runtimeMode,
                 interactionMode: row.interactionMode,
@@ -4774,6 +4796,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 ...(row.subagentLimits !== undefined ? { subagentLimits: row.subagentLimits } : {}),
                 ...(row.codexContextWindowOverride !== undefined
                   ? { codexContextWindowOverride: row.codexContextWindowOverride }
+                  : {}),
+                ...(row.codexPostTurnPercent !== undefined
+                  ? { codexPostTurnPercent: row.codexPostTurnPercent }
                   : {}),
                 runtimeMode: row.runtimeMode,
                 interactionMode: row.interactionMode,
@@ -5201,6 +5226,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           : {}),
         ...(threadRow.value.codexContextWindowOverride !== undefined
           ? { codexContextWindowOverride: threadRow.value.codexContextWindowOverride }
+          : {}),
+        ...(threadRow.value.codexPostTurnPercent !== undefined
+          ? { codexPostTurnPercent: threadRow.value.codexPostTurnPercent }
           : {}),
         runtimeMode: threadRow.value.runtimeMode,
         interactionMode: threadRow.value.interactionMode,
@@ -5822,6 +5850,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           : {}),
         ...(threadRow.value.codexContextWindowOverride !== undefined
           ? { codexContextWindowOverride: threadRow.value.codexContextWindowOverride }
+          : {}),
+        ...(threadRow.value.codexPostTurnPercent !== undefined
+          ? { codexPostTurnPercent: threadRow.value.codexPostTurnPercent }
           : {}),
         runtimeMode: threadRow.value.runtimeMode,
         interactionMode: threadRow.value.interactionMode,

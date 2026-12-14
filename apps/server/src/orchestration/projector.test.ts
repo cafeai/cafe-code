@@ -2019,11 +2019,12 @@ describe("orchestration projector", () => {
           aggregateId: threadId,
           occurredAt: "2026-06-01T10:00:02.000Z",
           commandId: "cmd-enq-b",
-          payload: { threadId, item: makeItem(itemBId, 1) },
+          payload: { threadId, item: makeItem(itemBId, 1), pauseQueue: true },
         }),
       ),
     );
     expect(model.threads[0]?.queuedFollowUps?.map((item) => item.id)).toEqual([itemAId, itemBId]);
+    expect(model.threads[0]?.followUpQueuePaused).toBe(true);
 
     // Manual turn interrupt pauses queue unless preserveFollowUpQueue: true.
     model = await Effect.runPromise(

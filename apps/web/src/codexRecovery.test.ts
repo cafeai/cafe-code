@@ -582,6 +582,9 @@ describe("explicit Stop during detached preparation", () => {
         modelSelection: { ...subject.modelSelection, instanceId: ProviderInstanceId.make("other") },
       },
       { ...subject, session: thread.session },
+      { ...subject, codexPostTurnPercent: null },
+      { ...subject, codexPostTurnPercent: 0 },
+      { ...subject, codexPostTurnPercent: 60 },
       { ...subject, activities: [pending, mk(21, 10, 0, "preparing", 32)] },
     ])
       expect(preparationStopCommand(owner, next as Thread)).toBeNull();

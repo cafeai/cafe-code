@@ -213,7 +213,18 @@ export const GlobalMcpServerSummary = Schema.Union([
 ]);
 export type GlobalMcpServerSummary = typeof GlobalMcpServerSummary.Type;
 
+// Report only the identities and revisions offered at session opening. This
+// never carries provider launch configuration or claims an upstream test.
+export const GlobalMcpSessionSelection = Schema.Array(
+  Schema.Struct({
+    id: GlobalMcpServerId,
+    updatedAt: IsoDateTime,
+  }),
+).check(Schema.isMaxLength(GLOBAL_MCP_MAX_SERVERS));
+export type GlobalMcpSessionSelection = typeof GlobalMcpSessionSelection.Type;
+
 export const GlobalMcpListResult = Schema.Struct({
+  sessionSelection: Schema.optional(GlobalMcpSessionSelection),
   canManage: Schema.Boolean,
   servers: Schema.Array(GlobalMcpServerSummary).check(Schema.isMaxLength(GLOBAL_MCP_MAX_SERVERS)),
 });

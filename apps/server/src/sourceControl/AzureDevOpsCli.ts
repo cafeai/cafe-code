@@ -1,18 +1,11 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
-import {
-  TrimmedNonEmptyString,
-  type SourceControlRepositoryVisibility,
-  type VcsError,
-} from "@cafecode/contracts";
+import { TrimmedNonEmptyString, type VcsError } from "@cafecode/contracts";
 
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import * as AzureDevOpsPullRequests from "./azureDevOpsPullRequests.ts";
-import * as SourceControlProvider from "./SourceControlProvider.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
@@ -42,55 +35,10 @@ export interface AzureDevOpsCliShape {
     readonly timeoutMs?: number;
   }) => Effect.Effect<VcsProcess.VcsProcessOutput, AzureDevOpsCliError>;
 
-  readonly listPullRequests: (input: {
-    readonly cwd: string;
-    readonly headSelector: string;
-    readonly source?: SourceControlProvider.SourceControlRefSelector;
-    readonly state: "open" | "closed" | "merged" | "all";
-    readonly limit?: number;
-  }) => Effect.Effect<
-    ReadonlyArray<AzureDevOpsPullRequests.NormalizedAzureDevOpsPullRequestRecord>,
-    AzureDevOpsCliError
-  >;
-
-  readonly getPullRequest: (input: {
-    readonly cwd: string;
-    readonly reference: string;
-  }) => Effect.Effect<
-    AzureDevOpsPullRequests.NormalizedAzureDevOpsPullRequestRecord,
-    AzureDevOpsCliError
-  >;
-
   readonly getRepositoryCloneUrls: (input: {
     readonly cwd: string;
     readonly repository: string;
   }) => Effect.Effect<AzureDevOpsRepositoryCloneUrls, AzureDevOpsCliError>;
-
-  readonly createRepository: (input: {
-    readonly cwd: string;
-    readonly repository: string;
-    readonly visibility: SourceControlRepositoryVisibility;
-  }) => Effect.Effect<AzureDevOpsRepositoryCloneUrls, AzureDevOpsCliError>;
-
-  readonly createPullRequest: (input: {
-    readonly cwd: string;
-    readonly baseBranch: string;
-    readonly headSelector: string;
-    readonly source?: SourceControlProvider.SourceControlRefSelector;
-    readonly target?: SourceControlProvider.SourceControlRefSelector;
-    readonly title: string;
-    readonly bodyFile: string;
-  }) => Effect.Effect<void, AzureDevOpsCliError>;
-
-  readonly getDefaultBranch: (input: {
-    readonly cwd: string;
-  }) => Effect.Effect<string | null, AzureDevOpsCliError>;
-
-  readonly checkoutPullRequest: (input: {
-    readonly cwd: string;
-    readonly reference: string;
-    readonly remoteName?: string;
-  }) => Effect.Effect<void, AzureDevOpsCliError>;
 }
 
 export class AzureDevOpsCli extends Context.Service<AzureDevOpsCli, AzureDevOpsCliShape>()(
@@ -138,41 +86,11 @@ function normalizeAzureDevOpsCliError(
     });
   }
 
-  if (
-    lower.includes("pull request") &&
-    (lower.includes("not found") || lower.includes("does not exist"))
-  ) {
-    return new AzureDevOpsCliError({
-      operation,
-      detail: "Pull request not found. Check the PR number or URL and try again.",
-      cause: error,
-    });
-  }
-
   return new AzureDevOpsCliError({
     operation,
     detail: text,
     cause: error,
   });
-}
-
-function normalizeChangeRequestId(reference: string): string {
-  const trimmed = reference.trim().replace(/^#/, "");
-  const urlMatch = /(?:pullrequest|pull-request|pull|_pulls?)\/(\d+)(?:\D.*)?$/i.exec(trimmed);
-  return urlMatch?.[1] ?? trimmed;
-}
-
-function toAzureStatus(state: "open" | "closed" | "merged" | "all"): string {
-  switch (state) {
-    case "open":
-      return "active";
-    case "closed":
-      return "abandoned";
-    case "merged":
-      return "completed";
-    case "all":
-      return "all";
-  }
 }
 
 const RawAzureDevOpsRepositorySchema = Schema.Struct({
@@ -185,13 +103,7 @@ const RawAzureDevOpsRepositorySchema = Schema.Struct({
       name: TrimmedNonEmptyString,
     }),
   ),
-  defaultBranch: Schema.optional(Schema.NullOr(Schema.String)),
 });
-
-function normalizeDefaultBranch(value: string | null | undefined): string | null {
-  const trimmed = value?.trim().replace(/^refs\/heads\//, "") ?? "";
-  return trimmed.length > 0 ? trimmed : null;
-}
 
 function normalizeRepositoryCloneUrls(
   raw: Schema.Schema.Type<typeof RawAzureDevOpsRepositorySchema>,
@@ -204,24 +116,10 @@ function normalizeRepositoryCloneUrls(
   };
 }
 
-function parseRepositorySpecifier(repository: string): {
-  readonly project: string | null;
-  readonly name: string;
-} {
-  const parts = repository
-    .split("/")
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-  return {
-    project: parts.length > 1 ? (parts.at(-2) ?? null) : null,
-    name: parts.at(-1) ?? repository.trim(),
-  };
-}
-
 function decodeAzureDevOpsJson<S extends Schema.Top>(
   raw: string,
   schema: S,
-  operation: "getRepositoryCloneUrls" | "getDefaultBranch" | "createRepository",
+  operation: "getRepositoryCloneUrls",
   invalidDetail: string,
 ): Effect.Effect<S["Type"], AzureDevOpsCliError, S["DecodingServices"]> {
   return Schema.decodeEffect(Schema.fromJsonString(schema))(raw).pipe(
@@ -258,78 +156,6 @@ export const make = Effect.fn("makeAzureDevOpsCli")(function* () {
 
   return AzureDevOpsCli.of({
     execute,
-    listPullRequests: (input) =>
-      executeJson({
-        cwd: input.cwd,
-        args: [
-          "repos",
-          "pr",
-          "list",
-          "--detect",
-          "true",
-          "--source-branch",
-          SourceControlProvider.sourceBranch(input),
-          "--status",
-          toAzureStatus(input.state),
-          "--top",
-          String(input.limit ?? 20),
-        ],
-      }).pipe(
-        Effect.map((result) => result.stdout.trim()),
-        Effect.flatMap((raw) =>
-          raw.length === 0
-            ? Effect.succeed([])
-            : Effect.sync(() =>
-                AzureDevOpsPullRequests.decodeAzureDevOpsPullRequestListJson(raw),
-              ).pipe(
-                Effect.flatMap((decoded) => {
-                  if (!Result.isSuccess(decoded)) {
-                    return Effect.fail(
-                      new AzureDevOpsCliError({
-                        operation: "listPullRequests",
-                        detail: `Azure DevOps CLI returned invalid PR list JSON: ${AzureDevOpsPullRequests.formatAzureDevOpsJsonDecodeError(decoded.failure)}`,
-                        cause: decoded.failure,
-                      }),
-                    );
-                  }
-
-                  return Effect.succeed(decoded.success);
-                }),
-              ),
-        ),
-      ),
-    getPullRequest: (input) =>
-      executeJson({
-        cwd: input.cwd,
-        args: [
-          "repos",
-          "pr",
-          "show",
-          "--detect",
-          "true",
-          "--id",
-          normalizeChangeRequestId(input.reference),
-        ],
-      }).pipe(
-        Effect.map((result) => result.stdout.trim()),
-        Effect.flatMap((raw) =>
-          Effect.sync(() => AzureDevOpsPullRequests.decodeAzureDevOpsPullRequestJson(raw)).pipe(
-            Effect.flatMap((decoded) => {
-              if (!Result.isSuccess(decoded)) {
-                return Effect.fail(
-                  new AzureDevOpsCliError({
-                    operation: "getPullRequest",
-                    detail: `Azure DevOps CLI returned invalid pull request JSON: ${AzureDevOpsPullRequests.formatAzureDevOpsJsonDecodeError(decoded.failure)}`,
-                    cause: decoded.failure,
-                  }),
-                );
-              }
-
-              return Effect.succeed(decoded.success);
-            }),
-          ),
-        ),
-      ),
     getRepositoryCloneUrls: (input) =>
       executeJson({
         cwd: input.cwd,
@@ -346,88 +172,6 @@ export const make = Effect.fn("makeAzureDevOpsCli")(function* () {
         ),
         Effect.map(normalizeRepositoryCloneUrls),
       ),
-    createRepository: (input) => {
-      const repository = parseRepositorySpecifier(input.repository);
-      // Azure Repos access is governed by project/organization permissions.
-      // `az repos create` does not expose a per-repository visibility flag, so
-      // the generic source-control visibility input is intentionally not
-      // translated into CLI args for this provider.
-      return executeJson({
-        cwd: input.cwd,
-        args: [
-          "repos",
-          "create",
-          "--detect",
-          "true",
-          "--name",
-          repository.name,
-          ...(repository.project ? ["--project", repository.project] : []),
-        ],
-      }).pipe(
-        Effect.map((result) => result.stdout.trim()),
-        Effect.flatMap((raw) =>
-          decodeAzureDevOpsJson(
-            raw,
-            RawAzureDevOpsRepositorySchema,
-            "createRepository",
-            "Azure DevOps CLI returned invalid repository JSON.",
-          ),
-        ),
-        Effect.map(normalizeRepositoryCloneUrls),
-      );
-    },
-    createPullRequest: (input) =>
-      execute({
-        cwd: input.cwd,
-        args: [
-          "repos",
-          "pr",
-          "create",
-          "--only-show-errors",
-          "--detect",
-          "true",
-          "--target-branch",
-          input.target?.refName ?? input.baseBranch,
-          "--source-branch",
-          SourceControlProvider.sourceBranch(input),
-          "--title",
-          input.title,
-          "--description",
-          `@${input.bodyFile}`,
-        ],
-      }).pipe(Effect.asVoid),
-    getDefaultBranch: (input) =>
-      executeJson({
-        cwd: input.cwd,
-        args: ["repos", "show", "--detect", "true"],
-      }).pipe(
-        Effect.map((result) => result.stdout.trim()),
-        Effect.flatMap((raw) =>
-          decodeAzureDevOpsJson(
-            raw,
-            RawAzureDevOpsRepositorySchema,
-            "getDefaultBranch",
-            "Azure DevOps CLI returned invalid repository JSON.",
-          ),
-        ),
-        Effect.map((repo) => normalizeDefaultBranch(repo.defaultBranch)),
-      ),
-    checkoutPullRequest: (input) =>
-      execute({
-        cwd: input.cwd,
-        args: [
-          "repos",
-          "pr",
-          "checkout",
-          "--only-show-errors",
-          "--detect",
-          "true",
-          "--id",
-          normalizeChangeRequestId(input.reference),
-          "--remote-name",
-          input.remoteName ?? "origin",
-        ],
-      }).pipe(Effect.asVoid),
   });
 });
 

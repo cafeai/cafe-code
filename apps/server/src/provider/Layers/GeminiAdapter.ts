@@ -56,7 +56,7 @@ import {
   makeManagementMcpSession,
   toMcpAttachmentProcessError,
 } from "../../mcp/sessionConnection.ts";
-import { makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
+import { globalMcpSelection, makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
 import { buildCafeInstructions } from "../CafeInstructions.ts";
 import {
   ProviderAdapterProcessError,
@@ -1659,6 +1659,13 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         const runtimeId = SubagentRuntimeId.make(yield* Random.nextUUIDv4);
         const createdAt = yield* now;
         const session: ProviderSession = {
+          globalMcpSelection: globalMcpSelection(
+            globalMcpBindings.servers.filter(
+              (entry) =>
+                entry.transport === "stdio" ||
+                started.initializeResult.agentCapabilities?.mcpCapabilities?.http === true,
+            ),
+          ),
           provider: PROVIDER,
           providerInstanceId: instanceId,
           subagentRuntimeId: runtimeId,
@@ -2197,7 +2204,11 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
 
   return {
     provider: PROVIDER,
-    capabilities: { sessionModelSwitch: "in-session", liveSteer: "supported" },
+    capabilities: {
+      sessionModelSwitch: "in-session",
+      liveSteer: "supported",
+      conversationRollback: "unsupported",
+    },
     startSession,
     sendTurn,
     steerTurn,

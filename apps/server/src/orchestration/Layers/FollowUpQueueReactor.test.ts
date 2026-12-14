@@ -938,4 +938,46 @@ describe("FollowUpQueueReactor", () => {
         Effect.provide(Layer.merge(makeReactorTestLayer(), TestClock.layer())),
       ),
   );
+
+  it.live("keeps queue paused and does not auto-dispatch when enqueue sets pauseQueue: true", () =>
+    Effect.gen(function* () {
+      const engine = yield* OrchestrationEngineService;
+      const snapshotQuery = yield* ProjectionSnapshotQuery;
+      const reactor = yield* FollowUpQueueReactor;
+      yield* Scope.Scope;
+
+      yield* reactor.start();
+      const threadId = ThreadId.make("reactor-paused-enqueue");
+      yield* seedProjectAndThread({ threadId });
+
+      const pausedItemId = FollowUpQueueItemId.make("fu-paused-enqueue-1");
+      yield* engine.dispatch({
+        type: "thread.follow-up.enqueue",
+        commandId: CommandId.make("cmd-enq-paused-only"),
+        threadId,
+        itemId: pausedItemId,
+        promptText: "Draft moved to queue on revert",
+        attachments: [],
+        modelSelection: { instanceId: INSTANCE_ID, model: "gpt-5-codex" },
+        runtimeMode: "full-access",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        pauseQueue: true,
+        createdAt: "2026-11-10T00:00:01.000Z",
+      });
+
+      yield* Effect.yieldNow;
+      yield* reactor.drain;
+
+      const afterDrain = yield* snapshotQuery.getSnapshot();
+      const thread = afterDrain.threads.find((entry) => entry.id === threadId);
+      assert.equal(thread?.followUpQueuePaused, true);
+      assert.deepEqual(
+        thread?.queuedFollowUps?.map((item) => item.id),
+        [pausedItemId],
+      );
+      assert.isFalse(
+        thread?.messages.some((message) => message.id === MessageId.make(pausedItemId)),
+      );
+    }).pipe(Effect.scoped, Effect.provide(makeReactorTestLayer())),
+  );
 });

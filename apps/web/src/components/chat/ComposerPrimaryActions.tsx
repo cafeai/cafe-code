@@ -27,7 +27,6 @@ interface ComposerPrimaryActionsProps {
   isQueueEditing?: boolean;
   isConnecting: boolean;
   isEnvironmentUnavailable: boolean;
-  isPreparingWorktree: boolean;
   hasSendableContent: boolean;
   postSubmitInterruptGuardActive: boolean;
   preserveComposerFocusOnPointerDown?: boolean;
@@ -111,7 +110,6 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   isQueueEditing = false,
   isConnecting,
   isEnvironmentUnavailable,
-  isPreparingWorktree,
   hasSendableContent,
   postSubmitInterruptGuardActive,
   preserveComposerFocusOnPointerDown = false,
@@ -267,11 +265,9 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           ? uiText("Environment disconnected", undefined, undefined, uiLocale)
           : isConnecting
             ? uiText("Connecting", undefined, undefined, uiLocale)
-            : isPreparingWorktree
-              ? uiText("Preparing worktree", undefined, undefined, uiLocale)
-              : isSendBusy
-                ? uiText("Sending", undefined, undefined, uiLocale)
-                : uiText("Send message", undefined, undefined, uiLocale)
+            : isSendBusy
+              ? uiText("Sending", undefined, undefined, uiLocale)
+              : uiText("Send message", undefined, undefined, uiLocale)
       }
     >
       {isConnecting || isSendBusy ? (

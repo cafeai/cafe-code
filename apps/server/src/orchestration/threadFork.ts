@@ -13,7 +13,7 @@ import type { makeStandaloneWorkspaceStore } from "./standaloneWorkspace.ts";
 import { threadHasUnsettledTurnStart } from "./decider.ts";
 import { resolveThreadForkMessageCutoff } from "./threadForkCutoff.ts";
 import type { OrchestrationDispatchError } from "./Errors.ts";
-import { resolveThreadWorkspaceCwd } from "../checkpointing/Utils.ts";
+import { resolveThreadWorkspaceCwd } from "./workspaceCwd.ts";
 
 type ThreadForkCommand = Extract<ClientOrchestrationCommand, { readonly type: "thread.fork" }>;
 

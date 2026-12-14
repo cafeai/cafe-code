@@ -13,7 +13,10 @@ import {
   resolveComputerUse,
 } from "../codexComputerUse.ts";
 import type { SchedulingSessionBinding } from "../../scheduledFollowups/sessionRuntime.ts";
-import type { GlobalMcpSessionServerBinding } from "../../mcp/remoteMcpProxy.ts";
+import {
+  globalMcpSelection,
+  type GlobalMcpSessionServerBinding,
+} from "../../mcp/remoteMcpProxy.ts";
 import {
   ApprovalRequestId,
   CODEX_MAX_CONCURRENT_SUBAGENTS,
@@ -539,6 +542,8 @@ export interface CodexSessionRuntimeOptions {
   // This explicit choice wins over a companion nominal context request; when
   // neither is present, native baseline/model policy remains untouched.
   readonly autoCompactTokenLimit?: number | undefined;
+  /** Opt-in post-turn trigger. This is independent of the token limit above. */
+  readonly postTurnCompactThresholdPercent?: number | undefined;
   /** Resolved numeric Cafe chat/account request; absence keeps native context policy. */
   readonly codexContextWindowOverride?: number | undefined;
 }
@@ -1512,6 +1517,9 @@ export function resolveCodexThreadSettingsSessionModel(input: {
  */
 export interface CodexReasoningEffortSnapshot {
   readonly providerThreadId: string;
+  /** The native model observed alongside this selection. In-session model
+   * changes keep the thread id but do not grant another model Persistent. */
+  readonly model?: string | undefined;
   readonly effort: EffectCodexSchema.V2TurnStartParams__ReasoningEffort | null | undefined;
   readonly revision: symbol;
   readonly requestToken?: symbol | undefined;
@@ -1529,6 +1537,7 @@ export function observeCodexThreadOpenReasoningEffort(input: {
   }
   return {
     providerThreadId: input.opened.thread.id,
+    model: normalizeCodexModelSlug(input.opened.model),
     effort: input.opened.reasoningEffort,
     revision: Symbol(),
   };
@@ -1559,6 +1568,7 @@ export function observeCodexThreadSettingsReasoningEffort(input: {
   if (effort === undefined) return input.current;
   return {
     providerThreadId: input.currentProviderThreadId,
+    model: normalizeCodexModelSlug(settings.model),
     effort,
     revision: Symbol(),
   };
@@ -1573,6 +1583,7 @@ export function admitCodexReasoningEffortRequest(input: {
     input.current?.providerThreadId === input.providerThreadId ? input.current : undefined;
   return {
     providerThreadId: input.providerThreadId,
+    model: current?.model,
     effort: current?.effort,
     revision: current?.revision ?? Symbol(),
     requestToken: input.requestToken,
@@ -1584,6 +1595,7 @@ export function acknowledgeCodexReasoningEffortRequest(input: {
   readonly providerThreadId: string;
   readonly requestToken: symbol;
   readonly requestedRevision: symbol | undefined;
+  readonly requestedModel?: string | undefined;
   readonly requestedEffort: EffectCodexSchema.V2TurnStartParams__ReasoningEffort | undefined;
 }): CodexReasoningEffortSnapshot | undefined {
   const current = input.current;
@@ -1601,6 +1613,7 @@ export function acknowledgeCodexReasoningEffortRequest(input: {
   // root or settings notice fences a terminal-before-ACK/delayed response.
   return {
     providerThreadId: input.providerThreadId,
+    model: input.requestedModel ?? current.model,
     effort: input.requestedEffort,
     revision: Symbol(),
   };
@@ -1684,6 +1697,18 @@ function buildLocalCodexTurnEnvironments(input: {
   ];
 }
 
+// Only an explicit own integer can opt in. Inherited settings and getters
+// must never enable compaction on a resumed conversation. Avoid rounding or
+// clamping an invalid request into a different native setting.
+function readPostTurnCompactThresholdPercent(input: object): number | undefined {
+  const descriptor = Object.getOwnPropertyDescriptor(input, "postTurnCompactThresholdPercent");
+  if (!descriptor || !Object.hasOwn(descriptor, "value")) return undefined;
+  const value: unknown = descriptor.value;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100
+    ? value
+    : undefined;
+}
+
 function buildThreadStartParams(input: {
   readonly computerUse?: ComputerUseRegistration | undefined;
   readonly globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding> | undefined;
@@ -1695,6 +1720,7 @@ function buildThreadStartParams(input: {
   readonly additionalDirectories?: ReadonlyArray<string> | undefined;
   readonly autoCompactTokenLimit?: number | undefined;
   readonly codexContextWindowOverride?: number | undefined;
+  readonly postTurnCompactThresholdPercent?: number | undefined;
 }): CodexThreadStartParamsWithRuntimeWorkspaceRoots {
   const config = runtimeModeToThreadConfig(input.runtimeMode);
   const runtimeWorkspaceRoots = buildRuntimeWorkspaceRoots({
@@ -1757,6 +1783,11 @@ function buildThreadStartParams(input: {
     // trigger. Passing the nominal value leaves scope-specific native policy
     // authoritative and does not rewrite the user's provider configuration.
     threadConfig.model_auto_compact_token_limit = autoCompactTokenLimit;
+  }
+  if (input.postTurnCompactThresholdPercent !== undefined) {
+    // Ask Codex to evaluate its post-turn trigger natively. Do not shrink the
+    // in-turn token budget or send a reset value when the opt-in is absent.
+    threadConfig.model_post_turn_compact_threshold_percent = input.postTurnCompactThresholdPercent;
   }
   if (input.runtimeMode === "auto-accept-edits" && input.additionalDirectories?.length) {
     threadConfig.sandbox_workspace_write = {
@@ -1851,6 +1882,7 @@ export function buildTurnStartParams(input: {
   readonly serviceTier?: CodexServiceTier;
   readonly effort?: EffectCodexSchema.V2TurnStartParams__ReasoningEffort;
   readonly nativeReasoningEffort?: EffectCodexSchema.V2TurnStartParams__ReasoningEffort | null;
+  readonly nativeEffortModel?: string | undefined;
   readonly interactionMode?: ProviderInteractionMode;
   readonly additionalDirectories?: ReadonlyArray<string> | undefined;
 }): Effect.Effect<
@@ -1869,6 +1901,23 @@ export function buildTurnStartParams(input: {
   }
 
   const config = runtimeModeToThreadConfig(input.runtimeMode);
+  // A full collaboration object replaces Codex's settings. Never copy a
+  // long-running effort from a different model or silently pick a cheaper
+  // effort. Normally the picker supplies the destination's own selection.
+  // Only a model switch with no such selection needs explicit clarification.
+  if (
+    input.interactionMode !== undefined &&
+    input.effort === undefined &&
+    input.nativeReasoningEffort === "persistent" &&
+    input.nativeEffortModel !== undefined &&
+    (normalizeCodexModelSlug(input.model) ?? DEFAULT_MODEL) !== input.nativeEffortModel
+  ) {
+    return Effect.fail(
+      CodexErrors.CodexAppServerRequestError.invalidRequest(
+        "Select a reasoning effort for the new Codex model. Persistent was selected for a different model.",
+      ),
+    );
+  }
   const collaborationEffort = input.effort ?? input.nativeReasoningEffort;
   if (input.interactionMode !== undefined && collaborationEffort === undefined) {
     // A full collaboration mode replaces the retained native choice
@@ -3005,6 +3054,7 @@ export const openCodexThread = (input: {
   readonly additionalDirectories?: ReadonlyArray<string> | undefined;
   readonly autoCompactTokenLimit?: number | undefined;
   readonly codexContextWindowOverride?: number | undefined;
+  readonly postTurnCompactThresholdPercent?: number | undefined;
 }): Effect.Effect<CodexThreadOpenResponse, CodexErrors.CodexAppServerError> => {
   const resumeThreadId = input.resumeThreadId;
   // Automatic cold recovery has authority over one stored conversation only.
@@ -3028,6 +3078,7 @@ export const openCodexThread = (input: {
     serviceTier: input.serviceTier,
     additionalDirectories: input.additionalDirectories,
     autoCompactTokenLimit: input.autoCompactTokenLimit,
+    postTurnCompactThresholdPercent: readPostTurnCompactThresholdPercent(input),
     customInstructions: input.customInstructions,
     codexContextWindowOverride: input.codexContextWindowOverride,
   });
@@ -6727,7 +6778,7 @@ export const makeCodexSessionRuntime = (
   ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
 > =>
   Effect.gen(function* () {
-    // One immutable scalar pair owns this native opening and its subsequent
+    // Capture the scalar settings once for this native opening and its subsequent
     // request evidence. Do not evaluate accessors or accept inherited values;
     // do not reread mutable options after the asynchronous native ACK.
     const contextDescriptor = Object.getOwnPropertyDescriptor(
@@ -6742,6 +6793,7 @@ export const makeCodexSessionRuntime = (
         ? contextDescriptor.value
         : undefined;
     const autoCompactTokenLimit = readCodexAutoCompactTokenLimit(options);
+    const postTurnCompactThresholdPercent = readPostTurnCompactThresholdPercent(options);
     const compactionDiagnostics = makeCodexCompactionDiagnosticsTracker();
     yield* Effect.addFinalizer(() => Effect.sync(() => compactionDiagnostics.retire()));
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -9610,6 +9662,7 @@ export const makeCodexSessionRuntime = (
         resumeThreadId,
         requireExactResume: options.requireExactResume,
         autoCompactTokenLimit,
+        postTurnCompactThresholdPercent,
         customInstructions: options.customInstructions,
         codexContextWindowOverride,
       });
@@ -9692,7 +9745,9 @@ export const makeCodexSessionRuntime = (
         // Publish this only after the actual thread/start or thread/resume
         // opening succeeds. It attests the nominal structured request, never
         // a native resolved threshold or a saved legacy process's pairing.
+        globalMcpSelection: globalMcpSelection(admittedGlobalMcpServers ?? []),
         codexAutoCompactTokenLimit: autoCompactTokenLimit ?? codexContextWindowOverride ?? null,
+        codexPostTurnCompactThresholdPercent: postTurnCompactThresholdPercent ?? null,
         status:
           historyBlocked || openedThreadStatusType === "systemError"
             ? "error"
@@ -10064,10 +10119,6 @@ export const makeCodexSessionRuntime = (
           const effectiveAdditionalDirectories =
             input.additionalDirectories ?? options.additionalDirectories ?? [];
           const reasoningEffortSnapshot = yield* Ref.get(reasoningEffortSnapshotRef);
-          const nativeReasoningEffort =
-            reasoningEffortSnapshot?.providerThreadId === providerThreadId
-              ? reasoningEffortSnapshot.effort
-              : undefined;
           const mcpAppContext = options.visualizationMcp
             ? yield* Effect.promise(() =>
                 readMcpAppModelContext(
@@ -10077,12 +10128,9 @@ export const makeCodexSessionRuntime = (
                 ),
               )
             : undefined;
-          const buildParams = (
-            nativeReasoningEffort:
-              | EffectCodexSchema.V2TurnStartParams__ReasoningEffort
-              | null
-              | undefined,
-          ) =>
+          // Recheck the effort and its model together after admission. A
+          // concurrent settings change can replace both before the RPC.
+          const buildParams = (snapshot: CodexReasoningEffortSnapshot | undefined) =>
             buildTurnStartParams({
               secretRunnerInstructions: options.secretRunnerInstructions,
               ...(options.visualizationMcp ? { visualizationInstructions: true } : {}),
@@ -10106,11 +10154,13 @@ export const makeCodexSessionRuntime = (
                 ? { cyberAccessProgram: input.cyberAccessProgram }
                 : {}),
               ...(input.effort ? { effort: input.effort } : {}),
-              ...(nativeReasoningEffort !== undefined ? { nativeReasoningEffort } : {}),
+              ...(snapshot?.providerThreadId === providerThreadId && snapshot.effort !== undefined
+                ? { nativeReasoningEffort: snapshot.effort, nativeEffortModel: snapshot.model }
+                : {}),
               ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
               additionalDirectories: effectiveAdditionalDirectories,
             });
-          let params = yield* buildParams(nativeReasoningEffort);
+          let params = yield* buildParams(reasoningEffortSnapshot);
           const turnStartRequestedAt = yield* nowIso;
           const turnStartRequestedAtMs = yield* Clock.currentTimeMillis;
           const {
@@ -10151,7 +10201,7 @@ export const makeCodexSessionRuntime = (
             // If settings changed while waiting for admission, rebuild only
             // the local wire object from the atomically admitted selection.
             // No inference, provider probe, or provider request is replayed.
-            params = yield* buildParams(admittedReasoningEffortSnapshot?.effort).pipe(
+            params = yield* buildParams(admittedReasoningEffortSnapshot).pipe(
               Effect.tapError(() =>
                 rejectCodexTurnStartLifecycleBoundary({
                   semaphore: aggregateLifecycleSemaphore,
@@ -10333,6 +10383,7 @@ export const makeCodexSessionRuntime = (
                   providerThreadId,
                   requestToken,
                   requestedRevision: admittedReasoningEffortSnapshot?.revision,
+                  requestedModel: normalizedModel,
                   requestedEffort: input.effort,
                 }),
               );

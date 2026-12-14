@@ -36,7 +36,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { MaxConcurrentSubagents } from "./subagentLimits.ts";
-import { CodexContextWindowOverride } from "./codexContextWindow.ts";
+import { CodexContextWindowOverride, CodexPostTurnPercent } from "./codexContextWindow.ts";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 const PROVIDER_SLUG_MAX_CHARS = 64;
@@ -176,6 +176,9 @@ export const ProviderInstanceConfig = Schema.Struct({
   // Lifecycle-neutral live Codex account fallback. Never copied into chat
   // intent or runtime config; the exact selected account is resolved per send.
   defaultCodexContextWindowOverride: Schema.optionalKey(CodexContextWindowOverride),
+  // Selection preference resolved on the next eligible turn, without
+  // changing the identity or lifecycle of a running provider instance.
+  defaultCodexPostTurnPercent: Schema.optionalKey(CodexPostTurnPercent),
 });
 export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;
 

@@ -7,6 +7,7 @@ import {
   deskLayoutMinimumSize,
   deskResizeBounds,
   fitDeskLayout,
+  fitDeskViewport,
   projectDeskLayout,
   type DeskSize,
 } from "./deskLayout";
@@ -97,6 +98,55 @@ describe("desk pane geometry", () => {
 });
 
 describe("desk minimum-size fitting", () => {
+  it("keeps three columns until the exact minimum and stacks only the nested pair below it", () => {
+    const saved = freezeLayout(split("outer", "x", 0.5, split("pair", "x", 0.5), leaf("three")));
+    const narrow = { width: 1139, height: 560 };
+    expect(fitDeskLayout(saved, narrow)).toBeNull();
+    const adapted = fitDeskViewport(saved, narrow);
+    if (!adapted) throw new Error("Expected the nested pair to fit vertically");
+    expectMinimumPanes(adapted, narrow);
+    const { panes, dividers } = projectDeskLayout(adapted);
+    expect(panes.map((pane) => pane.groupId)).toEqual(["pair-first", "pair-second", "three"]);
+    expect(dividers.map(({ node }) => [node.id, node.axis])).toEqual([
+      ["outer", "x"],
+      ["pair", "y"],
+    ]);
+    expect(fitDeskViewport(saved, { width: 1139, height: 559 })).toBeNull();
+    expect(fitDeskViewport(saved, { width: 759, height: 900 })).toBeNull();
+    const exact = { width: 1140, height: 560 };
+    expect(fitDeskViewport(saved, exact)).toEqual(fitDeskLayout(saved, exact));
+    expect(fitDeskViewport(saved, { width: 1800, height: 800 })).toBe(saved);
+  });
+
+  it("allows vertical stacks on narrow desktops without rotating a two-pane split", () => {
+    const tall = { width: 650, height: 850 };
+    const stack = split("stack", "y", 0.5);
+    expect(fitDeskViewport(stack, tall)).toBe(stack);
+    expect(fitDeskViewport(split("row", "x", 0.5), tall)).toBeNull();
+    const rows = split("outer", "y", 0.5, leaf("one"), split("inner", "y", 0.5));
+    const short = { width: 800, height: 600 };
+    const adapted = fitDeskViewport(rows, short);
+    if (!adapted) throw new Error("Expected the nested pair to fit horizontally");
+    expectMinimumPanes(adapted, short);
+    expect(projectDeskLayout(adapted).dividers.map(({ node }) => node.axis)).toEqual(["y", "x"]);
+  });
+
+  it("can fit four columns as two stacks while preserving all saved axes and ratios", () => {
+    const saved = freezeLayout(
+      split("outer", "x", 0.2, split("left", "x", 0.8), split("right", "x", 0.2)),
+    );
+    const size = { width: 760, height: 560 };
+    const adapted = fitDeskViewport(saved, size);
+    if (!adapted) throw new Error("Expected two stacks to fit");
+    expectMinimumPanes(adapted, size);
+    expect(projectDeskLayout(adapted).dividers.map(({ node }) => node.axis)).toEqual([
+      "x",
+      "y",
+      "y",
+    ]);
+    expect(projectDeskLayout(saved).dividers.map(({ node }) => node.axis)).toEqual(["x", "x", "x"]);
+  });
+
   it("calculates leaf and nested mixed-axis minima independently of saved ratios", () => {
     expect(DESK_PANE_MIN_SIZE).toEqual({ width: 380, height: 280 });
     expect(deskLayoutMinimumSize(leaf("one"))).toEqual({ width: 380, height: 280 });

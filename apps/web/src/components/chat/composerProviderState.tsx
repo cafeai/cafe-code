@@ -3,6 +3,7 @@ import {
   type ProviderInstanceId,
   type ProviderOptionSelection,
   type ScopedThreadRef,
+  type ServerProvider,
   type ServerProviderModel,
 } from "@cafecode/contracts";
 import {
@@ -22,6 +23,7 @@ import {
   getTraitsTriggerEffortLabel,
   shouldRenderTraitsControls,
   TraitsMenuContent,
+  type TraitsMenuContentProps,
   TraitsPicker,
 } from "./TraitsPicker";
 
@@ -44,6 +46,7 @@ export type ComposerProviderState = {
 };
 
 type TraitsRenderInput = {
+  persistentCheck?: TraitsMenuContentProps["persistentCheck"];
   provider: ProviderDriverKind;
   providerInstanceId: ProviderInstanceId;
   threadRef?: ScopedThreadRef;
@@ -55,6 +58,49 @@ type TraitsRenderInput = {
   prompt: string;
   onPromptChange: (prompt: string) => void;
 };
+
+/**
+ * The fallback Astra catalogue intentionally advertises only the common
+ * efforts. A saved Persistent request can predate a reconnect, so treating
+ * that list as a fresh model/list would erase it from the next send. Use
+ * one composer-local view for dispatch and trait edits. The picker still
+ * offers exactly the supplied choices, and the server snapshot stays intact.
+ */
+export function getComposerTraitModels(input: {
+  provider: ProviderDriverKind;
+  source: ServerProvider["codexModelCatalogSource"];
+  model: string;
+  models: ReadonlyArray<ServerProviderModel>;
+  modelOptions: ReadonlyArray<ProviderOptionSelection> | undefined;
+}): ReadonlyArray<ServerProviderModel> {
+  const { provider, model, models, modelOptions, source } = input;
+  if (
+    provider !== "codex" ||
+    source === "native" ||
+    normalizeModelSlug(model, provider) !== "gpt-6.3-astra" ||
+    getProviderOptionStringSelectionValue(modelOptions, "reasoningEffort") !== "persistent"
+  ) {
+    return models;
+  }
+  const modelIndex = models.findIndex((row) => row.slug === "gpt-6.3-astra");
+  const row = models[modelIndex];
+  const descriptors = row?.capabilities?.optionDescriptors;
+  if (!row || !descriptors) return models;
+  const index = descriptors.findIndex((entry) => entry.id === "reasoningEffort");
+  const descriptor = descriptors[index];
+  if (
+    descriptor?.type !== "select" ||
+    descriptor.options.some((choice) => choice.id === "persistent")
+  )
+    return models;
+  // Clone only the selected descriptor and its parents. A refresh that
+  // already lists Persistent keeps the original references throughout.
+  const optionDescriptors = descriptors.slice();
+  optionDescriptors[index] = { ...descriptor, currentValue: "persistent" };
+  const result = models.slice();
+  result[modelIndex] = { ...row, capabilities: { ...row.capabilities, optionDescriptors } };
+  return result;
+}
 
 /** A model switch can turn Daybreak off, but never select a different enabled level. */
 export function getModelOptionsForModelChange(
@@ -165,6 +211,7 @@ function renderTraitsControl(
       model={model}
       modelOptions={modelOptions}
       section={section}
+      persistentCheck={input.persistentCheck}
       prompt={prompt}
       onPromptChange={onPromptChange}
     />

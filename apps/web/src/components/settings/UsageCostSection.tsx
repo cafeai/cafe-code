@@ -71,6 +71,21 @@ function formatShare(percent: number, tokens: number): string {
   return `${percent.toFixed(1)}%`;
 }
 
+/**
+ * Compare the plotted subtotal with the selected scope. All-time may include
+ * tokens predating the daily ledger, and recorded days may lack model rates.
+ * Both count against coverage. A priced zero still has a real dollar value.
+ */
+function formatDailyCost(value: number, tokens: number, pricedTokens: number, locale: UiLocale) {
+  if (tokens > 0 && pricedTokens === 0 && value === 0) {
+    return uiText("Unpriced", undefined, undefined, locale);
+  }
+  const amount = formatUsd(value);
+  return pricedTokens < tokens
+    ? `${amount} · ${uiText("Partial", undefined, undefined, locale)}`
+    : amount;
+}
+
 type Mode = "cost" | "tokens";
 const MODE_OPTIONS = [
   {
@@ -552,6 +567,7 @@ function UsageDashboardSkeleton({ visible }: { visible: boolean }) {
 export function UsageCostContent({
   usage,
   range: controlledRange,
+  alreadySelected = false,
   showRangeSelector = true,
   labelCurrency = true,
   layout = "standalone",
@@ -559,6 +575,8 @@ export function UsageCostContent({
 }: {
   usage: UsageStatsGetResult | null;
   range?: UsageRangeKey;
+  /** Shared dashboards pass the same period projection to the time and cost cards. */
+  alreadySelected?: boolean;
   showRangeSelector?: boolean;
   /**
    * Name the USD currency on the headline estimate. The settings layout
@@ -579,8 +597,11 @@ export function UsageCostContent({
   const range = controlledRange ?? localRange;
   const [mode, setMode] = useState<Mode>("cost");
   const selected = useMemo(
-    () => (usage === null ? null : uiPresentation.selectUsageRange(usage, range)),
-    [usage, range, uiPresentation],
+    () =>
+      usage === null || (alreadySelected && controlledRange !== undefined)
+        ? usage
+        : uiPresentation.selectUsageRange(usage, range),
+    [usage, range, uiPresentation, alreadySelected, controlledRange],
   );
   const rangeSelectorVisible = showRangeSelector && controlledRange === undefined;
   // Until the first detailed response arrives there is nothing to estimate:
@@ -810,7 +831,7 @@ function useUsageCostFigures(usage: UsageStatsGetResult, mode: Mode) {
 
   const chart = useMemo(() => {
     const days = usage.days;
-    const labels = days.map((day) => day.day.slice(5));
+    const dayKeys = days.map((day) => day.day);
     if (mode === "tokens") {
       const series: UsageChartSeries[] = [
         {
@@ -844,15 +865,17 @@ function useUsageCostFigures(usage: UsageStatsGetResult, mode: Mode) {
         },
       ];
       return {
-        labels,
+        dayKeys,
         series,
+        subtotal: null,
         format: (value: number) =>
           `${formatFullTokenCount(value)} tokens (${uiPresentation.formatCompactTokenCount(value)})`,
       };
     }
 
+    // Daily pricing already projects over the exact same calendar as the
+    // token bands. Never spread lifetime-only costs across those dates.
     const pricedDays = dailyUsageCost(usage, overrides);
-    const dailyCosts = new Map(pricedDays.map((day) => [day.day, day]));
     const series: UsageChartSeries[] = [
       {
         key: "cost",
@@ -860,13 +883,35 @@ function useUsageCostFigures(usage: UsageStatsGetResult, mode: Mode) {
           ? uiText("Cost", undefined, undefined, uiLocale)
           : uiText("Estimated cost", undefined, undefined, uiLocale),
         color: COST_SERIES_COLOR,
-        values: days.map((day) => dailyCosts.get(day.day)?.cost ?? 0),
+        values: pricedDays.map((day) => day.cost),
       },
     ];
+    let cost = 0;
+    let tokens = 0;
+    let pricedTokens = 0;
+    for (const day of pricedDays) {
+      cost += day.cost;
+      tokens += day.tokens;
+      pricedTokens += Math.max(0, day.tokens - day.unpricedTokens);
+    }
     return {
-      labels,
+      dayKeys,
       series,
-      format: (value: number) => formatUsd(value),
+      subtotal: {
+        cost,
+        tokens: Math.max(tokens, usage.totals.inputTokens + usage.totals.outputTokens),
+        pricedTokens,
+      },
+      format: (value: number, row: number | undefined) => {
+        const day = row === undefined ? undefined : pricedDays[row];
+        if (!day) return formatUsd(value);
+        return formatDailyCost(
+          value,
+          day.tokens,
+          Math.max(0, day.tokens - day.unpricedTokens),
+          uiLocale,
+        );
+      },
     };
   }, [usage, mode, overrides, uiLocale, uiPresentation]);
 
@@ -917,6 +962,49 @@ function useUsageCostFigures(usage: UsageStatsGetResult, mode: Mode) {
 }
 
 type UsageCostFigures = ReturnType<typeof useUsageCostFigures>;
+
+/** Keep the daily dollar ticker mounted only while the chart shows dollars. */
+function DailyCostSummary({
+  subtotal,
+  className,
+}: {
+  subtotal: NonNullable<UsageCostFigures["chart"]["subtotal"]>;
+  className?: string;
+}) {
+  const uiLocale = useUiLocale();
+  const displayedCost = useCountUp(subtotal.cost, { decimals: 2 });
+  return (
+    <div
+      data-usage-daily-cost="true"
+      className={cn("text-xs tabular-nums text-muted-foreground", className)}
+    >
+      {formatDailyCost(displayedCost, subtotal.tokens, subtotal.pricedTokens, uiLocale)}
+    </div>
+  );
+}
+
+function UsageChartSummary({
+  figures,
+  className = "",
+}: {
+  figures: UsageCostFigures;
+  className?: string;
+}) {
+  if (figures.chart.subtotal) {
+    return <DailyCostSummary subtotal={figures.chart.subtotal} className={className} />;
+  }
+  // The full period token count can include lifetime volume predating daily
+  // rows. Keep it explicitly scoped to the range and share the KPI ticker.
+  return (
+    <TokenCountFigure
+      value={figures.processedDisplay}
+      context="range"
+      suffix=" tokens in range"
+      className={className}
+      valueClassName="text-xs font-normal text-muted-foreground"
+    />
+  );
+}
 
 /** The heading for the headline figure; `withCurrency` names USD once. */
 function costHeading(reported: boolean, withCurrency: boolean, locale: UiLocale): string {
@@ -1273,18 +1361,10 @@ function UsageCostMetrics({
                 ? uiText("Daily cost", undefined, undefined, uiLocale)
                 : uiText("Daily tokens", undefined, undefined, uiLocale)}
             </span>
-            <TokenCountFigure
-              // All can include lifetime volume predating the daily ledger.
-              // Reuse the aggregate ticker instead of dropping that history or
-              // allowing two displays of the same total to animate differently.
-              value={figures.processedDisplay}
-              context="range"
-              suffix=" tokens in range"
-              valueClassName="text-xs font-normal text-muted-foreground"
-            />
+            <UsageChartSummary figures={figures} />
           </div>
           <UsageAreaChart
-            labels={chart.labels}
+            dayKeys={chart.dayKeys}
             series={chart.series}
             format={chart.format}
             displayHeight={CHART_DISPLAY_HEIGHT}
@@ -1595,18 +1675,9 @@ function UsageDashboardMetrics({
         className="[&>div:first-child>div]:h-auto"
       >
         <div className="px-4 pt-4 pb-3 sm:px-5" data-usage-cost-chart>
-          <TokenCountFigure
-            // All can include lifetime volume predating the daily ledger.
-            // Reuse the aggregate ticker instead of dropping that history or
-            // allowing two displays of the same total to animate differently.
-            value={figures.processedDisplay}
-            context="range"
-            suffix=" tokens in range"
-            className="mb-2"
-            valueClassName="text-xs font-normal text-muted-foreground"
-          />
+          <UsageChartSummary figures={figures} className="mb-2" />
           <UsageAreaChart
-            labels={chart.labels}
+            dayKeys={chart.dayKeys}
             series={chart.series}
             format={chart.format}
             displayHeight={CHART_DISPLAY_HEIGHT}

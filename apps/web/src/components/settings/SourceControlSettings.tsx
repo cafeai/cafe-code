@@ -1,8 +1,7 @@
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import { UiMessage } from "~/i18n";
-import { ChevronDownIcon, GitPullRequestIcon, RefreshCwIcon } from "lucide-react";
-import * as Duration from "effect/Duration";
+import { ChevronDownIcon, RefreshCwIcon } from "lucide-react";
 import * as Option from "effect/Option";
 import { useState, type ReactNode } from "react";
 import type {
@@ -13,9 +12,7 @@ import type {
   VcsDriverKind,
   VcsDiscoveryItem,
 } from "@cafecode/contracts";
-import { DEFAULT_UNIFIED_SETTINGS } from "@cafecode/contracts/settings";
 
-import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { Spin } from "../ui/spinner";
 import {
@@ -34,15 +31,7 @@ import {
   EmptyTitle,
 } from "../ui/empty";
 import { Skeleton } from "../ui/skeleton";
-import { InfoTip } from "../ui/info-tip";
 import { useDelayedFlag } from "../../hooks/useDelayedFlag";
-import {
-  NumberField,
-  NumberFieldDecrement,
-  NumberFieldGroup,
-  NumberFieldIncrement,
-  NumberFieldInput,
-} from "../ui/number-field";
 import { Switch } from "../ui/switch";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -54,7 +43,7 @@ import {
   type Icon,
 } from "../Icons";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
-import { SettingResetButton, SettingsPageContainer, SettingsSection } from "./settingsLayout";
+import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 
 const EMPTY_DISCOVERY_RESULT: SourceControlDiscoveryResult = {
   versionControlSystems: [],
@@ -73,18 +62,6 @@ const VCS_ICONS: Partial<Record<VcsDriverKind, Icon>> = {
 };
 
 const SOURCE_CONTROL_SKELETON_ROWS = ["primary", "secondary"] as const;
-const GIT_FETCH_INTERVAL_STEP_SECONDS = 5;
-
-function durationToSeconds(duration: Duration.Duration): number {
-  return Math.round(Duration.toMillis(duration) / 1_000);
-}
-
-function normalizeFetchIntervalSeconds(value: number | null): number {
-  if (value === null || !Number.isFinite(value)) {
-    return 0;
-  }
-  return Math.max(0, Math.round(value));
-}
 
 function optionLabel(value: Option.Option<string>): string | null {
   return Option.getOrNull(value);
@@ -310,104 +287,6 @@ function DiscoveryItemRow({
   );
 }
 
-function GitFetchIntervalSettings() {
-  const uiLocale = useUiLocale();
-
-  const automaticGitFetchInterval = useSettings((settings) => settings.automaticGitFetchInterval);
-  const { updateSettings } = useUpdateSettings();
-  const automaticGitFetchIntervalSeconds = durationToSeconds(automaticGitFetchInterval);
-  const defaultAutomaticGitFetchIntervalSeconds = durationToSeconds(
-    DEFAULT_UNIFIED_SETTINGS.automaticGitFetchInterval,
-  );
-  const canResetFetchInterval =
-    automaticGitFetchIntervalSeconds !== defaultAutomaticGitFetchIntervalSeconds;
-
-  return (
-    <div className="grid gap-3">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 space-y-1">
-          <div className="flex min-w-0 items-center gap-1">
-            <span className="text-xs font-medium text-foreground">
-              {uiText("Fetch interval", undefined, undefined, uiLocale)}
-            </span>
-            <span
-              className={cn(
-                "inline-flex size-5 shrink-0 items-center justify-center transition-opacity",
-                canResetFetchInterval ? "opacity-100" : "pointer-events-none opacity-0",
-              )}
-              aria-hidden={!canResetFetchInterval}
-            >
-              {canResetFetchInterval ? (
-                <SettingResetButton
-                  label={uiText("fetch interval", undefined, undefined, uiLocale)}
-                  onClick={() =>
-                    updateSettings({
-                      automaticGitFetchInterval: DEFAULT_UNIFIED_SETTINGS.automaticGitFetchInterval,
-                    })
-                  }
-                />
-              ) : null}
-            </span>
-          </div>
-          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <UiMessage
-              message={"Checks remote branches in the background. 0 turns it off.<slot1></slot1>"}
-              slots={{
-                slot1: (
-                  <InfoTip
-                    label={uiText("About the fetch interval", undefined, undefined, uiLocale)}
-                  >
-                    {uiText(
-                      "Use 0 if Git credentials or security keys should only prompt during Git actions you start.",
-                      undefined,
-                      undefined,
-                      uiLocale,
-                    )}
-                  </InfoTip>
-                ),
-              }}
-            />
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <NumberField
-            value={automaticGitFetchIntervalSeconds}
-            min={0}
-            step={GIT_FETCH_INTERVAL_STEP_SECONDS}
-            size="sm"
-            className="w-32"
-            onValueChange={(value) =>
-              updateSettings({
-                automaticGitFetchInterval: Duration.seconds(normalizeFetchIntervalSeconds(value)),
-              })
-            }
-          >
-            <NumberFieldGroup>
-              <NumberFieldDecrement
-                aria-label={uiText("Decrease fetch interval", undefined, undefined, uiLocale)}
-              />
-              <NumberFieldInput
-                aria-label={uiText(
-                  "Automatic Git fetch interval in seconds",
-                  undefined,
-                  undefined,
-                  uiLocale,
-                )}
-              />
-              <NumberFieldIncrement
-                aria-label={uiText("Increase fetch interval", undefined, undefined, uiLocale)}
-              />
-            </NumberFieldGroup>
-          </NumberField>
-          <span className="text-xs text-muted-foreground">
-            {uiText("seconds", undefined, undefined, uiLocale)}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function SourceControlSectionSkeleton({
   title,
   headerAction,
@@ -465,7 +344,7 @@ function EmptySourceControlDiscovery({
     <SettingsSection title={uiText("Server environment", undefined, undefined, uiLocale)}>
       <Empty className="min-h-88">
         <EmptyMedia variant="icon">
-          <GitPullRequestIcon />
+          <GitIcon />
         </EmptyMedia>
         <EmptyHeader>
           <EmptyTitle>
@@ -558,9 +437,7 @@ export function SourceControlSettingsPanel() {
               headerAction={scanButton}
             >
               {result.versionControlSystems.map((item) => (
-                <DiscoveryItemRow key={`vcs:${item.kind}`} item={item}>
-                  {item.kind === "git" ? <GitFetchIntervalSettings /> : undefined}
-                </DiscoveryItemRow>
+                <DiscoveryItemRow key={`vcs:${item.kind}`} item={item} />
               ))}
             </SettingsSection>
           ) : null}

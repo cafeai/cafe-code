@@ -79,8 +79,8 @@ export interface ProjectionThreadQuestionContext extends OrchestrationThreadShel
 
 export interface ProjectionThreadCheckpointContext {
   readonly threadId: ThreadId;
-  readonly projectId: ProjectId;
-  readonly workspaceRoot: string;
+  readonly projectId: ProjectId | null;
+  readonly workspaceRoot: string | null;
   readonly worktreePath: string | null;
   readonly checkpoints: ReadonlyArray<OrchestrationCheckpointSummary>;
   /** Private, durable provenance boundary; historical summaries stay readable. */

@@ -441,7 +441,15 @@ function makeTransactionalClaudeRewindFixture(withCallback = true, baseline = fa
     ? undefined
     : { resume: "synthetic-rewound-native-session", turnCount: 1 };
   const prepare = vi.fn(
-    (threadId: ThreadId): Effect.Effect<ProviderSession, ProviderAdapterError> =>
+    (
+      threadId: ThreadId,
+      _numTurns?: number,
+      _boundary?: {
+        readonly firstRemovedTurnId: TurnId;
+        readonly retainedTurnCount: number;
+        readonly coldSession?: ProviderSession;
+      },
+    ): Effect.Effect<ProviderSession, ProviderAdapterError> =>
       Effect.gen(function* () {
         const session = (yield* claude.listSessions()).find((entry) => entry.threadId === threadId);
         if (!session)
@@ -891,6 +899,60 @@ for (const refusal of ["definite", "unknown", "transport", "unsupported"] as con
     },
   );
 }
+
+it.effect("ProviderService prepares and commits cold rewind for a stopped Claude session", () => {
+  const fixture = makeTransactionalClaudeRewindFixture();
+  fixture.prepare.mockImplementation((threadId, _numTurns, boundary) => {
+    assert.isDefined(boundary?.coldSession);
+    assert.equal(boundary!.coldSession!.status, "closed");
+    assert.equal(boundary!.coldSession!.subagentRuntimeId, undefined);
+    return Effect.succeed({
+      provider: CLAUDE_AGENT_DRIVER,
+      providerInstanceId: claudeAgentInstanceId,
+      threadId,
+      runtimeMode: "approval-required",
+      cwd: boundary!.coldSession!.cwd!,
+      status: "closed",
+      resumeCursor: fixture.candidateCursor,
+      createdAt: boundary!.coldSession!.createdAt,
+      updatedAt: boundary!.coldSession!.updatedAt,
+    });
+  });
+  return Effect.gen(function* () {
+    const provider = yield* ProviderService;
+    const directory = yield* ProviderSessionDirectory;
+    const sql = yield* SqlClient.SqlClient;
+    yield* provider.startSession(fixture.threadId, {
+      ...fixture.startInput,
+      cwd: "/synthetic-cold-cwd",
+      resumeCursor: { resume: "71000000-0000-4000-8000-000000000001", turnCount: 3 },
+    });
+    yield* provider.stopSession({ threadId: fixture.threadId });
+    assert.lengthOf(yield* fixture.claude.listSessions(), 0);
+
+    yield* provider.prepareConversationRollback!(fixture.input);
+    const prepared = yield* directory.rewinds!.read(fixture.threadId);
+    assert.equal(prepared?.phase, "prepared");
+    assert.equal(prepared?.runtimeId, "stopped:cold");
+
+    yield* provider.commitConversationRollback!(fixture.input);
+    const completedAt = "2026-10-04T00:00:00.000Z";
+    yield* sql`INSERT INTO orchestration_events
+      (sequence,event_id,aggregate_kind,stream_id,stream_version,event_type,occurred_at,command_id,actor_kind,payload_json,metadata_json)
+      VALUES (1,'cold-revert-event','thread',${fixture.threadId},1,'thread.reverted',${completedAt},'cold-completion','server',
+        ${encodeProviderJsonString({ threadId: fixture.threadId, turnCount: 1 })},'{}')`;
+    yield* sql`INSERT INTO orchestration_command_receipts
+      (command_id,aggregate_kind,aggregate_id,accepted_at,result_sequence,status)
+      VALUES ('cold-completion','thread',${fixture.threadId},${completedAt},1,'accepted')`;
+    yield* provider.finishConversationRollback!({
+      ...fixture.input,
+      outcome: "committed",
+      completionCommandId: "cold-completion",
+    });
+    const binding = Option.getOrThrow(yield* directory.getBinding(fixture.threadId));
+    assert.deepEqual(binding.resumeCursor, fixture.candidateCursor);
+  }).pipe(Effect.provide(fixture.layer));
+});
 
 /** A settings reload drops the old scoped adapter without delivering an exit. */
 function makeReloadableProviderServiceFixture() {
@@ -7480,6 +7542,72 @@ it.effect(
       assert.equal(sharedRuntime.ownStatusAfterClose, "stopped");
       assert.equal(sharedRuntime.foreignStatusAfterClose, "running");
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Codex idle cleanup rejects stale activity and ownership before native retirement",
+  () => {
+    const fixture = makeReloadableProviderServiceFixture();
+    const threadId = asThreadId("codex-idle-owner");
+    const runtimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000c01");
+    let nativeIdle = false;
+    const reapIdleSession = vi.fn((id: ThreadId, generation: SubagentRuntimeId) =>
+      Effect.gen(function* () {
+        if (!nativeIdle || generation !== runtimeId) return false;
+        yield* fixture.codex.stopSession(id);
+        return true;
+      }),
+    );
+    return Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const directory = yield* ProviderSessionDirectory;
+      yield* fixture.replace({
+        ...fixture.codex.adapter,
+        startSession: (input) =>
+          fixture.codex.startSession(input).pipe(
+            Effect.map((session) => {
+              const opened = { ...session, subagentRuntimeId: runtimeId };
+              fixture.codex.updateSession(input.threadId, () => opened);
+              return opened;
+            }),
+          ),
+        reapIdleSession,
+      });
+      yield* provider.startSession(threadId, {
+        provider: CODEX_DRIVER,
+        providerInstanceId: codexInstanceId,
+        threadId,
+        runtimeMode: "full-access",
+      });
+      const binding = Option.getOrThrow(yield* directory.getBindingWithMetadata!(threadId));
+      const request = {
+        threadId,
+        providerInstanceId: codexInstanceId,
+        runtimeId,
+        observedLastSeenAt: binding.lastSeenAt,
+      };
+      const reap = provider.reapIdleCodexSession!;
+      for (const stale of [
+        { ...request, providerInstanceId: claudeAgentInstanceId },
+        { ...request, runtimeId: SubagentRuntimeId.make("00000000-0000-4000-8000-000000000c02") },
+        { ...request, observedLastSeenAt: "1969-12-31T23:59:59.000Z" },
+      ]) {
+        assert.isFalse(yield* reap(stale));
+      }
+      assert.equal(reapIdleSession.mock.calls.length, 0);
+      assert.isFalse(yield* reap(request));
+      assert.deepEqual(reapIdleSession.mock.calls, [[threadId, runtimeId]]);
+      assert.equal(Option.getOrThrow(yield* directory.getBinding(threadId)).status, "running");
+      assert.isTrue(yield* fixture.codex.hasSession(threadId));
+
+      nativeIdle = true;
+      assert.isTrue(yield* reap(request));
+      assert.isFalse(yield* fixture.codex.hasSession(threadId));
+      const stopped = Option.getOrThrow(yield* directory.getBinding(threadId));
+      assert.equal(stopped.status, "stopped");
+      assert.deepEqual(stopped.resumeCursor, binding.resumeCursor);
+    }).pipe(Effect.provide(fixture.layer));
+  },
 );
 
 it.effect(

@@ -15,7 +15,7 @@ import {
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { scopeThreadRef } from "@cafecode/client-runtime";
-import { CircleCheckIcon } from "lucide-react";
+import { ArrowUpIcon, ChartNoAxesCombinedIcon, CircleCheckIcon } from "lucide-react";
 
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
@@ -37,7 +37,7 @@ import {
 import { PROVIDER_ICON_BY_PROVIDER } from "../chat/providerIconUtils";
 import { SubagentAvatar } from "../subagents/SubagentAvatar";
 import { SubagentDetailView } from "../chat/SubagentDetailView";
-import { UsageCostContent } from "../settings/UsageCostSection";
+import { UsageDashboard } from "../settings/UsageStatsPanel";
 import { formatCompactTokenCount, formatFullTokenCount } from "../settings/usageStatsPresentation";
 import { useUsageCostSummary } from "../stats/useUsageCostSummary";
 import { createAtriumScene, type AtriumScene } from "./atriumScene";
@@ -89,7 +89,7 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
  */
 
 const FALLBACK_TINT = "#48cfff";
-const MemoizedUsageCostContent = memo(UsageCostContent);
+const MemoizedUsageDashboard = memo(UsageDashboard);
 /** Compact supporting estimate for the restored Atrium metrics grid. */
 const compactUsdFormat = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -935,6 +935,8 @@ export function TaskAtriumBoard() {
   const cardElementsRef = useRef(new Map<string, HTMLElement>());
   const cardIntersectionObserverRef = useRef<IntersectionObserver | null>(null);
   const refreshVisibleCardsRef = useRef<(() => void) | null>(null);
+  const reportRef = useRef<HTMLElement>(null);
+  const [viewingUsage, setViewingUsage] = useState(false);
   const [paneScrollerElement, setPaneScrollerElement] = useState<HTMLDivElement | null>(null);
   const [visibleCardKeys, setVisibleCardKeys] = useState<ReadonlySet<string>>(() => new Set());
   const onCardElement = useCallback((key: string, element: HTMLElement | null) => {
@@ -962,6 +964,17 @@ export function TaskAtriumBoard() {
     const refreshVisibleCards = () => {
       frame = null;
       const root = paneScrollerElement.getBoundingClientRect();
+      // Reuse the single batched viewport pass. The jump switches direction
+      // once the report reaches the top portion of the pane, even if the
+      // user scrolled manually or new tasks changed the height above it.
+      const report = reportRef.current;
+      setViewingUsage(
+        Boolean(
+          report &&
+          paneScrollerElement.scrollTop > 0 &&
+          report.getBoundingClientRect().top <= root.top + Math.max(110, root.height * 0.24),
+        ),
+      );
       const visible = new Set<string>();
       const top = root.top - ATRIUM_DETAIL_PREFETCH_MARGIN_PX;
       const bottom = root.bottom + ATRIUM_DETAIL_PREFETCH_MARGIN_PX;
@@ -1094,7 +1107,9 @@ export function TaskAtriumBoard() {
         ? uiText("one needs you.", undefined, undefined, uiLocale)
         : uiText("{count} need you.", { count: filteredMetrics.holdingCount }, undefined, uiLocale)
       : filteredMetrics.runningCount > 0
-        ? uiText("all working.", undefined, undefined, uiLocale)
+        ? filteredMetrics.runningCount === filtered.length
+          ? uiText("all working.", undefined, undefined, uiLocale)
+          : uiText("{count} working", { count: filteredMetrics.runningCount }, undefined, uiLocale)
         : filteredMetrics.errorCount > 0
           ? uiText("stopped.", undefined, undefined, uiLocale)
           : uiText("all done.", undefined, undefined, uiLocale);
@@ -1108,7 +1123,7 @@ export function TaskAtriumBoard() {
           undefined,
           uiLocale,
         )
-      : filteredMetrics.errorCount > 0 && filteredMetrics.runningCount === 0
+      : filteredMetrics.errorCount > 0
         ? uiText(
             "{count, plural, one {# chat stopped on an error. Open one to see why.} other {# chats stopped on an error. Open one to see why.}}",
             { count: filteredMetrics.errorCount },
@@ -1207,7 +1222,10 @@ export function TaskAtriumBoard() {
               ) : null}
               <button
                 type="button"
-                onClick={() => setProviderFilter(null)}
+                onClick={() => {
+                  setProviderFilter(null);
+                  paneScrollerElement?.scrollTo({ top: 0 });
+                }}
                 aria-pressed={providerFilter === null}
                 data-cafe-atrium-segment=""
                 className={cn(
@@ -1226,7 +1244,10 @@ export function TaskAtriumBoard() {
                   <button
                     key={provider}
                     type="button"
-                    onClick={() => setProviderFilter(active ? null : provider)}
+                    onClick={() => {
+                      setProviderFilter(active ? null : provider);
+                      paneScrollerElement?.scrollTo({ top: 0 });
+                    }}
                     aria-pressed={active}
                     data-cafe-atrium-segment=""
                     className={cn(
@@ -1248,6 +1269,40 @@ export function TaskAtriumBoard() {
               })}
             </div>
 
+            {(usage.loaded || usage.loadError) && (
+              <button
+                type="button"
+                className={cn(
+                  "focus-ring flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2 text-xs font-medium backdrop-blur-md hover:bg-card sm:px-3",
+                  glass,
+                )}
+                aria-label={
+                  viewingUsage
+                    ? uiText("Back to work", undefined, undefined, uiLocale)
+                    : uiText("View usage", undefined, undefined, uiLocale)
+                }
+                onClick={() => {
+                  if (viewingUsage) {
+                    paneScrollerElement?.scrollTo({ top: 0 });
+                    paneScrollerElement?.focus({ preventScroll: true });
+                  } else {
+                    reportRef.current?.scrollIntoView({ block: "start" });
+                    reportRef.current?.focus({ preventScroll: true });
+                  }
+                }}
+              >
+                {viewingUsage ? (
+                  <ArrowUpIcon aria-hidden className="size-4" />
+                ) : (
+                  <ChartNoAxesCombinedIcon aria-hidden className="size-4" />
+                )}
+                <span className="hidden sm:inline">
+                  {viewingUsage
+                    ? uiText("Work", undefined, undefined, uiLocale)
+                    : uiText("Usage", undefined, undefined, uiLocale)}
+                </span>
+              </button>
+            )}
             {snapshot.errorCount > 0 ? (
               <Tooltip>
                 <TooltipTrigger
@@ -1349,33 +1404,52 @@ export function TaskAtriumBoard() {
                 {/* Chat and subagent counts are already the headline, so the
                     metrics carry only what it does not say. The soft backdrop
                     keeps them legible when blossoms drift behind. */}
-                <dl
-                  className="grid min-w-0 grid-cols-2 gap-x-5 gap-y-5 rounded-xl bg-background/60 p-4 backdrop-blur-sm sm:grid-cols-4 sm:gap-x-6 lg:mb-1 lg:grid-cols-2 2xl:grid-cols-4"
-                  data-cafe-atrium-overview-metrics="true"
-                >
-                  <Stat
-                    label={uiText("Running", undefined, undefined, uiLocale)}
-                    value={String(filteredMetrics.runningCount)}
-                  />
-                  <Stat
-                    label={uiText("Cache hits", undefined, undefined, uiLocale)}
-                    value={formatCachedShare(usage.cachedShare)}
-                  />
-                  <Stat
-                    label={uiText("Cache saved (USD)", undefined, undefined, uiLocale)}
-                    value={formatCacheSavings(usage.cacheSavings, usage.loaded)}
-                  />
-                  <Stat
-                    label={uiText("Output", undefined, undefined, uiLocale)}
-                    value={usage.loaded ? formatFullTokenCount(usage.outputTokens) : "—"}
-                    detail={
-                      usage.loaded && usage.outputTokens > 0
-                        ? uiPresentation.formatCompactTokenCount(usage.outputTokens)
-                        : undefined
-                    }
-                    detailAriaHidden
-                  />
-                </dl>
+                <div className="min-w-0 rounded-xl bg-background/60 p-4 backdrop-blur-sm lg:mb-1">
+                  <dl
+                    className="grid min-w-0 grid-cols-2 gap-x-5 gap-y-5 sm:grid-cols-4 sm:gap-x-6 lg:grid-cols-2 2xl:grid-cols-4"
+                    data-cafe-atrium-overview-metrics="true"
+                  >
+                    <Stat
+                      label={uiText("Running", undefined, undefined, uiLocale)}
+                      value={String(filteredMetrics.runningCount)}
+                    />
+                    <Stat
+                      label={uiText("Cache hits", undefined, undefined, uiLocale)}
+                      value={formatCachedShare(usage.cachedShare)}
+                    />
+                    <Stat
+                      label={uiText("Cache saved (USD)", undefined, undefined, uiLocale)}
+                      value={formatCacheSavings(usage.cacheSavings, usage.loaded)}
+                    />
+                    <Stat
+                      label={uiText("Output", undefined, undefined, uiLocale)}
+                      value={usage.loaded ? formatFullTokenCount(usage.outputTokens) : "—"}
+                      detail={
+                        usage.loaded && usage.outputTokens > 0
+                          ? uiPresentation.formatCompactTokenCount(usage.outputTokens)
+                          : undefined
+                      }
+                      detailAriaHidden
+                    />
+                  </dl>
+                  {/* The provider filter counts running cards. Usage is a lifetime
+                    ledger and must not imply attribution to that selection. */}
+                  <p className="mt-2 border-t border-border-subtle pt-2 text-2xs text-muted-foreground">
+                    {usage.stale
+                      ? uiText(
+                          "Cache and output · all chats, all time · out of date",
+                          undefined,
+                          undefined,
+                          uiLocale,
+                        )
+                      : uiText(
+                          "Cache and output · all chats, all time",
+                          undefined,
+                          undefined,
+                          uiLocale,
+                        )}
+                  </p>
+                </div>
               </section>
 
               <div
@@ -1411,17 +1485,24 @@ export function TaskAtriumBoard() {
           {/* This is the Settings → Usage implementation in normal document
               flow. The pane above owns scrolling, so the complete graph and
               breakdown stay visible without a second scrollbar or fade mask. */}
-          {usage.loaded && usage.raw ? (
+          {usage.loadError || (usage.loaded && usage.raw) ? (
             <section
-              className={cn("animate-enter-fade rounded-2xl border backdrop-blur-md", glass)}
+              ref={reportRef}
+              tabIndex={-1}
+              aria-label={uiText("Usage · all chats", undefined, undefined, uiLocale)}
+              className={cn(
+                "animate-enter-fade scroll-mt-20 rounded-2xl border backdrop-blur-md outline-none",
+                glass,
+              )}
               data-cafe-atrium-usage-panel="true"
             >
-              <div className="flex items-center gap-3 px-4 pt-3 sm:px-5">
-                <span className="label-overline">
-                  {uiText("Usage · all chats", undefined, undefined, uiLocale)}
-                </span>
-              </div>
-              <MemoizedUsageCostContent usage={usage.raw} />
+              <MemoizedUsageDashboard
+                atrium
+                initial={usage.raw}
+                source={usage.source}
+                stale={usage.stale}
+                loadError={usage.loadError}
+              />
             </section>
           ) : (
             // Mirrors UsageCostContent's toolbar, hero/chart grid and tiles so

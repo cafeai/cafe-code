@@ -1,0 +1,81 @@
+{
+  "format": 1,
+  "cards": [
+    {
+      "id": "tool",
+      "surface": "chat",
+      "title": "Tool call",
+      "simulate": "tool",
+      "blocks": [
+        {
+          "type": "activity",
+          "idle": "Ready",
+          "running": "Reading the project files"
+        },
+        {
+          "type": "frame",
+          "style": "composer",
+          "title": "Composer",
+          "text": "Summarize the changes."
+        }
+      ]
+    },
+    {
+      "id": "approval",
+      "surface": "chat",
+      "title": "Approval",
+      "simulate": "approval",
+      "blocks": [
+        {
+          "type": "activity",
+          "idle": "Ready",
+          "running": "Waiting for your approval"
+        },
+        {
+          "type": "frame",
+          "style": "composer",
+          "title": "Composer",
+          "text": "Summarize the changes."
+        }
+      ]
+    },
+    {
+      "id": "completed",
+      "surface": "chat",
+      "title": "Complete",
+      "simulate": "completed",
+      "blocks": [
+        {
+          "type": "activity",
+          "idle": "Ready",
+          "running": "The reply is ready"
+        },
+        {
+          "type": "frame",
+          "style": "composer",
+          "title": "Composer",
+          "text": "Summarize the changes."
+        }
+      ]
+    },
+    {
+      "id": "quotawarning",
+      "surface": "chat",
+      "title": "Low quota",
+      "simulate": "quotaWarning",
+      "blocks": [
+        {
+          "type": "activity",
+          "idle": "Ready",
+          "running": "The account has 8% left"
+        },
+        {
+          "type": "frame",
+          "style": "composer",
+          "title": "Composer",
+          "text": "Summarize the changes."
+        }
+      ]
+    }
+  ]
+}

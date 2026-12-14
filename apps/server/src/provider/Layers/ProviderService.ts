@@ -44,6 +44,7 @@ import {
   ProviderSteerTurnInput,
   ProviderTaskControlInput,
   ProviderStopSessionInput,
+  ProviderReapIdleCodexSessionInput,
   ProviderReapIdleSessionInput,
   TurnId,
   type ProviderSessionRuntimeStatus,
@@ -3348,12 +3349,13 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
 
   const reapIdleSession = Effect.fn("reapIdleSession")(function* (
     rawInput: ProviderReapIdleSessionInput,
-    provider: "gemini" | "claudeAgent" | undefined,
+    provider: "gemini" | "claudeAgent" | "codex" | undefined,
     operation: string,
   ) {
     const input = yield* decodeInputOrValidationError({
       operation,
-      schema: ProviderReapIdleSessionInput,
+      schema:
+        provider === "codex" ? ProviderReapIdleCodexSessionInput : ProviderReapIdleSessionInput,
       payload: rawInput,
     });
     const routed = yield* resolveRoutableSession({
@@ -3368,6 +3370,27 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       !routed.adapter.reapIdleSession
     )
       return false;
+
+    if (provider === "codex") {
+      // A new turn can finish between the backend inventory and this locked
+      // daemon command. It is idle again, but its new activity restarts the
+      // unload window. A stale daemon must also leave its successor untouched.
+      if (!directory.getBindingWithMetadata || !("observedLastSeenAt" in input)) return false;
+      const current = Option.getOrUndefined(
+        yield* directory.getBindingWithMetadata(input.threadId),
+      );
+      if (
+        !current ||
+        current.provider !== provider ||
+        current.providerInstanceId !== input.providerInstanceId ||
+        current.lastSeenAt !== input.observedLastSeenAt ||
+        (current.status !== "running" && current.status !== "error") ||
+        !matchesThisRuntimeOwner(current) ||
+        !isRecord(current.runtimePayload) ||
+        current.runtimePayload.subagentRuntimeId !== input.runtimeId
+      )
+        return false;
+    }
 
     // Only the exact native owner can admit retirement. The service's thread
     // lifecycle lock excludes a replacement through the directory update.
@@ -4176,16 +4199,46 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         if (routed.adapter.provider !== "claudeAgent" || !routed.adapter.prepareRollbackThread)
           return yield* rewindRefused();
         if (runtimeRestartsInProgress.has(routed.instanceId)) return yield* rewindRefused();
-        const original = (yield* routed.adapter.listSessions()).find(
+        const liveSession = (yield* routed.adapter.listSessions()).find(
           (session) => session.threadId === input.threadId,
         );
-        if (
-          !original ||
-          original.status !== "ready" ||
-          original.activeTurnId ||
-          !original.subagentRuntimeId
-        )
-          return yield* rewindRefused();
+        const persistedPayload = isRecord(routed.binding.runtimePayload)
+          ? routed.binding.runtimePayload
+          : null;
+        const persistedCwd = readPersistedCwd(routed.binding.runtimePayload);
+        const persistedModel = readPersistedString(routed.binding.runtimePayload, "model");
+        const persistedModelSelection = readPersistedModelSelection(routed.binding.runtimePayload);
+        const isCold = liveSession === undefined;
+        let original: ProviderSession | undefined;
+        if (liveSession !== undefined) {
+          original = liveSession;
+          if (original.status !== "ready" || original.activeTurnId || !original.subagentRuntimeId) {
+            return yield* rewindRefused();
+          }
+        } else if (
+          routed.binding.status === "stopped" &&
+          routed.binding.providerInstanceId === routed.instanceId &&
+          persistedPayload?.activeTurnId == null &&
+          persistedCwd !== undefined &&
+          routed.binding.resumeCursor !== undefined &&
+          routed.binding.resumeCursor !== null
+        ) {
+          const sessionTimestamp = DateTime.formatIso(yield* DateTime.now);
+          original = {
+            provider: routed.binding.provider,
+            providerInstanceId: routed.instanceId,
+            threadId: input.threadId,
+            status: "closed",
+            runtimeMode: routed.binding.runtimeMode ?? "full-access",
+            cwd: persistedCwd,
+            ...(persistedModel ? { model: persistedModel } : {}),
+            ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
+            resumeCursor: routed.binding.resumeCursor,
+            createdAt: sessionTimestamp,
+            updatedAt: sessionTimestamp,
+          };
+        }
+        if (!original) return yield* rewindRefused();
         // Compare-and-set the exact durable owner/control before touching the
         // query. All ordinary writers and all later provider operations are now
         // fenced until the matching transaction finishes or definitively aborts.
@@ -4195,6 +4248,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           .prepareRollbackThread(input.threadId, input.numTurns, {
             firstRemovedTurnId: input.firstRemovedTurnId,
             retainedTurnCount: input.retainedTurnCount,
+            ...(isCold ? { coldSession: original } : {}),
           })
           .pipe(
             Effect.catch((error) =>
@@ -4585,6 +4639,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         operation: "ProviderService.stopSession",
         threadId: input.threadId,
         effect: stopSession(input),
+      }),
+    reapIdleCodexSession: (input) =>
+      whileThreadAcceptsProviderWork({
+        operation: "ProviderService.reapIdleCodexSession",
+        threadId: input.threadId,
+        effect: reapIdleSession(input, "codex", "ProviderService.reapIdleCodexSession"),
       }),
     reapIdleGeminiSession: (input) =>
       whileThreadAcceptsProviderWork({

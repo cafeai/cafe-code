@@ -280,6 +280,10 @@ export function preparationStopOwner(thread: Thread | null | undefined) {
       thread.interactionMode,
       thread.subagentLimits,
       thread.codexContextWindowOverride,
+      // JSON arrays otherwise collapse an absent choice and an explicit
+      // reset into null, letting a control outlive the original intent.
+      thread.codexPostTurnPercent !== undefined,
+      thread.codexPostTurnPercent,
       thread.projectId,
       thread.branch,
       thread.worktreePath,

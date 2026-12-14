@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { types } from "node:util";
 import type { UsageAccountingModel, UsageAccountingSnapshot } from "@cafecode/contracts";
 
 /** Native identities never leave this bounded, exact-runtime accounting owner. */
@@ -15,11 +16,18 @@ const fields = [
 ] as const;
 type Counts = Omit<UsageAccountingModel, "model">;
 type DisjointCounts = readonly [number, number, number, number, number];
+type Sample = {
+  readonly counts: DisjointCounts;
+  /** Without a write split, the first column combines fresh input and writes. */
+  readonly writesReported: boolean;
+};
 type Entry = {
   parent: string;
   model: string;
   owner?: string;
-  baseline?: DisjointCounts;
+  baseline?: Sample;
+  /** Most recent incomplete observation, for regression checks only. */
+  lastSparse?: DisjointCounts | undefined;
   anchorNext: boolean;
   blocked: boolean;
   scopeId?: string;
@@ -28,7 +36,10 @@ type Entry = {
 };
 
 function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
+  return value !== null &&
+    typeof value === "object" &&
+    !types.isProxy(value) &&
+    !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
 }
@@ -68,12 +79,29 @@ export function codexChildUsageMetadata(thread: unknown):
 }
 export type CodexChildUsageMetadata = NonNullable<ReturnType<typeof codexChildUsageMetadata>>;
 
-function disjointCounts(value: unknown): DisjointCounts | undefined {
+function usageProperty(value: unknown, key: string): unknown {
   const row = record(value);
   if (!row) return undefined;
-  const values = fields.map((field) =>
-    field === "cacheWriteInputTokens" && row[field] === undefined ? 0 : row[field],
-  );
+  const property = Object.getOwnPropertyDescriptor(row, key);
+  return property && Object.hasOwn(property, "value") ? property.value : undefined;
+}
+
+function disjointCounts(value: unknown): Sample | undefined {
+  const row = record(value);
+  if (!row) return undefined;
+  const prototype = Object.getPrototypeOf(row);
+  if (prototype !== null && prototype !== Object.prototype) return undefined;
+  let writesReported = true;
+  const values = fields.map((field): unknown => {
+    // Only an absent optional field is a sparse observation. Never invoke an
+    // accessor or accept a malformed or inherited value as a missing counter.
+    const property = Object.getOwnPropertyDescriptor(row, field);
+    if (!property && field === "cacheWriteInputTokens") {
+      writesReported = false;
+      return 0;
+    }
+    return property && Object.hasOwn(property, "value") ? property.value : undefined;
+  });
   if (
     !values.every((count) => typeof count === "number" && Number.isSafeInteger(count) && count >= 0)
   )
@@ -85,11 +113,26 @@ function disjointCounts(value: unknown): DisjointCounts | undefined {
     number,
     number,
   ];
-  if (cached > input - write || reasoning > output) return undefined;
+  if (cached > input - write || reasoning > output || !Number.isSafeInteger(input + output))
+    return undefined;
   // Independent monotonic categories prevent a later cache/output correction
   // from reclassifying already settled spend. `totalTokens` is intentionally
   // ignored: native context-full recovery can synthesize that estimate.
-  return [input - cached - write, cached, write, output - reasoning, reasoning];
+  return {
+    counts: [input - cached - write, cached, write, output - reasoning, reasoning],
+    writesReported,
+  };
+}
+
+/** During a gap, only the sum of fresh input and writes is known. Validate
+ * that sum and each still-independent column on both edges of the gap. */
+function combinedRegression(next: DisjointCounts, previous: DisjointCounts): boolean {
+  return (
+    next[0] + next[2] < previous[0] + previous[2] ||
+    next[1] < previous[1] ||
+    next[3] < previous[3] ||
+    next[4] < previous[4]
+  );
 }
 
 function fromDisjoint(values: DisjointCounts): Counts | undefined {
@@ -191,7 +234,7 @@ export function makeCodexChildUsageAccounting() {
         if (metadata) observeMetadata(metadata, input.rootId);
         return undefined;
       }
-      const id = identity(payload?.threadId);
+      const id = identity(usageProperty(payload, "threadId"));
       if (!id || id === input.rootId || !owned(id, input.rootId, input.routes)) return undefined;
       const entry = entries.get(id)!;
       const owner = input.routes.get(id)!;
@@ -213,35 +256,61 @@ export function makeCodexChildUsageAccounting() {
         return undefined;
       }
       if (input.method !== "thread/tokenUsage/updated") return undefined;
-      const counters = disjointCounts(record(payload?.tokenUsage)?.total);
-      if (!counters) {
+      const sample = disjointCounts(usageProperty(usageProperty(payload, "tokenUsage"), "total"));
+      if (!sample) {
         entry.blocked = true;
         return undefined;
       }
-      if (entry.baseline === undefined) {
-        entry.baseline = counters;
+      const baseline = entry.baseline;
+      if (!baseline) {
+        entry.baseline = sample;
         entry.anchorNext = false;
         return undefined;
       }
-      if (counters.some((value, i) => value < entry.baseline![i]!)) {
+      const counters = sample.counts;
+      const previousCounts = baseline.counts;
+      if (combinedRegression(counters, entry.lastSparse ?? previousCounts)) {
+        entry.blocked = true;
+        return undefined;
+      }
+      // Legacy streams can start with a zero snapshot, then omit writes on
+      // every response. Preserve their combined input accounting. Once the
+      // provider has actually split non-read input, a gap cannot imply zero
+      // writes. Keep the last full baseline and defer settlement until the
+      // next full total, without growing a queue or consuming a model anchor.
+      const hadNonReadInput = previousCounts[0] + previousCounts[2] > 0;
+      if (!sample.writesReported && baseline.writesReported && hadNonReadInput) {
+        entry.lastSparse = counters;
+        return undefined;
+      }
+      entry.lastSparse = undefined;
+      // A newly supplied positive write count may include unclassified
+      // historical input. Anchor that first split without repricing history.
+      // With no prior non-read input or no writes, the split is unambiguous.
+      const firstSplit = !baseline.writesReported && hadNonReadInput && counters[2] > 0;
+      if (!firstSplit && (counters[0] < previousCounts[0] || counters[2] < previousCounts[2])) {
         // Cannot distinguish a reset from late old snapshots. Never lower a
         // watermark or guess a new epoch and risk billing the same bytes twice.
         entry.blocked = true;
         return undefined;
       }
-      if (entry.anchorNext) {
-        entry.baseline = counters;
+      if (firstSplit || entry.anchorNext) {
+        entry.baseline = sample;
         entry.anchorNext = false;
         return undefined;
       }
       const delta = fromDisjoint(
-        counters.map((value, i) => value - entry.baseline![i]!) as unknown as DisjointCounts,
+        counters.map((value, i) => value - previousCounts[i]!) as unknown as DisjointCounts,
       );
       if (!delta) {
         entry.blocked = true;
         return undefined;
       }
-      if (delta.inputTokens === 0 && delta.outputTokens === 0) return undefined;
+      if (delta.inputTokens === 0 && delta.outputTokens === 0) {
+        // Equal counts can still confirm the first explicit zero-write split.
+        entry.baseline = sample;
+        return undefined;
+      }
       const nextRuntimeProcessed = runtimeProcessedTokens + delta.inputTokens + delta.outputTokens;
       if (!Number.isSafeInteger(nextRuntimeProcessed)) {
         entry.blocked = true;
@@ -284,7 +353,7 @@ export function makeCodexChildUsageAccounting() {
         entry.blocked = true;
         return undefined;
       }
-      entry.baseline = counters;
+      entry.baseline = sample;
       entry.totals = totals;
       runtimeProcessedTokens = nextRuntimeProcessed;
       entry.scopeId ??= randomUUID();

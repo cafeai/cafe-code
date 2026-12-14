@@ -167,11 +167,12 @@ and the persisted 20–80% ratio limits. Pointer and keyboard resizing share tho
 bounds so a drag cannot trigger responsive isolation and unmount its own handle.
 Viewport projection fits saved ratios without mutating the stored preferences;
 only an explicit resize changes them. Subtree minima account for split direction
-and ratio limits, including unbalanced nested layouts. Responsive single-pane
-mode is based on whether any valid arrangement of the existing tree can fit
-(with the existing 760px narrow-window breakpoint), not whether the saved ratios
-happen to produce a small pane. This recovers previously stranded layouts and
-retains their preferences when the window grows again. The existing focus/restore
+and ratio limits, including unbalanced nested layouts. Prefer the saved axes.
+If they cannot fit, try turning one nested divider, then both if necessary,
+while retaining the main split, child order and divider identities. At most
+four groups give three alternative arrangements. These adjustments last only
+for the current viewport. A vertical stack can fit below 760px wide on desktop.
+Compact web navigation still shows one chat. The existing focus/restore
 icon and menu use the same restoration state; an actually undersized window
 disables restoration with an explanation instead of offering a no-op control.
 

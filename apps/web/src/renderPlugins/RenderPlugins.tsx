@@ -81,7 +81,11 @@ export function PluginSurface({
       const compiled = visuals && compileVisuals(visuals, scope, index);
       if (compiled) rules.push(compiled.css);
       return {
-        visuals: compiled && { prefix: compiled.prefix, layers: visuals?.layers },
+        visuals: compiled && {
+          prefix: compiled.prefix,
+          layers: visuals?.layers,
+          signals: compiled.signals,
+        },
         id: plugin.id,
         cornerSparkle: scope === "app" && plugin.slots.darkTheme?.cornerSparkle !== undefined,
         railCompanion: plugin.slots.darkTheme?.railCompanion,

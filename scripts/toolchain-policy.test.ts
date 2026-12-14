@@ -365,10 +365,10 @@ describe("repository toolchain policy", () => {
     const stagePackage = readJson("packaging/desktop-runtime/package.json");
     const desktopDependencies = readStringMap(desktopPackage.dependencies);
     const serverDependencies = readStringMap(serverPackage.dependencies);
-    // The patch parser is compiled into the backend; the API SDK is provided
-    // only as the Agent SDK's development/type peer in the staged workspace.
-    // Actual isolated runtime qualification covers both deliberate omissions.
-    const compiledOrDevelopmentOnly = new Set(["@pierre/diffs", "@anthropic-ai/sdk"]);
+    // The API SDK is provided only as the Agent SDK's development/type peer in
+    // the staged workspace. Actual isolated runtime qualification covers that
+    // deliberate omission.
+    const compiledOrDevelopmentOnly = new Set(["@anthropic-ai/sdk"]);
     const expectedDependencies = Object.fromEntries(
       Object.entries({ ...serverDependencies, ...desktopDependencies }).filter(
         ([name, spec]) =>

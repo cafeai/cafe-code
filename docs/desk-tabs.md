@@ -1,6 +1,6 @@
 # Desk and chat tabs
 
-Last updated: 2026-11-06 03:37:30 PST (UTC-0800)
+Last updated: 2026-12-14 02:24:13 JST (UTC+0900)
 
 Use **Projects** to browse the saved project/chat catalog, including the separate
 **Chats** section for conversations without a project. Use **Desk** to
@@ -97,6 +97,12 @@ remains a separate desktop smoke check.
   to that group. Escape or dropping outside the workspace cancels the move.
 - Use a tab's right-click menu or the group's `…` button for close, close others,
   close right, close all, reopen, split, move, merge and focus actions.
+- Choose **Filter** to find chats across all Desk panes, including members of
+  collapsed groups. **Needs you** finds approvals, questions and plans ready
+  for review. **Running** includes connections in progress and background
+  work. **Failed** keeps failures visible even after you read them. Select a
+  result to jump to that chat, or choose **Clear Desk filter** to restore the
+  list without closing tabs or changing group expansion.
 - Choose **Clear** at the top of the Desk sidebar (beside the open-chats icon) to close idle
   tabs across panes and dismiss an unsent draft editor. Chats that are starting,
   running, doing background work, or waiting for an approval or answer stay open.
@@ -152,8 +158,11 @@ remains a separate desktop smoke check.
   focus/restore icon to expand one group and return to the split layout. Saved
   ratios that no longer fit are adjusted for display without losing your layout
   preference. The focus icon appears only when there is more than one group (or a
-  group is still focused). If the window cannot fit all groups, the restore icon explains
-  that you need to enlarge the window; the split returns once there is room.
+  group is still focused). If three columns no longer fit, Desk can temporarily
+  stack the nested pair, keeping the same chats and your saved layout. Widening
+  the window brings the columns back. If there is too little space even for
+  that, enlarge the window or collapse the sidebar to make room. Use **Restore
+  layout** to leave a group you explicitly focused.
 - Click a sidebar row's pencil or press F2 on a tab/row to rename an existing chat.
   Top tabs show only an always-visible close X; rename also remains in their
   right-click menu. Group names fill a flat section of the tab bar beside their

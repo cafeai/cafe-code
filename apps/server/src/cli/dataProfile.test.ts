@@ -173,7 +173,6 @@ it.layer(NodeServices.layer)("explicit data profiles", (it) => {
           "dbPath",
           "settingsPath",
           "secretsDir",
-          "worktreesDir",
           "providerStatusCacheDir",
         ] as const) {
           expect(watch[key]).toBe(built[key]);

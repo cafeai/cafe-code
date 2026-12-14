@@ -135,6 +135,7 @@ export interface RemoteMcpProxyRuntime {
 }
 
 export interface GlobalMcpSessionStdioBinding {
+  readonly updatedAt?: string;
   readonly id: GlobalMcpServerId;
   readonly name: GlobalMcpServerName;
   readonly transport: "stdio";
@@ -145,6 +146,7 @@ export interface GlobalMcpSessionStdioBinding {
 }
 
 export interface GlobalMcpSessionHttpBinding {
+  readonly updatedAt?: string;
   readonly id: GlobalMcpServerId;
   readonly name: GlobalMcpServerName;
   readonly transport: "http";
@@ -156,6 +158,12 @@ export interface GlobalMcpSessionHttpBinding {
 export type GlobalMcpSessionServerBinding =
   | GlobalMcpSessionStdioBinding
   | GlobalMcpSessionHttpBinding;
+
+// Never spread launch records here. Commands, environment values, grant URLs
+// and headers are private to the exact adapter that owns the binding.
+export function globalMcpSelection(servers: readonly GlobalMcpSessionServerBinding[]) {
+  return servers.flatMap(({ id, updatedAt }) => (updatedAt ? [{ id, updatedAt }] : []));
+}
 
 export interface GlobalMcpSessionBindings {
   readonly servers: ReadonlyArray<GlobalMcpSessionServerBinding>;
@@ -601,6 +609,7 @@ export const makeGlobalMcpSessionBindings = (input: {
       if (entry.transport === "stdio") {
         servers.push({
           id: entry.id,
+          updatedAt: entry.updatedAt,
           name: entry.name,
           transport: "stdio",
           command: entry.command,
@@ -618,6 +627,7 @@ export const makeGlobalMcpSessionBindings = (input: {
         revokers.push(grant.revoke);
         servers.push({
           id: entry.id,
+          updatedAt: entry.updatedAt,
           name: entry.name,
           transport: "http",
           url: grant.url,
@@ -628,6 +638,7 @@ export const makeGlobalMcpSessionBindings = (input: {
         // Fallback when no proxy runtime is mounted (e.g. isolated unit tests).
         servers.push({
           id: entry.id,
+          updatedAt: entry.updatedAt,
           name: entry.name,
           transport: "http",
           url: entry.url,

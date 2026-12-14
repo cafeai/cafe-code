@@ -1,6 +1,7 @@
 import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
-import type { ContextMenuItem } from "@cafecode/contracts";
+import type { ContextMenuItem, ScopedThreadRef } from "@cafecode/contracts";
+import { create } from "zustand";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { readLocalApi } from "../../localApi";
 import type { ThreadRouteTarget } from "../../threadRoutes";
@@ -16,14 +17,34 @@ import { readDeskTabMetadata } from "./useDeskTabMetadata";
 // A row and its top tab can represent the same chat. Share only pending action
 // identity, never provider state, so reopening the other menu cannot duplicate
 // a confirmed destructive operation while its acknowledgement is pending.
-const pendingActions = new Set<string>();
+type ActionPhase = "pending" | "deleting";
+const usePendingActions = create<ReadonlyMap<string, ActionPhase>>(() => new Map());
+
+function actionKey(ref: ScopedThreadRef) {
+  return JSON.stringify([ref.environmentId, ref.threadId]);
+}
+
+function setActionPhase(key: string, phase: ActionPhase | null) {
+  // Always read the latest snapshot. Independent chats may finish out of order
+  // or their sidebar and tab may remount while a native dialog is open.
+  const next = new Map(usePendingActions.getState());
+  if (phase === null) next.delete(key);
+  else next.set(key, phase);
+  usePendingActions.setState(next, true);
+}
+
+export function useDeskDeletionLabel(ref: ScopedThreadRef | null) {
+  const uiLocale = useUiLocale();
+  const key = ref ? actionKey(ref) : null;
+  const deleting = usePendingActions((actions) => key !== null && actions.get(key) === "deleting");
+  return deleting ? uiText("Deleting chat…", undefined, undefined, uiLocale) : undefined;
+}
 
 function items(target: ThreadRouteTarget): ContextMenuItem[] {
   const metadata = readDeskTabMetadata(target);
   if (!metadata.threadRef || !metadata.exists) return [];
-  const pending = pendingActions.has(
-    JSON.stringify([metadata.threadRef.environmentId, metadata.threadRef.threadId]),
-  );
+  const phase = usePendingActions.getState().get(actionKey(metadata.threadRef));
+  const pending = phase !== undefined;
   return [
     {
       id: "duplicate",
@@ -37,7 +58,7 @@ function items(target: ThreadRouteTarget): ContextMenuItem[] {
     { id: "delete", label: uiText("Move to Trash"), destructive: true, disabled: pending },
     {
       id: "delete-forever",
-      label: uiText("Delete permanently…"),
+      label: phase === "deleting" ? uiText("Deleting chat…") : uiText("Delete permanently…"),
       destructive: true,
       disabled: pending,
     },
@@ -89,9 +110,9 @@ export function useDeskChatActions() {
     const ref = metadata.threadRef;
     const api = readLocalApi();
     if (!ref || !metadata.exists || !api) return true;
-    const key = JSON.stringify([ref.environmentId, ref.threadId]);
-    if (pendingActions.has(key)) return true;
-    pendingActions.add(key);
+    const key = actionKey(ref);
+    if (usePendingActions.getState().has(key)) return true;
+    setActionPhase(key, "pending");
     try {
       if (action === "duplicate") {
         if (metadata.canDuplicate) await duplicateThread(ref);
@@ -131,6 +152,9 @@ export function useDeskChatActions() {
           ))
         )
           return true;
+        // Consent can be declined. Show progress only after a positive answer,
+        // and retain it through the stop, soft deletion and purge acknowledgement.
+        setActionPhase(key, "deleting");
         // Retain the established soft-delete navigation and session stop.
         // If final purge fails, recovery evidence remains in Trash;
         // do not silently retry an indeterminate destructive acknowledgement.
@@ -163,7 +187,7 @@ export function useDeskChatActions() {
         }),
       );
     } finally {
-      pendingActions.delete(key);
+      setActionPhase(key, null);
     }
     return true;
   };

@@ -1,4 +1,4 @@
-import type { Visuals, VisualTarget } from "@cafecode/shared/renderPlugins";
+import { isVisualSignal, type Visuals, type VisualTarget } from "@cafecode/shared/renderPlugins";
 import { fonts, vectorImage, drawPath, paint } from "./paint";
 import paletteCss from "./palette.css?inline";
 
@@ -67,6 +67,19 @@ function root(scope: Scope, scheme?: Rule["scheme"]) {
   );
 }
 
+// Keep the existing running/idle attribute intact. Other states can overlap,
+// e.g. an approval during a tool call. Claude's allowance subscription belongs
+// to the visible meter, so scope its warning to the enclosing view.
+function activitySelector(scope: Scope, state: Rule["state"]) {
+  if (state === "running" || state === "idle")
+    return `[data-visual-running="${state === "running"}"]`;
+  if (!isVisualSignal(state)) return "";
+  const signal = `[data-visual-state~="${state}"]`;
+  return scope === "app" && state === "quotaWarning"
+    ? `:is(${signal},[data-visual-running]:where(:has([data-visual-quota-warning])))`
+    : signal;
+}
+
 function selector(scope: Scope, name: string, scheme?: Rule["scheme"], state?: Rule["state"]) {
   const base = root(scope, scheme);
   if (scope === "preview") {
@@ -75,14 +88,17 @@ function selector(scope: Scope, name: string, scheme?: Rule["scheme"], state?: R
     if (name === targets.settings) name = "[data-visual-sample=panel]";
   }
   const control = state === "hover" ? ":hover" : state === "focus" ? ":focus-within" : "";
-  const activity =
-    state === "running" || state === "idle"
-      ? `[data-visual-running="${state === "running"}"] `
-      : "";
-  if (scope === "app" && name === targets.rail && activity)
-    return base + " " + name + activity.trim();
+  const activity = activitySelector(scope, state);
+  // A plan may finish individual steps while the root turn is still busy.
+  // Never mark the other steps complete when the overall turn finishes.
+  if (scope === "app" && name === targets.task && state === "completed")
+    return (
+      base +
+      ' [data-composer-task-progress-step][data-task-status="completed"]:not(:where([data-visual-preview] *))'
+    );
+  if (scope === "app" && name === targets.rail && activity) return base + " " + name + activity;
   const exclude = scope === "app" && name ? ":not(:where([data-visual-preview] *))" : "";
-  return `${base}${name ? " " : ""}${activity}${name}${control}${exclude}`;
+  return `${base}${name ? " " : ""}${activity ? activity + " " : ""}${name}${control}${exclude}`;
 }
 
 const repeats = { tile: "repeat", once: "no-repeat", horizontal: "repeat-x", vertical: "repeat-y" };
@@ -211,5 +227,8 @@ export function compileVisuals(visuals: Visuals, scope: Scope, index: number) {
     rules.push(decoration(scope, layer, `${prefix}-${i}`, ref)),
   );
   rules.push("}");
-  return { css: rules.join("\n"), prefix };
+  const signals = [...(visuals.styles ?? []), ...(visuals.layers ?? [])]
+    .map((rule) => rule.state)
+    .filter(isVisualSignal);
+  return { css: rules.join("\n"), prefix, signals };
 }

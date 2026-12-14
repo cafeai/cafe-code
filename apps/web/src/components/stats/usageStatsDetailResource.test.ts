@@ -6,22 +6,44 @@ const mock = vi.hoisted(() => ({
   read: vi.fn<() => Promise<UsageStatsGetResult>>(),
   reconnect: null as null | ((event: { reconnected: boolean }) => void),
   close: vi.fn(),
+  registry: new Set<() => void>(),
+  lookup: vi.fn<() => object | null>(),
 }));
 vi.mock("~/environments/workspace", () => ({
   readWorkspaceEnvironmentId: () => null,
   useWorkspaceEnvironmentId: () => null,
 }));
 vi.mock("~/environments/runtime", () => ({
-  requireEnvironmentConnection: () => ({
+  requireEnvironmentConnection(id: EnvironmentId) {
+    if (id !== "usage-controller") throw new Error("unexpected workspace");
+    const connection = mock.lookup();
+    if (!connection) throw new Error("offline");
+    return connection;
+  },
+  readEnvironmentConnection: (id: EnvironmentId) =>
+    id === "usage-controller" ? mock.lookup() : null,
+  subscribeEnvironmentConnections(listener: () => void) {
+    mock.registry.add(listener);
+    return () => mock.registry.delete(listener);
+  },
+}));
+
+function connectionFor(read: typeof mock.read) {
+  return {
     client: {
-      server: { getUsageStats: mock.read },
+      server: { getUsageStats: read },
       subscribeConnectionOpened: (listener: typeof mock.reconnect) => {
         mock.reconnect = listener;
         return mock.close;
       },
     },
-  }),
-}));
+  };
+}
+
+function changeConnection(next: object | null) {
+  mock.lookup.mockReturnValue(next);
+  for (const listener of mock.registry) listener();
+}
 const owned: Array<() => void> = [];
 const usage = {
   days: [],
@@ -32,6 +54,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   mock.reconnect = null;
+  mock.lookup.mockReturnValue(connectionFor(mock.read));
   vi.stubGlobal("window", {
     setInterval: (...args: Parameters<typeof setInterval>) => setInterval(...args),
     clearInterval: (id: ReturnType<typeof setInterval>) => clearInterval(id),
@@ -78,6 +101,7 @@ it("single-flights readers and retires its clock and connection on reset", async
   resource.reset();
   expect(vi.getTimerCount()).toBe(0);
   expect(mock.close).toHaveBeenCalledOnce();
+  expect(mock.registry.size).toBe(0);
 });
 it("does not overlap interval reads and queues one reconnect refresh", async () => {
   mock.read.mockResolvedValue(usage);
@@ -124,4 +148,67 @@ it("publishes opaque failure state and recovers on a fresh observed reconnect", 
   mock.reconnect?.({ reconnected: true });
   await ready.promise;
   expect(resource.getSnapshot().data).toBe(usage);
+});
+
+it("retires a removed connection without waiting for it or accepting its late result", async () => {
+  const initial = connectionFor(mock.read);
+  mock.lookup.mockReturnValue(initial);
+  mock.read.mockResolvedValue(usage);
+  const resource = fixture();
+  await loaded(resource);
+  const retiredReconnect = mock.reconnect;
+  const old = deferred<UsageStatsGetResult>();
+  mock.read.mockReturnValueOnce(old.promise);
+  // Unrelated registry notifications must neither resubscribe nor poll.
+  changeConnection(initial);
+  expect(mock.read).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(mock.read).toHaveBeenCalledTimes(2);
+  changeConnection(null);
+  expect(mock.close).toHaveBeenCalledOnce();
+  expect(resource.getSnapshot()).toMatchObject({ data: usage, phase: "stale", source: null });
+
+  const fresh = { ...usage, asOfMs: 42 };
+  const replacement = vi.fn<() => Promise<UsageStatsGetResult>>().mockResolvedValue(fresh);
+  const updated = deferred<void>();
+  owned.push(
+    resource.subscribe(() => {
+      if (resource.getSnapshot().data === fresh) updated.resolve();
+    }),
+  );
+  changeConnection(connectionFor(replacement));
+  await updated.promise;
+  expect(resource.getSnapshot().phase).toBe("ready");
+  retiredReconnect?.({ reconnected: true });
+  old.resolve({ ...usage, asOfMs: 1000 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(replacement).toHaveBeenCalledOnce();
+  expect(resource.getSnapshot().data).toBe(fresh);
+  expect(resource.getDiagnostics().successCount).toBe(2);
+  mock.reconnect?.({ reconnected: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(replacement).toHaveBeenCalledTimes(2);
+  expect(mock.read).toHaveBeenCalledTimes(2);
+});
+
+it("observes registration after mounting an offline workspace and drops a late failure on reset", async () => {
+  mock.lookup.mockReturnValue(null);
+  const resource = fixture();
+  const failed = deferred<void>();
+  owned.push(
+    resource.subscribe(() => {
+      if (resource.getSnapshot().phase === "error") failed.resolve();
+    }),
+  );
+  await failed.promise;
+  const pending = deferred<UsageStatsGetResult>();
+  mock.read.mockReturnValue(pending.promise);
+  changeConnection(connectionFor(mock.read));
+  expect(mock.read).toHaveBeenCalledOnce();
+  resource.reset();
+  pending.reject(new Error("disposed"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(resource.getSnapshot().phase).toBe("idle");
+  expect(resource.getDiagnostics().attemptCount).toBe(0);
+  expect(mock.registry.size).toBe(0);
 });

@@ -94,6 +94,7 @@ const harness = vi.hoisted(() => {
 // bootstrap graph would escape the isolated runtime/settings modules below.
 vi.mock("../../environments/workspace", () => ({
   useWorkspaceEnvironmentId: () => harness.state.activeEnvironmentId,
+  readWorkspaceEnvironmentId: () => harness.state.activeEnvironmentId,
 }));
 
 vi.mock("../../hooks/useSettings", () => ({
@@ -115,9 +116,6 @@ vi.mock("../../store", () => ({
 vi.mock("../../environments/runtime/service", () => ({
   retainThreadDetailSubscription: () => () => {},
 }));
-// Card status reuses the sidebar's ThreadStatusLabel; its module also hosts
-// git-status row helpers whose transport is irrelevant to this fixture.
-vi.mock("../../lib/gitStatusState", () => ({ useGitStatus: () => ({ data: null }) }));
 
 vi.mock("../stats/useUsageCostSummary", () => ({
   useUsageCostSummary: () => ({ loaded: false, raw: null }),

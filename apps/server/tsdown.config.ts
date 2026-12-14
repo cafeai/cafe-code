@@ -15,6 +15,7 @@ import { publishSourceDebugBuildManifest } from "../../packages/shared/src/sourc
 import {
   publishApplicationBuildVersionManifest,
   readApplicationOutputFile,
+  readSourceBuildRevision,
   resolveApplicationBuildVersion,
 } from "../../packages/shared/src/applicationBuildVersion.ts";
 import packageJson from "./package.json" with { type: "json" };
@@ -71,6 +72,7 @@ export default defineConfig([
     // with the selected artifact even when source manifests have not been bumped.
     define: {
       __CAFE_CODE_BUILD_VERSION__: JSON.stringify(applicationVersion),
+      __CAFE_SOURCE_REVISION__: JSON.stringify(readSourceBuildRevision(import.meta.dirname)),
       __CAFE_RELAY_VIEWER_MANIFEST_DIGEST__:
         JSON.stringify(relayViewerManifestDigest) ?? "undefined",
     },
@@ -147,12 +149,7 @@ export default defineConfig([
       },
     },
     deps: {
-      // The backend needs only patch parsing. Bundling this side-effect-aware
-      // package lets the compiler discard its browser renderers/highlighters.
-      alwaysBundle: (id) =>
-        internalPackagePrefixes.some((prefix) => id.startsWith(prefix)) ||
-        id === "@pierre/diffs" ||
-        id.startsWith("@pierre/diffs/"),
+      alwaysBundle: (id) => internalPackagePrefixes.some((prefix) => id.startsWith(prefix)),
       onlyBundle: false,
     },
     // The server package publishes CLI/runtime entrypoints, not a typed library API.

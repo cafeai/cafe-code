@@ -599,7 +599,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         resolved.logsDir,
         resolved.providerLogsDir,
         resolved.attachmentsDir,
-        resolved.worktreesDir,
         path.dirname(resolved.serverLogPath),
         path.dirname(resolved.serverTracePath),
       ]) {

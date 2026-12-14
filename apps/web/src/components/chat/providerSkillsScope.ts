@@ -35,6 +35,13 @@ export function providerSkillsScopeRevision(input: {
     input.cwd,
     configurationIdentity(configuration),
     input.snapshot?.enabled,
-    input.snapshot?.auth,
+    // A primary Claude result can renew the advisory expiry on every turn.
+    // It is not a login change. Including it here cancelled an in-flight
+    // allowance read and cached that interruption for the full minute. Keep
+    // the account fields and every existing configuration/owner fence.
+    input.snapshot?.auth?.status,
+    input.snapshot?.auth?.type,
+    input.snapshot?.auth?.email,
+    input.snapshot?.auth?.label,
   ]);
 }

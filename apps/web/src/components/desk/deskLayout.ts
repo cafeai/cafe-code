@@ -110,6 +110,43 @@ export function fitDeskLayout(layout: DeskLayout, size: DeskSize): DeskLayout | 
     : { ...layout, ratio, children: [first, second] };
 }
 
+// Retain the tree, group order and divider identities. Only the displayed
+// direction of a nested divider may change. A resize still addresses the
+// same two groups, and neither focus nor a window resize writes new axes.
+function turnNestedSplits(node: DeskLayout, ids: readonly string[]): DeskLayout {
+  if (node.kind === "leaf") return node;
+  return {
+    ...node,
+    axis: ids.includes(node.id) ? (node.axis === "x" ? "y" : "x") : node.axis,
+    children: [turnNestedSplits(node.children[0], ids), turnNestedSplits(node.children[1], ids)],
+  };
+}
+
+/**
+ * Fit the saved layout first, even if that means clamping extreme ratios.
+ * For example, three columns need 1140px. At 1000×700 we can still show
+ * every chat by stacking just the nested pair in its original column.
+ * Keep the user's main split direction and the same pane size guarantees.
+ */
+export function fitDeskViewport(layout: DeskLayout, size: DeskSize): DeskLayout | null {
+  const preferred = fitDeskLayout(layout, size);
+  if (preferred || layout.kind === "leaf" || !validDeskSize(size)) return preferred;
+
+  // Four groups allow at most two nested dividers. Try the smallest change
+  // first, preferring deeper dividers, and only then change both together.
+  // Never search an unbounded list of combinations on every resize event.
+  const nested = projectDeskLayout(layout)
+    .dividers.slice(1)
+    .map(({ node }) => node.id)
+    .toReversed();
+  if (nested.length > 2) return null;
+  for (const id of nested) {
+    const fitted = fitDeskLayout(turnNestedSplits(layout, [id]), size);
+    if (fitted) return fitted;
+  }
+  return nested.length === 2 ? fitDeskLayout(turnNestedSplits(layout, nested), size) : null;
+}
+
 export interface DeskRect {
   x: number;
   y: number;

@@ -37,6 +37,39 @@ describe("Claude get_usage allowance projection", () => {
       ["weekly_all", 18.25, "2026-10-20T11:00:00.000Z"],
     ]);
   });
+  it("refines known windows and model quotas only with consistent own percentages", () => {
+    const accessor = Object.defineProperty(
+      { utilization: 55, resets_at: null },
+      "utilization_precise",
+      {
+        get() {
+          throw new Error("unexpected quota getter");
+        },
+      },
+    );
+    const report = mapClaudeAccountQuotaReport(
+      {
+        rate_limits_available: true,
+        rate_limits: {
+          five_hour: { utilization: 12, utilization_precise: 12.3, resets_at: null },
+          seven_day: accessor,
+          seven_day_opus: { utilization: null, utilization_precise: 0, resets_at: null },
+          model_scoped: [
+            { display_name: "Fable", utilization: 80, utilization_precise: 79.8, resets_at: null },
+            { display_name: "Opus", utilization: 99, utilization_precise: 0.99, resets_at: null },
+            {
+              display_name: "Future",
+              utilization: 100,
+              utilization_precise: 100.1,
+              resets_at: null,
+            },
+          ],
+        },
+      },
+      observedAt,
+    );
+    expect(report?.meters?.map((item) => item.usedPercent)).toEqual([12.3, 55, 79.8, 99, 100]);
+  });
   it("preserves current model-only allowances in native order without inventing unknown utilization", () => {
     const report = mapClaudeAccountQuotaReport(
       {

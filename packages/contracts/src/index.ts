@@ -40,7 +40,7 @@ export * from "./server.ts";
 export * from "./settings.ts";
 export * from "./devicePreferences.ts";
 export * from "./workspaceState.ts";
-export * from "./git.ts";
+export * from "./textGeneration.ts";
 export * from "./vcs.ts";
 export * from "./sourceControl.ts";
 export * from "./orchestration.ts";

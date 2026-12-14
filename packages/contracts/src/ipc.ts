@@ -6,26 +6,6 @@ import type {
   ProviderRespondToInteractionInput,
   ProviderResolveInteractionUrlInput,
 } from "./providerInteraction.ts";
-import type {
-  VcsSwitchRefInput,
-  VcsSwitchRefResult,
-  VcsCreateRefInput,
-  GitPreparePullRequestThreadInput,
-  GitPreparePullRequestThreadResult,
-  GitPullRequestRefInput,
-  VcsCreateWorktreeInput,
-  VcsCreateWorktreeResult,
-  VcsInitInput,
-  VcsListRefsInput,
-  VcsListRefsResult,
-  VcsPullInput,
-  VcsPullResult,
-  VcsRemoveWorktreeInput,
-  GitResolvePullRequestResult,
-  VcsStatusInput,
-  VcsStatusResult,
-  VcsCreateRefResult,
-} from "./git.ts";
 import type { FilesystemBrowseInput, FilesystemBrowseResult } from "./filesystem.ts";
 import type { SavePngInput, SavePngResult } from "./imageExport.ts";
 import type { DesktopAppIconState, SetDesktopAppIconInput } from "./appIcon.ts";
@@ -65,12 +45,7 @@ import type {
   McpAppReply,
   McpAppConsentDetailsInput,
 } from "./mcpApps.ts";
-import type {
-  ProjectSearchEntriesInput,
-  ProjectSearchEntriesResult,
-  ProjectWriteFileInput,
-  ProjectWriteFileResult,
-} from "./project.ts";
+import type { ProjectWriteFileInput, ProjectWriteFileResult } from "./project.ts";
 import type { ProviderInstanceId } from "./providerInstance.ts";
 import type { ProviderSkillsInput, ProviderSkillsResult } from "./providerSkills.ts";
 import type { ProviderUsageResetInput, ProviderUsageResetResult } from "./providerUsageReset.ts";
@@ -335,6 +310,8 @@ export const DesktopSourceUpdateStatusSchema = Schema.Literals([
 export const DesktopSourceUpdateTrackedBranchSchema = Schema.Literals(["main", "dev"]);
 
 export interface DesktopSourceUpdateState {
+  /** Display-only observation, scoped to this desktop’s current Debug daemon. */
+  daemonBuild?: { readonly version: string; readonly revision: string | null };
   status: DesktopSourceUpdateStatus;
   branch: string | null;
   trackedBranch: DesktopSourceUpdateTrackedBranch | null;
@@ -348,6 +325,14 @@ export interface DesktopSourceUpdateState {
 }
 
 export const DesktopSourceUpdateStateSchema = Schema.Struct({
+  daemonBuild: Schema.optionalKey(
+    Schema.Struct({
+      version: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9.+-]{1,128}$/u)),
+      revision: Schema.NullOr(
+        Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u)),
+      ),
+    }),
+  ),
   status: DesktopSourceUpdateStatusSchema,
   branch: Schema.NullOr(Schema.String),
   trackedBranch: Schema.NullOr(DesktopSourceUpdateTrackedBranchSchema),
@@ -822,7 +807,6 @@ export interface EnvironmentApi {
     ) => () => void;
   };
   projects: {
-    searchEntries: (input: ProjectSearchEntriesInput) => Promise<ProjectSearchEntriesResult>;
     writeFile: (input: ProjectWriteFileInput) => Promise<ProjectWriteFileResult>;
   };
   filesystem: {
@@ -835,29 +819,6 @@ export interface EnvironmentApi {
     cloneRepository: (
       input: SourceControlCloneRepositoryInput,
     ) => Promise<SourceControlCloneRepositoryResult>;
-  };
-  vcs: {
-    listRefs: (input: VcsListRefsInput) => Promise<VcsListRefsResult>;
-    createWorktree: (input: VcsCreateWorktreeInput) => Promise<VcsCreateWorktreeResult>;
-    removeWorktree: (input: VcsRemoveWorktreeInput) => Promise<void>;
-    createRef: (input: VcsCreateRefInput) => Promise<VcsCreateRefResult>;
-    switchRef: (input: VcsSwitchRefInput) => Promise<VcsSwitchRefResult>;
-    init: (input: VcsInitInput) => Promise<void>;
-    pull: (input: VcsPullInput) => Promise<VcsPullResult>;
-    refreshStatus: (input: VcsStatusInput) => Promise<VcsStatusResult>;
-    onStatus: (
-      input: VcsStatusInput,
-      callback: (status: VcsStatusResult) => void,
-      options?: {
-        onResubscribe?: () => void;
-      },
-    ) => () => void;
-  };
-  git: {
-    resolvePullRequest: (input: GitPullRequestRefInput) => Promise<GitResolvePullRequestResult>;
-    preparePullRequestThread: (
-      input: GitPreparePullRequestThreadInput,
-    ) => Promise<GitPreparePullRequestThreadResult>;
   };
   orchestration: {
     dispatchCommand: (command: ClientOrchestrationCommand) => Promise<{ sequence: number }>;

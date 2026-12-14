@@ -14,7 +14,6 @@ export function getSettingsPageReset(
   // user can see on the page.
   const general = {
     timestampFormat: uiText("Time format", undefined, undefined, locale),
-    defaultThreadEnvMode: uiText("Start in", undefined, "new chat workspace", locale),
     addProjectBaseDirectory: uiText("Project folder", undefined, undefined, locale),
     defaultEditor: uiText("Open file links in", undefined, undefined, locale),
     ...(capabilities.desktop
@@ -85,16 +84,7 @@ export function getSettingsPageReset(
                     locale,
                   ),
                 }
-              : pathname === "/settings/source-control"
-                ? {
-                    automaticGitFetchInterval: uiText(
-                      "Automatic Git fetch interval",
-                      undefined,
-                      undefined,
-                      locale,
-                    ),
-                  }
-                : {};
+              : {};
   const patch: Partial<UnifiedSettings> = {};
   const labels = new Set<string>();
   for (const key of Object.keys(entries) as Array<keyof UnifiedSettings>) {

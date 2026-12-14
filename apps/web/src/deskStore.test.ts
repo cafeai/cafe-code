@@ -139,6 +139,31 @@ describe("Desk store", () => {
     expect(store.getState().draftEditors[draftId]).toBeDefined();
   });
 
+  it("persists a right-hand group once and only leaves a pending editor on success", () => {
+    const storage = createMemoryStorage();
+    const store = createDeskStore(() => storage);
+    const { bindEnvironment, dispatch, showDraftEditor } = store.getState();
+    bindEnvironment(environmentId);
+    for (const id of ["first", "second", "last"]) {
+      dispatch({ type: "open", target: { kind: "draft", draftId: DraftId.make(id) } });
+    }
+    const [first, second, last] = store.getState().desk.groups.g1!.tabs;
+    const editor = DraftId.make("pending");
+    showDraftEditor(editor);
+    const writes = vi.spyOn(storage, "setItem");
+    dispatch({ type: "moveRightToNewGroup", tabKey: last! });
+    expect(store.getState().activeDraftId).toBe(editor);
+    expect(writes).not.toHaveBeenCalled();
+
+    dispatch({ type: "moveRightToNewGroup", tabKey: first! });
+    expect(store.getState().activeDraftId).toBeNull();
+    expect(store.getState().draftEditors[editor]?.groupId).toBe("g1");
+    expect(writes).toHaveBeenCalledTimes(1);
+    const restored = createDeskStore(() => storage);
+    restored.getState().bindEnvironment(environmentId);
+    expect(restored.getState().desk.groups.g2?.tabs).toEqual([second, last]);
+  });
+
   it("creates one saved tab only at promotion and retains the selected sidebar mode", () => {
     const storage = createMemoryStorage();
     const store = createDeskStore(() => storage);

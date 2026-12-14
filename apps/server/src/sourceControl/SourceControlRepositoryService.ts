@@ -18,7 +18,7 @@ import {
 import { selectSourceControlCloneUrl } from "@cafecode/shared/sourceControl";
 
 import { ServerConfig } from "../config.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
 
@@ -101,9 +101,9 @@ function expandHomePath(input: string, path: Path.Path): string {
 export const make = Effect.fn("makeSourceControlRepositoryService")(function* () {
   const config = yield* ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
-  const git = yield* GitVcsDriver.GitVcsDriver;
   const path = yield* Path.Path;
   const providers = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
+  const vcsProcess = yield* VcsProcess.VcsProcess;
 
   const ensureConcreteProvider = (input: {
     readonly operation: string;
@@ -216,9 +216,10 @@ export const make = Effect.fn("makeSourceControlRepositoryService")(function* ()
       });
     }
 
-    yield* git
-      .execute({
+    yield* vcsProcess
+      .run({
         operation: "SourceControlRepositoryService.cloneRepository",
+        command: "git",
         cwd: preparedDestination.parentPath,
         args: ["clone", remoteUrl, preparedDestination.directoryName],
         timeoutMs: 120_000,
@@ -226,18 +227,25 @@ export const make = Effect.fn("makeSourceControlRepositoryService")(function* ()
       })
       .pipe(
         Effect.mapError((cause) => {
-          // Lead the toast with the failure, keeping the original typed Git
+          // Lead the toast with the failure, keeping the original typed VCS
           // error for diagnostics. Never retry a clone or modify SSH trust on
           // the user's behalf; authentication and host admission belong to Git.
-          const commandPrefix = `${cause.command} failed: `;
+          const rawDetail = detailFromUnknown(cause);
+          const commandPrefix =
+            typeof cause === "object" &&
+            cause !== null &&
+            "command" in cause &&
+            typeof cause.command === "string"
+              ? `${cause.command} failed: `
+              : null;
           return repositoryError({
             operation: "cloneRepository",
             provider,
-            detail: /Host key verification failed/iu.test(cause.detail)
+            detail: /Host key verification failed/iu.test(rawDetail)
               ? "SSH host key verification failed. Use an HTTPS clone URL, or verify the server's SSH host key in your terminal before retrying."
-              : cause.detail.startsWith(commandPrefix)
-                ? cause.detail.slice(commandPrefix.length)
-                : cause.detail,
+              : commandPrefix !== null && rawDetail.startsWith(commandPrefix)
+                ? rawDetail.slice(commandPrefix.length)
+                : rawDetail,
             cause,
           });
         }),

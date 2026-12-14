@@ -55,7 +55,6 @@ interface BrowserWsRpcHarnessOptions {
 const STREAM_METHODS = new Set<string>([
   ORCHESTRATION_WS_METHODS.subscribeShell,
   ORCHESTRATION_WS_METHODS.subscribeThread,
-  WS_METHODS.subscribeVcsStatus,
   WS_METHODS.subscribeServerConfig,
   WS_METHODS.subscribeServerLifecycle,
   WS_METHODS.serverSubscribeProviderCommands,
@@ -100,6 +99,14 @@ export class BrowserWsRpcHarness {
     BrowserWsRpcHarnessOptions["getInitialStreamValues"]
   > = () => [];
   private streamPubSubs = new Map<string, PubSub.PubSub<unknown>>();
+  private readonly liveStreams = new Set<NormalizedWsRpcRequestBody>();
+
+  /** Snapshot the handlers that can receive emitStreamValue right now. The
+   * request object is the same one recorded in requests, so ownership changes
+   * can be observed even when two subscriptions use identical inputs. */
+  activeStreamRequests(method: string): readonly NormalizedWsRpcRequestBody[] {
+    return Array.from(this.liveStreams).filter((request) => request._tag === method);
+  }
 
   async reset(options?: BrowserWsRpcHarnessOptions): Promise<void> {
     await this.disconnect();
@@ -223,8 +230,24 @@ export class BrowserWsRpcHarness {
     if (!pubsub) {
       throw new Error(`No stream registered for ${method}`);
     }
+    // As in Stream.fromPubSub, the stream scope owns the PubSub subscription.
+    // Observe only that exact lifetime, after registration and before release.
+    // Recording a request alone cannot establish readiness or cancellation.
+    const live = this.liveStreams;
+    const updates = Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(pubsub);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            live.delete(request);
+          }),
+        );
+        live.add(request);
+        return Stream.fromSubscription(subscription);
+      }),
+    );
     return Stream.fromIterable(this.getInitialStreamValues(request) ?? []).pipe(
-      Stream.concat(Stream.fromPubSub(pubsub)),
+      Stream.concat(updates),
     );
   }
 }

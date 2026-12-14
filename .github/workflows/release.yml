@@ -130,12 +130,14 @@ jobs:
           corepack prepare yarn@4.17.1 --activate
 
       - name: Cache Yarn and Turbo
+        # Yarn 4 defaults to LOCALAPPDATA on Windows. Use the same explicit root
+        # for the install and restore, archiving only package data from Yarn.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.yarn/berry
+            ${{ runner.temp }}/cafecode-yarn/cache
             .turbo
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-release-yarn-${{ hashFiles('yarn.lock') }}-${{ hashFiles('turbo.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-release-yarn-v2-${{ hashFiles('yarn.lock') }}-${{ hashFiles('turbo.json') }}
 
       - name: Install Linux desktop build dependencies
         if: runner.os == 'Linux'
@@ -144,6 +146,8 @@ jobs:
           sudo apt-get install -y build-essential
 
       - name: Install dependencies
+        env:
+          YARN_GLOBAL_FOLDER: ${{ runner.temp }}/cafecode-yarn
         run: corepack yarn install --immutable
 
       - name: Route Intel notarization traffic over TCP
@@ -164,6 +168,9 @@ jobs:
 
       - name: Build unsigned Windows or Linux artifact
         if: runner.os != 'macOS'
+        # Both package builds run a second staged Yarn install.
+        env:
+          YARN_GLOBAL_FOLDER: ${{ runner.temp }}/cafecode-yarn
         run: corepack yarn ${{ matrix.command }}
 
       # Two locked bridge dependencies request rust-src from their own
@@ -177,6 +184,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         env:
+          YARN_GLOBAL_FOLDER: ${{ runner.temp }}/cafecode-yarn
           CAFE_CODE_DESKTOP_SIGNED: "true"
           CSC_IDENTITY_AUTO_DISCOVERY: "true"
           CSC_LINK: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}

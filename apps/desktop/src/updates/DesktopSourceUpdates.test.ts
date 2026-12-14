@@ -65,6 +65,27 @@ function makeGitSpawner(input: {
 }
 
 describe("DesktopSourceUpdates", () => {
+  it("publishes only display metadata from the current running daemon and withdraws it after observation failure", () => {
+    const revision = "a".repeat(40);
+    const observedBuild = { version: "1.2.3", sourceRevision: revision, unrelated: "private" };
+    const state = {
+      status: "running" as const,
+      pid: Option.some(17),
+      lastError: Option.none(),
+      lastHealth: Option.none(),
+      observedBuild,
+    };
+    const project = DesktopSourceUpdates.observedDaemonBuild;
+    assert.deepEqual(project(state), { version: "1.2.3", revision });
+    assert.isUndefined(project({ ...state, status: "starting" }));
+    assert.isUndefined(project({ ...state, pid: Option.none() }));
+    assert.isUndefined(project({ ...state, lastError: Option.some("unavailable") }));
+    assert.deepEqual(
+      project({ ...state, observedBuild: { version: "1.2.3", sourceRevision: "invalid" } }),
+      { version: "1.2.3", revision: null },
+    );
+  });
+
   it.effect(
     "re-emits only cached presentation on a locale switch, retaining check and source identity",
     () =>

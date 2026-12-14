@@ -5,9 +5,9 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import {
-  detectSourceControlProviderFromGitRemoteUrl,
+  detectSourceControlProviderKindFromRemoteUrl,
   normalizeGitRemoteUrl,
-} from "@cafecode/shared/git";
+} from "@cafecode/shared/sourceControl";
 
 import * as ProcessRunner from "../../processRunner.ts";
 import {
@@ -52,7 +52,7 @@ function buildRepositoryIdentity(input: {
   readonly rootPath: string;
 }): RepositoryIdentity {
   const canonicalKey = normalizeGitRemoteUrl(input.remoteUrl);
-  const sourceControlProvider = detectSourceControlProviderFromGitRemoteUrl(input.remoteUrl);
+  const sourceControlProviderKind = detectSourceControlProviderKindFromRemoteUrl(input.remoteUrl);
   const repositoryPath = canonicalKey.split("/").slice(1).join("/");
   const repositoryPathSegments = repositoryPath.split("/").filter((segment) => segment.length > 0);
   const [owner] = repositoryPathSegments;
@@ -67,7 +67,7 @@ function buildRepositoryIdentity(input: {
     },
     rootPath: input.rootPath,
     ...(repositoryPath ? { displayName: repositoryPath } : {}),
-    ...(sourceControlProvider ? { provider: sourceControlProvider.kind } : {}),
+    ...(sourceControlProviderKind ? { provider: sourceControlProviderKind } : {}),
     ...(owner ? { owner } : {}),
     ...(repositoryName ? { name: repositoryName } : {}),
   };

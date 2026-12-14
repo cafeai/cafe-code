@@ -4,7 +4,6 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type DesktopBridge,
   EnvironmentId,
-  type VcsStatusResult,
   ProjectId,
   type OrchestrationShellStreamItem,
   ProviderDriverKind,
@@ -35,12 +34,10 @@ function registerListener<T>(listeners: Set<(event: T) => void>, listener: (even
 }
 
 const shellStreamListeners = new Set<(event: OrchestrationShellStreamItem) => void>();
-const gitStatusListeners = new Set<(event: VcsStatusResult) => void>();
 
 const rpcClientMock = {
   dispose: vi.fn(),
   projects: {
-    searchEntries: vi.fn(),
     writeFile: vi.fn(),
   },
   filesystem: {
@@ -53,23 +50,6 @@ const rpcClientMock = {
   shell: {
     openInEditor: vi.fn(),
     openTerminal: vi.fn(),
-  },
-  vcs: {
-    pull: vi.fn(),
-    refreshStatus: vi.fn(),
-    onStatus: vi.fn((input: { cwd: string }, listener: (event: VcsStatusResult) => void) =>
-      registerListener(gitStatusListeners, listener),
-    ),
-    listRefs: vi.fn(),
-    createWorktree: vi.fn(),
-    removeWorktree: vi.fn(),
-    createRef: vi.fn(),
-    switchRef: vi.fn(),
-    init: vi.fn(),
-  },
-  git: {
-    resolvePullRequest: vi.fn(),
-    preparePullRequestThread: vi.fn(),
   },
   server: {
     getConfig: vi.fn(),
@@ -332,24 +312,10 @@ const baseServerConfig: ServerConfig = {
   clientSettings: DEFAULT_CLIENT_SETTINGS,
 };
 
-const baseGitStatus: VcsStatusResult = {
-  isRepo: true,
-  hasPrimaryRemote: true,
-  isDefaultRef: false,
-  refName: "feature/streamed",
-  hasWorkingTreeChanges: false,
-  workingTree: { files: [], insertions: 0, deletions: 0 },
-  hasUpstream: true,
-  aheadCount: 0,
-  behindCount: 0,
-  pr: null,
-};
-
 beforeEach(() => {
   vi.clearAllMocks();
   showContextMenuFallbackMock.mockReset();
   shellStreamListeners.clear();
-  gitStatusListeners.clear();
   const testWindow = getWindowForTest();
   Reflect.deleteProperty(testWindow, "desktopBridge");
   Object.defineProperty(testWindow, "localStorage", {
@@ -446,29 +412,6 @@ describe("wsApi", () => {
       "only available in the desktop app",
     );
     expect(rpcClientMock.shell.openTerminal).not.toHaveBeenCalled();
-  });
-
-  it("forwards git status stream events", async () => {
-    const api = createEnvironmentApi(rpcClientMock as never);
-    const onStatus = vi.fn();
-
-    api.vcs.onStatus({ cwd: "/repo" }, onStatus);
-
-    const gitStatus = baseGitStatus;
-    emitEvent(gitStatusListeners, gitStatus);
-
-    expect(rpcClientMock.vcs.onStatus).toHaveBeenCalledWith({ cwd: "/repo" }, onStatus, undefined);
-    expect(onStatus).toHaveBeenCalledWith(gitStatus);
-  });
-
-  it("forwards git status refreshes directly to the RPC client", async () => {
-    rpcClientMock.vcs.refreshStatus.mockResolvedValue(baseGitStatus);
-
-    const api = createEnvironmentApi(rpcClientMock as never);
-
-    await api.vcs.refreshStatus({ cwd: "/repo" });
-
-    expect(rpcClientMock.vcs.refreshStatus).toHaveBeenCalledWith({ cwd: "/repo" });
   });
 
   it("forwards shell stream subscription options to the RPC client", async () => {

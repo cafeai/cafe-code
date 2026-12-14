@@ -112,27 +112,35 @@ export function makeConversationRewindStore(sql: SqlClient.SqlClient): Conversat
     read,
     reserve: (input, original) =>
       Effect.gen(function* () {
+        const isLiveOriginal = original.status === "ready" && Boolean(original.subagentRuntimeId);
+        const isColdOriginal =
+          original.status === "closed" && original.subagentRuntimeId === undefined;
         if (
           !isProviderSession(original) ||
           original.threadId !== input.threadId ||
-          original.status !== "ready" ||
           original.activeTurnId !== undefined ||
-          !original.subagentRuntimeId ||
-          !original.providerInstanceId
+          !original.providerInstanceId ||
+          (!isLiveOriginal && !isColdOriginal)
         )
           return false;
         const encoded = encodeSession(original);
         if (Buffer.byteLength(encoded, "utf8") > 1024 * 1024) return false;
+        const runtimeId = isLiveOriginal ? original.subagentRuntimeId! : "stopped:cold";
         const rows = yield* sql`
         INSERT INTO provider_conversation_rewinds
           (thread_id,operation_id,phase,provider_instance_id,runtime_id,expected_control_sequence,
             retained_turn_count,removed_turn_count,first_removed_turn_id,original_session_json,candidate_session_json)
-        SELECT r.thread_id,${input.operationId},'preparing',r.provider_instance_id,${original.subagentRuntimeId},
+        SELECT r.thread_id,${input.operationId},'preparing',r.provider_instance_id,${runtimeId},
           ${input.expectedControlSequence},${input.retainedTurnCount},${input.numTurns},${input.firstRemovedTurnId},${encoded},NULL
         FROM provider_session_runtime r
         WHERE r.thread_id = ${input.threadId} AND r.provider_name = ${original.provider}
           AND r.provider_instance_id = ${original.providerInstanceId}
-          AND json_extract(r.runtime_payload_json,'$.subagentRuntimeId') = ${original.subagentRuntimeId}
+          AND (
+            (${isLiveOriginal ? 1 : 0} = 1 AND json_extract(r.runtime_payload_json,'$.subagentRuntimeId') = ${original.subagentRuntimeId ?? null})
+            OR (${isColdOriginal ? 1 : 0} = 1
+              AND r.status IN ('stopped','closed')
+              AND json_extract(r.runtime_payload_json,'$.activeTurnId') IS NULL)
+          )
           AND r.resume_cursor_json IS ${encodeResumeCursor(original.resumeCursor ?? null)}
           AND COALESCE((SELECT MAX(sequence) FROM orchestration_runtime_recovery_controls
             WHERE thread_id = r.thread_id),0) = ${input.expectedControlSequence}

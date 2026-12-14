@@ -1,13 +1,10 @@
 import {
-  type VcsStatusResult,
-  type VcsStatusStreamEvent,
   type LocalApi,
   ORCHESTRATION_WS_METHODS,
   type ClientSettingsPatch,
   type ServerSettingsPatch,
   WS_METHODS,
 } from "@cafecode/contracts";
-import { applyGitStatusStreamEvent } from "@cafecode/shared/git";
 import * as Effect from "effect/Effect";
 import * as References from "effect/References";
 import * as Stream from "effect/Stream";
@@ -75,7 +72,6 @@ export interface WsRpcClient {
     listener: (event: WsTransportOpenEvent) => void,
   ) => () => void;
   readonly projects: {
-    readonly searchEntries: RpcUnaryMethod<typeof WS_METHODS.projectsSearchEntries>;
     readonly writeFile: RpcUnaryMethod<typeof WS_METHODS.projectsWriteFile>;
   };
   readonly filesystem: {
@@ -94,27 +90,6 @@ export interface WsRpcClient {
       readonly cwd: Parameters<LocalApi["shell"]["openTerminal"]>[0];
     }) => ReturnType<LocalApi["shell"]["openTerminal"]>;
   };
-  readonly vcs: {
-    readonly pull: RpcUnaryMethod<typeof WS_METHODS.vcsPull>;
-    readonly refreshStatus: RpcUnaryMethod<typeof WS_METHODS.vcsRefreshStatus>;
-    readonly onStatus: (
-      input: RpcInput<typeof WS_METHODS.subscribeVcsStatus>,
-      listener: (status: VcsStatusResult) => void,
-      options?: StreamSubscriptionOptions,
-    ) => () => void;
-    readonly listRefs: RpcUnaryMethod<typeof WS_METHODS.vcsListRefs>;
-    readonly createWorktree: RpcUnaryMethod<typeof WS_METHODS.vcsCreateWorktree>;
-    readonly removeWorktree: RpcUnaryMethod<typeof WS_METHODS.vcsRemoveWorktree>;
-    readonly createRef: RpcUnaryMethod<typeof WS_METHODS.vcsCreateRef>;
-    readonly switchRef: RpcUnaryMethod<typeof WS_METHODS.vcsSwitchRef>;
-    readonly init: RpcUnaryMethod<typeof WS_METHODS.vcsInit>;
-  };
-  readonly git: {
-    readonly resolvePullRequest: RpcUnaryMethod<typeof WS_METHODS.gitResolvePullRequest>;
-    readonly preparePullRequestThread: RpcUnaryMethod<
-      typeof WS_METHODS.gitPreparePullRequestThread
-    >;
-  };
   readonly dictation: {
     readonly getStatus: RpcUnaryNoArgMethod<typeof WS_METHODS.dictationGetStatus>;
     readonly setApiKey: RpcUnaryMethod<typeof WS_METHODS.dictationSetApiKey>;
@@ -127,7 +102,9 @@ export interface WsRpcClient {
   readonly server: {
     readonly usageReset: RpcUnaryMethod<typeof WS_METHODS.serverUsageReset>;
     readonly getMcpStatus: RpcUnaryNoArgMethod<typeof WS_METHODS.serverGetMcpStatus>;
-    readonly listGlobalMcp: RpcUnaryNoArgMethod<typeof WS_METHODS.globalMcpList>;
+    readonly listGlobalMcp: (
+      input?: Parameters<RpcUnaryMethod<typeof WS_METHODS.globalMcpList>>[0],
+    ) => ReturnType<RpcUnaryMethod<typeof WS_METHODS.globalMcpList>>;
     readonly saveGlobalMcp: RpcUnaryMethod<typeof WS_METHODS.globalMcpSave>;
     readonly deleteGlobalMcp: RpcUnaryMethod<typeof WS_METHODS.globalMcpDelete>;
     readonly setGlobalMcpEnabled: RpcUnaryMethod<typeof WS_METHODS.globalMcpSetEnabled>;
@@ -288,8 +265,6 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
     isHeartbeatFresh: () => transport.isHeartbeatFresh(),
     subscribeConnectionOpened: (listener) => transport.subscribeConnectionOpened(listener),
     projects: {
-      searchEntries: (input) =>
-        transport.request((client) => client[WS_METHODS.projectsSearchEntries](input)),
       writeFile: (input) =>
         transport.request((client) => client[WS_METHODS.projectsWriteFile](input)),
     },
@@ -307,36 +282,6 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
         transport.request((client) => client[WS_METHODS.shellOpenInEditor](input)),
       openTerminal: (input) =>
         transport.request((client) => client[WS_METHODS.shellOpenTerminal](input)),
-    },
-    vcs: {
-      pull: (input) => transport.request((client) => client[WS_METHODS.vcsPull](input)),
-      refreshStatus: (input) =>
-        transport.request((client) => client[WS_METHODS.vcsRefreshStatus](input)),
-      onStatus: (input, listener, options) => {
-        let current: VcsStatusResult | null = null;
-        return transport.subscribe(
-          (client) => client[WS_METHODS.subscribeVcsStatus](input),
-          (event: VcsStatusStreamEvent) => {
-            current = applyGitStatusStreamEvent(current, event);
-            listener(current);
-          },
-          { ...options, tag: WS_METHODS.subscribeVcsStatus },
-        );
-      },
-      listRefs: (input) => transport.request((client) => client[WS_METHODS.vcsListRefs](input)),
-      createWorktree: (input) =>
-        transport.request((client) => client[WS_METHODS.vcsCreateWorktree](input)),
-      removeWorktree: (input) =>
-        transport.request((client) => client[WS_METHODS.vcsRemoveWorktree](input)),
-      createRef: (input) => transport.request((client) => client[WS_METHODS.vcsCreateRef](input)),
-      switchRef: (input) => transport.request((client) => client[WS_METHODS.vcsSwitchRef](input)),
-      init: (input) => transport.request((client) => client[WS_METHODS.vcsInit](input)),
-    },
-    git: {
-      resolvePullRequest: (input) =>
-        transport.request((client) => client[WS_METHODS.gitResolvePullRequest](input)),
-      preparePullRequestThread: (input) =>
-        transport.request((client) => client[WS_METHODS.gitPreparePullRequestThread](input)),
     },
     dictation: {
       getStatus: () =>
@@ -373,7 +318,8 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
         transport.request((client) => client[WS_METHODS.providerResolveInteractionUrl](input)),
       getConfig: () => transport.request((client) => client[WS_METHODS.serverGetConfig]({})),
       getMcpStatus: () => transport.request((client) => client[WS_METHODS.serverGetMcpStatus]({})),
-      listGlobalMcp: () => transport.request((client) => client[WS_METHODS.globalMcpList]({})),
+      listGlobalMcp: (input = {}) =>
+        transport.request((client) => client[WS_METHODS.globalMcpList](input)),
       saveGlobalMcp: (input) =>
         transport.request((client) => client[WS_METHODS.globalMcpSave](input)),
       deleteGlobalMcp: (input) =>

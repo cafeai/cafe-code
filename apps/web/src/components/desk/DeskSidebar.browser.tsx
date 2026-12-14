@@ -6,6 +6,7 @@ import {
   ProviderDriverKind,
   ThreadGroupId,
   ThreadId,
+  TurnId,
 } from "@cafecode/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
@@ -420,6 +421,99 @@ describe("Desk sidebar", () => {
     }
   });
 
+  it("filters across panes and collapsed groups, then opens the exact match without clearing hidden tabs", async (context) => {
+    const fixture = createDeskActionFixture(context);
+    const wave = ThreadGroupId.make("wave");
+    const review = ThreadGroupId.make("review");
+    const owner = summary("Coordinator", { ownedGroups: [{ id: wave, title: "Wave", createdAt }] });
+    const lead = summary("Lead", {
+      groupId: wave,
+      ownedGroups: [{ id: review, title: "Review", createdAt }],
+    });
+    const question = summary("Review question", { groupId: review, hasPendingUserInput: true });
+    const running = summary("Worker in another pane", {
+      groupId: wave,
+      session: readySession,
+      liveWork: { runtimeId: "runtime", taskCount: 1, agentCount: 0 },
+    });
+    const failed = summary("Failed check", {
+      groupId: wave,
+      lastReadAt: createdAt,
+      latestTurn: {
+        turnId: TurnId.make("failed"),
+        state: "error",
+        assistantMessageId: null,
+        requestedAt: createdAt,
+        startedAt: createdAt,
+        completedAt: createdAt,
+      },
+    });
+    const threads = [owner, lead, question, running, failed];
+    const { dispatch } = useDeskStore.getState();
+    dispatch({ type: "open", target: targetFor(running) });
+    dispatch({ type: "open", target: targetFor(owner) });
+    dispatch({
+      type: "split",
+      tabKey: deskTabKey(targetFor(owner)),
+      targetGroupId: "g1",
+      edge: "right",
+    });
+    const initial = useDeskStore.getState().desk;
+    const { screen, onNavigate } = await fixture.mount(threads);
+    const choose = async (name: RegExp) => {
+      await fixture.input(() =>
+        screen.getByRole("button", { name: "Filter Desk chats by status" }).click(),
+      );
+      await fixture.input(() => page.getByRole("menuitemradio", { name }).click());
+    };
+    try {
+      await choose(/Running\s*1$/);
+      // Two trees include the same worker. Its open tab keeps ownership.
+      await expect
+        .element(screen.getByRole("button", { name: running.title, exact: true }))
+        .toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Clear desk", exact: true }))
+        .not.toBeInTheDocument();
+      await expect
+        .element(screen.getByRole("button", { name: /^Activate group / }))
+        .not.toBeInTheDocument();
+      expect(useDeskStore.getState().desk).toBe(initial);
+      await fixture.input(() =>
+        screen.getByRole("button", { name: running.title, exact: true }).click(),
+      );
+      expect(useDeskStore.getState().desk.activeGroupId).toBe("g1");
+      await choose(/Failed\s*1$/);
+      await expect
+        .element(screen.getByRole("button", { name: failed.title, exact: true }))
+        .toBeVisible();
+      // New shell state updates the list without opening a transcript.
+      fixture.setThreads(
+        threads.map((thread) =>
+          thread === failed ? summary(failed.title, { groupId: wave }) : thread,
+        ),
+      );
+      await expect.element(screen.getByText("No matching chats")).toBeVisible();
+      await choose(/Needs you\s*1$/);
+      await fixture.input(() =>
+        screen.getByRole("button", { name: question.title, exact: true }).click(),
+      );
+      expect(onNavigate).toHaveBeenLastCalledWith(targetFor(question));
+      expect(useUiStateStore.getState().expandedThreadGroupKeys).toEqual([]);
+      await fixture.input(() => screen.getByRole("button", { name: "Clear Desk filter" }).click());
+      await expect
+        .element(screen.getByRole("button", { name: owner.title, exact: true }))
+        .toBeVisible();
+      expect(useDeskStore.getState().desk.groups.g1?.tabs).toContain(
+        deskTabKey(targetFor(running)),
+      );
+      expect(mocks.archive).not.toHaveBeenCalled();
+      expect(mocks.delete).not.toHaveBeenCalled();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   it("opens catalog members in their Desk pane and keeps the selected path after clearing its owner", async (context) => {
     const fixture = createDeskActionFixture(context);
     const waveId = ThreadGroupId.make("wave");
@@ -462,7 +556,6 @@ describe("Desk sidebar", () => {
           interactionMode: "default",
           branch: null,
           worktreePath: null,
-          envMode: "local",
           promotedTo: { environmentId, threadId: worker.id },
         },
       },
@@ -1087,46 +1180,79 @@ describe("Desk sidebar", () => {
     expect(mocks.confirm).not.toHaveBeenCalled();
   });
 
-  it("deduplicates permanent deletion while consent or the purge acknowledgement is pending", async () => {
-    const { screen } = await setup();
+  it("shows confirmed deletion only on the affected chat and deduplicates pending requests", async (context) => {
+    const fixture = createDeskActionFixture(context);
+    const peer = summary("Another chat");
+    const { dispatch } = useDeskStore.getState();
+    dispatch({ type: "open", target: chat });
+    dispatch({ type: "open", target: targetFor(peer) });
+    const { screen } = await fixture.mount([
+      summary("Chat fixture", { id: chat.threadRef.threadId }),
+      peer,
+    ]);
     const row = screen.getByRole("button", { name: "Chat fixture", exact: true });
-    const open = () =>
-      row
-        .element()
-        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    const other = screen.getByRole("button", { name: peer.title, exact: true });
+    const open = () => fixture.input(() => row.click({ button: "right" }));
+    // Release the synthetic dialog and purge even if a preceding assertion fails.
     let consent!: (accepted: boolean) => void;
-    mocks.confirm.mockImplementationOnce(
-      () =>
-        new Promise<boolean>((resolve) => {
-          consent = resolve;
-        }),
-    );
-    mocks.showMenu.mockResolvedValue("delete-forever");
-    open();
-    await expect.poll(() => mocks.confirm.mock.calls.length).toBe(1);
-    open();
-    await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(2);
-    expect(mocks.confirm).toHaveBeenCalledOnce();
-    expect(mocks.delete).not.toHaveBeenCalled();
-    consent(false);
-    await vi.waitFor(() => expect(mocks.confirm.mock.results[0]?.value).resolves.toBe(false));
     let finishPurge!: () => void;
-    mocks.hardDelete.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          finishPurge = resolve;
-        }),
-    );
-    open();
-    await expect.poll(() => mocks.hardDelete.mock.calls.length).toBe(1);
-    open();
-    await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(4);
-    expect(mocks.delete).toHaveBeenCalledOnce();
-    expect(mocks.hardDelete).toHaveBeenCalledOnce();
-    finishPurge();
-    await expect
-      .poll(() => Object.values(useDeskStore.getState().desk.groups).flatMap((group) => group.tabs))
-      .not.toContain(deskTabKey(chat));
+    const decision = new Promise<boolean>((resolve) => {
+      consent = resolve;
+    });
+    const purge = new Promise<void>((resolve) => {
+      finishPurge = resolve;
+    });
+    const release = () => {
+      consent(false);
+      finishPurge();
+    };
+    context.signal.addEventListener("abort", release, { once: true });
+    try {
+      mocks.confirm.mockReturnValueOnce(decision);
+      mocks.hardDelete.mockReturnValueOnce(purge);
+      mocks.showMenu.mockResolvedValue("delete-forever");
+      await open();
+      await expect.poll(() => mocks.confirm.mock.calls.length).toBe(1);
+      await open();
+      expect(mocks.showMenu.mock.calls[1]?.[0]).toContainEqual({
+        id: "delete-forever",
+        label: "Delete permanently…",
+        destructive: true,
+        disabled: true,
+      });
+      expect(row.element().hasAttribute("aria-busy")).toBe(false);
+      expect(mocks.confirm).toHaveBeenCalledOnce();
+      expect(mocks.delete).not.toHaveBeenCalled();
+      consent(false);
+      await decision;
+
+      await open();
+      await expect.poll(() => mocks.hardDelete.mock.calls.length).toBe(1);
+      await expect.element(row).toHaveAttribute("aria-busy", "true");
+      await expect.element(row.getByText("Deleting chat…")).toBeVisible();
+      expect(other.element().hasAttribute("aria-busy")).toBe(false);
+      await open();
+      expect(mocks.showMenu.mock.calls[3]?.[0]).toContainEqual({
+        id: "delete-forever",
+        label: "Deleting chat…",
+        destructive: true,
+        disabled: true,
+      });
+      expect(mocks.confirm).toHaveBeenCalledTimes(2);
+      expect(mocks.delete).toHaveBeenCalledOnce();
+      expect(mocks.hardDelete).toHaveBeenCalledOnce();
+      finishPurge();
+      await expect
+        .poll(() =>
+          Object.values(useDeskStore.getState().desk.groups).flatMap((group) => group.tabs),
+        )
+        .not.toContain(deskTabKey(chat));
+      await expect.element(other).toBeInTheDocument();
+    } finally {
+      release();
+      context.signal.removeEventListener("abort", release);
+      await fixture.cleanup();
+    }
   });
 
   it.for(["archive", "delete"] as const)(

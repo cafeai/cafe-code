@@ -1725,6 +1725,9 @@ export function makeOpenCodeAdapter(
         const createdAt = yield* nowIso;
         const subagentRuntimeId = SubagentRuntimeId.make(yield* Random.nextUUIDv4);
         const session: ProviderSession = {
+          ...(!started.server.external && started.server.globalMcpSelection
+            ? { globalMcpSelection: started.server.globalMcpSelection }
+            : {}),
           provider: PROVIDER,
           providerInstanceId: boundInstanceId,
           subagentRuntimeId,
@@ -2289,6 +2292,13 @@ export function makeOpenCodeAdapter(
     const rollbackThread: OpenCodeAdapterShape["rollbackThread"] = Effect.fn("rollbackThread")(
       function* (threadId, numTurns) {
         const context = ensureSessionContext(sessions, threadId);
+        if (context.session.status === "running" || context.session.activeTurnId !== undefined) {
+          return yield* new ProviderAdapterValidationError({
+            provider: PROVIDER,
+            operation: "rollbackThread",
+            issue: "OpenCode cannot rewind while a turn is active.",
+          });
+        }
         const messages = yield* runOpenCodeSdk("session.messages", () =>
           context.client.session.messages({
             sessionID: context.openCodeSessionId,
@@ -2341,6 +2351,7 @@ export function makeOpenCodeAdapter(
         sessionModelSwitch: "in-session",
         liveSteer: "unsupported",
         manualCompaction: "supported",
+        conversationRollback: "supported",
       },
       startSession,
       compactThread,

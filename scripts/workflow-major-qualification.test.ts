@@ -83,6 +83,47 @@ describe("workflow security and runtime policy", () => {
           }
         }
   });
+  it("restores the package cache used by immutable installs on every host", () => {
+    // A successful Turbo restore alone can look like a cache hit while Yarn
+    // downloads the entire lockfile again. Global mode resolves <root>/cache.
+    const yarn = parse(readFileSync(resolve(repoRoot, ".yarnrc.yml"), "utf8"));
+    expect(yarn).toMatchObject({ enableGlobalCache: true });
+    for (const name of ["ci.yml", "release.yml"]) {
+      for (const [id, job] of Object.entries(readWorkflow(name).jobs)) {
+        const steps = job.steps ?? [];
+        const install = steps.find((step) => step.run === "corepack yarn install --immutable");
+        if (!install) continue;
+        const cache = steps.find((step) => step.uses?.startsWith("actions/cache@"));
+        if (name === "release.yml" && id === "publish") {
+          // The release writer has no dependency on a build cache.
+          expect(cache).toBeUndefined();
+          continue;
+        }
+
+        const owner = name + "/" + id;
+        const root = install.env?.YARN_GLOBAL_FOLDER ?? "";
+        expect(root, owner).toMatch(/^\$\{\{ runner\.temp \}\}\/[a-zA-Z0-9-]+$/);
+        expect(steps.slice(0, steps.indexOf(install)), owner).toContain(cache);
+        const paths = String(cache?.with?.path ?? "")
+          .trim()
+          .split(/\r?\n/);
+        expect(paths, owner).toContain(root + "/cache");
+        expect(paths, owner).not.toContain(root);
+
+        // Release smoke and native packaging both install again in a staged
+        // checkout. The signed build runs its command inside a shell block.
+        for (const step of steps) {
+          if (
+            step.run === "corepack yarn release:smoke" ||
+            step.run?.includes("corepack yarn dist:desktop:") ||
+            step.run?.includes("corepack yarn ${{ matrix.command }}")
+          ) {
+            expect(step.env?.YARN_GLOBAL_FOLDER, owner + "/" + step.name).toBe(root);
+          }
+        }
+      }
+    }
+  });
   it("prepares the selected macOS toolchain before parallel bridge compilation", () => {
     // A signing environment belongs to the artifact builder only. Resolve
     // the shared Rust component separately, without upgrading the compiler.

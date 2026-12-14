@@ -534,6 +534,12 @@ const decideFollowUpQueueCommand = Effect.fn("decideFollowUpQueueCommand")(funct
           detail: RETIRED_CHAT_WORKFLOW,
         });
       }
+      if (command.pauseQueue === true && command.resumeQueue === true) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Cannot pause and resume the follow-up queue in the same enqueue command.",
+        });
+      }
       if (command.promptText.trim().length === 0 && command.attachments.length === 0) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
@@ -593,6 +599,7 @@ const decideFollowUpQueueCommand = Effect.fn("decideFollowUpQueueCommand")(funct
         payload: {
           threadId: command.threadId,
           item,
+          ...(command.pauseQueue !== undefined ? { pauseQueue: command.pauseQueue } : {}),
           ...(command.resumeQueue !== undefined ? { resumeQueue: command.resumeQueue } : {}),
         },
       };
@@ -1238,6 +1245,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           ...(command.codexContextWindowOverride !== undefined
             ? { codexContextWindowOverride: command.codexContextWindowOverride }
             : {}),
+          ...(command.codexPostTurnPercent !== undefined
+            ? { codexPostTurnPercent: command.codexPostTurnPercent }
+            : {}),
           runtimeMode: DEFAULT_RUNTIME_MODE,
           interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
           branch: command.branch,
@@ -1289,6 +1299,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
               : {}),
             ...(sourceThread.codexContextWindowOverride !== undefined
               ? { codexContextWindowOverride: sourceThread.codexContextWindowOverride }
+              : {}),
+            ...(sourceThread.codexPostTurnPercent !== undefined
+              ? { codexPostTurnPercent: sourceThread.codexPostTurnPercent }
               : {}),
             runtimeMode: DEFAULT_RUNTIME_MODE,
             interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -1419,6 +1432,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
               : {}),
             ...(sourceThread.codexContextWindowOverride !== undefined
               ? { codexContextWindowOverride: sourceThread.codexContextWindowOverride }
+              : {}),
+            ...(sourceThread.codexPostTurnPercent !== undefined
+              ? { codexPostTurnPercent: sourceThread.codexPostTurnPercent }
               : {}),
             interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
             branch: sourceThread.branch,
@@ -1902,6 +1918,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           ...(command.codexContextWindowOverride !== undefined
             ? { codexContextWindowOverride: command.codexContextWindowOverride }
             : {}),
+          ...(command.codexPostTurnPercent !== undefined
+            ? { codexPostTurnPercent: command.codexPostTurnPercent }
+            : {}),
           ...(associationChanged
             ? { branch: null }
             : command.branch !== undefined
@@ -2037,7 +2056,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             !isDeepStrictEqual(command.subagentLimits, targetThread.subagentLimits ?? {})) ||
           (command.codexContextWindowOverride !== undefined &&
             command.codexContextWindowOverride !==
-              (targetThread.codexContextWindowOverride ?? null))
+              (targetThread.codexContextWindowOverride ?? null)) ||
+          (command.codexPostTurnPercent !== undefined &&
+            command.codexPostTurnPercent !== (targetThread.codexPostTurnPercent ?? null))
         ) {
           return yield* new OrchestrationCommandInvariantError({
             commandType: command.type,
@@ -2092,7 +2113,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             !isDeepStrictEqual(command.subagentLimits, targetThread.subagentLimits ?? {})) ||
           (command.codexContextWindowOverride !== undefined &&
             command.codexContextWindowOverride !==
-              (targetThread.codexContextWindowOverride ?? null))
+              (targetThread.codexContextWindowOverride ?? null)) ||
+          (command.codexPostTurnPercent !== undefined &&
+            command.codexPostTurnPercent !== (targetThread.codexPostTurnPercent ?? null))
         ) {
           return yield* new OrchestrationCommandInvariantError({
             commandType: command.type,
@@ -2206,7 +2229,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         // policy as pending metadata, but never turn that edit into authority
         // to replace the process that still owns the active root/children.
         const pendingLimits: ReadonlyArray<PlannedOrchestrationEvent> =
-          command.subagentLimits === undefined && command.codexContextWindowOverride === undefined
+          command.subagentLimits === undefined &&
+          command.codexContextWindowOverride === undefined &&
+          command.codexPostTurnPercent === undefined
             ? []
             : [
                 {
@@ -2224,6 +2249,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
                       : {}),
                     ...(command.codexContextWindowOverride !== undefined
                       ? { codexContextWindowOverride: command.codexContextWindowOverride }
+                      : {}),
+                    ...(command.codexPostTurnPercent !== undefined
+                      ? { codexPostTurnPercent: command.codexPostTurnPercent }
                       : {}),
                     updatedAt: command.createdAt,
                   },
@@ -2287,6 +2315,19 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           updatedAt: command.createdAt,
         },
       };
+      // An MCP send can wait behind a model/account edit. Bind the canonical
+      // selection here, after the active-turn branch, so it never becomes a
+      // provider switch on an in-flight turn or reverts a newer selection.
+      // This snapshot also supplies per-turn controls that opening or resuming
+      // a native session alone does not set (notably Codex reasoning effort).
+      const modelSelection =
+        command.modelSelection ??
+        (command.useThreadModelSelection === true &&
+        command.runtimeRecovery === undefined &&
+        command.scheduledFollowUp === undefined &&
+        command.queuedFollowUp === undefined
+          ? targetThread.modelSelection
+          : undefined);
       const turnStartRequestedEvent: Omit<OrchestrationEvent, "sequence"> = {
         ...withEventBase({
           aggregateKind: "thread",
@@ -2309,14 +2350,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             ? { deliveryPriority: command.deliveryPriority }
             : {}),
           messageId: command.message.messageId,
-          ...(command.modelSelection !== undefined
-            ? { modelSelection: command.modelSelection }
-            : {}),
+          ...(modelSelection !== undefined ? { modelSelection } : {}),
           ...(command.subagentLimits !== undefined
             ? { subagentLimits: command.subagentLimits }
             : {}),
           ...(command.codexContextWindowOverride !== undefined
             ? { codexContextWindowOverride: command.codexContextWindowOverride }
+            : {}),
+          ...(command.codexPostTurnPercent !== undefined
+            ? { codexPostTurnPercent: command.codexPostTurnPercent }
             : {}),
           ...(command.titleSeed !== undefined ? { titleSeed: command.titleSeed } : {}),
           runtimeMode: targetThread.runtimeMode,
@@ -2667,17 +2709,11 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.checkpoint.revert": {
-      const thread = yield* requireThread({
+      yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
       });
-      if (thread.projectId === null) {
-        return yield* new OrchestrationCommandInvariantError({
-          commandType: command.type,
-          detail: "Standalone chats do not have project filesystem checkpoints.",
-        });
-      }
       return {
         ...withEventBase({
           aggregateKind: "thread",

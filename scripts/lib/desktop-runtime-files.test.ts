@@ -311,33 +311,4 @@ describe("desktop runtime payload selection", () => {
     ).toBeUndefined();
     await expect(lstat(borrowed)).rejects.toMatchObject({ code: "ENOENT" });
   }, 30_000);
-
-  it("executes the bundled backend patch parser without the browser diff/highlighter dependency tree", async (context) => {
-    const owned = await fixture(context);
-    const { default: configs } = await import("../../apps/server/tsdown.config.ts");
-    assert.ok(Array.isArray(configs));
-    const production = configs[0];
-    assert.ok(production && typeof production === "object" && "deps" in production);
-    const deps = production.deps;
-    assert.ok(deps);
-    await owned.own(() =>
-      build({
-        config: false,
-        entry: { diffs: join(repositoryRoot, "apps/server/src/checkpointing/Diffs.ts") },
-        outDir: owned.root,
-        clean: false,
-        dts: false,
-        sourcemap: false,
-        deps,
-      }),
-    );
-    const parser = (await owned.own(
-      () => import(/* @vite-ignore */ pathToFileURL(join(owned.root, "diffs.mjs")).href),
-    )) as typeof import("../../apps/server/src/checkpointing/Diffs.ts");
-    expect(
-      parser.parseTurnDiffFilesFromUnifiedDiff(
-        "diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1 +1,2 @@\n-old\n+new\n+added\n",
-      ),
-    ).toEqual([{ path: "example.ts", additions: 2, deletions: 1 }]);
-  }, 20_000);
 });

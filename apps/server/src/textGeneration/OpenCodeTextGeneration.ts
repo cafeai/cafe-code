@@ -15,25 +15,14 @@ import {
   type OpenCodeSettings,
   type UsageAccountingSnapshot,
 } from "@cafecode/contracts";
-import { sanitizeBranchFragment, sanitizeFeatureBranchName } from "@cafecode/shared/git";
 import { getModelSelectionStringOptionValue } from "@cafecode/shared/model";
 import { extractJsonObject } from "@cafecode/shared/schemaJson";
 
 import { ServerConfig } from "../config.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
-import {
-  buildBranchNamePrompt,
-  buildCommitMessagePrompt,
-  buildPrContentPrompt,
-  buildThreadTitlePrompt,
-  buildThreadMetadataPrompt,
-} from "./TextGenerationPrompts.ts";
+import { buildThreadTitlePrompt } from "./TextGenerationPrompts.ts";
 import { type TextGenerationShape } from "./TextGeneration.ts";
-import {
-  sanitizeCommitSubject,
-  sanitizePrTitle,
-  sanitizeThreadTitle,
-} from "./TextGenerationUtils.ts";
+import { sanitizeThreadTitle } from "./TextGenerationUtils.ts";
 import {
   OpenCodeRuntime,
   type OpenCodeServerConnection,
@@ -164,12 +153,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
 
   const acquireSharedServer = (input: {
     readonly binaryPath: string;
-    readonly operation:
-      | "generateCommitMessage"
-      | "generatePrContent"
-      | "generateBranchName"
-      | "generateThreadTitle"
-      | "generateThreadMetadata";
+    readonly operation: "generateThreadTitle";
   }) =>
     sharedServerMutex.withPermit(
       Effect.gen(function* () {
@@ -275,12 +259,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
   );
 
   const runOpenCodeJson = Effect.fn("runOpenCodeJson")(function* <S extends Schema.Top>(input: {
-    readonly operation:
-      | "generateCommitMessage"
-      | "generatePrContent"
-      | "generateBranchName"
-      | "generateThreadTitle"
-      | "generateThreadMetadata";
+    readonly operation: "generateThreadTitle";
     readonly cwd: string;
     readonly prompt: string;
     readonly outputSchemaJson: S;
@@ -414,77 +393,6 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
     );
   });
 
-  const generateCommitMessage: TextGenerationShape["generateCommitMessage"] = Effect.fn(
-    "OpenCodeTextGeneration.generateCommitMessage",
-  )(function* (input) {
-    const { prompt, outputSchema } = buildCommitMessagePrompt({
-      branch: input.branch,
-      stagedSummary: input.stagedSummary,
-      stagedPatch: input.stagedPatch,
-      includeBranch: input.includeBranch === true,
-    });
-    const generated = yield* runOpenCodeJson({
-      operation: "generateCommitMessage",
-      cwd: input.cwd,
-      prompt,
-      outputSchemaJson: outputSchema,
-      modelSelection: input.modelSelection,
-    });
-
-    return {
-      subject: sanitizeCommitSubject(generated.subject),
-      body: generated.body.trim(),
-      ...("branch" in generated && typeof generated.branch === "string"
-        ? { branch: sanitizeFeatureBranchName(generated.branch) }
-        : {}),
-    };
-  });
-
-  const generatePrContent: TextGenerationShape["generatePrContent"] = Effect.fn(
-    "OpenCodeTextGeneration.generatePrContent",
-  )(function* (input) {
-    const { prompt, outputSchema } = buildPrContentPrompt({
-      baseBranch: input.baseBranch,
-      headBranch: input.headBranch,
-      commitSummary: input.commitSummary,
-      diffSummary: input.diffSummary,
-      diffPatch: input.diffPatch,
-    });
-    const generated = yield* runOpenCodeJson({
-      operation: "generatePrContent",
-      cwd: input.cwd,
-      prompt,
-      outputSchemaJson: outputSchema,
-      modelSelection: input.modelSelection,
-    });
-
-    return {
-      title: sanitizePrTitle(generated.title),
-      body: generated.body.trim(),
-    };
-  });
-
-  const generateBranchName: TextGenerationShape["generateBranchName"] = Effect.fn(
-    "OpenCodeTextGeneration.generateBranchName",
-  )(function* (input) {
-    const { prompt, outputSchema } = buildBranchNamePrompt({
-      message: input.message,
-      attachments: input.attachments,
-    });
-    const generated = yield* runOpenCodeJson({
-      operation: "generateBranchName",
-      cwd: input.cwd,
-      prompt,
-      outputSchemaJson: outputSchema,
-      modelSelection: input.modelSelection,
-      attachments: input.attachments,
-    });
-
-    return {
-      branch: sanitizeBranchFragment(generated.branch),
-    };
-  });
-
   const generateThreadTitle: TextGenerationShape["generateThreadTitle"] = Effect.fn(
     "OpenCodeTextGeneration.generateThreadTitle",
   )(function* (input) {
@@ -506,29 +414,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
     };
   });
 
-  const generateThreadMetadata: TextGenerationShape["generateThreadMetadata"] = Effect.fn(
-    "OpenCodeTextGeneration.generateThreadMetadata",
-  )(function* (input) {
-    const { prompt, outputSchema } = buildThreadMetadataPrompt(input);
-    const generated = yield* runOpenCodeJson({
-      operation: "generateThreadMetadata",
-      cwd: input.cwd,
-      prompt,
-      outputSchemaJson: outputSchema,
-      attachments: input.attachments,
-      modelSelection: input.modelSelection,
-    });
-    return {
-      title: sanitizeThreadTitle(generated.title),
-      branch: sanitizeBranchFragment(generated.branch),
-    };
-  });
-
   return {
-    generateCommitMessage,
-    generatePrContent,
-    generateBranchName,
     generateThreadTitle,
-    generateThreadMetadata,
   } satisfies TextGenerationShape;
 });

@@ -95,8 +95,7 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntimeShape = {
                   {
                     type: "text",
                     text: JSON.stringify({
-                      subject: "Improve OpenCode reuse",
-                      body: "Reuse one server for the full action.",
+                      title: "Improve OpenCode reuse",
                     }),
                   },
                 ],
@@ -245,7 +244,7 @@ it.layer(OpenCodeTextGenerationTestLayer)("OpenCodeTextGeneration", (it) => {
       expect(runtimeMock.state.promptRequests).toHaveLength(1);
     }),
   );
-  it.effect("uses generic file metadata for labels without sending a whole document part", () =>
+  it.effect("uses generic file metadata for titles without sending a whole document part", () =>
     withOpenCodeTextGeneration(DEFAULT_OPENCODE_SETTINGS, (textGeneration) =>
       Effect.gen(function* () {
         runtimeMock.state.promptResult = {
@@ -253,12 +252,12 @@ it.layer(OpenCodeTextGenerationTestLayer)("OpenCodeTextGeneration", (it) => {
             parts: [
               {
                 type: "text",
-                text: encodeJsonText({ title: "Inspect report", branch: "docs/report" }),
+                text: encodeJsonText({ title: "Inspect report" }),
               },
             ],
           },
         };
-        yield* textGeneration.generateThreadMetadata({
+        yield* textGeneration.generateThreadTitle({
           cwd: process.cwd(),
           message: "Inspect the report",
           modelSelection: DEFAULT_TEST_MODEL_SELECTION,
@@ -289,7 +288,7 @@ it.layer(OpenCodeTextGenerationTestLayer)("OpenCodeTextGeneration", (it) => {
     ),
   );
 
-  it.effect("generates both first-turn labels with one OpenCode prompt", () =>
+  it.effect("generates and sanitizes thread titles with one OpenCode prompt", () =>
     withOpenCodeTextGeneration(DEFAULT_OPENCODE_SETTINGS, (textGeneration) =>
       Effect.gen(function* () {
         runtimeMock.state.promptResult = {
@@ -299,18 +298,17 @@ it.layer(OpenCodeTextGenerationTestLayer)("OpenCodeTextGeneration", (it) => {
                 type: "text",
                 text: encodeJsonText({
                   title: '  "Safer reconnect"  ',
-                  branch: "  Feat/Reconnect  ",
                 }),
               },
             ],
           },
         };
-        const generated = yield* textGeneration.generateThreadMetadata({
+        const generated = yield* textGeneration.generateThreadTitle({
           cwd: process.cwd(),
           message: "Improve reconnect reliability",
           modelSelection: DEFAULT_TEST_MODEL_SELECTION,
         });
-        expect(generated).toEqual({ title: "Safer reconnect", branch: "feat/reconnect" });
+        expect(generated).toEqual({ title: "Safer reconnect" });
         expect(runtimeMock.state.promptUrls).toHaveLength(1);
       }),
     ),
@@ -319,18 +317,14 @@ it.layer(OpenCodeTextGenerationTestLayer)("OpenCodeTextGeneration", (it) => {
   it.effect("reuses a warm server across back-to-back requests and closes it after idling", () =>
     withOpenCodeTextGeneration(DEFAULT_OPENCODE_SETTINGS, (textGeneration) =>
       Effect.gen(function* () {
-        yield* textGeneration.generateCommitMessage({
+        yield* textGeneration.generateThreadTitle({
           cwd: process.cwd(),
-          branch: "feature/opencode-reuse",
-          stagedSummary: "M README.md",
-          stagedPatch: "diff --git a/README.md b/README.md",
+          message: "Reuse warm server",
           modelSelection: DEFAULT_TEST_MODEL_SELECTION,
         });
-        yield* textGeneration.generateCommitMessage({
+        yield* textGeneration.generateThreadTitle({
           cwd: process.cwd(),
-          branch: "feature/opencode-reuse",
-          stagedSummary: "M README.md",
-          stagedPatch: "diff --git a/README.md b/README.md",
+          message: "Reuse warm server again",
           modelSelection: DEFAULT_TEST_MODEL_SELECTION,
         });
 
@@ -351,21 +345,17 @@ it.layer(OpenCodeTextGenerationTestLayer)("OpenCodeTextGeneration", (it) => {
   it.effect("starts a new server after the warm server idles out", () =>
     withOpenCodeTextGeneration(DEFAULT_OPENCODE_SETTINGS, (textGeneration) =>
       Effect.gen(function* () {
-        yield* textGeneration.generateCommitMessage({
+        yield* textGeneration.generateThreadTitle({
           cwd: process.cwd(),
-          branch: "feature/opencode-reuse",
-          stagedSummary: "M README.md",
-          stagedPatch: "diff --git a/README.md b/README.md",
+          message: "First request",
           modelSelection: DEFAULT_TEST_MODEL_SELECTION,
         });
 
         yield* advanceIdleClock;
 
-        yield* textGeneration.generateCommitMessage({
+        yield* textGeneration.generateThreadTitle({
           cwd: process.cwd(),
-          branch: "feature/opencode-reuse",
-          stagedSummary: "M README.md",
-          stagedPatch: "diff --git a/README.md b/README.md",
+          message: "Second request",
           modelSelection: DEFAULT_TEST_MODEL_SELECTION,
         });
 
@@ -385,11 +375,9 @@ it.layer(OpenCodeTextGenerationTestLayer)("OpenCodeTextGeneration", (it) => {
         runtimeMock.state.promptResult = { data: {} };
 
         const error = yield* textGeneration
-          .generateCommitMessage({
+          .generateThreadTitle({
             cwd: process.cwd(),
-            branch: "feature/opencode-reuse",
-            stagedSummary: "M README.md",
-            stagedPatch: "diff --git a/README.md b/README.md",
+            message: "Empty output test",
             modelSelection: DEFAULT_TEST_MODEL_SELECTION,
           })
           .pipe(Effect.flip);
@@ -407,23 +395,20 @@ it.layer(OpenCodeTextGenerationTestLayer)("OpenCodeTextGeneration", (it) => {
             parts: [
               {
                 type: "text",
-                text: 'Here is the result:\n{"subject":"Tighten OpenCode parsing","body":"Handle JSON text output locally."}',
+                text: 'Here is the result:\n{"title":"Tighten OpenCode parsing"}',
               },
             ],
           },
         };
 
-        const result = yield* textGeneration.generateCommitMessage({
+        const result = yield* textGeneration.generateThreadTitle({
           cwd: process.cwd(),
-          branch: "feature/opencode-reuse",
-          stagedSummary: "M README.md",
-          stagedPatch: "diff --git a/README.md b/README.md",
+          message: "Parse JSON text output",
           modelSelection: DEFAULT_TEST_MODEL_SELECTION,
         });
 
         expect(result).toEqual({
-          subject: "Tighten OpenCode parsing",
-          body: "Handle JSON text output locally.",
+          title: "Tighten OpenCode parsing",
         });
       }),
     ),
@@ -447,11 +432,9 @@ it.layer(OpenCodeTextGenerationTestLayer)("OpenCodeTextGeneration", (it) => {
         };
 
         const error = yield* textGeneration
-          .generateCommitMessage({
+          .generateThreadTitle({
             cwd: process.cwd(),
-            branch: "feature/opencode-reuse",
-            stagedSummary: "M README.md",
-            stagedPatch: "diff --git a/README.md b/README.md",
+            message: "Structured output error",
             modelSelection: DEFAULT_TEST_MODEL_SELECTION,
           })
           .pipe(Effect.flip);
@@ -468,18 +451,14 @@ it.layer(OpenCodeTextGenerationExistingServerTestLayer)(
     it.effect("reuses a configured OpenCode server URL without spawning or applying idle TTL", () =>
       withOpenCodeTextGeneration(EXISTING_SERVER_OPENCODE_SETTINGS, (textGeneration) =>
         Effect.gen(function* () {
-          yield* textGeneration.generateCommitMessage({
+          yield* textGeneration.generateThreadTitle({
             cwd: process.cwd(),
-            branch: "feature/opencode-reuse",
-            stagedSummary: "M README.md",
-            stagedPatch: "diff --git a/README.md b/README.md",
+            message: "First configured request",
             modelSelection: DEFAULT_TEST_MODEL_SELECTION,
           });
-          yield* textGeneration.generateCommitMessage({
+          yield* textGeneration.generateThreadTitle({
             cwd: process.cwd(),
-            branch: "feature/opencode-reuse",
-            stagedSummary: "M README.md",
-            stagedPatch: "diff --git a/README.md b/README.md",
+            message: "Second configured request",
             modelSelection: DEFAULT_TEST_MODEL_SELECTION,
           });
 

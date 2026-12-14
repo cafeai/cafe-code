@@ -12,16 +12,9 @@ import {
 } from "./composer-logic";
 
 describe("detectComposerTrigger", () => {
-  it("detects @path trigger at cursor", () => {
+  it("ignores @ tokens now that @ file search is removed", () => {
     const text = "Please check @src/com";
-    const trigger = detectComposerTrigger(text, text.length);
-
-    expect(trigger).toEqual({
-      kind: "path",
-      query: "src/com",
-      rangeStart: "Please check ".length,
-      rangeEnd: text.length,
-    });
+    expect(detectComposerTrigger(text, text.length)).toBeNull();
   });
 
   it("detects slash command token while typing command name", () => {
@@ -91,44 +84,11 @@ describe("detectComposerTrigger", () => {
     });
   });
 
-  it("detects @path trigger in the middle of existing text", () => {
-    // User typed @ between "inspect " and "in this sentence"
+  it("does not detect @ trigger in the middle of existing text", () => {
     const text = "Please inspect @in this sentence";
     const cursorAfterAt = "Please inspect @".length;
 
-    const trigger = detectComposerTrigger(text, cursorAfterAt);
-    expect(trigger).toEqual({
-      kind: "path",
-      query: "",
-      rangeStart: "Please inspect ".length,
-      rangeEnd: cursorAfterAt,
-    });
-  });
-
-  it("detects @path trigger with query typed mid-text", () => {
-    // User typed @sr between "inspect " and "in this sentence"
-    const text = "Please inspect @srin this sentence";
-    const cursorAfterQuery = "Please inspect @sr".length;
-
-    const trigger = detectComposerTrigger(text, cursorAfterQuery);
-    expect(trigger).toEqual({
-      kind: "path",
-      query: "sr",
-      rangeStart: "Please inspect ".length,
-      rangeEnd: cursorAfterQuery,
-    });
-  });
-
-  it("detects trigger with true cursor even when regex-based mention detection would false-match", () => {
-    // MENTION_TOKEN_REGEX can false-match plain text like "@in" as a mention.
-    // The fix bypasses it by computing the expanded cursor from the Lexical node tree.
-    const text = "Please inspect @in this sentence";
-    const cursorAfterAt = "Please inspect @".length;
-
-    const trigger = detectComposerTrigger(text, cursorAfterAt);
-    expect(trigger).not.toBeNull();
-    expect(trigger?.kind).toBe("path");
-    expect(trigger?.query).toBe("");
+    expect(detectComposerTrigger(text, cursorAfterAt)).toBeNull();
   });
 });
 
@@ -143,26 +103,9 @@ describe("replaceTextRange", () => {
 });
 
 describe("expandCollapsedComposerCursor", () => {
-  it("keeps cursor unchanged when no mention segment is present", () => {
+  it("keeps cursor unchanged when no skill segment is present", () => {
     expect(expandCollapsedComposerCursor("plain text", 5)).toBe(5);
-  });
-
-  it("maps collapsed mention cursor to expanded text cursor", () => {
-    const text = "what's in my @AGENTS.md fsfdas";
-    const collapsedCursorAfterMention = "what's in my ".length + 2;
-    const expandedCursorAfterMention = "what's in my @AGENTS.md ".length;
-
-    expect(expandCollapsedComposerCursor(text, collapsedCursorAfterMention)).toBe(
-      expandedCursorAfterMention,
-    );
-  });
-
-  it("allows path trigger detection to close after selecting a mention", () => {
-    const text = "what's in my @AGENTS.md ";
-    const collapsedCursorAfterMention = "what's in my ".length + 2;
-    const expandedCursor = expandCollapsedComposerCursor(text, collapsedCursorAfterMention);
-
-    expect(detectComposerTrigger(text, expandedCursor)).toBeNull();
+    expect(expandCollapsedComposerCursor("what's in my @AGENTS.md ", 24)).toBe(24);
   });
 
   it("maps collapsed skill cursor to expanded text cursor", () => {
@@ -177,26 +120,16 @@ describe("expandCollapsedComposerCursor", () => {
 });
 
 describe("collapseExpandedComposerCursor", () => {
-  it("keeps cursor unchanged when no mention segment is present", () => {
+  it("keeps cursor unchanged when no skill segment is present", () => {
     expect(collapseExpandedComposerCursor("plain text", 5)).toBe(5);
   });
 
-  it("maps expanded mention cursor back to collapsed cursor", () => {
-    const text = "what's in my @AGENTS.md fsfdas";
-    const collapsedCursorAfterMention = "what's in my ".length + 2;
-    const expandedCursorAfterMention = "what's in my @AGENTS.md ".length;
-
-    expect(collapseExpandedComposerCursor(text, expandedCursorAfterMention)).toBe(
-      collapsedCursorAfterMention,
-    );
-  });
-
-  it("keeps replacement cursors aligned when another mention already exists earlier", () => {
-    const text = "open @AGENTS.md then @src/index.ts ";
+  it("keeps replacement cursors aligned when another skill already exists earlier", () => {
+    const text = "run $first-skill then $second-skill ";
     const expandedCursor = text.length;
     const collapsedCursor = collapseExpandedComposerCursor(text, expandedCursor);
 
-    expect(collapsedCursor).toBe("open ".length + 1 + " then ".length + 2);
+    expect(collapsedCursor).toBe("run ".length + 1 + " then ".length + 2);
     expect(expandCollapsedComposerCursor(text, collapsedCursor)).toBe(expandedCursor);
   });
 
@@ -212,68 +145,43 @@ describe("collapseExpandedComposerCursor", () => {
 });
 
 describe("clampCollapsedComposerCursor", () => {
-  it("clamps to collapsed prompt length when mentions are present", () => {
-    const text = "open @AGENTS.md then ";
+  it("clamps to collapsed prompt length when skills are present", () => {
+    const text = "run $review-follow-up then ";
 
     expect(clampCollapsedComposerCursor(text, text.length)).toBe(
-      "open ".length + 1 + " then ".length,
+      "run ".length + 1 + " then ".length,
     );
     expect(clampCollapsedComposerCursor(text, Number.POSITIVE_INFINITY)).toBe(
-      "open ".length + 1 + " then ".length,
+      "run ".length + 1 + " then ".length,
     );
   });
 });
 
 describe("replaceTextRange trailing space consumption", () => {
   it("double space after insertion when replacement ends with space", () => {
-    // Simulates: "and then |@AG| summarize" where | marks replacement range
-    // The replacement is "@AGENTS.md " (with trailing space)
-    // But if we don't extend rangeEnd, the existing space stays
-    const text = "and then @AG summarize";
+    const text = "and then $re summarize";
     const rangeStart = "and then ".length;
-    const rangeEnd = "and then @AG".length;
+    const rangeEnd = "and then $re".length;
 
-    // Without consuming trailing space: double space
-    const withoutConsume = replaceTextRange(text, rangeStart, rangeEnd, "@AGENTS.md ");
-    expect(withoutConsume.text).toBe("and then @AGENTS.md  summarize");
+    const withoutConsume = replaceTextRange(text, rangeStart, rangeEnd, "$review ");
+    expect(withoutConsume.text).toBe("and then $review  summarize");
 
-    // With consuming trailing space: single space
     const extendedEnd = text[rangeEnd] === " " ? rangeEnd + 1 : rangeEnd;
-    const withConsume = replaceTextRange(text, rangeStart, extendedEnd, "@AGENTS.md ");
-    expect(withConsume.text).toBe("and then @AGENTS.md summarize");
+    const withConsume = replaceTextRange(text, rangeStart, extendedEnd, "$review ");
+    expect(withConsume.text).toBe("and then $review summarize");
   });
 });
 
 describe("isCollapsedCursorAdjacentToInlineToken", () => {
-  it("returns false when no mention exists", () => {
+  it("returns false when no inline token exists", () => {
     expect(isCollapsedCursorAdjacentToInlineToken("plain text", 6, "left")).toBe(false);
     expect(isCollapsedCursorAdjacentToInlineToken("plain text", 6, "right")).toBe(false);
   });
 
-  it("keeps @query typing non-adjacent while no mention pill exists", () => {
-    const text = "hello @pac";
-    expect(isCollapsedCursorAdjacentToInlineToken(text, text.length, "left")).toBe(false);
-    expect(isCollapsedCursorAdjacentToInlineToken(text, text.length, "right")).toBe(false);
-  });
-
-  it("detects left adjacency only when cursor is directly after a mention", () => {
+  it("treats @tokens as plain text for adjacency checks", () => {
     const text = "open @AGENTS.md next";
-    const mentionStart = "open ".length;
-    const mentionEnd = mentionStart + 1;
-
-    expect(isCollapsedCursorAdjacentToInlineToken(text, mentionEnd, "left")).toBe(true);
-    expect(isCollapsedCursorAdjacentToInlineToken(text, mentionStart, "left")).toBe(false);
-    expect(isCollapsedCursorAdjacentToInlineToken(text, mentionEnd + 1, "left")).toBe(false);
-  });
-
-  it("detects right adjacency only when cursor is directly before a mention", () => {
-    const text = "open @AGENTS.md next";
-    const mentionStart = "open ".length;
-    const mentionEnd = mentionStart + 1;
-
-    expect(isCollapsedCursorAdjacentToInlineToken(text, mentionStart, "right")).toBe(true);
-    expect(isCollapsedCursorAdjacentToInlineToken(text, mentionEnd, "right")).toBe(false);
-    expect(isCollapsedCursorAdjacentToInlineToken(text, mentionStart - 1, "right")).toBe(false);
+    expect(isCollapsedCursorAdjacentToInlineToken(text, "open ".length + 1, "left")).toBe(false);
+    expect(isCollapsedCursorAdjacentToInlineToken(text, "open ".length, "right")).toBe(false);
   });
 
   it("treats skill pills as inline tokens for adjacency checks", () => {
@@ -283,6 +191,8 @@ describe("isCollapsedCursorAdjacentToInlineToken", () => {
 
     expect(isCollapsedCursorAdjacentToInlineToken(text, tokenEnd, "left")).toBe(true);
     expect(isCollapsedCursorAdjacentToInlineToken(text, tokenStart, "right")).toBe(true);
+    expect(isCollapsedCursorAdjacentToInlineToken(text, tokenStart, "left")).toBe(false);
+    expect(isCollapsedCursorAdjacentToInlineToken(text, tokenEnd, "right")).toBe(false);
   });
 });
 

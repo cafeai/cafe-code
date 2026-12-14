@@ -330,6 +330,22 @@ describe("chat diagnostic projections", () => {
       },
     };
     const thread = compactionThread();
+    const persistent = {
+      ...thread,
+      modelSelection: {
+        instanceId: compactionAccount,
+        model: "gpt-6.3-astra",
+        options: [{ id: "reasoningEffort", value: "persistent" }],
+      },
+    };
+    expect(summarizeDebugCodexSavedPolicy(persistent, settings)?.desiredPostTurnPercent).toBeNull();
+    expect(
+      summarizeDebugCodexSavedPolicy({ ...persistent, codexPostTurnPercent: 55 }, settings),
+    ).toMatchObject({
+      desiredRootAutoCompactRequest: 450_000,
+      desiredPostTurnPercent: 55,
+      isResolvedNativeThreshold: false,
+    });
     expect(summarizeDebugCodexSavedPolicy(thread, settings)).toMatchObject({
       source: "chat-override",
       desiredRootContextWindowRequest: 800_000,

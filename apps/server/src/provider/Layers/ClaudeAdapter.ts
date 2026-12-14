@@ -4,6 +4,7 @@ import {
   type ManagementMcpBinding,
 } from "../../mcp/sessionConnection.ts";
 import {
+  globalMcpSelection,
   makeGlobalMcpSessionBindings,
   type GlobalMcpSessionBindings,
 } from "../../mcp/remoteMcpProxy.ts";
@@ -3711,7 +3712,7 @@ function totalClaudeThinkingTokensFromModelUsage(
 function normalizeClaudeTokenUsage(
   value: unknown,
   contextWindow?: number,
-  options?: { readonly resetPerMessageCounters?: boolean },
+  options?: { readonly resetPerMessageCounters?: boolean; readonly messageUsage?: boolean },
 ): ThreadTokenUsageSnapshot | undefined {
   if (!value || typeof value !== "object") {
     return undefined;
@@ -3767,10 +3768,14 @@ function normalizeClaudeTokenUsage(
       ? contextWindow
       : undefined;
   const nonNegativeTotalProcessedTokens = Math.max(0, totalProcessedTokens ?? 0);
-  const usedTokens =
-    maxTokens !== undefined
-      ? Math.min(nonNegativeTotalProcessedTokens, maxTokens)
-      : nonNegativeTotalProcessedTokens;
+  // A single message can include multiple server-side tool iterations. Only
+  // the final prompt and response occupy the current window. Keep the enclosing
+  // counters for processing and cache statistics, including on turn results.
+  const iterationTokens = options?.messageUsage
+    ? lastClaudeMessageIterationTokens(usage)
+    : undefined;
+  const windowTokens = iterationTokens ?? nonNegativeTotalProcessedTokens;
+  const usedTokens = maxTokens !== undefined ? Math.min(windowTokens, maxTokens) : windowTokens;
   const includePerMessageOutput =
     reportedOutputTokens !== undefined || options?.resetPerMessageCounters === true;
   const normalizedReasoningOutputTokens =
@@ -3813,6 +3818,38 @@ const CLAUDE_MESSAGE_USAGE_COUNTER_FIELDS = [
   "output_tokens",
 ] as const;
 
+/**
+ * BetaUsage and BetaMessageDeltaUsage expose the final sampling window in
+ * iterations. Inspect just the last entry. Looking backwards past an advisor,
+ * compaction or malformed tail could present an older prompt as current.
+ */
+function lastClaudeMessageIterationTokens(usage: Record<string, unknown>): number | undefined {
+  const iterations = ownClaudeData(usage, "iterations");
+  if (nodeUtilTypes.isProxy(iterations) || !Array.isArray(iterations) || iterations.length === 0)
+    return undefined;
+  const tail = ownClaudeData(iterations, String(iterations.length - 1));
+  if (nodeUtilTypes.isProxy(tail)) return undefined;
+  const last = recordValue(tail);
+  if (!last || ownClaudeData(last, "type") !== "message") return undefined;
+
+  let total = 0;
+  for (const key of CLAUDE_MESSAGE_USAGE_COUNTER_FIELDS) {
+    const count = ownClaudeData(last, key);
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return undefined;
+    // Stream deltas may omit or null their aggregate input counters. When
+    // present, each aggregate must cover the corresponding final subset.
+    const aggregate = ownClaudeData(usage, key);
+    if (
+      aggregate !== undefined &&
+      aggregate !== null &&
+      (typeof aggregate !== "number" || !Number.isSafeInteger(aggregate) || count > aggregate)
+    )
+      return undefined;
+    total += count;
+  }
+  return Number.isSafeInteger(total) && total > 0 ? total : undefined;
+}
+
 function hasClaudeMessageUsageCounters(value: unknown): boolean {
   const usage = recordValue(value);
   if (!usage) {
@@ -3835,7 +3872,7 @@ function normalizeClaudeMessageTokenUsage(
   // current context window. Only message/result-style usage with Anthropic's
   // token fields is eligible for live context-window projection.
   return hasClaudeMessageUsageCounters(value)
-    ? normalizeClaudeTokenUsage(value, contextWindow, options)
+    ? normalizeClaudeTokenUsage(value, contextWindow, { ...options, messageUsage: true })
     : undefined;
 }
 
@@ -3873,6 +3910,7 @@ const THREAD_TOKEN_USAGE_SNAPSHOT_KEYS = [
   "maxTokens",
   "inputTokens",
   "cachedInputTokens",
+  "cacheWriteInputTokens",
   "totalReasoningOutputTokens",
   "outputTokens",
   "reasoningOutputTokens",
@@ -8858,38 +8896,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
         return;
       case "vcs_state_changed": {
-        // Claude Code 2.1.232+ emits this after a foreground shell command
-        // performs a commit, push, merge, or rebase. Upstream documents it as
-        // an invalidation hint, not proof of repository state. In particular,
-        // `cwd` comes from the provider process and is untrusted: omit it from
-        // the canonical event and let the server resolve the already-bound
-        // session cwd before performing any filesystem or Git operation.
-        const kind = sanitizeDiagnosticLine(message.kind ?? "unknown").slice(0, 64) || "unknown";
-        const branch = message.branch
-          ? sanitizeDiagnosticLine(message.branch).slice(0, 256) || undefined
-          : undefined;
-        yield* offerRuntimeEvent(context, {
-          ...base,
-          type: "vcs.state.changed",
-          payload: {
-            kind,
-            ...(branch ? { branch } : {}),
-          },
-          raw: {
-            source: "claude.sdk.message",
-            method: "claude/system/vcs_state_changed",
-            messageType: "system:vcs_state_changed",
-            // Keep the useful invalidation metadata while deliberately
-            // excluding provider-supplied paths and identifiers from the
-            // canonical/debug event surface.
-            payload: {
-              type: "system",
-              subtype: "vcs_state_changed",
-              kind,
-              ...(branch ? { branch } : {}),
-            },
-          },
-        });
         return;
       }
       case "code_change_published": {
@@ -11613,6 +11619,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           },
         ]),
       );
+      const suppliedGlobalServers = [];
       for (const entry of globalMcpBindings?.servers ?? []) {
         if (entry.name in claudeMcpServers) continue;
         if (entry.transport === "stdio") {
@@ -11643,6 +11650,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(Object.keys(entry.headers).length > 0 ? { headers: { ...entry.headers } } : {}),
           };
         }
+        suppliedGlobalServers.push(entry);
       }
       secretRunner = yield* Effect.tryPromise({
         try: () => makeSecretRunnerSession({ threadId, secretsDir: serverConfig.secretsDir }),
@@ -11855,6 +11863,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           : undefined;
       const subagentRuntimeId = SubagentRuntimeId.make(randomUUID());
       const session: ProviderSession = {
+        globalMcpSelection: globalMcpSelection(suppliedGlobalServers),
         threadId,
         provider: PROVIDER,
         commandCatalog: {
@@ -13078,26 +13087,63 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const prepareRollbackThread: NonNullable<ClaudeAdapterShape["prepareRollbackThread"]> = Effect.fn(
     "prepareRollbackThread",
   )(function* (threadId, numTurns, boundary) {
-    const context = yield* requireSession(threadId);
     const refused = makeClaudeRewindRefusal;
+    const hasSessionEntry = sessions.has(threadId);
+    if (hasSessionEntry && boundary.coldSession !== undefined) {
+      return yield* refused();
+    }
+    const liveContext = hasSessionEntry ? yield* requireSession(threadId) : undefined;
+    const coldSession = boundary.coldSession;
+    if (!liveContext && !coldSession) {
+      yield* requireSession(threadId);
+      return yield* refused();
+    }
+
+    const coldResumeState = coldSession
+      ? readClaudeResumeState(coldSession.resumeCursor)
+      : undefined;
+    if (
+      coldSession &&
+      (!coldResumeState ||
+        coldSession.threadId !== threadId ||
+        coldSession.provider !== PROVIDER ||
+        coldSession.status !== "closed" ||
+        coldSession.activeTurnId !== undefined ||
+        coldSession.subagentRuntimeId !== undefined ||
+        coldResumeState.turnCount === undefined ||
+        coldResumeState.rewindMessageIdsInvalid ||
+        coldResumeState.forkMessageIdsInvalid)
+    ) {
+      return yield* refused();
+    }
+
     // Live SDK messages can replace this identity after persisted-cursor
     // validation. Admit it again before it becomes a native transcript path,
     // including baseline rewinds that have no retained-message cutoff check.
-    const sessionId = context.resumeSessionId;
-    const cwd = context.session.cwd;
-    const waitForExit = context.query.waitForExit;
+    const sessionId = liveContext ? liveContext.resumeSessionId : coldResumeState?.resume;
+    const cwd = liveContext ? liveContext.session.cwd : coldSession?.cwd;
+    const waitForExit = liveContext?.query.waitForExit;
+    const totalTurns = liveContext
+      ? liveContext.resumeBaseTurnCount + liveContext.turns.length
+      : (coldResumeState?.turnCount ?? -1);
+    const environment = liveContext ? liveContext.environment : claudeEnvironment;
+    const previousRewindMessageIds = liveContext
+      ? liveContext.rewindMessageIds
+      : coldResumeState?.rewindMessageIds;
+    const previousForkMessageIds = liveContext
+      ? liveContext.forkMessageIds
+      : (coldResumeState?.forkMessageIds ?? {});
+
     if (
       !Number.isSafeInteger(numTurns) ||
       numTurns < 1 ||
       !Number.isSafeInteger(boundary.retainedTurnCount) ||
       boundary.retainedTurnCount < 0 ||
-      boundary.retainedTurnCount + numTurns !==
-        context.resumeBaseTurnCount + context.turns.length ||
+      boundary.retainedTurnCount + numTurns !== totalTurns ||
       !sessionId ||
       !isUuid(sessionId) ||
-      !context.resumeCursorDurable ||
-      !cwd ||
-      !waitForExit
+      (liveContext && (!liveContext.resumeCursorDurable || !waitForExit)) ||
+      !cwd
     )
       return yield* refused();
 
@@ -13106,12 +13152,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     // key has no public per-call override here; never read a different home
     // or silently fork the similarly named default transcript.
     if (
-      context.environment.CLAUDE_CODE_PROJECT_DIR_NAME?.trim() &&
-      context.environment.CLAUDE_CODE_PROJECT_DIR_NAME.trim() !== projectKey
+      environment.CLAUDE_CODE_PROJECT_DIR_NAME?.trim() &&
+      environment.CLAUDE_CODE_PROJECT_DIR_NAME.trim() !== projectKey
     ) {
       return yield* refused();
     }
-    const configDirectory = resolveClaudeConfigDirectory(path, context.environment);
+    const configDirectory = resolveClaudeConfigDirectory(path, environment);
     const projectsDirectory = path.join(configDirectory, "projects");
     const projectDirectory = path.join(projectsDirectory, projectKey);
     const snapshotInput = {
@@ -13148,12 +13194,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             entries: snapshot.entries,
             sessionId,
             firstRemovedTurnId: boundary.firstRemovedTurnId,
-            ...(context.rewindMessageIds ? { messageIds: context.rewindMessageIds } : {}),
+            ...(previousRewindMessageIds ? { messageIds: previousRewindMessageIds } : {}),
           }),
         catch: refused,
       });
       const selectedPrompt =
-        context.rewindMessageIds?.[boundary.firstRemovedTurnId] ?? boundary.firstRemovedTurnId;
+        previousRewindMessageIds?.[boundary.firstRemovedTurnId] ?? boundary.firstRemovedTurnId;
       const nativeMessages = yield* Effect.tryPromise({
         try: () => getSessionMessages(sessionId, { dir: cwd, sessionStore: frozenStore }),
         catch: refused,
@@ -13167,48 +13213,60 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         return yield* refused();
     }
 
-    // No await may separate the liveness check from reservation. Once this
-    // succeeds, every send/callback sees stopped=true. Keep that fence on any
-    // inconclusive exit rather than allowing a competing native writer.
-    if (sessions.get(threadId) !== context || !reserveClaudeIdleRetirement(context))
-      return yield* refused();
-    context.queryClosureUncertain = true;
-    context.exactNativeExitRequired = true;
-    context.session = { ...context.session, status: "error" };
-    const retire = Effect.tryPromise({
-      try: async () => {
-        context.query.close();
-        await waitForExit();
-      },
-      catch: () => new ProviderAdapterRewindOutcomeUnknownError(),
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: 10_000,
-        orElse: () => Effect.fail(new ProviderAdapterRewindOutcomeUnknownError()),
-      }),
-    );
-    yield* retire;
-    // An event already consumed during shutdown is not projected after the
-    // reservation, but it is evidence that the supposedly idle tree moved.
-    const settledSnapshot = yield* Effect.tryPromise({
-      try: () => readClaudeRewindSnapshot(snapshotInput),
-      catch: () => new ProviderAdapterRewindOutcomeUnknownError(),
-    });
-    if (settledSnapshot.commitment !== snapshot.commitment || context.inFlightSdkMessageCount > 0) {
-      return yield* new ProviderAdapterRewindOutcomeUnknownError();
+    let closedSession: Omit<ProviderSession, "subagentRuntimeId" | "activeTurnId">;
+    if (liveContext) {
+      // No await may separate the liveness check from reservation. Once this
+      // succeeds, every send/callback sees stopped=true. Keep that fence on any
+      // inconclusive exit rather than allowing a competing native writer.
+      if (sessions.get(threadId) !== liveContext || !reserveClaudeIdleRetirement(liveContext))
+        return yield* refused();
+      liveContext.queryClosureUncertain = true;
+      liveContext.exactNativeExitRequired = true;
+      liveContext.session = { ...liveContext.session, status: "error" };
+      const retire = Effect.tryPromise({
+        try: async () => {
+          liveContext.query.close();
+          await waitForExit!();
+        },
+        catch: () => new ProviderAdapterRewindOutcomeUnknownError(),
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: 10_000,
+          orElse: () => Effect.fail(new ProviderAdapterRewindOutcomeUnknownError()),
+        }),
+      );
+      yield* retire;
+      // An event already consumed during shutdown is not projected after the
+      // reservation, but it is evidence that the supposedly idle tree moved.
+      const settledSnapshot = yield* Effect.tryPromise({
+        try: () => readClaudeRewindSnapshot(snapshotInput),
+        catch: () => new ProviderAdapterRewindOutcomeUnknownError(),
+      });
+      if (
+        settledSnapshot.commitment !== snapshot.commitment ||
+        liveContext.inFlightSdkMessageCount > 0
+      ) {
+        return yield* new ProviderAdapterRewindOutcomeUnknownError();
+      }
+      liveContext.queryClosureUncertain = false;
+      yield* stopSessionInternal(liveContext, {
+        retirementReserved: true,
+        queryAlreadyClosed: true,
+        nativeExitConfirmed: true,
+        emitExitEvent: false,
+      });
+      const {
+        subagentRuntimeId: _retiredRuntimeId,
+        activeTurnId: _retiredTurnId,
+        ...restSession
+      } = liveContext.session;
+      closedSession = restSession;
+    } else {
+      if (sessions.has(threadId)) {
+        return yield* refused();
+      }
+      closedSession = coldSession!;
     }
-    context.queryClosureUncertain = false;
-    yield* stopSessionInternal(context, {
-      retirementReserved: true,
-      queryAlreadyClosed: true,
-      nativeExitConfirmed: true,
-      emitExitEvent: false,
-    });
-    const {
-      subagentRuntimeId: _retiredRuntimeId,
-      activeTurnId: _retiredTurnId,
-      ...closedSession
-    } = context.session;
     // A baseline rewind intentionally has no native transcript to resume.
     // Do not manufacture an empty native session id or start paid inference.
     if (boundary.retainedTurnCount === 0) {
@@ -13260,15 +13318,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           sourceSessionId: sessionId,
           targetSessionId: forked.sessionId,
           entries: publishedEntries!,
-          ...(context.rewindMessageIds ? { previous: context.rewindMessageIds } : {}),
+          ...(previousRewindMessageIds ? { previous: previousRewindMessageIds } : {}),
         }),
       catch: () => new ProviderAdapterRewindOutcomeUnknownError(),
     });
     const retainedForkMessageIds = yield* Effect.try({
       try: () =>
-        Object.keys(context.forkMessageIds).length > 0
+        Object.keys(previousForkMessageIds).length > 0
           ? remapClaudeForkMessageIds({
-              ids: context.forkMessageIds,
+              ids: previousForkMessageIds,
               entries: publishedEntries!,
               sourceSessionId: sessionId,
               targetSessionId: forked.sessionId,
@@ -13293,6 +13351,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       },
       catch: () => new ProviderAdapterRewindOutcomeUnknownError(),
     });
+    if (!liveContext && sessions.has(threadId)) {
+      return yield* new ProviderAdapterRewindOutcomeUnknownError();
+    }
     return {
       ...closedSession,
       status: "closed" as const,
@@ -13800,6 +13861,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       sessionModelSwitch: "in-session",
       liveSteer: "supported",
       sessionFork: "supported",
+      conversationRollback: "supported",
     },
     startSession,
     forkSession: forkProviderSession,

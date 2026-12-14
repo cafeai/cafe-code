@@ -58,10 +58,12 @@ import {
 } from "../../session-logic";
 import type { SubagentRuntimeContext } from "../../subagent-activity";
 import type { ChatMessage } from "../../types";
+import type { SteerMessageReceipt } from "../ChatView.logic";
 import ChatMarkdown from "../ChatMarkdown";
 import {
   BotIcon,
   CheckIcon,
+  CheckCheckIcon,
   CircleAlertIcon,
   ExternalLinkIcon,
   EyeIcon,
@@ -208,6 +210,7 @@ interface TimelineRowSharedState {
   onDeleteFailedMessage?: ((messageId: MessageId) => void) | undefined;
   resentMessageIds?: ReadonlySet<MessageId> | undefined;
   awaitingDeliveryMessageIds?: ReadonlySet<MessageId> | undefined;
+  steerReceipts?: ReadonlyMap<MessageId, SteerMessageReceipt> | undefined;
   onForkMessage?: ((messageId: MessageId) => void) | undefined;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   onOpenSubagentDetail: (workEntry: WorkLogEntry, trigger: HTMLButtonElement) => void;
@@ -370,6 +373,7 @@ interface MessagesTimelineProps {
   resentMessageIds?: ReadonlySet<MessageId> | undefined;
   /** Saved messages still held in the follow-up queue for delivery. */
   awaitingDeliveryMessageIds?: ReadonlySet<MessageId> | undefined;
+  steerReceipts?: ReadonlyMap<MessageId, SteerMessageReceipt> | undefined;
   /** Failed turn owned by automatic recovery; no competing retry row. */
   automaticRecoveryTurnId?: TurnId | null;
   messageResendDisabled?: boolean;
@@ -443,6 +447,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   failedMessageEditDisabled = false,
   resentMessageIds,
   awaitingDeliveryMessageIds,
+  steerReceipts,
   automaticRecoveryTurnId = null,
   messageResendDisabled = false,
   resendingMessageId = null,
@@ -1664,6 +1669,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       onDeleteFailedMessage,
       resentMessageIds,
       awaitingDeliveryMessageIds,
+      steerReceipts,
       onForkMessage,
       onImageExpand,
       onOpenSubagentDetail: openSubagentDetail,
@@ -1695,6 +1701,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       onDeleteFailedMessage,
       resentMessageIds,
       awaitingDeliveryMessageIds,
+      steerReceipts,
       onForkMessage,
       onImageExpand,
       openSubagentDetail,
@@ -2400,7 +2407,7 @@ const DELIVERY_STATUS_TONE_CLASS: Record<DeliveryStatusTone, string> = {
 };
 
 /**
- * One line under a user message that has not reached the agent. It is the
+ * One line for a steer receipt or a message still awaiting delivery. It is the
  * only place a direct send failure is reported: no toast, banner or restored
  * draft repeats it. Every state keeps fixed Cafe copy; provider prose never
  * appears here.
@@ -2412,7 +2419,9 @@ function UserMessageDeliveryStatus({ message, failed }: { message: ChatMessage; 
   const resending = activity.resendingMessageId === message.id;
   const local = message.sendFailed === true || message.sendUncertain === true;
   const retry = ctx.onResendUserMessage;
+  const receipt = ctx.steerReceipts?.get(message.id);
 
+  let visibleReceipt: SteerMessageReceipt | undefined;
   let tone: DeliveryStatusTone;
   let icon: ReactNode;
   let label: string;
@@ -2533,6 +2542,48 @@ function UserMessageDeliveryStatus({ message, failed }: { message: ChatMessage; 
     tone = "muted";
     icon = <ClockIcon />;
     label = uiText("Waiting to be delivered", undefined, undefined, uiLocale);
+  } else if (receipt) {
+    visibleReceipt = receipt;
+    tone = "muted";
+    icon = <CheckIcon />;
+    switch (receipt.phase) {
+      case "picked-up":
+        icon = <CheckCheckIcon />;
+        label =
+          receipt.provider === "claudeAgent"
+            ? uiText("Picked up by Claude", undefined, undefined, uiLocale)
+            : uiText("Picked up by Codex", undefined, undefined, uiLocale);
+        break;
+      case "submitted":
+        label =
+          receipt.provider === "gemini"
+            ? uiText("Submitted to Gemini", undefined, undefined, uiLocale)
+            : uiText("Submitted to Codex", undefined, undefined, uiLocale);
+        break;
+      case "completed":
+        label = uiText("Gemini request finished", undefined, undefined, uiLocale);
+        break;
+      case "declined":
+      case "cancelled":
+      case "unconfirmed":
+        icon = <CircleHelpIcon />;
+        tone = "attention";
+        label =
+          receipt.phase === "declined"
+            ? uiText("Gemini declined this steer", undefined, undefined, uiLocale)
+            : receipt.phase === "cancelled"
+              ? uiText("Gemini request cancelled", undefined, undefined, uiLocale)
+              : uiText("Gemini delivery unconfirmed", undefined, undefined, uiLocale);
+        break;
+    }
+    if (receipt.turnStartedAt && Number.isFinite(Date.parse(receipt.turnStartedAt))) {
+      const time = formatTimestamp(receipt.turnStartedAt, ctx.timestampFormat);
+      detail = receipt.nextTurn
+        ? uiText("New turn at {time}", { time }, undefined, uiLocale)
+        : uiText("Turn at {time}", { time }, undefined, uiLocale);
+    } else if (receipt.nextTurn) {
+      detail = uiText("New turn", undefined, undefined, uiLocale);
+    }
   } else {
     return null;
   }
@@ -2541,6 +2592,17 @@ function UserMessageDeliveryStatus({ message, failed }: { message: ChatMessage; 
     <div
       className="flex max-w-[80%] flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs"
       data-message-delivery-status={tone}
+      data-steer-receipt={visibleReceipt?.phase}
+      title={
+        visibleReceipt && Number.isFinite(Date.parse(visibleReceipt.observedAt))
+          ? uiText(
+              "Updated at {time}",
+              { time: formatTimestamp(visibleReceipt.observedAt, ctx.timestampFormat) },
+              undefined,
+              uiLocale,
+            )
+          : undefined
+      }
     >
       <span
         role="status"

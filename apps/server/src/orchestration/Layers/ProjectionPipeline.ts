@@ -1194,6 +1194,9 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             ...(event.payload.codexContextWindowOverride !== undefined
               ? { codexContextWindowOverride: event.payload.codexContextWindowOverride }
               : {}),
+            ...(event.payload.codexPostTurnPercent !== undefined
+              ? { codexPostTurnPercent: event.payload.codexPostTurnPercent }
+              : {}),
             runtimeMode: DEFAULT_RUNTIME_MODE,
             interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
             branch: event.payload.branch,
@@ -1345,6 +1348,9 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             ...(event.payload.codexContextWindowOverride !== undefined
               ? { codexContextWindowOverride: event.payload.codexContextWindowOverride }
               : {}),
+            ...(event.payload.codexPostTurnPercent !== undefined
+              ? { codexPostTurnPercent: event.payload.codexPostTurnPercent }
+              : {}),
             ...(event.payload.branch !== undefined ? { branch: event.payload.branch } : {}),
             ...(event.payload.worktreePath !== undefined
               ? { worktreePath: event.payload.worktreePath }
@@ -1402,6 +1408,9 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
               : {}),
             ...(event.payload.codexContextWindowOverride !== undefined
               ? { codexContextWindowOverride: event.payload.codexContextWindowOverride }
+              : {}),
+            ...(event.payload.codexPostTurnPercent !== undefined
+              ? { codexPostTurnPercent: event.payload.codexPostTurnPercent }
               : {}),
             runtimeMode: DEFAULT_RUNTIME_MODE,
             interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -1689,11 +1698,11 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           yield* upsertFollowUpItem(sql, event.payload.threadId, event.payload.item).pipe(
             Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
           );
-          if (event.payload.resumeQueue === true) {
+          if (event.payload.pauseQueue === true || event.payload.resumeQueue === true) {
             yield* setFollowUpQueuePaused(
               sql,
               event.payload.threadId,
-              false,
+              event.payload.pauseQueue === true,
               event.occurredAt,
             ).pipe(
               Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),

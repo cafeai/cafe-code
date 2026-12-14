@@ -388,11 +388,70 @@ describe("Desk navigation model", () => {
     },
   );
 
+  it("moves only the clicked pane's right-hand tabs in order, keeping the visible chat selected", () => {
+    let before = step(populated(7), {
+      type: "split",
+      tabKey: key("t6"),
+      targetGroupId: "g1",
+      edge: "bottom",
+    });
+    before = step(before, { type: "close", tabKey: key("t5") });
+    before = step(before, { type: "select", tabKey: key("t3") });
+    before = step(before, { type: "focus", groupId: "g1" });
+    const next = step(before, { type: "moveRightToNewGroup", tabKey: key("t1") });
+
+    expect(deskGroupIds(next.layout)).toEqual(["g1", "g3", "g2"]);
+    expect(next.groups.g1).toMatchObject({
+      tabs: [key("t0"), key("t1")],
+      activeTabKey: key("t1"),
+    });
+    expect(next.groups.g3).toMatchObject({
+      name: "Group 3",
+      tabs: ["t2", "t3", "t4"].map(key),
+      activeTabKey: key("t3"),
+    });
+    expect(next.activeGroupId).toBe("g3");
+    expect(next.focusedGroupId).toBe("g3");
+    expect(next.groups.g2).toBe(before.groups.g2);
+    expect(next.closed).toBe(before.closed);
+    expect(next.targets).toBe(before.targets);
+  });
+
+  it("keeps a moved preview and draft, but leaves a preview before the cut temporary", () => {
+    const preview = reduceDesk(populated(2), {
+      type: "open",
+      target: server("preview"),
+      preview: true,
+    });
+    const pending = draft("pending");
+    const before = reduceDesk(preview, { type: "open", target: pending, activate: false });
+    const moved = step(before, { type: "moveRightToNewGroup", tabKey: key("t1") });
+    expect(moved.groups.g1?.previewTabKey).toBeUndefined();
+    expect(moved.groups.g2?.tabs).toEqual([key("preview"), deskTabKey(pending)]);
+    expect(moved.groups.g2?.previewTabKey).toBeUndefined();
+
+    const kept = reduceDesk(before, { type: "moveRightToNewGroup", tabKey: key("preview") });
+    expect(kept.groups.g1?.previewTabKey).toBe(key("preview"));
+    expect(kept.groups.g1?.activeTabKey).toBe(key("preview"));
+    expect(kept.groups.g2?.activeTabKey).toBe(deskTabKey(pending));
+    expect(hydrateDesk(serializeDesk(kept), environmentId).targets[key("preview")]).toBeUndefined();
+  });
+
+  it("does not allocate an empty group or a group that cannot be restored", () => {
+    const state = populated(2);
+    for (const tabKey of [key("t1"), key("missing")]) {
+      expect(step(state, { type: "moveRightToNewGroup", tabKey })).toBe(state);
+    }
+    const exhausted = { ...state, nextId: 999_999_999 };
+    expect(step(exhausted, { type: "moveRightToNewGroup", tabKey: key("t0") })).toBe(exhausted);
+  });
+
   it("keeps at most four panes but can relocate a sole-tab pane at the cap", () => {
     let state = populated(6);
     for (const id of ["t0", "t1", "t2"])
       state = step(state, { type: "split", tabKey: key(id), targetGroupId: "g1", edge: "right" });
     expect(deskGroupIds(state.layout)).toHaveLength(4);
+    expect(step(state, { type: "moveRightToNewGroup", tabKey: key("t3") })).toBe(state);
     expect(
       step(state, { type: "split", tabKey: key("t3"), targetGroupId: "g1", edge: "bottom" }),
     ).toBe(state);

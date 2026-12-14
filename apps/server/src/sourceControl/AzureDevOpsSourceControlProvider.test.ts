@@ -1,7 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
+import { ChildProcessSpawner } from "effect/unstable/process";
 
 import * as AzureDevOpsCli from "./AzureDevOpsCli.ts";
 import * as AzureDevOpsSourceControlProvider from "./AzureDevOpsSourceControlProvider.ts";
@@ -12,82 +12,57 @@ function makeProvider(azure: Partial<AzureDevOpsCli.AzureDevOpsCliShape>) {
   );
 }
 
-it.effect("maps Azure DevOps PR summaries into provider-neutral change requests", () =>
+it.effect("looks up repository clone URLs via Azure DevOps CLI", () =>
   Effect.gen(function* () {
+    const expected = {
+      nameWithOwner: "project/repo",
+      url: "https://dev.azure.com/acme/project/_git/repo",
+      sshUrl: "git@ssh.dev.azure.com:v3/acme/project/repo",
+    };
     const provider = yield* makeProvider({
-      getPullRequest: () =>
-        Effect.succeed({
-          number: 42,
-          title: "Add Azure provider",
-          url: "https://dev.azure.com/acme/project/_git/repo/pullrequest/42",
-          baseRefName: "main",
-          headRefName: "feature/source-control",
-          state: "open",
-          updatedAt: Option.none(),
-        }),
+      getRepositoryCloneUrls: () => Effect.succeed(expected),
     });
 
-    const changeRequest = yield* provider.getChangeRequest({
+    const result = yield* provider.getRepositoryCloneUrls({
       cwd: "/repo",
-      reference: "42",
+      repository: "project/repo",
     });
 
-    assert.deepStrictEqual(changeRequest, {
-      provider: "azure-devops",
-      number: 42,
-      title: "Add Azure provider",
-      url: "https://dev.azure.com/acme/project/_git/repo/pullrequest/42",
-      baseRefName: "main",
-      headRefName: "feature/source-control",
-      state: "open",
-      updatedAt: Option.none(),
-      isCrossRepository: false,
-    });
+    assert.deepStrictEqual(result, expected);
   }),
 );
 
-it.effect("creates Azure DevOps PRs through provider-neutral input names", () =>
+it.effect("maps Azure DevOps CLI errors into SourceControlProviderError", () =>
   Effect.gen(function* () {
-    let createInput: Parameters<AzureDevOpsCli.AzureDevOpsCliShape["createPullRequest"]>[0] | null =
-      null;
     const provider = yield* makeProvider({
-      createPullRequest: (input) => {
-        createInput = input;
-        return Effect.void;
-      },
+      getRepositoryCloneUrls: () =>
+        Effect.fail(
+          new AzureDevOpsCli.AzureDevOpsCliError({
+            operation: "getRepositoryCloneUrls",
+            detail: "Repository not found.",
+          }),
+        ),
     });
 
-    yield* provider.createChangeRequest({
-      cwd: "/repo",
-      baseRefName: "main",
-      headSelector: "feature/provider",
-      title: "Provider PR",
-      bodyFile: "/tmp/body.md",
-    });
+    const error = yield* provider
+      .getRepositoryCloneUrls({
+        cwd: "/repo",
+        repository: "project/missing",
+      })
+      .pipe(Effect.flip);
 
-    assert.deepStrictEqual(createInput, {
-      cwd: "/repo",
-      baseBranch: "main",
-      headSelector: "feature/provider",
-      title: "Provider PR",
-      bodyFile: "/tmp/body.md",
-    });
+    assert.strictEqual(error.provider, "azure-devops");
+    assert.strictEqual(error.operation, "getRepositoryCloneUrls");
+    assert.strictEqual(error.detail, "Repository not found.");
   }),
 );
 
-it.effect("uses Azure CLI repository detection for default branch lookup", () =>
-  Effect.gen(function* () {
-    let cwdInput: string | null = null;
-    const provider = yield* makeProvider({
-      getDefaultBranch: (input) => {
-        cwdInput = input.cwd;
-        return Effect.succeed("main");
-      },
-    });
+it("parses authenticated Azure DevOps CLI status", () => {
+  const auth = AzureDevOpsSourceControlProvider.discovery.parseAuth({
+    stdout: "azure-user@example.com\n",
+    stderr: "",
+    exitCode: ChildProcessSpawner.ExitCode(0),
+  });
 
-    const defaultBranch = yield* provider.getDefaultBranch({ cwd: "/repo" });
-
-    assert.strictEqual(defaultBranch, "main");
-    assert.strictEqual(cwdInput, "/repo");
-  }),
-);
+  assert.strictEqual(auth.status, "authenticated");
+});

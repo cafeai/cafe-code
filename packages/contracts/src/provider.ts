@@ -29,7 +29,7 @@ import {
 import { ProviderInstanceId, ProviderDriverKind } from "./providerInstance.ts";
 import { MaxConcurrentSubagents } from "./subagentLimits.ts";
 import { ProviderUserInputUnanswered, hasDisjointUserInputAnswers } from "./providerUserInput.ts";
-import { CodexContextWindowOverride } from "./codexContextWindow.ts";
+import { CodexContextWindowOverride, CodexPostTurnPercent } from "./codexContextWindow.ts";
 import { RemovedCodexReviewField } from "./codexReview.ts";
 import {
   ProviderDeliveryPriority,
@@ -42,6 +42,7 @@ import { CodexCompactionObservation } from "./codexCompactionDiagnostics.ts";
 import { CodexTransientFailureCategory } from "./providerRuntime.ts";
 
 import { ProviderSecurityReport } from "./providerSecurity.ts";
+import { GlobalMcpSessionSelection } from "./globalMcp.ts";
 import { AxiomCommand } from "./axiomCommand.ts";
 
 const ProviderSessionStatus = Schema.Literals([
@@ -55,6 +56,7 @@ const ProviderSessionStatus = Schema.Literals([
 export const ProviderSession = Schema.Struct({
   provider: ProviderDriverKind,
   securityReport: Schema.optional(ProviderSecurityReport),
+  globalMcpSelection: Schema.optional(GlobalMcpSessionSelection),
   // Volatile metadata from this exact query, never an account-global catalog.
   commandCatalog: Schema.optional(ProviderCommandCatalog),
   // Passive metadata from this exact native query. Never persist or hydrate it
@@ -93,6 +95,11 @@ export const ProviderSession = Schema.Struct({
   // provider's resolved threshold. Null positively records omission; a legacy
   // runtime missing this field has unknown pairing even if its context matches.
   codexAutoCompactTokenLimit: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  // Evidence of an acknowledged opening. Null records native inheritance,
+  // while an older owner may have provided no evidence at all.
+  codexPostTurnCompactThresholdPercent: Schema.optional(
+    Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+  ),
   threadId: ThreadId,
   resumeCursor: Schema.optional(Schema.Unknown),
   // Server-owned read-only history coordinates, distinct from permission to
@@ -129,6 +136,14 @@ export const ProviderSession = Schema.Struct({
   lastError: Schema.optional(TrimmedNonEmptyString),
 });
 export type ProviderSession = typeof ProviderSession.Type;
+
+const ROLLBACK_SUPPORTED_PROVIDERS = new Set<string>(["codex", "claudeAgent", "grok", "opencode"]);
+
+export function providerSupportsConversationRollback(
+  provider: ProviderDriverKind | string | null | undefined,
+): boolean {
+  return typeof provider === "string" && ROLLBACK_SUPPORTED_PROVIDERS.has(provider);
+}
 
 /** Internal cross-store rewind transaction identity; never provider-authored. */
 export const ProviderConversationRewindIdentity = Schema.Struct({
@@ -174,6 +189,8 @@ export const ProviderSessionStartInput = Schema.Struct({
   // Orchestration resolves the chat/account request first. Explicit null
   // clears a previous Cafe runtime fallback; native JSON never receives null.
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  // Resolved by the server for this specific opening only.
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   // Internal replacement admission: atomically prove the entire native tree
   // idle before retiring a process for this policy change. Never persist this
   // guard as runtime policy or interpret it as renderer-authored permission.
@@ -550,6 +567,17 @@ export const ProviderReapIdleSessionInput = Schema.Struct({
   runtimeId: SubagentRuntimeId,
 });
 export type ProviderReapIdleSessionInput = typeof ProviderReapIdleSessionInput.Type;
+
+/**
+ * Codex also requires an unchanged inactivity window. Bind the observation
+ * to this exact sweep so that a turn which starts and finishes while the
+ * request is in flight invalidates an otherwise matching idle generation.
+ */
+export const ProviderReapIdleCodexSessionInput = Schema.Struct({
+  ...ProviderReapIdleSessionInput.fields,
+  observedLastSeenAt: IsoDateTime,
+});
+export type ProviderReapIdleCodexSessionInput = typeof ProviderReapIdleCodexSessionInput.Type;
 
 export const ProviderRespondToRequestInput = Schema.Struct({
   threadId: ThreadId,

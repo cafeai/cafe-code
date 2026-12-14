@@ -50,6 +50,7 @@ import type {
   ServerProviderRuntimeRestartInput,
   ProviderSteerTurnInput,
   ProviderStopSessionInput,
+  ProviderReapIdleCodexSessionInput,
   ProviderReapIdleSessionInput,
   ThreadId,
   TurnId,
@@ -186,6 +187,11 @@ export interface ProviderServiceShape {
     input: ProviderStopSessionInput,
   ) => Effect.Effect<void, ProviderServiceError>;
 
+  /** A stale, busy or unconfirmed Codex owner is never a request for Stop. */
+  readonly reapIdleCodexSession?: (
+    input: ProviderReapIdleCodexSessionInput,
+  ) => Effect.Effect<boolean, ProviderServiceError>;
+
   /** True only after the exact Gemini owner joined idle retirement. */
   readonly reapIdleGeminiSession?: (
     input: ProviderReapIdleSessionInput,
@@ -244,6 +250,11 @@ export interface ProviderServiceShape {
    * Optional so narrow test doubles fall back to `listSessions`.
    */
   readonly getSession?: (threadId: ThreadId) => Effect.Effect<Option.Option<ProviderSession>>;
+
+  // Advisory only. An optional setting must not force migration of a
+  // draining owner based on the replacement daemon's capabilities. This
+  // hint can only defer such a change, never authorize a stop or a send.
+  readonly isSessionDraining?: (threadId: ThreadId) => boolean;
 
   /**
    * Read capabilities for the adapter bound to a configured provider instance.

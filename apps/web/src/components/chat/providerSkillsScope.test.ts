@@ -37,6 +37,14 @@ it("invalidates only workspace/account configuration, not periodic provider meta
       ...scope,
       snapshot: {
         ...snapshot,
+        auth: {
+          ...snapshot.auth,
+          credentialExpiry: {
+            source: "native-result",
+            expiresAt: "2026-10-15T00:00:00.000Z",
+            observedAt: "2026-10-05T00:00:05.000Z",
+          },
+        },
         checkedAt: "2026-10-05T00:00:05.000Z",
         models: [{ slug: "new", name: "New", isCustom: false, capabilities: {} }],
         message: "Periodic probe completed",
@@ -44,6 +52,12 @@ it("invalidates only workspace/account configuration, not periodic provider meta
     }),
   ).toBe(before);
   expect(providerSkillsScopeRevision({ ...scope, cwd: "/moved/worktree" })).not.toBe(before);
+  expect(
+    providerSkillsScopeRevision({
+      ...scope,
+      snapshot: { ...snapshot, auth: { status: "unauthenticated" } },
+    }),
+  ).not.toBe(before);
   expect(
     providerSkillsScopeRevision({
       ...scope,

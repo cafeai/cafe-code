@@ -7,6 +7,8 @@ import {
 } from "@cafecode/contracts";
 import { isCodexDaybreakAlias, resolveSelectableModel } from "@cafecode/shared/model";
 import { memo, useMemo, useState, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { createStore } from "zustand";
+import { ModelPickerQuota, type PickerQuotaEnvironment } from "./ModelPickerQuota";
 import { SearchIcon } from "lucide-react";
 import { ModelListRow } from "./ModelListRow";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
@@ -60,6 +62,7 @@ function splitInstanceModelKey(key: string): { instanceId: ProviderInstanceId; s
 export const ModelPickerContent = memo(function ModelPickerContent(props: {
   /** The instance currently selected in the composer (combobox "value"). */
   activeInstanceId: ProviderInstanceId;
+  quotaEnvironment?: PickerQuotaEnvironment | undefined;
   model: string;
   /**
    * When set, the picker is locked to the given driver kind — typically
@@ -84,7 +87,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
    * model set but are free to diverge via customModels).
    */
   modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
-  /** True while the picker-open catalogue refresh is in flight. */
+  /** Browsing starts discovery without selecting an account for dispatch. */
+  onBrowseInstance?: (instanceId: ProviderInstanceId) => void;
+  /** True while a picker catalogue refresh is in flight. */
   refreshing?: boolean;
   layout?: "popover" | "sheet";
   onRequestClose?: () => void;
@@ -102,12 +107,16 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     keybindings: providedKeybindings,
     modelOptionsByInstance,
     instanceEntries,
+    onBrowseInstance,
     onInstanceModelChange,
   } = props;
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listRegionRef = useRef<HTMLDivElement>(null);
-  const highlightedModelKeyRef = useRef<string | null>(null);
+  // The highlighted key changes on every pointer/keyboard move. Keep one
+  // synchronous source for Enter and the footer without rendering the whole
+  // catalogue each time or sharing one picker's highlight with another.
+  const [highlight] = useState(() => createStore<string | null>(() => null));
   const favorites = useSettings((s) => s.favorites ?? []);
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | "favorites">(
     () => {
@@ -132,11 +141,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const handleSelectInstance = useCallback(
     (instanceId: ProviderInstanceId | "favorites") => {
       setSelectedInstanceId(instanceId);
+      if (instanceId !== "favorites") onBrowseInstance?.(instanceId);
       window.requestAnimationFrame(() => {
         focusSearchInput();
       });
     },
-    [focusSearchInput],
+    [focusSearchInput, onBrowseInstance],
   );
 
   useLayoutEffect(() => {
@@ -608,7 +618,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           open
           value={`${props.activeInstanceId}:${props.model}`}
           onItemHighlighted={(modelKey) => {
-            highlightedModelKeyRef.current = typeof modelKey === "string" ? modelKey : null;
+            highlight.setState(typeof modelKey === "string" ? modelKey : null, true);
           }}
           onValueChange={(modelKey) => {
             if (typeof modelKey !== "string") {
@@ -646,15 +656,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     props.onRequestClose?.();
                     return;
                   }
-                  if (e.key === "Enter" && highlightedModelKeyRef.current) {
+                  const highlightedKey = highlight.getState();
+                  if (e.key === "Enter" && highlightedKey) {
                     (
                       e as typeof e & { preventBaseUIHandler?: () => void }
                     ).preventBaseUIHandler?.();
                     e.preventDefault();
                     e.stopPropagation();
-                    const { instanceId, slug } = splitInstanceModelKey(
-                      highlightedModelKeyRef.current,
-                    );
+                    const { instanceId, slug } = splitInstanceModelKey(highlightedKey);
                     handleModelSelect(slug, instanceId);
                     return;
                   }
@@ -705,6 +714,15 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             <ComboboxEmpty className="not-empty:py-6 empty:h-0 text-xs font-normal leading-snug">
               {uiText("No models found", undefined, undefined, uiLocale)}
             </ComboboxEmpty>
+            {props.quotaEnvironment && filteredModels.length > 0 ? (
+              <ModelPickerQuota
+                environment={props.quotaEnvironment}
+                highlight={highlight}
+                models={filteredModelByKey}
+                entries={entryByInstanceId}
+                activeKey={`${props.activeInstanceId}:${props.model}`}
+              />
+            ) : null}
           </div>
         </Combobox>
       </div>

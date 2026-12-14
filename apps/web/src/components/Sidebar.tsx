@@ -13,14 +13,7 @@ import {
   Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react";
-import {
-  ChangeRequestStatusIcon,
-  type PrStatusIndicator,
-  prStatusIndicator,
-  resolveThreadPr,
-  ThreadStatusDot,
-  ThreadStatusLabelView,
-} from "./ThreadStatusIndicators";
+import { ThreadStatusDot, ThreadStatusLabelView } from "./ThreadStatusIndicators";
 import { SegmentedControl } from "./ui/segmented-control";
 import { ProjectFavicon } from "./ProjectFavicon";
 import React, {
@@ -60,8 +53,6 @@ import {
   ProjectId,
   type ScopedThreadRef,
   type SidebarProjectGroupingMode,
-  type ThreadEnvMode,
-  type VcsStatusResult,
 } from "@cafecode/contracts";
 import {
   scopedProjectKey,
@@ -82,7 +73,8 @@ import { useWorkspaceProjects, useWorkspaceSidebarThreads } from "../environment
 import { WorkspaceEnvironmentSelector } from "./WorkspaceEnvironmentSelector";
 import { isElectron } from "../env";
 import { getLocalShellCapabilities } from "../localCapabilities";
-import { APP_VERSION } from "../branding";
+import { APP_STAGE_LABEL, APP_VERSION } from "../branding";
+import { SidebarDevBadge } from "./sidebar/SidebarDevBadge";
 import { CafeCodeWordmark, SidebarReleaseBadge } from "./CafeCodeWordmark";
 import { useSidebarImage } from "../hooks/useSidebarImage";
 import { useSidebarGlow } from "../sidebarGlow";
@@ -105,7 +97,6 @@ import {
 } from "../keybindings";
 import { useModelPickerOpen } from "../modelPickerOpenState";
 import { useShortcutModifierState } from "../shortcutModifierState";
-import { useGitStatus } from "../lib/gitStatusState";
 import { useDesktopDebugEnabled } from "../lib/desktopDebugState";
 import { readLocalApi } from "../localApi";
 import { useComposerDraftStore } from "../composerDraftStore";
@@ -193,8 +184,6 @@ import {
   resolveEffectiveSidebarMode,
   isContextMenuPointerDown,
   resolveProjectStatusIndicator,
-  resolveSidebarNewThreadSeedContext,
-  resolveSidebarNewThreadEnvMode,
   resolveThreadRowClassName,
   resolveThreadStatusPill,
   orderItemsByPreferredIds,
@@ -322,11 +311,9 @@ const SidebarExpandedThreadListsContext = createContext<ExpandedThreadListsStore
   DEFAULT_EXPANDED_THREAD_LISTS_STORE,
 );
 
-type SidebarThreadGitPrMode = "none" | "shared" | "own-cwd" | "lookup";
-
 type SidebarRowPresentation = Pick<
   typeof UI_PRESENTATION_SOURCES,
-  "formatRelativeTimeLabel" | "prStatusIndicator" | "threadStatusDisplayLabel"
+  "formatRelativeTimeLabel" | "threadStatusDisplayLabel"
 >;
 
 function useLastVisitedAtByThreadKeys(
@@ -457,9 +444,6 @@ interface SidebarThreadRowProps {
   lastVisitedAt: string | null;
   scheduledFollowUpAt: string | null;
   isSelected: boolean;
-  gitPrMode: SidebarThreadGitPrMode;
-  ownGitCwd: string | null;
-  sharedGitStatusData: VcsStatusResult | null | undefined;
   projectCwd: string | null;
   orderedProjectThreadKeys: readonly string[];
   isActive: boolean;
@@ -489,7 +473,6 @@ interface SidebarThreadRowProps {
   cancelRename: () => void;
   beginRename: (threadRef: ScopedThreadRef, title: string) => void;
   attemptArchiveThread: (threadRef: ScopedThreadRef) => Promise<void>;
-  openPrLink: (event: React.MouseEvent<HTMLElement>, prUrl: string) => void;
 }
 
 type ThreadRepairDialogState =
@@ -636,86 +619,6 @@ function ThreadRepairProgressDialog({
   );
 }
 
-const SidebarThreadPrButtonView = memo(function SidebarThreadPrButtonView({
-  prStatus,
-  openPrLink,
-}: {
-  prStatus: PrStatusIndicator | null;
-  openPrLink: (event: React.MouseEvent<HTMLElement>, prUrl: string) => void;
-}) {
-  const handleClick = useCallback(
-    (event: React.MouseEvent<HTMLButtonElement>) => {
-      if (!prStatus) return;
-      openPrLink(event, prStatus.url);
-    },
-    [openPrLink, prStatus],
-  );
-  if (!prStatus) return null;
-  return (
-    <button
-      type="button"
-      aria-label={prStatus.tooltip}
-      data-sidebar-tooltip={prStatus.tooltip}
-      className={`inline-flex items-center justify-center ${prStatus.colorClass} cursor-pointer rounded-sm outline-hidden focus-visible:ring-1 focus-visible:ring-ring`}
-      onClick={handleClick}
-    >
-      <ChangeRequestStatusIcon className="size-3" />
-    </button>
-  );
-});
-
-const SidebarThreadOwnGitPrButton = memo(function SidebarThreadOwnGitPrButton({
-  thread,
-  ownGitCwd,
-  uiPresentation,
-  openPrLink,
-}: {
-  thread: SidebarThreadSummary;
-  ownGitCwd: string | null;
-  uiPresentation: SidebarRowPresentation;
-  openPrLink: (event: React.MouseEvent<HTMLElement>, prUrl: string) => void;
-}) {
-  const gitStatus = useGitStatus({
-    environmentId: thread.environmentId,
-    cwd: ownGitCwd,
-  });
-  const pr = thread.projectId === null ? null : resolveThreadPr(thread.branch, gitStatus.data);
-  const prStatus = uiPresentation.prStatusIndicator(pr, gitStatus.data?.sourceControlProvider);
-  return <SidebarThreadPrButtonView prStatus={prStatus} openPrLink={openPrLink} />;
-});
-
-const SidebarThreadLookupGitPrButton = memo(function SidebarThreadLookupGitPrButton({
-  thread,
-  projectCwd,
-  uiPresentation,
-  openPrLink,
-}: {
-  thread: SidebarThreadSummary;
-  projectCwd: string | null;
-  uiPresentation: SidebarRowPresentation;
-  openPrLink: (event: React.MouseEvent<HTMLElement>, prUrl: string) => void;
-}) {
-  const threadProjectCwd = useStore(
-    useMemo(
-      () => (state: import("../store").AppState) =>
-        thread.projectId === null
-          ? null
-          : (selectProjectByRef(state, scopeProjectRef(thread.environmentId, thread.projectId))
-              ?.cwd ?? null),
-      [thread.environmentId, thread.projectId],
-    ),
-  );
-  const gitCwd =
-    thread.projectId === null ? null : (thread.worktreePath ?? threadProjectCwd ?? projectCwd);
-  const gitStatus = useGitStatus({
-    environmentId: thread.environmentId,
-    cwd: thread.branch != null ? gitCwd : null,
-  });
-  const pr = thread.projectId === null ? null : resolveThreadPr(thread.branch, gitStatus.data);
-  const prStatus = uiPresentation.prStatusIndicator(pr, gitStatus.data?.sourceControlProvider);
-  return <SidebarThreadPrButtonView prStatus={prStatus} openPrLink={openPrLink} />;
-});
-
 const SidebarThreadRenameInput = memo(function SidebarThreadRenameInput({
   threadRef,
   originalTitle,
@@ -811,10 +714,7 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
     lastVisitedAt,
     scheduledFollowUpAt,
     isSelected,
-    gitPrMode,
-    ownGitCwd,
-    sharedGitStatusData,
-    projectCwd,
+    projectCwd: _projectCwd,
     isRenaming,
     renamingTitle,
     setRenamingTitle,
@@ -829,7 +729,6 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
     cancelRename,
     beginRename,
     attemptArchiveThread,
-    openPrLink,
     thread,
     nestingDepth = 0,
     clusterHovered,
@@ -850,13 +749,6 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
       ...(scheduledFollowUpAt != null ? { scheduledFollowUpAt } : {}),
     },
   });
-  const sharedPrStatus =
-    gitPrMode === "shared" && thread.projectId !== null
-      ? uiPresentation.prStatusIndicator(
-          resolveThreadPr(thread.branch, sharedGitStatusData ?? null),
-          sharedGitStatusData?.sourceControlProvider,
-        )
-      : null;
   const isTouchDevice = useHasOnScreenKeyboard();
   const threadMetaClassName = isTouchDevice
     ? "pointer-events-none transition-opacity duration-150"
@@ -1011,23 +903,6 @@ const SidebarThreadRowInner = memo(function SidebarThreadRowInner(
           onClickCapture={longPressHandlers.onClickCapture}
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
-            {gitPrMode === "shared" ? (
-              <SidebarThreadPrButtonView prStatus={sharedPrStatus} openPrLink={openPrLink} />
-            ) : gitPrMode === "own-cwd" ? (
-              <SidebarThreadOwnGitPrButton
-                thread={thread}
-                ownGitCwd={ownGitCwd}
-                uiPresentation={uiPresentation}
-                openPrLink={openPrLink}
-              />
-            ) : gitPrMode === "lookup" ? (
-              <SidebarThreadLookupGitPrButton
-                thread={thread}
-                projectCwd={projectCwd}
-                uiPresentation={uiPresentation}
-                openPrLink={openPrLink}
-              />
-            ) : null}
             <ThreadStatusLabelView
               status={threadStatus}
               displayLabel={
@@ -1515,12 +1390,6 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
     },
     [moveThreadsToTrash, removeFromSelection, rowsByKey, uiLocale],
   );
-  // Standalone chats have no workspace PR action. Supplying this boundary to
-  // the shared row keeps accidental imported branch data from launching links.
-  const ignorePrLink = useCallback((event: React.MouseEvent<HTMLElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-  }, []);
   // One row renderer for top-level chats and for members nested in groups,
   // so every row keeps the same rename/archive/selection/menu behavior.
   const renderStandaloneRow = (thread: SidebarThreadSummary, nestingDepth: number) => {
@@ -1550,7 +1419,6 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
       cancelRename,
       beginRename,
       attemptArchiveThread,
-      openPrLink: ignorePrLink,
     };
 
     if (nestingDepth > 0) {
@@ -1558,11 +1426,6 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
         <NestedSidebarThreadRow
           key={JSON.stringify(["server", thread.environmentId, thread.id])}
           {...sharedProps}
-          gitPrMode={
-            thread.branch === null ? "none" : thread.projectId === null ? "own-cwd" : "lookup"
-          }
-          ownGitCwd={null}
-          sharedGitStatusData={undefined}
         />
       );
     }
@@ -1575,9 +1438,6 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
         scheduledFollowUpAt={
           readScheduledFollowUpAtFrom(scheduledPresence, thread.environmentId, thread.id) ?? null
         }
-        gitPrMode={thread.branch !== null && thread.projectId === null ? "own-cwd" : "none"}
-        ownGitCwd={null}
-        sharedGitStatusData={undefined}
       />
     );
   };
@@ -1690,7 +1550,6 @@ interface SidebarProjectThreadListProps {
   cancelRename: () => void;
   beginRename: (threadRef: ScopedThreadRef, title: string) => void;
   attemptArchiveThread: (threadRef: ScopedThreadRef) => Promise<void>;
-  openPrLink: (event: React.MouseEvent<HTMLElement>, prUrl: string) => void;
   onToggleThreadListExpanded: () => void;
 }
 
@@ -1698,12 +1557,12 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
   props: SidebarProjectThreadListProps,
 ) {
   const {
-    primaryEnvironmentId,
+    primaryEnvironmentId: _primaryEnvironmentId,
     uiLocale,
     uiPresentation,
     lastVisitedAtByThreadKey,
     scheduledPresence,
-    memberCwdByScopedProjectKey,
+    memberCwdByScopedProjectKey: _memberCwdByScopedProjectKey,
     projectExpanded,
     hasOverflowingThreads,
     hiddenThreadCount,
@@ -1730,40 +1589,11 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
     cancelRename,
     beginRename,
     attemptArchiveThread,
-    openPrLink,
     onToggleThreadListExpanded,
   } = props;
 
   const { index: threadGroupIndex } = useContext(SidebarThreadGroupContext);
   const selectedThreadKeys = useThreadSelectionStore((state) => state.selectedThreadKeys);
-  const needsPrimaryGitStatus = useMemo(
-    () =>
-      shouldShowThreadPanel &&
-      renderedThreads.some((thread) => {
-        if (thread.branch === null || thread.projectId === null || thread.worktreePath !== null) {
-          return false;
-        }
-        if (thread.environmentId !== primaryEnvironmentId) {
-          return false;
-        }
-        const memberCwd =
-          memberCwdByScopedProjectKey.get(
-            scopedProjectKey(scopeProjectRef(thread.environmentId, thread.projectId)),
-          ) ?? projectCwd;
-        return memberCwd === projectCwd;
-      }),
-    [
-      memberCwdByScopedProjectKey,
-      primaryEnvironmentId,
-      projectCwd,
-      renderedThreads,
-      shouldShowThreadPanel,
-    ],
-  );
-  const primaryGitStatus = useGitStatus({
-    environmentId: needsPrimaryGitStatus ? primaryEnvironmentId : null,
-    cwd: needsPrimaryGitStatus ? projectCwd : null,
-  });
 
   // Shared by top-level rows and members nested in agent-created groups.
   const renderProjectRow = (thread: SidebarThreadSummary, nestingDepth: number) => {
@@ -1793,43 +1623,10 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
       cancelRename,
       beginRename,
       attemptArchiveThread,
-      openPrLink,
     };
 
     if (nestingDepth > 0) {
-      return (
-        <NestedSidebarThreadRow
-          key={threadKey}
-          {...baseProps}
-          gitPrMode={
-            thread.branch === null ? "none" : thread.projectId === null ? "own-cwd" : "lookup"
-          }
-          ownGitCwd={null}
-          sharedGitStatusData={undefined}
-        />
-      );
-    }
-
-    let gitPrMode: SidebarThreadGitPrMode = "none";
-    let ownGitCwd: string | null = null;
-    let sharedGitStatusData: VcsStatusResult | null | undefined = undefined;
-    if (thread.branch !== null) {
-      if (thread.projectId === null) {
-        gitPrMode = "own-cwd";
-      } else {
-        const memberCwd =
-          memberCwdByScopedProjectKey.get(
-            scopedProjectKey(scopeProjectRef(thread.environmentId, thread.projectId)),
-          ) ?? projectCwd;
-        const resolvedCwd = thread.worktreePath ?? memberCwd;
-        if (thread.environmentId === primaryEnvironmentId && resolvedCwd === projectCwd) {
-          gitPrMode = "shared";
-          sharedGitStatusData = primaryGitStatus.data;
-        } else {
-          gitPrMode = "own-cwd";
-          ownGitCwd = resolvedCwd;
-        }
-      }
+      return <NestedSidebarThreadRow key={threadKey} {...baseProps} />;
     }
 
     return (
@@ -1840,9 +1637,6 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
         scheduledFollowUpAt={
           readScheduledFollowUpAtFrom(scheduledPresence, thread.environmentId, thread.id) ?? null
         }
-        gitPrMode={gitPrMode}
-        ownGitCwd={ownGitCwd}
-        sharedGitStatusData={sharedGitStatusData}
       />
     );
   };
@@ -1966,9 +1760,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   // archive action is always visible (no hover to reveal it) and sits near the
   // screen edge, so it is easy to mis-tap: mobile keeps the two-step
   // "tap archive -> tap Confirm" flow.
-  const defaultThreadEnvMode = useSettings<ThreadEnvMode>(
-    (settings) => settings.defaultThreadEnvMode,
-  );
   const projectGroupingSettings = useSettings(selectProjectGroupingSettings);
   const { updateSettings } = useUpdateSettings();
   const sidebarThreadPreviewCount = useSettings<SidebarThreadPreviewCount>(
@@ -1998,32 +1789,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       );
     },
   });
-  const openPrLink = useCallback(
-    (event: React.MouseEvent<HTMLElement>, prUrl: string) => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      const api = readLocalApi();
-      if (!api) {
-        toastManager.add({
-          type: "error",
-          title: uiText("Links can''t be opened here", undefined, undefined, uiLocale),
-        });
-        return;
-      }
-
-      void api.shell.openExternal(prUrl).catch((error) => {
-        console.warn("Failed to open pull request link", { error });
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText("Could not open pull request link", undefined, undefined, uiLocale),
-          }),
-        );
-      });
-    },
-    [uiLocale],
-  );
   const sidebarThreads = useStore(
     useShallow(
       useMemo(
@@ -2859,52 +2624,12 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       const currentRouteParams =
         router.state.matches[router.state.matches.length - 1]?.params ?? {};
       const currentRouteTarget = resolveThreadRouteTarget(currentRouteParams);
-      const currentActiveThread =
-        currentRouteTarget?.kind === "server"
-          ? (selectThreadByRef(useStore.getState(), currentRouteTarget.threadRef) ?? null)
-          : null;
-      const draftStore = useComposerDraftStore.getState();
-      const currentActiveDraftThread =
-        currentRouteTarget?.kind === "server"
-          ? (draftStore.getDraftThread(currentRouteTarget.threadRef) ?? null)
-          : currentRouteTarget?.kind === "draft"
-            ? (draftStore.getDraftSession(currentRouteTarget.draftId) ?? null)
-            : null;
-      const seedContext = resolveSidebarNewThreadSeedContext({
-        projectId: member.id,
-        defaultEnvMode: resolveSidebarNewThreadEnvMode({
-          defaultEnvMode: defaultThreadEnvMode,
-        }),
-        activeThread:
-          currentActiveThread && currentActiveThread.projectId === member.id
-            ? {
-                projectId: currentActiveThread.projectId,
-                branch: currentActiveThread.branch,
-                worktreePath: currentActiveThread.worktreePath,
-              }
-            : null,
-        activeDraftThread:
-          currentActiveDraftThread && currentActiveDraftThread.projectId === member.id
-            ? {
-                projectId: currentActiveDraftThread.projectId,
-                branch: currentActiveDraftThread.branch,
-                worktreePath: currentActiveDraftThread.worktreePath,
-                envMode: currentActiveDraftThread.envMode,
-              }
-            : null,
-      });
       if (isMobile) {
         setOpenMobile(false);
       }
-      void handleNewThread(scopeProjectRef(member.environmentId, member.id), {
-        ...(seedContext.branch !== undefined ? { branch: seedContext.branch } : {}),
-        ...(seedContext.worktreePath !== undefined
-          ? { worktreePath: seedContext.worktreePath }
-          : {}),
-        envMode: seedContext.envMode,
-      });
+      void handleNewThread(scopeProjectRef(member.environmentId, member.id));
     },
-    [defaultThreadEnvMode, handleNewThread, isMobile, router, setOpenMobile],
+    [handleNewThread, isMobile, setOpenMobile],
   );
 
   const handleCreateThreadClick = useCallback(
@@ -3499,7 +3224,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         cancelRename={cancelRename}
         beginRename={beginRename}
         attemptArchiveThread={attemptArchiveThread}
-        openPrLink={openPrLink}
         onToggleThreadListExpanded={handleToggleThreadListExpanded}
       />
 
@@ -4039,6 +3763,9 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
 
   const { isMobile } = useSidebar();
   const isMacDesktop = isElectron && !isMobile && isMacPlatform(navigator.platform);
+  // Keep the source-only control outside the draggable wordmark and its tooltip.
+  const showDev =
+    isElectron && APP_STAGE_LABEL === "Dev" && Boolean(window.desktopBridge?.checkSourceUpdate);
   const wordmark = (
     <div
       className={cn(
@@ -4059,7 +3786,8 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
               <span
                 className={cn(
                   "ml-1 flex min-w-0 items-center gap-1",
-                  isMacDesktop && "ml-0 flex-1 overflow-hidden",
+                  isMacDesktop && "ml-0 overflow-hidden",
+                  isMacDesktop && !showDev && "flex-1",
                 )}
               >
                 <CafeCodeWordmark className={cn(isMacDesktop && "min-w-0 shrink truncate")} />
@@ -4083,6 +3811,9 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           <UiMessage message={"Version <slot1></slot1>"} slots={{ slot1: APP_VERSION }} />
         </TooltipPopup>
       </Tooltip>
+      {showDev && (
+        <SidebarDevBadge className={cn(isMacDesktop && "@max-[150px]/sidebar-header:hidden")} />
+      )}
     </div>
   );
   const persistentHeaderClassName = "relative z-30 transition-[padding] duration-200 ease-linear";
@@ -5686,7 +5417,6 @@ const UI_PRESENTATION_SOURCES = {
   formatRelativeTimeLabel,
   getArm64IntelBuildWarningDescription,
   getDesktopUpdateInstallConfirmationMessage,
-  prStatusIndicator,
   projectGroupingModeDescription,
   shortcutLabelForCommand,
   summarizeHiddenThreadStatuses,

@@ -18,6 +18,7 @@ import {
 import { memo, useCallback, useState } from "react";
 import type { VariantProps } from "class-variance-authority";
 import { ChevronDownIcon } from "lucide-react";
+import { Spinner } from "../ui/spinner";
 import { Button, buttonVariants } from "../ui/button";
 import {
   Menu,
@@ -245,7 +246,13 @@ export function getTraitsTriggerEffortLabel(
     (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "select" }> =>
       descriptor.type === "select" && !NON_EFFORT_SELECT_DESCRIPTOR_IDS.has(descriptor.id),
   );
-  if (effort) return getProviderOptionCurrentLabel(effort) ?? "";
+  if (effort) {
+    const label = getProviderOptionCurrentLabel(effort);
+    if (!label && effort.id === "reasoningEffort" && effort.currentValue === "persistent") {
+      return uiText("Persistent (saved)");
+    }
+    return label ?? "";
+  }
   const thinking = descriptors.find(
     (descriptor) => descriptor.type === "boolean" && descriptor.id === "thinking",
   );
@@ -258,6 +265,7 @@ export function getTraitsTriggerEffortLabel(
 }
 
 export interface TraitsMenuContentProps {
+  persistentCheck?: { checking: boolean; retry: () => void } | undefined;
   provider: ProviderDriverKind;
   providerInstanceId?: ProviderInstanceId;
   models: ReadonlyArray<ServerProviderModel>;
@@ -281,6 +289,7 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
   modelOptions,
   allowPromptInjectedEffort = true,
   section = "all",
+  persistentCheck,
   ...persistence
 }: TraitsMenuContentProps & TraitsPersistence) {
   const uiLocale = useUiLocale();
@@ -371,6 +380,19 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
                 ? uiText("Daybreak level", undefined, undefined, uiLocale)
                 : descriptor.label}
             </div>
+            {provider === "codex" &&
+            descriptor.id === "reasoningEffort" &&
+            descriptor.currentValue === "persistent" &&
+            !descriptor.options.some((option) => option.id === "persistent") ? (
+              <p role="status" className="px-2 pb-1.5 text-muted-foreground text-xs">
+                {uiText(
+                  "Persistent is saved. Codex has not confirmed the available efforts yet.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )}
+              </p>
+            ) : null}
             {descriptor.id === "serviceTier" &&
             descriptor.currentValue &&
             !descriptor.options.some((option) => option.id === descriptor.currentValue) ? (
@@ -419,7 +441,18 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
                   value={option.id}
                   disabled={ultrathinkInBodyText && descriptor.id === primarySelectDescriptor?.id}
                   title={
-                    descriptor.id === "cyberAccessProgram" ? descriptor.description : undefined
+                    provider === "codex" &&
+                    descriptor.id === "reasoningEffort" &&
+                    option.id === "persistent"
+                      ? uiText(
+                          "Keeps working across multiple steps and can use substantially more tokens.",
+                          undefined,
+                          undefined,
+                          uiLocale,
+                        )
+                      : descriptor.id === "cyberAccessProgram"
+                        ? descriptor.description
+                        : undefined
                   }
                 >
                   {uiText(
@@ -434,6 +467,21 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
                 </MenuRadioItem>
               ))}
             </MenuRadioGroup>
+            {descriptor.id === "reasoningEffort" && persistentCheck ? (
+              persistentCheck.checking ? (
+                <div
+                  role="status"
+                  className="flex items-center gap-2 px-2 py-1.5 text-muted-foreground text-xs"
+                >
+                  <Spinner aria-hidden="true" className="size-3.5" />
+                  {uiText("Checking Persistent…", undefined, undefined, uiLocale)}
+                </div>
+              ) : (
+                <MenuItem inset closeOnClick={false} onClick={persistentCheck.retry}>
+                  {uiText("Retry Persistent check", undefined, undefined, uiLocale)}
+                </MenuItem>
+              )
+            ) : null}
           </MenuGroup>
         </div>
       ))}

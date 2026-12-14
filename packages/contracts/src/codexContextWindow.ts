@@ -14,3 +14,15 @@ export type CodexContextWindowOverride = typeof CodexContextWindowOverride.Type;
 export const validCodexContextWindowOverride: (value: number) => boolean = Schema.is(
   CodexContextWindowOverride,
 );
+
+/**
+ * A chat can explicitly keep Codex's native policy (zero) instead of
+ * inheriting an account percentage. Missing or null chat intent inherits.
+ * Only positive percentages can become a provider opening request.
+ */
+export const CodexPostTurnPercent = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: 100 }),
+);
+export type CodexPostTurnPercent = typeof CodexPostTurnPercent.Type;
+export const validCodexPostTurnPercent: (value: number) => boolean =
+  Schema.is(CodexPostTurnPercent);

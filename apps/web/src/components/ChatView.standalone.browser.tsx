@@ -25,10 +25,13 @@ import {
   startPromotedServerThreadViaDomainEvent,
   createProjectlessSnapshot,
   SUBAGENT_RUNTIME_ID,
+  waitForComposerText,
   waitForLayout,
   waitForElement,
   waitForComposerEditor,
   waitForSendButton,
+  editButton,
+  worker,
   findSessionRail,
   findComposerProviderModelPicker,
   waitForServerConfigToApply,
@@ -38,10 +41,14 @@ import {
 import { scopeThreadRef } from "@cafecode/client-runtime";
 import {
   CheckpointRef,
+  CommandId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   EnvironmentId,
   EventId,
+  FollowUpQueueItemId,
   MessageId,
   ORCHESTRATION_WS_METHODS,
+  type OrchestrationQueuedFollowUp,
   type OrchestrationReadModel,
   type ProjectId,
   ProviderDriverKind,
@@ -51,8 +58,10 @@ import {
   WS_METHODS,
 } from "@cafecode/contracts";
 import { createModelCapabilities, createModelSelection } from "@cafecode/shared/model";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { failBrowserWsRpc } from "../../test/wsRpcHarness";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { deskTabKey } from "../deskModel";
 import { useDeskStore } from "../deskStore";
@@ -104,79 +113,690 @@ describe("ChatView full app (standalone)", () => {
     };
   };
 
-  it("hides historical checkpoint restore controls after detach while preserving linked controls", async () => {
-    const userMessageId = MessageId.make("checkpoint-history-user");
-    const assistantMessageId = MessageId.make("msg-assistant-3");
-    const turnId = "checkpoint-history-turn" as TurnId;
-    const base = createSnapshotForTargetUser({
-      targetMessageId: userMessageId,
-      targetText: "Historical linked work",
-    });
-    const thread = base.threads[0]!;
-    const snapshot: OrchestrationReadModel = {
-      ...base,
-      threads: [
-        {
-          ...thread,
-          messages: thread.messages
-            .filter((message) => message.id === userMessageId || message.id === assistantMessageId)
-            .map((message) => ({ ...message, turnId })),
-          checkpoints: [
-            {
-              turnId,
-              checkpointTurnCount: 1,
-              checkpointRef: CheckpointRef.make("refs/cafe/checkpoints/historical/turn/1"),
-              status: "ready",
-              files: [],
-              assistantMessageId,
-              completedAt: NOW_ISO,
-            },
-          ],
+  describe("revert to message", () => {
+    const TINY_PNG_BYTES = Uint8Array.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+      0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+      0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+      0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
+
+    function makeServerQueueFixture(next: TestFixture) {
+      next.serverConfig = {
+        ...next.serverConfig,
+        environment: {
+          ...next.serverConfig.environment,
+          capabilities: {
+            ...next.serverConfig.environment.capabilities,
+            serverFollowUpQueue: true,
+          },
         },
-      ],
-    };
-    const mounted = await mountChatView({ viewport: DEFAULT_VIEWPORT, snapshot });
-    const restoreControl = () =>
-      document.querySelector<HTMLButtonElement>('button[title="Revert to this message"]');
-    const publishAssociation = (projectId: ProjectId | null) => {
-      const snapshotSequence = chatViewFixture.fixture.snapshot.snapshotSequence + 1;
-      const nextThread = {
-        ...chatViewFixture.fixture.snapshot.threads[0]!,
-        projectId,
-        branch: null,
-        worktreePath: null,
+        providers: next.serverConfig.providers.map((provider) => ({
+          ...provider,
+          models: [
+            {
+              slug: "gpt-5",
+              name: "GPT-5",
+              isCustom: false,
+              capabilities: createModelCapabilities({ optionDescriptors: [] }),
+            },
+            ...provider.models,
+          ],
+          runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
+        })),
       };
-      chatViewFixture.fixture.snapshot = {
-        ...chatViewFixture.fixture.snapshot,
-        snapshotSequence,
-        threads: [nextThread],
+      next.welcome = {
+        ...next.welcome,
+        environment: {
+          ...next.welcome.environment,
+          capabilities: {
+            ...next.welcome.environment.capabilities,
+            serverFollowUpQueue: true,
+          },
+        },
       };
-      rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
-        kind: "snapshot",
-        snapshot: { snapshotSequence, thread: nextThread },
-      });
-    };
-    try {
-      await vi.waitFor(() => expect(restoreControl()).not.toBeNull());
-      publishAssociation(null);
-      await vi.waitFor(() => {
-        const detached = selectThreadByRef(useStore.getState(), THREAD_REF);
-        expect(detached?.projectId).toBeNull();
-        expect(detached?.turnDiffSummaries).toHaveLength(1);
-        expect(restoreControl()).toBeNull();
-      });
-      expect(
-        wsRequests.some(
-          (body) =>
-            body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-            body.type === "thread.checkpoint.revert",
-        ),
-      ).toBe(false);
-      publishAssociation(PROJECT_ID);
-      await vi.waitFor(() => expect(restoreControl()).not.toBeNull());
-    } finally {
-      await mounted.cleanup();
     }
+
+    async function confirmRevertDialog() {
+      const dialog = await waitForElement(
+        () => document.querySelector<HTMLElement>('[role="dialog"]'),
+        "Revert confirmation dialog did not appear",
+      );
+      expect(dialog.textContent).toContain("Revert conversation to this message?");
+      expect(dialog.textContent).toContain(
+        "This message will be moved back into your composer box",
+      );
+      const confirmBtn = await waitForElement(
+        () =>
+          Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).find(
+            (button) => button.textContent?.trim() === "Confirm",
+          ) ?? null,
+        "Revert Confirm button not found",
+      );
+      confirmBtn.click();
+    }
+
+    function createRevertableSnapshot(options?: {
+      projectId?: ProjectId | null;
+      driver?: "codex" | "claudeAgent" | "grok" | "opencode" | "gemini" | "axiom";
+      attachments?: OrchestrationReadModel["threads"][number]["messages"][number]["attachments"];
+      queuedFollowUps?: OrchestrationQueuedFollowUp[];
+      userMessageText?: string;
+    }): {
+      snapshot: OrchestrationReadModel;
+      firstUserId: MessageId;
+      secondUserId: MessageId;
+      firstTurnId: TurnId;
+    } {
+      const driver = ProviderDriverKind.make(options?.driver ?? "codex");
+      const instanceId = ProviderInstanceId.make(options?.driver ?? "codex");
+      const firstUserId = MessageId.make("revert-user-1");
+      const firstAssistantId = MessageId.make("revert-assistant-1");
+      const secondUserId = MessageId.make("revert-user-2");
+      const secondAssistantId = MessageId.make("revert-assistant-2");
+      const firstTurnId = TurnId.make("revert-turn-1");
+      const secondTurnId = TurnId.make("revert-turn-2");
+      const base = createSnapshotForTargetUser({
+        targetMessageId: secondUserId,
+        targetText: options?.userMessageText ?? "Second prompt to edit",
+        history: "essential",
+      });
+      const thread = base.threads[0]!;
+      const model =
+        driver === "claudeAgent"
+          ? "claude-sonnet-4-6"
+          : driver === "gemini"
+            ? "gemini-2.5-pro"
+            : "gpt-5";
+      const snapshot: OrchestrationReadModel = {
+        ...base,
+        threads: [
+          {
+            ...thread,
+            projectId: options?.projectId !== undefined ? options.projectId : null,
+            branch: null,
+            worktreePath: null,
+            modelSelection: createModelSelection(instanceId, model),
+            session: {
+              ...thread.session!,
+              providerName: driver,
+              providerInstanceId: instanceId,
+              status: "ready",
+              activeTurnId: null,
+            },
+            latestTurn: {
+              turnId: secondTurnId,
+              state: "completed",
+              requestedAt: isoAt(10),
+              startedAt: isoAt(10),
+              completedAt: isoAt(12),
+              assistantMessageId: secondAssistantId,
+            },
+            ...(options?.queuedFollowUps ? { queuedFollowUps: options.queuedFollowUps } : {}),
+            messages: [
+              {
+                id: firstUserId,
+                role: "user",
+                text: "First prompt",
+                turnId: firstTurnId,
+                streaming: false,
+                createdAt: isoAt(1),
+                updatedAt: isoAt(2),
+              },
+              {
+                id: firstAssistantId,
+                role: "assistant",
+                text: "First reply",
+                turnId: firstTurnId,
+                streaming: false,
+                createdAt: isoAt(3),
+                updatedAt: isoAt(4),
+              },
+              {
+                id: secondUserId,
+                role: "user",
+                text: options?.userMessageText ?? "Second prompt to edit",
+                ...(options?.attachments ? { attachments: options.attachments } : {}),
+                turnId: secondTurnId,
+                streaming: false,
+                createdAt: isoAt(5),
+                updatedAt: isoAt(6),
+              },
+              {
+                id: secondAssistantId,
+                role: "assistant",
+                text: "Second reply",
+                turnId: secondTurnId,
+                streaming: false,
+                createdAt: isoAt(7),
+                updatedAt: isoAt(8),
+              },
+            ],
+            checkpoints: [
+              {
+                turnId: firstTurnId,
+                checkpointTurnCount: 1,
+                checkpointRef: CheckpointRef.make(`turn:${THREAD_ID}:1`),
+                status: "ready",
+                files: [],
+                assistantMessageId: firstAssistantId,
+                completedAt: isoAt(4),
+              },
+              {
+                turnId: secondTurnId,
+                checkpointTurnCount: 2,
+                checkpointRef: CheckpointRef.make(`turn:${THREAD_ID}:2`),
+                status: "ready",
+                files: [],
+                assistantMessageId: secondAssistantId,
+                completedAt: isoAt(8),
+              },
+            ],
+          },
+        ],
+      };
+      return { snapshot, firstUserId, secondUserId, firstTurnId };
+    }
+
+    it.each(["codex", "claudeAgent", "grok", "opencode"] as const)(
+      "shows revert control on standalone chats for supported provider %s",
+      async (driver) => {
+        const { snapshot } = createRevertableSnapshot({ projectId: null, driver });
+        const mounted = await mountChatView({
+          viewport: DEFAULT_VIEWPORT,
+          snapshot,
+          configureFixture: (next) => {
+            next.serverConfig = {
+              ...next.serverConfig,
+              providers: [
+                ...next.serverConfig.providers,
+                {
+                  ...next.serverConfig.providers[0]!,
+                  driver: ProviderDriverKind.make(driver),
+                  instanceId: ProviderInstanceId.make(driver),
+                },
+              ],
+            };
+          },
+        });
+        try {
+          await vi.waitFor(() => {
+            const buttons = document.querySelectorAll<HTMLButtonElement>(
+              'button[title="Revert to this message"]',
+            );
+            expect(buttons.length).toBeGreaterThan(0);
+          });
+        } finally {
+          await mounted.cleanup();
+        }
+      },
+    );
+
+    it.each(["gemini", "axiom"] as const)(
+      "hides revert control for unsupported provider %s",
+      async (driver) => {
+        const { snapshot } = createRevertableSnapshot({ projectId: PROJECT_ID, driver });
+        const mounted = await mountChatView({
+          viewport: DEFAULT_VIEWPORT,
+          snapshot,
+          configureFixture: (next) => {
+            next.serverConfig = {
+              ...next.serverConfig,
+              providers: [
+                ...next.serverConfig.providers,
+                {
+                  ...next.serverConfig.providers[0]!,
+                  driver: ProviderDriverKind.make(driver),
+                  instanceId: ProviderInstanceId.make(driver),
+                },
+              ],
+            };
+          },
+        });
+        try {
+          await waitForComposerEditor();
+          await vi.waitFor(() => {
+            expect(
+              selectThreadByRef(useStore.getState(), THREAD_REF)?.turnDiffSummaries,
+            ).toHaveLength(2);
+          });
+          expect(document.querySelector('button[title="Revert to this message"]')).toBeNull();
+        } finally {
+          await mounted.cleanup();
+        }
+      },
+    );
+
+    it("loads reverted message text, pre-fetched image, and file attachment into the composer", async () => {
+      worker.use(
+        http.get("*/attachments/reverted-img-1", () => {
+          return new HttpResponse(TINY_PNG_BYTES, {
+            status: 200,
+            headers: { "Content-Type": "image/png" },
+          });
+        }),
+      );
+      const { snapshot } = createRevertableSnapshot({
+        projectId: null,
+        driver: "claudeAgent",
+        userMessageText: "Reverted message with files",
+        attachments: [
+          {
+            type: "image",
+            id: "reverted-img-1",
+            name: "screenshot.png",
+            mimeType: "image/png",
+            sizeBytes: TINY_PNG_BYTES.byteLength,
+          },
+          {
+            type: "file",
+            id: `${THREAD_ID}-doc-1`,
+            name: "spec.txt",
+            mimeType: "text/plain",
+            sizeBytes: 42,
+          },
+        ],
+      });
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot,
+        configureFixture: makeServerQueueFixture,
+        resolveRpc: (body) =>
+          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
+            ? { sequence: snapshot.snapshotSequence + 1 }
+            : undefined,
+      });
+      try {
+        await vi.waitFor(() => {
+          expect(
+            document.querySelectorAll('button[title="Revert to this message"]').length,
+          ).toBeGreaterThanOrEqual(2);
+        });
+        const revertButtons = document.querySelectorAll<HTMLButtonElement>(
+          'button[title="Revert to this message"]',
+        );
+        revertButtons[revertButtons.length - 1]!.click();
+        await confirmRevertDialog();
+
+        const revertReq = await vi.waitFor(() => {
+          const match = wsRequests.find(
+            (req) =>
+              req._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+              req.type === "thread.checkpoint.revert",
+          );
+          expect(match).toBeDefined();
+          return match!;
+        });
+        expect(revertReq).toMatchObject({
+          type: "thread.checkpoint.revert",
+          threadId: THREAD_ID,
+          turnCount: 1,
+        });
+
+        // Composer should not be replaced until thread.reverted settles.
+        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe(
+          "",
+        );
+
+        rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+          kind: "event",
+          event: {
+            sequence: snapshot.snapshotSequence + 1,
+            eventId: EventId.make("evt-revert-ok-1"),
+            aggregateKind: "thread",
+            aggregateId: THREAD_ID,
+            commandId: CommandId.make(String(revertReq.commandId)),
+            causationEventId: null,
+            correlationId: null,
+            occurredAt: isoAt(15),
+            metadata: {},
+            type: "thread.reverted",
+            payload: { threadId: THREAD_ID, turnCount: 1 },
+          },
+        });
+
+        await waitForComposerText("Reverted message with files");
+        await waitForStandaloneComposerText("Reverted message with files");
+        await vi.waitFor(() => {
+          const draft = useComposerDraftStore.getState().getComposerDraft(THREAD_REF);
+          expect(draft?.prompt).toBe("Reverted message with files");
+          expect(draft?.images).toHaveLength(1);
+          expect(draft?.images[0]?.name).toBe("screenshot.png");
+          expect(draft?.images[0]?.previewUrl).toMatch(/^blob:/);
+          expect(draft?.images[0]?.persistedAttachmentId).toBeUndefined();
+          expect(draft?.files).toHaveLength(1);
+          expect(draft?.files[0]?.name).toBe("spec.txt");
+          expect(draft?.files[0]?.status).toBe("ready");
+        });
+      } finally {
+        worker.resetHandlers();
+        await mounted.cleanup();
+      }
+    });
+
+    it("stashes pre-existing composer draft into the paused follow-up queue on revert", async () => {
+      const { snapshot } = createRevertableSnapshot({
+        projectId: null,
+        driver: "codex",
+        userMessageText: "Older user message",
+      });
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot,
+        configureFixture: makeServerQueueFixture,
+        resolveRpc: (body) =>
+          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand
+            ? { sequence: snapshot.snapshotSequence + 1 }
+            : undefined,
+      });
+      try {
+        await waitForComposerEditor();
+        await page.getByTestId("composer-editor").fill("Unsent new draft");
+        await vi.waitFor(() => {
+          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
+            "Unsent new draft",
+          );
+        });
+
+        const revertButtons = await vi.waitFor(() => {
+          const list = document.querySelectorAll<HTMLButtonElement>(
+            'button[title="Revert to this message"]',
+          );
+          expect(list.length).toBeGreaterThanOrEqual(2);
+          return list;
+        });
+        revertButtons[revertButtons.length - 1]!.click();
+        await confirmRevertDialog();
+
+        const revertReq = await vi.waitFor(() => {
+          const match = wsRequests.find(
+            (req) =>
+              req._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+              req.type === "thread.checkpoint.revert",
+          );
+          expect(match).toBeDefined();
+          return match!;
+        });
+
+        rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+          kind: "event",
+          event: {
+            sequence: snapshot.snapshotSequence + 1,
+            eventId: EventId.make("evt-revert-stash-1"),
+            aggregateKind: "thread",
+            aggregateId: THREAD_ID,
+            commandId: CommandId.make(String(revertReq.commandId)),
+            causationEventId: null,
+            correlationId: null,
+            occurredAt: isoAt(15),
+            metadata: {},
+            type: "thread.reverted",
+            payload: { threadId: THREAD_ID, turnCount: 1 },
+          },
+        });
+
+        const enqueueReq = await vi.waitFor(() => {
+          const match = wsRequests.find(
+            (req) =>
+              req._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+              req.type === "thread.follow-up.enqueue",
+          );
+          expect(match).toBeDefined();
+          return match!;
+        });
+        expect(enqueueReq).toMatchObject({
+          type: "thread.follow-up.enqueue",
+          threadId: THREAD_ID,
+          promptText: "Unsent new draft",
+          pauseQueue: true,
+        });
+
+        await waitForComposerText("Older user message");
+        await waitForStandaloneComposerText("Older user message");
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("cancels active queue edit without deleting it, stashes backup draft paused, and restores reverted message", async () => {
+      const queuedItem: OrchestrationQueuedFollowUp = {
+        id: FollowUpQueueItemId.make("queued-keep-1"),
+        sortOrder: 0,
+        revision: 1,
+        promptText: "Queued follow-up to preserve",
+        attachments: [],
+        modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5"),
+        runtimeMode: "full-access",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        queuedAt: isoAt(9),
+        updatedAt: isoAt(9),
+        blockedCode: null,
+        blockedReason: null,
+      };
+      const { snapshot } = createRevertableSnapshot({
+        projectId: PROJECT_ID,
+        driver: "codex",
+        userMessageText: "Reverted over active queue edit",
+        queuedFollowUps: [queuedItem],
+      });
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot,
+        configureFixture: makeServerQueueFixture,
+        resolveRpc: (body) => {
+          if (body._tag === ORCHESTRATION_WS_METHODS.setFollowUpEditHold) {
+            return null;
+          }
+          if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) {
+            return { sequence: snapshot.snapshotSequence + 1 };
+          }
+          return undefined;
+        },
+      });
+      try {
+        await waitForComposerEditor();
+        await page.getByTestId("composer-editor").fill("Pre-edit unsent draft");
+        await vi.waitFor(() => {
+          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
+            "Pre-edit unsent draft",
+          );
+        });
+
+        const editBtn = await waitForElement(editButton, "Edit queued message button not found");
+        editBtn.click();
+        await waitForComposerText("Queued follow-up to preserve");
+        await vi.waitFor(() => {
+          expect(
+            useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.queueEditingItemId,
+          ).toBe("queued-keep-1");
+        });
+
+        const revertButtons = await vi.waitFor(() => {
+          const list = document.querySelectorAll<HTMLButtonElement>(
+            'button[title="Revert to this message"]',
+          );
+          expect(list.length).toBeGreaterThanOrEqual(2);
+          return list;
+        });
+        revertButtons[revertButtons.length - 1]!.click();
+        await confirmRevertDialog();
+
+        const revertReq = await vi.waitFor(() => {
+          const match = wsRequests.find(
+            (req) =>
+              req._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+              req.type === "thread.checkpoint.revert",
+          );
+          expect(match).toBeDefined();
+          return match!;
+        });
+
+        rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+          kind: "event",
+          event: {
+            sequence: snapshot.snapshotSequence + 1,
+            eventId: EventId.make("evt-revert-edit-cancel-1"),
+            aggregateKind: "thread",
+            aggregateId: THREAD_ID,
+            commandId: CommandId.make(String(revertReq.commandId)),
+            causationEventId: null,
+            correlationId: null,
+            occurredAt: isoAt(15),
+            metadata: {},
+            type: "thread.reverted",
+            payload: { threadId: THREAD_ID, turnCount: 1 },
+          },
+        });
+
+        const enqueueReq = await vi.waitFor(() => {
+          const match = wsRequests.find(
+            (req) =>
+              req._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+              req.type === "thread.follow-up.enqueue",
+          );
+          expect(match).toBeDefined();
+          return match!;
+        });
+        expect(enqueueReq).toMatchObject({
+          type: "thread.follow-up.enqueue",
+          threadId: THREAD_ID,
+          promptText: "Pre-edit unsent draft",
+          pauseQueue: true,
+        });
+        // Must never delete or overwrite the queued item being edited.
+        expect(
+          wsRequests.some(
+            (req) =>
+              req._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+              (req.type === "thread.follow-up.remove" || req.type === "thread.follow-up.update"),
+          ),
+        ).toBe(false);
+        expect(
+          wsRequests.some(
+            (req) =>
+              req._tag === ORCHESTRATION_WS_METHODS.setFollowUpEditHold && req.itemId === null,
+          ),
+        ).toBe(true);
+
+        await waitForComposerText("Reverted over active queue edit");
+        await waitForStandaloneComposerText("Reverted over active queue edit");
+        expect(
+          useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.queueEditingItemId,
+        ).toBeUndefined();
+      } finally {
+        await mounted.cleanup();
+      }
+    });
+
+    it("leaves composer and queue untouched and re-enables revert when revert fails", async () => {
+      const { snapshot } = createRevertableSnapshot({
+        projectId: null,
+        driver: "codex",
+        userMessageText: "Prompt that fails revert",
+      });
+      let failDispatch = false;
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot,
+        configureFixture: makeServerQueueFixture,
+        resolveRpc: (body) => {
+          if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) {
+            if (failDispatch) {
+              return failBrowserWsRpc(new Error("RPC rejected"));
+            }
+            return { sequence: snapshot.snapshotSequence + 1 };
+          }
+          return undefined;
+        },
+      });
+      try {
+        await waitForComposerEditor();
+        await page.getByTestId("composer-editor").fill("Draft preserved on error");
+
+        const revertButtons = await vi.waitFor(() => {
+          const list = document.querySelectorAll<HTMLButtonElement>(
+            'button[title="Revert to this message"]',
+          );
+          expect(list.length).toBeGreaterThanOrEqual(2);
+          return list;
+        });
+        const targetBtn = revertButtons[revertButtons.length - 1]!;
+        targetBtn.click();
+        await confirmRevertDialog();
+
+        await vi.waitFor(() => {
+          const match = wsRequests.find(
+            (req) =>
+              req._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+              req.type === "thread.checkpoint.revert",
+          );
+          expect(match).toBeDefined();
+        });
+
+        // 1. Async server failure via checkpoint.revert.failed activity
+        rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+          kind: "event",
+          event: {
+            sequence: snapshot.snapshotSequence + 1,
+            eventId: EventId.make("evt-revert-fail-1"),
+            aggregateKind: "thread",
+            aggregateId: THREAD_ID,
+            commandId: null,
+            causationEventId: null,
+            correlationId: null,
+            occurredAt: isoAt(15),
+            metadata: {},
+            type: "thread.activity-appended",
+            payload: {
+              threadId: THREAD_ID,
+              activity: {
+                id: EventId.make("act-revert-fail-1"),
+                tone: "error",
+                kind: "checkpoint.revert.failed",
+                summary: "Checkpoint revert failed",
+                payload: { turnCount: 1, detail: "Native rewind failed" },
+                turnId: null,
+                createdAt: isoAt(15),
+              },
+            },
+          },
+        });
+
+        await vi.waitFor(() => {
+          expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.error).toBe(
+            "Native rewind failed",
+          );
+          expect(targetBtn.disabled).toBe(false);
+        });
+        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
+          "Draft preserved on error",
+        );
+        expect(
+          wsRequests.some(
+            (req) =>
+              req._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+              req.type === "thread.follow-up.enqueue",
+          ),
+        ).toBe(false);
+
+        // 2. Rejected dispatchCommand also resets state and keeps composer intact
+        failDispatch = true;
+        targetBtn.click();
+        await confirmRevertDialog();
+        await vi.waitFor(() => {
+          expect(selectThreadByRef(useStore.getState(), THREAD_REF)?.error).toBe(
+            "Failed to revert messages.",
+          );
+          expect(targetBtn.disabled).toBe(false);
+        });
+        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
+          "Draft preserved on error",
+        );
+      } finally {
+        await mounted.cleanup();
+      }
+    });
   });
 
   describe("live account subagent defaults", () => {
@@ -2369,6 +2989,11 @@ describe("ChatView full app (standalone)", () => {
         expect(
           useComposerDraftStore.getState().getComposerDraft(draftId)?.codexContextWindowOverride,
         ).toBe(1_000_000);
+        // A chat-level percentage travels only with this draft, never as a
+        // sticky model option or an inherited account setting.
+        useComposerDraftStore
+          .getState()
+          .setCodexContextPolicy(draftId, { codexPostTurnPercent: 68 });
         useComposerDraftStore.getState().setPrompt(draftId, "First context-bound message");
         await waitForStandaloneComposerText("First context-bound message");
         (await waitForSendButton()).click();
@@ -2376,7 +3001,10 @@ describe("ChatView full app (standalone)", () => {
           expect(wsRequests.find((body) => body.type === "thread.turn.start")).toMatchObject({
             threadId: draftThreadIdFor(draftId),
             codexContextWindowOverride: 1_000_000,
-            bootstrap: { createThread: { codexContextWindowOverride: 1_000_000 } },
+            codexPostTurnPercent: 68,
+            bootstrap: {
+              createThread: { codexContextWindowOverride: 1_000_000, codexPostTurnPercent: 68 },
+            },
           }),
         );
         const submittedId = draftThreadIdFor(draftId);
@@ -2394,6 +3022,7 @@ describe("ChatView full app (standalone)", () => {
                   branch: null,
                   session: null,
                   codexContextWindowOverride: 1_000_000,
+                  codexPostTurnPercent: 68,
                 }
               : thread,
           ),
@@ -2416,6 +3045,9 @@ describe("ChatView full app (standalone)", () => {
         const fresh = draftIdFromPath(mounted.router.state.location.pathname);
         expect(
           useComposerDraftStore.getState().getComposerDraft(fresh)?.codexContextWindowOverride,
+        ).toBeUndefined();
+        expect(
+          useComposerDraftStore.getState().getComposerDraft(fresh)?.codexPostTurnPercent,
         ).toBeUndefined();
         expect(
           JSON.stringify(useComposerDraftStore.getState().stickyModelSelectionByProvider),
@@ -2498,6 +3130,9 @@ describe("ChatView full app (standalone)", () => {
           expect(
             useComposerDraftStore.getState().getComposerDraft(draftId)?.codexContextWindowOverride,
           ).toBe(requested);
+          useComposerDraftStore.getState().setCodexContextPolicy(draftId, {
+            codexPostTurnPercent: reset ? null : 0,
+          });
           useComposerDraftStore
             .getState()
             .setModelSelection(draftId, createModelSelection(otherAccount, model));
@@ -2530,12 +3165,14 @@ describe("ChatView full app (standalone)", () => {
                 createThread: {
                   modelSelection: { instanceId: otherAccount, model },
                   codexContextWindowOverride: requested,
+                  codexPostTurnPercent: reset ? null : 0,
                 },
               },
             }),
           );
           const sent = wsRequests.find((body) => body.type === "thread.turn.start")!;
           expect(sent).not.toHaveProperty("codexContextWindowOverride");
+          expect(sent).not.toHaveProperty("codexPostTurnPercent");
           expect(sent.modelSelection).not.toHaveProperty("options.codexContextWindowOverride");
           expect(
             JSON.stringify(useComposerDraftStore.getState().stickyModelSelectionByProvider),
@@ -3668,10 +4305,6 @@ describe("ChatView full app (standalone)", () => {
             },
           },
         });
-        const bootstrap = (request as { bootstrap?: Record<string, unknown> } | undefined)
-          ?.bootstrap;
-        expect(bootstrap?.prepareWorktree).toBeUndefined();
-        expect(bootstrap?.runSetupScript).toBeUndefined();
       });
       chatViewFixture.fixture.snapshot = addThreadToSnapshot(
         chatViewFixture.fixture.snapshot,
@@ -3705,7 +4338,6 @@ describe("ChatView full app (standalone)", () => {
       expect(
         useComposerDraftStore.getState().logicalProjectDraftThreadKeyByLogicalProjectKey,
       ).toEqual({});
-      expect(wsRequests.some((body) => body._tag === WS_METHODS.vcsListRefs)).toBe(false);
     } finally {
       await mounted.cleanup();
     }
@@ -3880,6 +4512,7 @@ describe("ChatView full app (standalone)", () => {
     const base = createSnapshotForTargetUser({
       targetMessageId: MessageId.make("standalone-queue"),
       targetText: "Standalone history",
+      history: "essential",
     });
     const snapshot = {
       ...base,

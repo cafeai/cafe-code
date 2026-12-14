@@ -4,7 +4,7 @@ import { indexModelPricingDays, rollUpCost, type ModelRate } from "@cafecode/sha
 
 import { useSettings } from "../../hooks/useSettings";
 import { useCountUp } from "./useCountUp";
-import { useUsageStatsDetail } from "./usageStatsDetailResource";
+import { type UsageLiveSource, useUsageStatsDetail } from "./usageStatsDetailResource";
 import { dailyUsageCost } from "./dailyUsageCost";
 
 /**
@@ -23,6 +23,11 @@ export interface UsageCostSummary {
   readonly tokens: number;
   /** True once a response has arrived, so callers can hold their layout. */
   readonly loaded: boolean;
+  /** A failed first read needs a visible explanation. Keep usable cached results on later failures. */
+  readonly loadError: boolean;
+  readonly stale: boolean;
+  /** Scope the dashboard's elapsed-time floors to the same server as the ledger. */
+  readonly source: UsageLiveSource | null;
   /** Some recorded volume has no rate, so `cost` covers only part of it. */
   readonly hasUnpriced: boolean;
   /** Daily totals for a sparkline, oldest first. Covers all usage, not one view. */
@@ -44,6 +49,9 @@ const EMPTY: UsageCostSummary = {
   cost: 0,
   tokens: 0,
   loaded: false,
+  loadError: false,
+  stale: false,
+  source: null,
   hasUnpriced: false,
   daily: [],
   rangeTokens: 0,
@@ -58,10 +66,10 @@ export function useUsageCostSummary(enabled: boolean, dayWindow = 30): UsageCost
   const overrides = useSettings((settings) => settings.modelPricingOverrides) as
     | Record<string, ModelRate>
     | undefined;
-  const usage = useUsageStatsDetail(enabled).data;
+  const { data: usage, phase, source } = useUsageStatsDetail(enabled);
 
   const summary = useMemo(() => {
-    if (usage === null) return EMPTY;
+    if (usage === null) return phase === "error" ? { ...EMPTY, loadError: true } : EMPTY;
     const rollup = rollUpCost(
       usage.tokenBreakdown,
       overrides,
@@ -72,6 +80,9 @@ export function useUsageCostSummary(enabled: boolean, dayWindow = 30): UsageCost
       cost: rollup.cost,
       tokens: usage.totals.inputTokens + usage.totals.outputTokens,
       loaded: true,
+      loadError: false,
+      stale: phase === "stale",
+      source,
       hasUnpriced: rollup.unpricedTokens > 0 || daily.some((day) => day.unpricedTokens > 0),
       daily,
       rangeTokens: daily.reduce((total, day) => total + day.tokens, 0),
@@ -84,7 +95,7 @@ export function useUsageCostSummary(enabled: boolean, dayWindow = 30): UsageCost
       cacheSavings: rollup.cacheSavings,
       raw: usage,
     };
-  }, [usage, overrides, dayWindow]);
+  }, [usage, overrides, dayWindow, phase, source]);
 
   // The Atrium's exact output counter uses the same odometer as the detailed
   // Usage composition. The raw response remains exact and unanimated so every

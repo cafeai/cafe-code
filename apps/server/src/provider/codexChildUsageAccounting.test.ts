@@ -32,6 +32,18 @@ const counts = (
   reasoningOutputTokens,
   totalTokens: inputTokens + outputTokens,
 });
+/** Omit the optional wire field entirely. An explicit zero remains evidence. */
+function sparse(input: number, output = 0, cached = 0, reasoning = 0) {
+  const { cacheWriteInputTokens: _write, ...reported } = counts(
+    input,
+    output,
+    cached,
+    0,
+    reasoning,
+  );
+  return reported;
+}
+
 function fixture() {
   const collector = makeCodexChildUsageAccounting();
   const routes = new Map<string, string>();
@@ -190,6 +202,135 @@ describe("prospective Codex child accounting", () => {
     f.usage(counts(0));
     const { cacheWriteInputTokens: _write, ...legacy } = counts(10, 5);
     expect(f.usage(legacy)?.models[0]).toMatchObject({ cacheWriteInputTokens: 0, inputTokens: 10 });
+  });
+
+  it("settles across missing write totals once without borrowing the last request", () => {
+    const f = fixture();
+    f.add();
+    f.usage(counts(100, 30, 20, 10, 4));
+    // Treating these as zero writes would either freeze the child immediately
+    // or charge the resumed write history twice. Only cumulative totals count.
+    expect(
+      f.observe("thread/tokenUsage/updated", {
+        threadId: "child",
+        tokenUsage: { total: sparse(101, 31, 20, 5), last: counts(1, 1, 0, 1, 1) },
+      }),
+    ).toBeUndefined();
+    expect(f.usage(sparse(106, 33, 22, 5))).toBeUndefined();
+    const resumed = f.usage(counts(108, 34, 23, 12, 6))!;
+    expect(decodeAccountingSnapshot(resumed)).toMatchObject({
+      revision: 1,
+      models: [
+        {
+          inputTokens: 8,
+          cachedInputTokens: 3,
+          cacheWriteInputTokens: 2,
+          outputTokens: 4,
+          reasoningOutputTokens: 2,
+        },
+      ],
+    });
+    expect(f.usage(counts(108, 34, 23, 12, 6))).toBeUndefined();
+    expect(f.usage(sparse(109, 35, 23, 6))).toBeUndefined();
+    const next = f.usage(counts(110, 36, 23, 12, 6))!;
+    expect(next.scopeId).toBe(resumed.scopeId);
+    expect(next.revision).toBe(2);
+    expect(next.models[0]).toMatchObject({
+      inputTokens: 10,
+      cacheWriteInputTokens: 2,
+      outputTokens: 6,
+    });
+  });
+
+  it("keeps prior legacy increments and anchors newly reported historical writes", () => {
+    const f = fixture();
+    f.add();
+    f.usage(sparse(100, 10, 20));
+    const legacy = f.usage(sparse(110, 12, 23))!;
+    expect(legacy.models[0]).toMatchObject({ inputTokens: 10, cacheWriteInputTokens: 0 });
+    // Some of the 40 writes could predate either observation. The change
+    // in category coverage is neither a counter reset nor billable history.
+    expect(f.usage(counts(115, 14, 23, 40))).toBeUndefined();
+    const current = f.usage(counts(120, 17, 24, 42))!;
+    expect(current.scopeId).toBe(legacy.scopeId);
+    expect(current.revision).toBe(2);
+    expect(current.models[0]).toMatchObject({
+      inputTokens: 15,
+      cachedInputTokens: 4,
+      cacheWriteInputTokens: 2,
+      outputTokens: 5,
+    });
+  });
+
+  it("honors an explicit zero split and carries a model anchor through a sparse gap", () => {
+    const f = fixture();
+    f.add();
+    f.usage(sparse(100));
+    expect(f.usage(counts(100))).toBeUndefined();
+    expect(f.usage(sparse(110))).toBeUndefined();
+    expect(f.usage(counts(120, 0, 0, 10))?.models[0]).toMatchObject({
+      inputTokens: 20,
+      cacheWriteInputTokens: 10,
+    });
+    f.observe("model/rerouted", { threadId: "child", toModel: "gpt-6.3-astra" });
+    expect(f.usage(sparse(130))).toBeUndefined();
+    expect(f.usage(counts(140, 0, 0, 15))).toBeUndefined();
+    expect(f.usage(counts(144, 0, 0, 17))?.models).toMatchObject([
+      { model: "gpt-6.1-sol", inputTokens: 20, cacheWriteInputTokens: 10 },
+      { model: "gpt-6.3-astra", inputTokens: 4, cacheWriteInputTokens: 2 },
+    ]);
+  });
+
+  it.each([
+    sparse(109, 21, 21, 5), // Lower combined fresh and written input.
+    sparse(112, 21, 19, 5), // Fewer reads.
+    sparse(112, 21, 21, 6), // Lower non-reasoning output.
+    sparse(112, 22, 21, 3), // Lower reasoning output.
+    counts(112, 23, 21, 9, 6), // Fewer writes than the last full split.
+    counts(112, 23, 21, 22, 6), // Less fresh input than the last full split.
+    counts(108, 23, 21, 11, 6), // Full total behind the partial observation.
+  ])(
+    "freezes when an observable category regresses across a sparse interval (%#)",
+    (regression) => {
+      const f = fixture();
+      f.add();
+      f.usage(counts(100, 20, 20, 10, 4));
+      expect(f.usage(sparse(110, 21, 21, 5))).toBeUndefined();
+      expect(f.usage(regression)).toBeUndefined();
+      expect(f.usage(counts(200, 40, 30, 30, 10))).toBeUndefined();
+    },
+  );
+
+  it("distinguishes malformed write data from genuine omission without invoking getters", () => {
+    let accessed = false;
+    const getter = Object.defineProperty(sparse(120), "cacheWriteInputTokens", {
+      get() {
+        accessed = true;
+        return 20;
+      },
+    });
+    for (const bad of [
+      getter,
+      new Proxy(sparse(120), {
+        getOwnPropertyDescriptor() {
+          accessed = true;
+          throw new Error("must not inspect the proxy");
+        },
+      }),
+      Object.assign(Object.create({ cacheWriteInputTokens: 12 }), sparse(120)),
+      { ...sparse(120), cacheWriteInputTokens: undefined },
+      { ...sparse(120), cacheWriteInputTokens: null },
+      counts(120, 0, 0, -1),
+      counts(120, 0, 0, 10.5),
+      sparse(Number.MAX_SAFE_INTEGER, 1),
+    ]) {
+      const f = fixture();
+      f.add();
+      f.usage(counts(100, 0, 0, 10));
+      expect(f.usage(bad)).toBeUndefined();
+      expect(f.usage(counts(200, 0, 0, 30))).toBeUndefined();
+    }
+    expect(accessed).toBe(false);
   });
 
   it("keeps models separate and anchors uncertain transition intervals", () => {

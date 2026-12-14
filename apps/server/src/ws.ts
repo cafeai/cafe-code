@@ -30,7 +30,6 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { type AuthAccessStreamEvent, AuthSessionId } from "@cafecode/contracts/auth";
 import {
-  DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL,
   CommandId,
   ClaudeSettings,
   ClientSettingsError,
@@ -43,7 +42,6 @@ import {
   type OrchestrationShellStreamEvent,
   OrchestrationGetSnapshotError,
   ORCHESTRATION_WS_METHODS,
-  ProjectSearchEntriesError,
   ProjectWriteFileError,
   OrchestrationReplayEventsError,
   FilesystemBrowseError,
@@ -68,6 +66,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstab
 import { RpcSerialization, RpcServer } from "effect/unstable/rpc";
 
 import { ServerConfig } from "./config.ts";
+import { SOURCE_REVISION } from "./applicationVersion.ts";
 import {
   canReadProviderActivityDiagnostic,
   hasObservedPrivateRpcTransport,
@@ -145,10 +144,6 @@ import {
 import { WorkspaceEntries } from "./workspace/Services/WorkspaceEntries.ts";
 import { WorkspaceFileSystem } from "./workspace/Services/WorkspaceFileSystem.ts";
 import { WorkspacePathOutsideRootError } from "./workspace/Services/WorkspacePaths.ts";
-import { VcsStatusBroadcaster } from "./vcs/VcsStatusBroadcaster.ts";
-import { VcsProvisioningService } from "./vcs/VcsProvisioningService.ts";
-import { GitWorkflowService } from "./git/GitWorkflowService.ts";
-import { ProjectSetupScriptRunner } from "./project/Services/ProjectSetupScriptRunner.ts";
 import { RepositoryIdentityResolver } from "./project/Services/RepositoryIdentityResolver.ts";
 import { ServerEnvironment } from "./environment/Services/ServerEnvironment.ts";
 import { ServerAuth } from "./auth/Services/ServerAuth.ts";
@@ -163,9 +158,6 @@ import * as BitbucketApi from "./sourceControl/BitbucketApi.ts";
 import * as GitHubCli from "./sourceControl/GitHubCli.ts";
 import * as GitLabCli from "./sourceControl/GitLabCli.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
-import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
-import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
-import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import { hardDeleteThreadLocalData } from "./orchestration/threadHardDelete.ts";
 import {
@@ -480,9 +472,6 @@ const makeWsRpcLayer = (
       const threadDetailSubscriptionRegistry = yield* ThreadDetailSubscriptionRegistry;
       const keybindings = yield* Keybindings;
       const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
-      const gitWorkflow = yield* GitWorkflowService;
-      const vcsProvisioning = yield* VcsProvisioningService;
-      const vcsStatusBroadcaster = yield* VcsStatusBroadcaster;
       const providerRegistry = yield* ProviderRegistry;
       const providerService = yield* ProviderService;
       const config = yield* ServerConfig;
@@ -612,19 +601,10 @@ const makeWsRpcLayer = (
       const startup = yield* ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries;
       const workspaceFileSystem = yield* WorkspaceFileSystem;
-      const projectSetupScriptRunner = yield* ProjectSetupScriptRunner;
       const repositoryIdentityResolver = yield* RepositoryIdentityResolver;
       const serverEnvironment = yield* ServerEnvironment;
       const serverAuth = yield* ServerAuth;
       const sourceControlDiscovery = yield* SourceControlDiscoveryLayer.SourceControlDiscovery;
-      const automaticGitFetchInterval = serverSettings.getSettings.pipe(
-        Effect.map((settings) => settings.automaticGitFetchInterval),
-        Effect.catch((cause) =>
-          Effect.logWarning("Failed to read automatic Git fetch interval setting", {
-            detail: cause.message,
-          }).pipe(Effect.as(DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL)),
-        ),
-      );
       const sourceControlRepositories = yield* SourceControlRepositoryService;
       const bootstrapCredentials = yield* BootstrapCredentialService;
       const sessions = yield* SessionCredentialService;
@@ -745,30 +725,6 @@ const makeWsRpcLayer = (
         Effect.all({
           pairingLinks: serverAuth.listPairingLinks().pipe(Effect.orDie),
           clientSessions: serverAuth.listClientSessions(currentSessionId).pipe(Effect.orDie),
-        });
-
-      const appendSetupScriptActivity = (input: {
-        readonly threadId: ThreadId;
-        readonly kind: "setup-script.requested" | "setup-script.started" | "setup-script.failed";
-        readonly summary: string;
-        readonly createdAt: string;
-        readonly payload: Record<string, unknown>;
-        readonly tone: "info" | "error";
-      }) =>
-        orchestrationEngine.dispatch({
-          type: "thread.activity.append",
-          commandId: serverCommandId("setup-script-activity"),
-          threadId: input.threadId,
-          activity: {
-            id: EventId.make(crypto.randomUUID()),
-            tone: input.tone,
-            kind: input.kind,
-            summary: input.summary,
-            payload: input.payload,
-            turnId: null,
-            createdAt: input.createdAt,
-          },
-          createdAt: input.createdAt,
         });
 
       const toDispatchCommandError = (cause: unknown, fallbackMessage: string) =>
@@ -914,9 +870,6 @@ const makeWsRpcLayer = (
           const bootstrap = command.bootstrap;
           const { bootstrap: _bootstrap, ...finalTurnStartCommand } = command;
           let createdThread = false;
-          let targetProjectId = bootstrap?.createThread?.projectId;
-          let targetProjectCwd = bootstrap?.prepareWorktree?.projectCwd;
-          let targetWorktreePath = bootstrap?.createThread?.worktreePath ?? null;
 
           const cleanupCreatedThread = () =>
             createdThread
@@ -929,62 +882,6 @@ const makeWsRpcLayer = (
                   .pipe(Effect.ignoreCause({ log: true }))
               : Effect.void;
 
-          const recordSetupScriptLaunchFailure = (input: {
-            readonly error: unknown;
-            readonly requestedAt: string;
-            readonly worktreePath: string;
-          }) => {
-            const detail =
-              input.error instanceof Error ? input.error.message : "Unknown setup failure.";
-            return appendSetupScriptActivity({
-              threadId: command.threadId,
-              kind: "setup-script.failed",
-              summary: "Setup script failed to start",
-              createdAt: input.requestedAt,
-              payload: {
-                detail,
-                worktreePath: input.worktreePath,
-              },
-              tone: "error",
-            }).pipe(
-              Effect.ignoreCause({ log: false }),
-              Effect.flatMap(() =>
-                Effect.logWarning("bootstrap turn start failed to launch setup script", {
-                  threadId: command.threadId,
-                  worktreePath: input.worktreePath,
-                  detail,
-                }),
-              ),
-            );
-          };
-
-          const runSetupProgram = () =>
-            Effect.gen(function* () {
-              if (!bootstrap?.runSetupScript || !targetWorktreePath) {
-                return;
-              }
-              const worktreePath = targetWorktreePath;
-              const requestedAt = yield* nowIso;
-              yield* projectSetupScriptRunner
-                .runForThread({
-                  threadId: command.threadId,
-                  ...(targetProjectId ? { projectId: targetProjectId } : {}),
-                  ...(targetProjectCwd ? { projectCwd: targetProjectCwd } : {}),
-                  worktreePath,
-                })
-                .pipe(
-                  Effect.matchEffect({
-                    onFailure: (error) =>
-                      recordSetupScriptLaunchFailure({
-                        error,
-                        requestedAt,
-                        worktreePath,
-                      }),
-                    onSuccess: () => Effect.void,
-                  }),
-                );
-            });
-
           const bootstrapProgram = Effect.gen(function* () {
             const existingTarget = bootstrap?.createThread
               ? undefined
@@ -994,31 +891,6 @@ const makeWsRpcLayer = (
             if (!bootstrap?.createThread && !existingTarget) {
               return yield* new OrchestrationDispatchCommandError({
                 message: "The target chat does not exist.",
-              });
-            }
-            const targetAssociation =
-              bootstrap?.createThread?.projectId !== undefined
-                ? bootstrap.createThread.projectId
-                : existingTarget?.projectId;
-            if (
-              targetAssociation !== null &&
-              targetAssociation !== undefined &&
-              (bootstrap?.prepareWorktree || bootstrap?.runSetupScript)
-            ) {
-              const targetProject = Option.getOrUndefined(
-                yield* projectionSnapshotQuery.getProjectShellById(targetAssociation),
-              );
-              if (!targetProject)
-                return yield* new OrchestrationDispatchCommandError({
-                  message: "The target project is unavailable.",
-                });
-            }
-            if (
-              targetAssociation === null &&
-              (bootstrap?.prepareWorktree !== undefined || bootstrap?.runSetupScript)
-            ) {
-              return yield* new OrchestrationDispatchCommandError({
-                message: "Standalone chats cannot prepare worktrees or run project setup scripts.",
               });
             }
             if (bootstrap?.createThread) {
@@ -1037,6 +909,11 @@ const makeWsRpcLayer = (
                       codexContextWindowOverride: bootstrap.createThread.codexContextWindowOverride,
                     }
                   : {}),
+                ...(bootstrap.createThread.codexPostTurnPercent !== undefined
+                  ? {
+                      codexPostTurnPercent: bootstrap.createThread.codexPostTurnPercent,
+                    }
+                  : {}),
                 runtimeMode: bootstrap.createThread.runtimeMode,
                 interactionMode: bootstrap.createThread.interactionMode,
                 branch: bootstrap.createThread.branch,
@@ -1053,29 +930,9 @@ const makeWsRpcLayer = (
             // Attachment commitments are owned by the durable thread through
             // a foreign key. A renderer-local draft has no projection row yet:
             // normalizing it before thread.create rejects every first-send
-            // attachment. Keep verification inside bootstrap cleanup, before
-            // worktree/setup side effects and before the provider can see input.
+            // attachment. Keep verification inside bootstrap cleanup before the
+            // provider can see input.
             const normalizedCommand = yield* normalizeCommand(finalTurnStartCommand);
-
-            if (bootstrap?.prepareWorktree) {
-              const worktree = yield* gitWorkflow.createWorktree({
-                cwd: bootstrap.prepareWorktree.projectCwd,
-                refName: bootstrap.prepareWorktree.baseBranch,
-                newRefName: bootstrap.prepareWorktree.branch,
-                path: null,
-              });
-              targetWorktreePath = worktree.worktree.path;
-              yield* orchestrationEngine.dispatch({
-                type: "thread.meta.update",
-                commandId: serverCommandId("bootstrap-thread-meta-update"),
-                threadId: command.threadId,
-                branch: worktree.worktree.refName,
-                worktreePath: targetWorktreePath,
-              });
-              yield* refreshGitStatus(targetWorktreePath);
-            }
-
-            yield* runSetupProgram();
 
             return yield* orchestrationEngine.dispatch(normalizedCommand);
           });
@@ -1142,6 +999,15 @@ const makeWsRpcLayer = (
           ...(config.dataProfile === undefined
             ? {}
             : { dataProfile: config.dataProfile, dataDirectoryPath: config.stateDir }),
+          // Keep source metadata on the local Debug owner's authenticated
+          // config stream. Public descriptors retain their release identity.
+          ...(sameMachineTransport &&
+          currentSession.role === "owner" &&
+          config.mode === "desktop" &&
+          config.dataProfile === "debug" &&
+          SOURCE_REVISION
+            ? { sourceRevision: SOURCE_REVISION }
+            : {}),
           ...(providerDataProfiles ? { providerDataProfiles } : {}),
           cwd: config.cwd,
           keybindingsConfigPath: config.keybindingsConfigPath,
@@ -1174,11 +1040,6 @@ const makeWsRpcLayer = (
             secureSecretTransport,
         };
       });
-
-      const refreshGitStatus = (cwd: string) =>
-        vcsStatusBroadcaster
-          .refreshStatus(cwd)
-          .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid);
 
       const resolveSecurityAuthority = (input: ProviderSecurityInput) =>
         Effect.gen(function* () {
@@ -2213,36 +2074,47 @@ const makeWsRpcLayer = (
             : Stream.concat(Stream.make(false), Stream.never),
         [WS_METHODS.serverSubscribeProviderQuota]: (input) => {
           if (currentSession.role !== "owner") return unavailableProviderQuotaStream();
+          const observeConfiguration = Effect.gen(function* () {
+            yield* sessions.validateActiveSession(currentSession);
+            const settings = yield* serverSettings.getSettings;
+            const explicit = settings.providerInstances[input.instanceId];
+            const legacy =
+              !explicit && input.instanceId === "claudeAgent"
+                ? settings.providers.claudeAgent
+                : undefined;
+            if (
+              (!explicit && !legacy) ||
+              explicit?.enabled === false ||
+              legacy?.enabled === false ||
+              (explicit && explicit.driver !== "claudeAgent")
+            )
+              return undefined;
+            // Instance envelopes can inherit enabled from their decoded
+            // driver config; an omitted envelope flag is not automatic consent.
+            const config = decodeQuotaClaudeSettings(explicit ? (explicit.config ?? {}) : legacy);
+            const enabled = explicit?.enabled ?? config.enabled;
+            if (!enabled) return undefined;
+            return claudeCommandsConfigurationKey({
+              config,
+              enabled,
+              ...(explicit?.environment ? { environment: explicit.environment } : {}),
+            });
+          });
+          // Settings and queryless chats may read a native plan without any
+          // session. Recheck the exact owner and selected configuration twice
+          // on each side of the read, independently of workspace inventory.
+          const accountConfiguration = Effect.gen(function* () {
+            const first = yield* observeConfiguration;
+            return first && first === (yield* observeConfiguration) ? first : undefined;
+          }).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
           const resolveAuthority = Effect.gen(function* () {
             let previous: ProviderQuotaAuthority | undefined;
             // Observe the selected authority twice, including qualified standalone
             // cwd resolution. An unrelated chat need not stop streaming for these
             // exact configuration/runtime/workspace witnesses to agree.
             for (let observation = 0; observation < 2; observation++) {
-              yield* sessions.validateActiveSession(currentSession);
-              const settings = yield* serverSettings.getSettings;
-              const explicit = settings.providerInstances[input.instanceId];
-              const legacy =
-                !explicit && input.instanceId === "claudeAgent"
-                  ? settings.providers.claudeAgent
-                  : undefined;
-              if (
-                (!explicit && !legacy) ||
-                explicit?.enabled === false ||
-                legacy?.enabled === false ||
-                (explicit && explicit.driver !== "claudeAgent")
-              )
-                return undefined;
-              // Instance envelopes can inherit enabled from their decoded
-              // driver config; an omitted envelope flag is not automatic consent.
-              const config = decodeQuotaClaudeSettings(explicit ? (explicit.config ?? {}) : legacy);
-              const enabled = explicit?.enabled ?? config.enabled;
-              if (!enabled) return undefined;
-              const configuration = claudeCommandsConfigurationKey({
-                config,
-                enabled,
-                ...(explicit?.environment ? { environment: explicit.environment } : {}),
-              });
+              const configuration = yield* observeConfiguration;
+              if (!configuration) return undefined;
               const snapshot = yield* projectionSnapshotQuery.getShellSnapshot();
               const admittedSessions: ProviderQuotaAuthority["sessions"][number][] = [];
               for (const thread of snapshot.threads) {
@@ -2281,6 +2153,33 @@ const makeWsRpcLayer = (
             }
             return undefined;
           }).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+          const sessionChanges = [
+            providerService.streamEvents.pipe(
+              Stream.filter(
+                (event) =>
+                  event.provider === "claudeAgent" &&
+                  event.providerInstanceId === input.instanceId &&
+                  (!input.session || event.threadId === input.session.threadId) &&
+                  (event.type === "session.configured" ||
+                    event.type === "session.started" ||
+                    event.type === "session.exited"),
+              ),
+            ),
+            orchestrationEngine.streamDomainEvents.pipe(
+              Stream.filter(
+                (event) =>
+                  event.aggregateKind === "project" ||
+                  ((!input.session || event.aggregateId === input.session.threadId) &&
+                    (event.type === "thread.created" ||
+                      event.type === "thread.restored" ||
+                      event.type === "thread.unarchived" ||
+                      event.type === "thread.session-set" ||
+                      event.type === "thread.meta-updated" ||
+                      event.type === "thread.deleted" ||
+                      event.type === "thread.archived")),
+              ),
+            ),
+          ];
           // This is a read-only, volatile stream: report values never enter a
           // command ledger, activity event, durable status cache or RPC trace.
           return subscribeProviderQuota(
@@ -2289,41 +2188,13 @@ const makeWsRpcLayer = (
               resolveAuthority,
               providerService.listSessions(),
               providerRegistry.readInstanceAccountQuota?.(input.instanceId),
+              accountConfiguration,
             ),
-            [
-              // The subscription schedules the next check from the completed
-              // read. The owning instance still shares one cached control read
-              // across settings, rail and popovers.
-              providerService.streamEvents.pipe(
-                Stream.filter(
-                  (event) =>
-                    event.provider === "claudeAgent" &&
-                    event.providerInstanceId === input.instanceId &&
-                    (!input.session || event.threadId === input.session.threadId) &&
-                    (event.type === "session.configured" ||
-                      event.type === "session.started" ||
-                      event.type === "session.exited"),
-                ),
-              ),
-              serverSettings.streamChanges,
-              orchestrationEngine.streamDomainEvents.pipe(
-                Stream.filter(
-                  (event) =>
-                    event.aggregateKind === "project" ||
-                    ((!input.session || event.aggregateId === input.session.threadId) &&
-                      (event.type === "thread.created" ||
-                        event.type === "thread.restored" ||
-                        event.type === "thread.unarchived" ||
-                        event.type === "thread.session-set" ||
-                        event.type === "thread.meta-updated" ||
-                        event.type === "thread.deleted" ||
-                        event.type === "thread.archived")),
-                ),
-              ),
-            ],
+            [serverSettings.streamChanges, ...(input.session ? sessionChanges : [])],
             providerRegistry.streamInstanceAccountQuotaUpdates
               ? [providerRegistry.streamInstanceAccountQuotaUpdates(input.instanceId)]
               : [],
+            input.session ? [] : sessionChanges,
           ).pipe(Stream.provideService(References.TracerEnabled, false));
         },
         [WS_METHODS.serverListProviderSkills]: (input) =>
@@ -2861,7 +2732,7 @@ const makeWsRpcLayer = (
             { "rpc.aggregate": "server" },
           ),
         [WS_METHODS.serverGetMcpStatus]: () => mcpManagement.status(mcpAccess),
-        [WS_METHODS.globalMcpList]: () =>
+        [WS_METHODS.globalMcpList]: (input) =>
           observeRpcEffect(
             WS_METHODS.globalMcpList,
             Effect.gen(function* () {
@@ -2872,7 +2743,24 @@ const makeWsRpcLayer = (
                     message: "The authenticated session is no longer active.",
                   }),
               );
-              return yield* globalMcp.list(mcpAccess);
+              const result = yield* globalMcp.list(mcpAccess);
+              const target = input.session;
+              if (!result.canManage || !target) return result;
+              const selection = yield* readGlobalMcpSelection(providerService, target);
+              yield* requireActiveSession(
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              if (!selection) return result;
+              return {
+                ...result,
+                sessionSelection: selection.filter(({ id }) =>
+                  result.servers.some((server) => server.id === id),
+                ),
+              };
             }),
             { "rpc.aggregate": "server" },
           ),
@@ -3351,20 +3239,6 @@ const makeWsRpcLayer = (
               "rpc.aggregate": "source-control",
             },
           ),
-        [WS_METHODS.projectsSearchEntries]: (input) =>
-          observeRpcEffect(
-            WS_METHODS.projectsSearchEntries,
-            workspaceEntries.search(input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProjectSearchEntriesError({
-                    message: `Failed to search workspace entries: ${cause.detail}`,
-                    cause,
-                  }),
-              ),
-            ),
-            { "rpc.aggregate": "workspace" },
-          ),
         [WS_METHODS.projectsWriteFile]: (input) =>
           observeRpcEffect(
             WS_METHODS.projectsWriteFile,
@@ -3438,88 +3312,6 @@ const makeWsRpcLayer = (
               ),
             ),
             { "rpc.aggregate": "workspace" },
-          ),
-        [WS_METHODS.subscribeVcsStatus]: (input) =>
-          observeRpcStream(
-            WS_METHODS.subscribeVcsStatus,
-            vcsStatusBroadcaster.streamStatus(input, {
-              automaticRemoteRefreshInterval: automaticGitFetchInterval,
-            }),
-            {
-              "rpc.aggregate": "vcs",
-            },
-          ),
-        [WS_METHODS.vcsRefreshStatus]: (input) =>
-          observeRpcEffect(
-            WS_METHODS.vcsRefreshStatus,
-            vcsStatusBroadcaster.refreshStatus(input.cwd),
-            {
-              "rpc.aggregate": "vcs",
-            },
-          ),
-        [WS_METHODS.vcsPull]: (input) =>
-          observeRpcEffect(
-            WS_METHODS.vcsPull,
-            gitWorkflow.pullCurrentBranch(input.cwd).pipe(
-              Effect.matchCauseEffect({
-                onFailure: (cause) => Effect.failCause(cause),
-                onSuccess: (result) =>
-                  refreshGitStatus(input.cwd).pipe(Effect.ignore({ log: true }), Effect.as(result)),
-              }),
-            ),
-            { "rpc.aggregate": "git" },
-          ),
-        [WS_METHODS.gitResolvePullRequest]: (input) =>
-          observeRpcEffect(
-            WS_METHODS.gitResolvePullRequest,
-            gitWorkflow.resolvePullRequest(input),
-            {
-              "rpc.aggregate": "git",
-            },
-          ),
-        [WS_METHODS.gitPreparePullRequestThread]: (input) =>
-          observeRpcEffect(
-            WS_METHODS.gitPreparePullRequestThread,
-            gitWorkflow
-              .preparePullRequestThread(input)
-              .pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
-            { "rpc.aggregate": "git" },
-          ),
-        [WS_METHODS.vcsListRefs]: (input) =>
-          observeRpcEffect(WS_METHODS.vcsListRefs, gitWorkflow.listRefs(input), {
-            "rpc.aggregate": "vcs",
-          }),
-        [WS_METHODS.vcsCreateWorktree]: (input) =>
-          observeRpcEffect(
-            WS_METHODS.vcsCreateWorktree,
-            gitWorkflow.createWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
-            { "rpc.aggregate": "vcs" },
-          ),
-        [WS_METHODS.vcsRemoveWorktree]: (input) =>
-          observeRpcEffect(
-            WS_METHODS.vcsRemoveWorktree,
-            gitWorkflow.removeWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
-            { "rpc.aggregate": "vcs" },
-          ),
-        [WS_METHODS.vcsCreateRef]: (input) =>
-          observeRpcEffect(
-            WS_METHODS.vcsCreateRef,
-            gitWorkflow.createRef(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
-            { "rpc.aggregate": "vcs" },
-          ),
-        [WS_METHODS.vcsSwitchRef]: (input) =>
-          observeRpcEffect(
-            WS_METHODS.vcsSwitchRef,
-            gitWorkflow.switchRef(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
-            { "rpc.aggregate": "vcs" },
-          ),
-        [WS_METHODS.vcsInit]: (input) =>
-          observeRpcEffect(
-            WS_METHODS.vcsInit,
-            vcsProvisioning
-              .initRepository(input)
-              .pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
-            { "rpc.aggregate": "vcs" },
           ),
         [WS_METHODS.subscribeServerConfig]: (_input) =>
           observeRpcStreamEffect(
@@ -3803,10 +3595,6 @@ export const websocketRpcRouteLayer = Layer.unwrap(
                       GitLabCli.layer,
                     ),
                   ),
-                  Layer.provideMerge(GitVcsDriver.layer),
-                  Layer.provide(
-                    VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer)),
-                  ),
                 ),
               ),
               Layer.provide(VcsProcess.layer),
@@ -3854,4 +3642,5 @@ export const websocketRpcRouteLayer = Layer.unwrap(
 ).pipe(Layer.provide(ProviderMaintenanceRunner.layer), Layer.provide(McpManagementLive));
 import { CafeMcpError, GlobalMcpError, ServerSettingsError } from "@cafecode/contracts";
 import { McpManagement, McpManagementLive, type McpManagementShape } from "./mcp/McpManagement.ts";
+import { readGlobalMcpSelection } from "./mcp/readGlobalMcpSelection.ts";
 import { GlobalMcpService, type GlobalMcpServiceShape } from "./mcp/GlobalMcpService.ts";

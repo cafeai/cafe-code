@@ -28,7 +28,6 @@ export function createEnvironmentApi(rpcClient: WsRpcClient): EnvironmentApi {
     presence: rpcClient.presence,
     notifications: rpcClient.notifications,
     projects: {
-      searchEntries: rpcClient.projects.searchEntries,
       writeFile: rpcClient.projects.writeFile,
     },
     filesystem: {
@@ -37,21 +36,6 @@ export function createEnvironmentApi(rpcClient: WsRpcClient): EnvironmentApi {
     sourceControl: {
       lookupRepository: rpcClient.sourceControl.lookupRepository,
       cloneRepository: rpcClient.sourceControl.cloneRepository,
-    },
-    vcs: {
-      pull: rpcClient.vcs.pull,
-      refreshStatus: rpcClient.vcs.refreshStatus,
-      onStatus: (input, callback, options) => rpcClient.vcs.onStatus(input, callback, options),
-      listRefs: rpcClient.vcs.listRefs,
-      createWorktree: rpcClient.vcs.createWorktree,
-      removeWorktree: rpcClient.vcs.removeWorktree,
-      createRef: rpcClient.vcs.createRef,
-      switchRef: rpcClient.vcs.switchRef,
-      init: rpcClient.vcs.init,
-    },
-    git: {
-      resolvePullRequest: rpcClient.git.resolvePullRequest,
-      preparePullRequestThread: rpcClient.git.preparePullRequestThread,
     },
     orchestration: {
       dispatchCommand: rpcClient.orchestration.dispatchCommand,

@@ -58,6 +58,7 @@ export interface ProviderAdapterCapabilities {
   readonly codexContextWindow?: boolean;
   /** This Cafe owner pairs and attests nominal compaction requests on opening. */
   readonly codexContextCompaction?: boolean;
+  readonly codexPostTurnCompaction?: boolean;
   /** Cafe exact-process unchanged-policy delivery; never native CLI support. */
   readonly subagentPolicyContinuation?: boolean;
   /** This Cafe owner atomically retires the exact failed root before cold resume. */
@@ -87,6 +88,11 @@ export interface ProviderAdapterCapabilities {
    * Missing is interpreted as unsupported for older/out-of-process adapters.
    */
   readonly sessionFork?: ProviderSessionForkSupport;
+  /**
+   * Declares whether the adapter supports conversation rollback.
+   * Missing is interpreted as unsupported for older/out-of-process adapters.
+   */
+  readonly conversationRollback?: "supported" | "unsupported";
 }
 
 export interface ProviderThreadTurnSnapshot {
@@ -103,6 +109,7 @@ export interface ProviderThreadSnapshot {
 export interface ProviderRewindBoundary {
   readonly firstRemovedTurnId: TurnId;
   readonly retainedTurnCount: number;
+  readonly coldSession?: ProviderSession;
 }
 
 /** Public transcript material extracted from a provider-owned child thread. */

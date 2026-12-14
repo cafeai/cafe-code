@@ -18,7 +18,6 @@ import type {
   DictationTranscriptionModel,
   EnvironmentId,
   ModelSelection,
-  ProjectEntry,
   ProjectId,
   ProviderSkillsInput,
   ProviderCommandsInput,
@@ -52,8 +51,6 @@ import {
 import { flushSync } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useAutoAnimate } from "@formkit/auto-animate/react";
-import { useDebouncedValue } from "@tanstack/react-pacer";
-import { projectSearchEntriesQueryOptions } from "~/lib/projectReactQuery";
 import {
   clampCollapsedComposerCursor,
   type ComposerTrigger,
@@ -97,6 +94,7 @@ import { AxiomMcpControl } from "./AxiomMcpControl";
 import { AxiomWebSearchControl } from "./AxiomWebSearchControl";
 import { ComposerTab } from "./ComposerTab";
 import { useUiStateStore } from "../../uiStateStore";
+import { ComposerConnectors } from "./ComposerConnectors";
 import { ComposerAttachImageButton } from "./ComposerAttachImageButton";
 import { FileAttachmentPendingPill, FileAttachmentPill } from "./FileAttachmentPill";
 import { uploadFileAttachment } from "../../attachments/fileAttachments";
@@ -120,15 +118,18 @@ import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { searchSlashCommandItems } from "./composerSlashCommandSearch";
 import {
   getComposerProviderState,
+  getComposerTraitModels,
   getModelOptionsForModelChange,
   renderProviderTraitsMenuContent,
 } from "./composerProviderState";
 import { ContextWindowMeter } from "./ContextWindowMeter";
 import { SubagentConcurrencyControl } from "./SubagentConcurrencyControl";
 import { CodexContextWindowControl } from "./CodexContextWindowControl";
+import { useCodexModelRefresh } from "./useCodexModelRefresh";
 import { useCodexContextWindowOverride } from "./useCodexContextWindowOverride";
 import {
   buildCodexContextWindowEditorKey,
+  codexPostTurnPreference,
   deriveCodexContextWindowPresentation,
   inheritedCodexContextWindowOverride,
   requestedCodexAutoCompactTokenLimit,
@@ -147,7 +148,6 @@ import { ComposerActivityStatus } from "./ComposerActivityStatus";
 import type { ChatActivityPresentation } from "./chatActivity";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 import { useRelayImageResource } from "../../environments/relay/media";
-import { basenameOfPath } from "../../vscode-icons";
 import { cn, newCommandId, randomUUID } from "~/lib/utils";
 import { MenuItem } from "../ui/menu";
 import { resolveShortcutCommand } from "../../keybindings";
@@ -206,8 +206,6 @@ import { ProviderUsageResetButton } from "../ProviderUsageResetButton";
 import { dictationStatusQueryOptions } from "../../lib/dictationReactQuery";
 import { domSnapshot, mobileDebugLog } from "../../lib/mobileDebugLog";
 
-const COMPOSER_PATH_QUERY_DEBOUNCE_MS = 120;
-
 function isSameComposerDraftTarget(
   left: ComposerThreadTarget,
   right: ComposerThreadTarget,
@@ -255,7 +253,6 @@ export function buildSubagentConcurrencyEditorKey(input: {
 // swaps the keyboard overlay action for the footer action without unmounting
 // the composer itself.
 const POST_SUBMIT_INTERRUPT_GUARD_MS = 500;
-const EMPTY_PROJECT_ENTRIES: ProjectEntry[] = [];
 const COMPOSER_FLOATING_LAYER_SELECTOR = [
   '[data-slot="popover-popup"]',
   '[data-slot="menu-popup"]',
@@ -293,7 +290,6 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   codexContextWindow?: CodexContextWindowPresentation | null;
   sessionRailVisible: boolean;
   onShowSessionRail?: () => void;
-  isPreparingWorktree: boolean;
   pendingAction: {
     questionIndex: number;
     isLastQuestion: boolean;
@@ -354,7 +350,6 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
         isQueueEditing={props.isQueueEditing ?? false}
         isConnecting={props.isConnecting}
         isEnvironmentUnavailable={props.isEnvironmentUnavailable}
-        isPreparingWorktree={props.isPreparingWorktree}
         hasSendableContent={props.hasSendableContent}
         postSubmitInterruptGuardActive={props.postSubmitInterruptGuardActive}
         preserveComposerFocusOnPointerDown={props.preserveComposerFocusOnPointerDown ?? false}
@@ -419,6 +414,7 @@ export interface ChatComposerHandle {
     selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
     subagentLimits?: SubagentLimits;
     codexContextWindowOverride?: number | null;
+    codexPostTurnPercent?: number | null;
     deliveryPriority?: ProviderDeliveryPriority;
     axiomWebEnabled?: boolean;
     axiomMcpRevision?: number | undefined;
@@ -1028,7 +1024,6 @@ export interface ChatComposerProps extends ComposerInteractionCallbacks {
   stopInFlight?: boolean | undefined;
   isConnecting: boolean;
   isSendBusy: boolean;
-  isPreparingWorktree: boolean;
   environmentUnavailable: {
     readonly label: string;
     readonly connectionState: "connecting" | "disconnected" | "error";
@@ -1170,7 +1165,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     stopInFlight = false,
     isConnecting,
     isSendBusy,
-    isPreparingWorktree,
     environmentUnavailable,
     activePendingApproval,
     pendingApprovals,
@@ -1476,36 +1470,34 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const selectedAccountRateLimits = shouldSurfaceProviderAccountRateLimits(selectedProviderStatus)
     ? (selectedProviderStatus?.accountRateLimits ?? null)
     : null;
-  const requestProviderModelsRefresh = useCallback(
-    (instanceId: ProviderInstanceId) => {
-      const entry = providerInstanceEntries.find(
-        (candidate) => candidate.instanceId === instanceId,
-      );
-      if (entry?.driverKind !== ProviderDriverKind.make("codex")) {
-        return;
-      }
-
-      try {
-        // Returned only so the picker can show a delayed progress line.
-        return (
-          requireEnvironmentConnection(environmentId)
-            .client.server.refreshProviders({ instanceId, scope: "models" })
-            // The picker intentionally keeps its stale catalogue on failure.
-            // The server records a redacted phase marker; avoid surfacing raw
-            // provider causes in the renderer console or a disruptive toast.
-            .catch(() => undefined)
-        );
-      } catch {
-        // A connection can disappear between the pointer event and this
-        // lookup. The next picker open will retry after reconnect.
-        return;
-      }
-    },
-    [environmentId, providerInstanceEntries],
-  );
+  const { requestProviderModelsRefresh, persistentCheck } = useCodexModelRefresh({
+    environmentId,
+    connected: environmentUnavailable === null,
+    entries: providerInstanceEntries,
+    selectedInstanceId,
+    selected: selectedProviderEntry,
+    model: selectedModel,
+  });
   const selectedProviderModels = useMemo<ReadonlyArray<ServerProvider["models"][number]>>(
     () => selectedProviderEntry?.models ?? [],
     [selectedProviderEntry],
+  );
+  const traitModels = useMemo(
+    () =>
+      getComposerTraitModels({
+        provider: selectedProvider,
+        source: selectedProviderStatus?.codexModelCatalogSource,
+        models: selectedProviderModels,
+        model: selectedModel,
+        modelOptions: selectedComposerModelOptions,
+      }),
+    [
+      selectedProvider,
+      selectedProviderStatus?.codexModelCatalogSource,
+      selectedProviderModels,
+      selectedModel,
+      selectedComposerModelOptions,
+    ],
   );
   // Open state is bound to the exact pane/account identity. A route or picker
   // change closes the editor in the same render, before any user event can
@@ -1665,40 +1657,75 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     model: selectedModel,
     isServerThread,
   });
-  const [contextEditorState, setContextEditorState] = useState({
-    key: contextEditorKey,
-    open: false,
-  });
+  // The direct compaction entry edits only the percentage. Both panels
+  // share the same account, chat and model ownership checks.
+  type ContextPanel = "window" | "compaction";
+  const [contextEditorState, setContextEditorState] = useState<{
+    key: string;
+    panel: ContextPanel | null;
+  }>({ key: contextEditorKey, panel: null });
   const contextEditorOwnerRef = useRef({ key: contextEditorKey });
   if (contextEditorOwnerRef.current.key !== contextEditorKey)
     contextEditorOwnerRef.current = { key: contextEditorKey };
   const contextEditorOwner = contextEditorOwnerRef.current;
   if (contextEditorState.key !== contextEditorKey)
-    setContextEditorState({ key: contextEditorKey, open: false });
-  const contextEditorOpen = contextEditorState.key === contextEditorKey && contextEditorState.open;
-  const setContextEditorOpen = (open: boolean) => {
+    setContextEditorState({ key: contextEditorKey, panel: null });
+  const contextPanel =
+    contextEditorState.key === contextEditorKey ? contextEditorState.panel : null;
+  const setContextPanel = (panel: ContextPanel | null) => {
     // Identity, not just the tuple string, also fences an away-and-back late save.
     if (contextEditorOwnerRef.current !== contextEditorOwner) return;
-    setContextEditorState({ key: contextEditorKey, open });
+    setContextEditorState({ key: contextEditorKey, panel });
   };
   // Null is a deliberate inherited reset and must never fall through to older canonical numeric intent.
   const desiredContextOverride =
     composerDraft.codexContextWindowOverride !== undefined
       ? composerDraft.codexContextWindowOverride
       : activeThread?.codexContextWindowOverride;
+  const desiredPostTurnPercent =
+    composerDraft.codexPostTurnPercent !== undefined
+      ? composerDraft.codexPostTurnPercent
+      : activeThread?.codexPostTurnPercent;
   const contextSupported =
     selectedProvider === "codex" &&
     selectedProviderStatus?.runtimeCapabilities?.codexContextWindow === true &&
     selectedProviderStatus.runtimeCapabilities.codexContextCompaction === true;
+  const composerProviderState = useMemo(
+    () =>
+      getComposerProviderState({
+        provider: selectedProvider,
+        model: selectedModel,
+        models: traitModels,
+        prompt,
+        modelOptions: selectedComposerModelOptions,
+      }),
+    [prompt, selectedComposerModelOptions, selectedModel, selectedProvider, traitModels],
+  );
+
+  const inheritedContext = inheritedCodexContextWindowOverride(
+    settings,
+    selectedInstanceId,
+    selectedProvider,
+  );
+  const postTurn =
+    selectedProvider === "codex"
+      ? codexPostTurnPreference(settings, selectedInstanceId, {
+          model: selectedModel,
+          options: composerProviderState.modelOptionsForDispatch,
+          chatPercent: desiredPostTurnPercent,
+          supported:
+            selectedProviderStatus?.enabled === true &&
+            selectedProviderStatus.driver === "codex" &&
+            selectedProviderStatus.instanceId === selectedInstanceId &&
+            selectedProviderStatus.runtimeCapabilities?.codexPostTurnCompaction === true,
+        })
+      : undefined;
   const contextPresentation =
     selectedProvider === "codex"
       ? deriveCodexContextWindowPresentation({
           requested: desiredContextOverride,
-          inherited: inheritedCodexContextWindowOverride(
-            settings,
-            selectedInstanceId,
-            selectedProvider,
-          ),
+          inherited: inheritedContext,
+          postTurn,
           requestedAutoCompactTokenLimit: requestedCodexAutoCompactTokenLimit(
             settings,
             selectedInstanceId,
@@ -1729,33 +1756,33 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isServerThread,
     supported: contextSupported,
   });
+  const canEditCompaction =
+    postTurn !== undefined &&
+    (normalizeModelSlug(selectedModel, selectedProvider) === "gpt-6.3-astra" ||
+      desiredPostTurnPercent != null);
   const contextMenuItem =
     selectedProvider === "codex" ? (
-      <MenuItem
-        inset
-        disabled={
-          !contextSupported &&
-          desiredContextOverride == null &&
-          contextPresentation?.configured == null &&
-          contextPresentation?.requested == null
-        }
-        onClick={() => setContextEditorOpen(true)}
-      >
-        {uiText("Context window…", undefined, undefined, uiLocale)}
-      </MenuItem>
+      <>
+        <MenuItem
+          inset
+          disabled={
+            !contextSupported &&
+            desiredContextOverride == null &&
+            desiredPostTurnPercent == null &&
+            contextPresentation?.configured == null &&
+            contextPresentation?.requested == null
+          }
+          onClick={() => setContextPanel("window")}
+        >
+          {uiText("Context window…", undefined, undefined, uiLocale)}
+        </MenuItem>
+        {canEditCompaction ? (
+          <MenuItem inset onClick={() => setContextPanel("compaction")}>
+            {uiText("Compaction limit…", undefined, undefined, uiLocale)}
+          </MenuItem>
+        ) : null}
+      </>
     ) : null;
-
-  const composerProviderState = useMemo(
-    () =>
-      getComposerProviderState({
-        provider: selectedProvider,
-        model: selectedModel,
-        models: selectedProviderModels,
-        prompt,
-        modelOptions: selectedComposerModelOptions,
-      }),
-    [prompt, selectedComposerModelOptions, selectedModel, selectedProvider, selectedProviderModels],
-  );
 
   const selectedPromptEffort = composerProviderState.promptEffort;
   const selectedModelOptionsForDispatch = composerProviderState.modelOptionsForDispatch;
@@ -1938,18 +1965,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedProviderEntry?.displayName ||
     selectedProviderStatus?.displayName?.trim() ||
     String(selectedProviderStatus?.instanceId ?? selectedProvider);
-  const composerPendingStatusLabel = isPreparingWorktree
-    ? uiText("Preparing worktree...", undefined, undefined, uiLocale)
-    : isSendBusy
-      ? uiText("Submitting prompt...", undefined, undefined, uiLocale)
-      : isConnecting
-        ? uiText(
-            "Starting {value0}...",
-            { value0: selectedProviderDisplayName },
-            undefined,
-            uiLocale,
-          )
-        : null;
+  const composerPendingStatusLabel = isSendBusy
+    ? uiText("Submitting prompt...", undefined, undefined, uiLocale)
+    : isConnecting
+      ? uiText("Starting {value0}...", { value0: selectedProviderDisplayName }, undefined, uiLocale)
+      : null;
 
   // ------------------------------------------------------------------
   // Derived: composer trigger / menu
@@ -1964,20 +1984,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               instanceId: selectedInstanceId,
               context: { kind: "thread", threadId: activeThreadId },
             }
-          : !isPreparingWorktree && skillsProjectId
+          : skillsProjectId
             ? {
                 instanceId: selectedInstanceId,
                 context: { kind: "project", projectId: skillsProjectId },
               }
             : null,
-    [
-      selectedProvider,
-      selectedInstanceId,
-      isServerThread,
-      activeThreadId,
-      skillsProjectId,
-      isPreparingWorktree,
-    ],
+    [selectedProvider, selectedInstanceId, isServerThread, activeThreadId, skillsProjectId],
   );
   const skillsScopeRevision =
     selectedProvider === "codex"
@@ -2073,37 +2086,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedProvider === "claudeAgent" || selectedProvider === "axiom"
       ? discoveredCommands.commands
       : (selectedProviderStatus?.slashCommands ?? []);
-  const pathTriggerQuery = composerTrigger?.kind === "path" ? composerTrigger.query : "";
-  const isPathTrigger = composerTriggerKind === "path";
-  const [debouncedPathQuery, composerPathQueryDebouncer] = useDebouncedValue(
-    pathTriggerQuery,
-    { wait: COMPOSER_PATH_QUERY_DEBOUNCE_MS },
-    (debouncerState) => ({ isPending: debouncerState.isPending }),
-  );
-  const effectivePathQuery = pathTriggerQuery.length > 0 ? debouncedPathQuery : "";
-  const workspaceEntriesQuery = useQuery(
-    projectSearchEntriesQueryOptions({
-      environmentId,
-      cwd: gitCwd,
-      query: effectivePathQuery,
-      enabled: isPathTrigger,
-      limit: 80,
-    }),
-  );
-  const workspaceEntries = workspaceEntriesQuery.data?.entries ?? EMPTY_PROJECT_ENTRIES;
 
   const composerMenuItems = useMemo<ComposerCommandItem[]>(() => {
     if (!composerTrigger) return [];
-    if (composerTrigger.kind === "path") {
-      return workspaceEntries.map((entry) => ({
-        id: `path:${entry.kind}:${entry.path}`,
-        type: "path",
-        path: entry.path,
-        pathKind: entry.kind,
-        label: basenameOfPath(entry.path),
-        description: entry.parentPath ?? "",
-      }));
-    }
     if (composerTrigger.kind === "slash-command") {
       const builtInSlashCommandItems = [
         {
@@ -2199,7 +2184,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedProviderStatus,
     selectedProviderCommands,
     selectedProviderSkills,
-    workspaceEntries,
     uiLocale,
   ]);
 
@@ -2267,13 +2251,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ) {
       return `running:${phase}:${recoveryStopAvailable}:${connectingStopAvailable}:${backgroundStopAvailable}:${composerSendState.hasSendableContent}:${postSubmitInterruptGuardActive}:dictation:${showComposerDictation}`;
     }
-    return `idle:${composerSendState.hasSendableContent}:${isSendBusy}:${isConnecting}:${isPreparingWorktree}:dictation:${showComposerDictation}`;
+    return `idle:${composerSendState.hasSendableContent}:${isSendBusy}:${isConnecting}:dictation:${showComposerDictation}`;
   }, [
     activePendingIsResponding,
     activePendingProgress,
     composerSendState.hasSendableContent,
     isConnecting,
-    isPreparingWorktree,
     isSendBusy,
     phase,
     recoveryStopAvailable,
@@ -2284,12 +2267,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     showComposerDictation,
   ]);
 
-  const isComposerMenuLoading =
-    (composerTriggerKind === "skill" && discoveredSkills.loading) ||
-    (composerTriggerKind === "path" &&
-      ((pathTriggerQuery.length > 0 && composerPathQueryDebouncer.state.isPending) ||
-        workspaceEntriesQuery.isLoading ||
-        workspaceEntriesQuery.isFetching));
+  const isComposerMenuLoading = composerTriggerKind === "skill" && discoveredSkills.loading;
   const composerMenuEmptyState = useMemo(() => {
     if (composerTriggerKind === "skill") {
       if (selectedProvider === "codex" && skillsInput === null)
@@ -2320,9 +2298,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         uiLocale,
       );
     }
-    return composerTriggerKind === "path"
-      ? uiText("No matching files or folders.", undefined, undefined, uiLocale)
-      : uiText("No matching command.", undefined, undefined, uiLocale);
+    return uiText("No matching command.", undefined, undefined, uiLocale);
   }, [composerTriggerKind, selectedProvider, discoveredSkills.status, skillsInput, uiLocale]);
 
   // ------------------------------------------------------------------
@@ -2350,7 +2326,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ...(routeKind === "server" ? { threadRef: routeThreadRef } : {}),
     ...(routeKind === "draft" && draftId ? { draftId } : {}),
     model: selectedModel,
-    models: selectedProviderModels,
+    models: traitModels,
     modelOptions: selectedComposerModelOptions,
     prompt,
     onPromptChange: setPromptFromTraits,
@@ -2358,6 +2334,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const providerTraitsMenuContent = uiPresentation.renderProviderTraitsMenuContent({
     ...providerTraitsInput,
     section: "model",
+    persistentCheck,
   });
   const providerDaybreakMenuContent = uiPresentation.renderProviderTraitsMenuContent({
     ...providerTraitsInput,
@@ -2798,24 +2775,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       });
       const { snapshot, trigger } = resolveActiveComposerTrigger();
       if (!trigger) return;
-      if (item.type === "path") {
-        const replacement = `@${item.path} `;
-        const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
-          snapshot.value,
-          trigger.rangeEnd,
-          replacement,
-        );
-        const applied = applyPromptReplacement(
-          trigger.rangeStart,
-          replacementRangeEnd,
-          replacement,
-          { expectedText: snapshot.value.slice(trigger.rangeStart, replacementRangeEnd) },
-        );
-        if (applied) {
-          setComposerHighlightedItemId(null);
-        }
-        return;
-      }
       if (item.type === "slash-command") {
         if (item.command === "model") {
           const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
@@ -3873,6 +3832,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ...(!isServerThread && desiredContextOverride !== undefined
           ? { codexContextWindowOverride: desiredContextOverride }
           : {}),
+        ...(!isServerThread && desiredPostTurnPercent !== undefined
+          ? { codexPostTurnPercent: desiredPostTurnPercent }
+          : {}),
         ...(deliveryPriority !== undefined ? { deliveryPriority } : {}),
       }),
     }),
@@ -3903,6 +3865,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       selectedProviderModels,
       desiredSubagentLimits,
       desiredContextOverride,
+      desiredPostTurnPercent,
       isServerThread,
       deliveryPriority,
       axiomInspectorKey,
@@ -4251,7 +4214,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       isSendBusy={isComposerPrimaryActionBusy}
                       isConnecting={isConnecting}
                       isEnvironmentUnavailable={environmentUnavailable !== null}
-                      isPreparingWorktree={false}
                       hasSendableContent={false}
                       postSubmitInterruptGuardActive={postSubmitInterruptGuardActive}
                       preserveComposerFocusOnPointerDown
@@ -4616,17 +4578,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           ? uiText("Ask for follow-up changes…", undefined, undefined, uiLocale)
                           : composerSkillsSupported
                             ? uiText(
-                                "Ask anything · @ files · $ skills · / commands",
+                                "Ask anything · $ skills · / commands",
                                 undefined,
                                 undefined,
                                 uiLocale,
                               )
-                            : uiText(
-                                "Ask anything · @ files · / commands",
-                                undefined,
-                                undefined,
-                                uiLocale,
-                              )
+                            : uiText("Ask anything · / commands", undefined, undefined, uiLocale)
                 }
                 disabled={composerEditorDisabled}
                 cafeSecretTone={cafeSecrets.issue ? "error" : "secret"}
@@ -4691,7 +4648,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   disabled={pendingUserInputs.length > 0 || activeThreadId === null}
                   onClick={openComposerImagePicker}
                 />
+                <ComposerConnectors
+                  key={deliveryChoiceKey}
+                  environmentId={environmentId}
+                  threadId={activeThreadId}
+                  provider={selectedProvider}
+                  instanceId={selectedInstanceId}
+                  displayName={selectedProviderEntry?.displayName ?? selectedProvider}
+                  session={activeThread?.session ?? null}
+                  connected={commandsConnected}
+                />
                 <ProviderModelPicker
+                  quotaEnvironment={{ environmentId, connected: commandsConnected }}
                   compact={isComposerFooterCompact}
                   activeInstanceId={selectedInstanceId}
                   model={selectedModelForPickerWithCustomFallback}
@@ -4815,7 +4783,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   isQueueEditing={props.queueEditing ?? false}
                   isConnecting={isConnecting}
                   isEnvironmentUnavailable={environmentUnavailable !== null}
-                  isPreparingWorktree={isPreparingWorktree}
                   hasSendableContent={composerSendState.hasSendableContent}
                   postSubmitInterruptGuardActive={postSubmitInterruptGuardActive}
                   pendingStatusLabel={composerPendingStatusLabel}
@@ -4846,10 +4813,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {selectedProvider === "codex" && contextPresentation ? (
         <CodexContextWindowControl
           key={contextEditorKey}
-          open={contextEditorOpen}
-          onOpenChange={setContextEditorOpen}
+          open={contextPanel === "window" || (contextPanel === "compaction" && canEditCompaction)}
+          compactionOnly={contextPanel === "compaction"}
+          onOpenChange={(open) => {
+            if (!open) setContextPanel(null);
+          }}
           supported={contextSupported}
           override={desiredContextOverride}
+          inherited={inheritedContext}
+          postTurn={postTurn}
           presentation={contextPresentation}
           onChange={saveContextOverride}
         />

@@ -196,11 +196,7 @@ const makeLifecycleDriver = Effect.gen(function* () {
             ),
           },
           textGeneration: {
-            generateCommitMessage: unexpectedRegistryProviderOperation,
-            generatePrContent: unexpectedRegistryProviderOperation,
-            generateBranchName: unexpectedRegistryProviderOperation,
             generateThreadTitle: unexpectedRegistryProviderOperation,
-            generateThreadMetadata: unexpectedRegistryProviderOperation,
           },
         };
       }),

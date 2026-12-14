@@ -277,14 +277,10 @@ export class ServerSettingsService extends Context.Service<
     Layer.effect(
       ServerSettingsService,
       Effect.gen(function* () {
-        const { automaticGitFetchInterval, ...overridesForMerge } = overrides;
-        const merged = deepMerge(DEFAULT_SERVER_SETTINGS, overridesForMerge);
-        const initialSettings = yield* normalizeServerSettings({
-          ...stripRetiredProviderInstances(merged),
-          ...(automaticGitFetchInterval !== undefined
-            ? { automaticGitFetchInterval: automaticGitFetchInterval as Duration.Duration }
-            : {}),
-        });
+        const merged = deepMerge(DEFAULT_SERVER_SETTINGS, overrides);
+        const initialSettings = yield* normalizeServerSettings(
+          stripRetiredProviderInstances(merged),
+        );
         const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
         const writer = yield* Semaphore.make(1);
         const updateSettingsWith: ServerSettingsShape["updateSettingsWith"] = (prepare) =>
@@ -400,7 +396,6 @@ function fallbackTextGenerationProvider(settings: ServerSettings): ServerSetting
 
 // Values under these keys are compared as a whole — never stripped field-by-field.
 const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
-  "automaticGitFetchInterval",
   // Default provider envelopes must retain their driver when only a saved
   // enabled flag or binary path differs from the built-in account.
   "providerInstances",

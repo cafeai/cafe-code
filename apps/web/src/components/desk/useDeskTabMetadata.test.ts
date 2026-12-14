@@ -205,7 +205,6 @@ describe("Desk tab shell metadata", () => {
       interactionMode: "default",
       branch: null,
       worktreePath: null,
-      envMode: "local",
       promotedTo: { environmentId: thread.environmentId, threadId: thread.id },
     };
     const result = readDeskTabMetadata({ kind: "draft", draftId: "draft" as DraftId });
@@ -228,7 +227,6 @@ describe("Desk tab shell metadata", () => {
         interactionMode: "default",
         branch: null,
         worktreePath: null,
-        envMode: "local",
         ...(promoted
           ? { promotedTo: { environmentId: thread.environmentId, threadId: thread.id } }
           : {}),

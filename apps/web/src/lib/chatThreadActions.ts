@@ -1,6 +1,5 @@
 import { scopeProjectRef } from "@cafecode/client-runtime";
 import type { EnvironmentId, ProjectId, ScopedProjectRef } from "@cafecode/contracts";
-import type { DraftThreadEnvMode } from "../composerDraftStore";
 
 interface ThreadContextLike {
   environmentId: EnvironmentId;
@@ -9,17 +8,12 @@ interface ThreadContextLike {
   worktreePath: string | null;
 }
 
-interface DraftThreadContextLike extends ThreadContextLike {
-  envMode: DraftThreadEnvMode;
-}
-
 interface NewThreadHandler {
   (
     projectRef: ScopedProjectRef,
     options?: {
       branch?: string | null;
       worktreePath?: string | null;
-      envMode?: DraftThreadEnvMode;
     },
   ): Promise<void>;
 }
@@ -27,10 +21,9 @@ interface NewThreadHandler {
 type NewThreadOptions = NonNullable<Parameters<NewThreadHandler>[1]>;
 
 export interface ChatThreadActionContext {
-  readonly activeDraftThread: DraftThreadContextLike | null;
+  readonly activeDraftThread: ThreadContextLike | null;
   readonly activeThread: ThreadContextLike | undefined;
   readonly defaultProjectRef: ScopedProjectRef | null;
-  readonly defaultThreadEnvMode: DraftThreadEnvMode;
   readonly handleNewThread: NewThreadHandler;
 }
 
@@ -54,15 +47,6 @@ function buildContextualThreadOptions(context: ChatThreadActionContext): NewThre
     branch: context.activeThread?.branch ?? context.activeDraftThread?.branch ?? null,
     worktreePath:
       context.activeThread?.worktreePath ?? context.activeDraftThread?.worktreePath ?? null,
-    envMode:
-      context.activeDraftThread?.envMode ??
-      (context.activeThread?.worktreePath ? "worktree" : "local"),
-  };
-}
-
-function buildDefaultThreadOptions(context: ChatThreadActionContext): NewThreadOptions {
-  return {
-    envMode: context.defaultThreadEnvMode,
   };
 }
 
@@ -93,6 +77,6 @@ export async function startNewLocalThreadFromContext(
     return false;
   }
 
-  await context.handleNewThread(projectRef, buildDefaultThreadOptions(context));
+  await context.handleNewThread(projectRef);
   return true;
 }

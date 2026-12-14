@@ -323,6 +323,7 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
         action.type === "closeAll" ||
         (action.type === "clearIdle" && action.dismissActiveDraft) ||
         action.type === "split" ||
+        (action.type === "moveRightToNewGroup" && next !== current) ||
         action.type === "move" ||
         (action.type === "activateGroup" && action.groupId !== editorGroup) ||
         (action.type === "focus" &&

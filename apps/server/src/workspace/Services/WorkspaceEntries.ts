@@ -1,8 +1,5 @@
 /**
- * WorkspaceEntries - Effect service contract for cached workspace entry search.
- *
- * Owns indexed workspace entry search plus cache invalidation for workspace
- * roots when the underlying filesystem changes.
+ * WorkspaceEntries - Effect service contract for browsing workspace directories.
  *
  * @module WorkspaceEntries
  */
@@ -10,22 +7,7 @@ import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 
-import type {
-  FilesystemBrowseInput,
-  FilesystemBrowseResult,
-  ProjectSearchEntriesInput,
-  ProjectSearchEntriesResult,
-} from "@cafecode/contracts";
-
-export class WorkspaceEntriesError extends Schema.TaggedErrorClass<WorkspaceEntriesError>()(
-  "WorkspaceEntriesError",
-  {
-    cwd: Schema.String,
-    operation: Schema.String,
-    detail: Schema.String,
-    cause: Schema.optional(Schema.Defect),
-  },
-) {}
+import type { FilesystemBrowseInput, FilesystemBrowseResult } from "@cafecode/contracts";
 
 export class WorkspaceEntriesBrowseError extends Schema.TaggedErrorClass<WorkspaceEntriesBrowseError>()(
   "WorkspaceEntriesBrowseError",
@@ -39,8 +21,7 @@ export class WorkspaceEntriesBrowseError extends Schema.TaggedErrorClass<Workspa
 ) {}
 
 /**
- * WorkspaceEntriesShape - Service API for workspace entry search and cache
- * invalidation.
+ * WorkspaceEntriesShape - Service API for directory browsing.
  */
 export interface WorkspaceEntriesShape {
   /**
@@ -49,23 +30,10 @@ export interface WorkspaceEntriesShape {
   readonly browse: (
     input: FilesystemBrowseInput,
   ) => Effect.Effect<FilesystemBrowseResult, WorkspaceEntriesBrowseError>;
-
-  /**
-   * Search indexed workspace entries for files and directories matching the
-   * provided query.
-   */
-  readonly search: (
-    input: ProjectSearchEntriesInput,
-  ) => Effect.Effect<ProjectSearchEntriesResult, WorkspaceEntriesError>;
-
-  /**
-   * Drop any cached workspace entries for the given workspace root.
-   */
-  readonly invalidate: (cwd: string) => Effect.Effect<void>;
 }
 
 /**
- * WorkspaceEntries - Service tag for cached workspace entry search.
+ * WorkspaceEntries - Service tag for workspace directory browsing.
  */
 export class WorkspaceEntries extends Context.Service<WorkspaceEntries, WorkspaceEntriesShape>()(
   "cafecode/workspace/Services/WorkspaceEntries",

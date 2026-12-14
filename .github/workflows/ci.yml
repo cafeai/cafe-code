@@ -75,16 +75,18 @@ jobs:
           corepack yarn --version
 
       - name: Cache Yarn and Turbo
+        # Yarn 4 defaults to LOCALAPPDATA on Windows. Use the same explicit root
+        # for the install and restore, archiving only package data from Yarn.
         # Native build outputs must never cross Ubuntu release/ABI boundaries.
         # Keep restore prefixes image-specific as well as the exact cache key.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.yarn/berry
+            ${{ runner.temp }}/cafecode-yarn/cache
             .turbo
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-${{ hashFiles('yarn.lock') }}-${{ hashFiles('turbo.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-v2-${{ hashFiles('yarn.lock') }}-${{ hashFiles('turbo.json') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-${{ hashFiles('yarn.lock') }}-
+            ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-v2-${{ hashFiles('yarn.lock') }}-
 
       - name: Install Linux desktop build dependencies
         if: runner.os == 'Linux'
@@ -93,6 +95,8 @@ jobs:
           sudo apt-get install -y build-essential
 
       - name: Install dependencies
+        env:
+          YARN_GLOBAL_FOLDER: ${{ runner.temp }}/cafecode-yarn
         run: corepack yarn install --immutable
 
       - name: Isolated Windows managed installer transaction
@@ -193,6 +197,8 @@ jobs:
 
       - name: Release smoke
         if: inputs.release_candidate && runner.os == 'Linux'
+        env:
+          YARN_GLOBAL_FOLDER: ${{ runner.temp }}/cafecode-yarn
         run: corepack yarn release:smoke
 
       - name: Retain test timings
@@ -237,11 +243,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.yarn/berry
+            ${{ runner.temp }}/cafecode-yarn/cache
             .turbo
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-${{ hashFiles('yarn.lock') }}-${{ hashFiles('turbo.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-v2-${{ hashFiles('yarn.lock') }}-${{ hashFiles('turbo.json') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-${{ hashFiles('yarn.lock') }}-
+            ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-v2-${{ hashFiles('yarn.lock') }}-
 
       - name: Install Linux desktop build dependencies
         if: runner.os == 'Linux'
@@ -250,6 +256,8 @@ jobs:
           sudo apt-get install -y build-essential
 
       - name: Install dependencies
+        env:
+          YARN_GLOBAL_FOLDER: ${{ runner.temp }}/cafecode-yarn
         run: corepack yarn install --immutable
 
       - name: Install browser test runtime
@@ -354,11 +362,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.yarn/berry
+            ${{ runner.temp }}/cafecode-yarn/cache
             .turbo
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-${{ hashFiles('yarn.lock') }}-${{ hashFiles('turbo.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-v2-${{ hashFiles('yarn.lock') }}-${{ hashFiles('turbo.json') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-${{ hashFiles('yarn.lock') }}-
+            ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-v2-${{ hashFiles('yarn.lock') }}-
 
       - name: Install Linux desktop build dependencies
         if: runner.os == 'Linux'
@@ -367,6 +375,8 @@ jobs:
           sudo apt-get install -y build-essential
 
       - name: Install dependencies
+        env:
+          YARN_GLOBAL_FOLDER: ${{ runner.temp }}/cafecode-yarn
         run: corepack yarn install --immutable
 
       - name: Final forced desktop verification
@@ -412,9 +422,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.yarn/berry
+            ${{ runner.temp }}/cafecode-yarn/cache
             .turbo
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-${{ hashFiles('yarn.lock') }}-${{ hashFiles('turbo.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-yarn-v2-${{ hashFiles('yarn.lock') }}-${{ hashFiles('turbo.json') }}
 
       - name: Install Linux desktop build dependencies
         if: runner.os == 'Linux'
@@ -423,6 +433,8 @@ jobs:
           sudo apt-get install -y build-essential
 
       - name: Install dependencies
+        env:
+          YARN_GLOBAL_FOLDER: ${{ runner.temp }}/cafecode-yarn
         run: corepack yarn install --immutable
 
       # Two locked bridge dependencies request rust-src from their own
@@ -435,6 +447,9 @@ jobs:
       - name: Build native artifact
         # electron-builder writes its error explanations to stdout. Retain them
         # in the job log instead of reporting only the wrapper's exit code.
+        # Packaging focuses the locked desktop workspace in a fresh directory.
+        env:
+          YARN_GLOBAL_FOLDER: ${{ runner.temp }}/cafecode-yarn
         run: corepack yarn ${{ matrix.command }} --verbose
 
       - name: Upload native artifact
@@ -469,9 +484,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.yarn/berry
+            ${{ runner.temp }}/cafecode-yarn/cache
             .turbo
-          key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-26.04-yarn-${{ hashFiles('yarn.lock') }}-${{ hashFiles('turbo.json') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-26.04-yarn-v2-${{ hashFiles('yarn.lock') }}-${{ hashFiles('turbo.json') }}
 
       - name: Install Linux desktop build dependencies
         if: runner.os == 'Linux'
@@ -480,9 +495,13 @@ jobs:
           sudo apt-get install -y build-essential
 
       - name: Install dependencies
+        env:
+          YARN_GLOBAL_FOLDER: ${{ runner.temp }}/cafecode-yarn
         run: corepack yarn install --immutable
 
       - name: Build AppImage
+        env:
+          YARN_GLOBAL_FOLDER: ${{ runner.temp }}/cafecode-yarn
         run: corepack yarn dist:desktop:linux
 
       - name: Upload AppImage

@@ -97,9 +97,9 @@ import {
   readRetryableSteerFailure,
   readRecoveredSteerMessageId,
   readSteerProcessingMessageId,
+  readSettledSteerReceipt,
   restoreCanonicalRetryImages,
   resolveFollowUpQueuePhase,
-  resolveSendEnvMode,
   shouldResolvePendingSteerDispatch,
   shouldBackpressurePendingSteerDispatch,
   shouldPinTimelineToEndForLocalMessage,
@@ -124,7 +124,6 @@ describe("local draft error provenance", () => {
         interactionMode: "default" as const,
         branch: null,
         worktreePath: null,
-        envMode: "local" as const,
       };
       const before = structuredClone(draft);
       const thread = buildLocalDraftThread(
@@ -605,6 +604,134 @@ describe("shouldResolvePendingSteerDispatch", () => {
       ).toBe(true);
     },
   );
+});
+
+describe("recent steer receipts", () => {
+  const pending = {
+    environmentId: EnvironmentId.make("receipt-env"),
+    threadId: ThreadId.make("receipt-chat"),
+    messageId: MessageId.make("receipt-input"),
+    snapshot: { provider: "codex" },
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    subagentRuntimeId: "runtime",
+    turnId: TurnId.make("target-turn"),
+    turnStartedAt: "2026-10-14T00:00:00.000Z",
+    requiresIntentSequence: false,
+    intentSequence: 42,
+  };
+  const thread = {
+    environmentId: pending.environmentId,
+    id: pending.threadId,
+    session: {
+      subagentRuntimeId: pending.subagentRuntimeId,
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: pending.providerInstanceId,
+      status: "running" as const,
+      orchestrationStatus: "running" as const,
+      createdAt: pending.turnStartedAt,
+      updatedAt: pending.turnStartedAt,
+    },
+    latestTurn: null,
+    activities: [],
+  };
+  const activity = {
+    id: EventId.make("observed"),
+    createdAt: "2026-10-14T00:01:00.000Z",
+    tone: "info",
+    summary: "progress",
+    sequence: 44,
+    kind: "task.progress",
+    turnId: pending.turnId,
+    payload: {
+      taskId: "codex-turn-steer-processing:token",
+      usage: { messageId: pending.messageId, clientCorrelationId: "token" },
+    },
+  } satisfies OrchestrationThreadActivity;
+  const acceptance = {
+    ...activity,
+    id: EventId.make("accepted"),
+    kind: "provider.turn.steer.accepted",
+    sequence: 43,
+    payload: {
+      provider: "codex",
+      messageId: pending.messageId,
+      clientCorrelationId: "token",
+      acceptedTurnId: pending.turnId,
+      intentSequence: pending.intentSequence,
+    },
+  };
+
+  it("distinguishes exact pickup from acceptance, sibling, foreign and legacy markers", () => {
+    expect(readSettledSteerReceipt({ ...thread, activities: [activity] }, pending)).toMatchObject({
+      phase: "picked-up",
+      turnStartedAt: pending.turnStartedAt,
+      nextTurn: false,
+    });
+    for (const rejected of [
+      acceptance,
+      { ...activity, kind: "provider.turn.interrupt.completed" },
+      { ...activity, payload: { taskId: activity.payload.taskId } },
+      { ...activity, payload: { ...activity.payload, messageId: "sibling" } },
+      {
+        ...activity,
+        payload: { ...activity.payload, taskId: "codex-turn-steer-processing:wrong-token" },
+      },
+      {
+        ...activity,
+        payload: {
+          ...activity.payload,
+          messageId: pending.messageId,
+          usage: { ...activity.payload.usage, messageId: "sibling" },
+        },
+      },
+      {
+        ...activity,
+        payload: {
+          messageId: pending.messageId,
+          description: "Codex app-server began processing turn/steer.",
+        },
+      },
+      { ...activity, turnId: TurnId.make("another-turn") },
+    ]) {
+      expect(readSettledSteerReceipt({ ...thread, activities: [rejected] }, pending)).toBeNull();
+    }
+    expect(
+      readSettledSteerReceipt(
+        { ...thread, id: ThreadId.make("another-chat"), activities: [activity] },
+        pending,
+      ),
+    ).toBeNull();
+  });
+
+  it("binds a reused ID to the accepted attempt and labels recovery as a new submission", () => {
+    const retry = { ...pending, requiresIntentSequence: true };
+    const read = (...activities: OrchestrationThreadActivity[]) =>
+      readSettledSteerReceipt({ ...thread, activities }, retry);
+    expect(read(activity)).toBeNull();
+    expect(
+      read({ ...acceptance, payload: { ...acceptance.payload, intentSequence: 41 } }, activity),
+    ).toBeNull();
+    expect(
+      read(
+        { ...acceptance, payload: { ...acceptance.payload, clientCorrelationId: "stale" } },
+        activity,
+      ),
+    ).toBeNull();
+    expect(read(acceptance, activity)?.phase).toBe("picked-up");
+    const turnId = TurnId.make("next-turn");
+    const delivered = {
+      ...acceptance,
+      turnId,
+      kind: "provider.turn.steer.delivered",
+      payload: { ...acceptance.payload, delivery: "next-turn", deliveredTurnId: turnId },
+    };
+    expect(read(delivered)).toMatchObject({
+      phase: "submitted",
+      nextTurn: true,
+      turnStartedAt: null,
+    });
+    expect(read({ ...delivered, turnId: pending.turnId })).toBeNull();
+  });
 });
 
 describe("doesClaudeSteerProcessingActivityMatchPending", () => {
@@ -1514,17 +1641,6 @@ describe("readSteerProcessingMessageId", () => {
   });
 });
 
-describe("resolveSendEnvMode", () => {
-  it("keeps worktree mode for git repositories", () => {
-    expect(resolveSendEnvMode({ requestedEnvMode: "worktree", isGitRepo: true })).toBe("worktree");
-  });
-
-  it("forces local mode for non-git repositories", () => {
-    expect(resolveSendEnvMode({ requestedEnvMode: "worktree", isGitRepo: false })).toBe("local");
-    expect(resolveSendEnvMode({ requestedEnvMode: "local", isGitRepo: false })).toBe("local");
-  });
-});
-
 describe("shouldPinTimelineToEndForLocalMessage", () => {
   it("always pins local user submissions to the conversation tail", () => {
     expect(shouldPinTimelineToEndForLocalMessage()).toBe(true);
@@ -1973,7 +2089,6 @@ describe("hasServerAcknowledgedLocalDispatch", () => {
       hasServerAcknowledgedLocalDispatch({
         localDispatch: {
           startedAt: "2026-03-29T00:01:10.000Z",
-          preparingWorktree: false,
           latestTurnTurnId: completedLatestTurn.turnId,
           latestTurnRequestedAt: completedLatestTurn.requestedAt,
           latestTurnStartedAt: completedLatestTurn.startedAt,

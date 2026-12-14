@@ -18,7 +18,6 @@ import { type ChatMessage, type SessionPhase, type Thread, type ThreadSession } 
 import { type ComposerImageAttachment, type DraftThreadState } from "../composerDraftStore";
 import * as Schema from "effect/Schema";
 import { selectThreadByRef, useStore } from "../store";
-import type { DraftThreadEnvMode } from "../composerDraftStore";
 import {
   CLAUDE_STEER_PROCESSING_TASK_PREFIX,
   GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND,
@@ -153,13 +152,6 @@ export function readFileAsDataUrl(file: File): Promise<string> {
     });
     reader.readAsDataURL(file);
   });
-}
-
-export function resolveSendEnvMode(input: {
-  requestedEnvMode: DraftThreadEnvMode;
-  isGitRepo: boolean;
-}): DraftThreadEnvMode {
-  return input.isGitRepo ? input.requestedEnvMode : "local";
 }
 
 export function cloneComposerImageForRetry(
@@ -1001,6 +993,208 @@ export function isSteerProcessingActivityTimely(input: {
   return input.processingMessageId !== null || input.activityCreatedAt >= input.dispatchedAt;
 }
 
+/** A small, content-free receipt for a locally admitted steer. A confirmed
+ * submission can be weaker than provider consumption. Neither state permits
+ * a replay or changes the shelf's independent delivery policy. */
+type SteerWitness = Omit<Parameters<typeof doesGeminiSteerReceiptMatchPending>[0], "activity">;
+export interface SteerMessageReceipt {
+  readonly threadId: ThreadId;
+  readonly messageId: MessageId;
+  readonly provider: "codex" | "claudeAgent" | "gemini";
+  readonly phase:
+    | "submitted"
+    | "picked-up"
+    | "cancelled"
+    | "unconfirmed"
+    | "declined"
+    | "completed";
+  readonly turnStartedAt: string | null;
+  readonly nextTurn: boolean;
+  readonly observedAt: string;
+  readonly geminiWitness?: SteerWitness;
+}
+
+/** A Gemini prompt can end long after ACP handed it off. Only that exact
+ * prompt's terminal result supersedes its submission. Never infer pickup
+ * from the grouped turn ending, a sibling's result or arbitrary prose. */
+export function settleGeminiMessageReceipt(
+  receipt: SteerMessageReceipt,
+  activity: OrchestrationThreadActivity,
+): SteerMessageReceipt {
+  if (
+    activity.kind !== GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND ||
+    !receipt.geminiWitness ||
+    !doesGeminiSteerReceiptMatchPending({ ...receipt.geminiWitness, activity })
+  )
+    return receipt;
+  const payload = readUnknownRecord(activity.payload);
+  const phase =
+    payload?.outcome === "cancelled" || payload?.outcome === "unconfirmed"
+      ? payload.outcome
+      : payload?.stopReason === "refusal"
+        ? "declined"
+        : "completed";
+  return {
+    threadId: receipt.threadId,
+    messageId: receipt.messageId,
+    provider: "gemini",
+    turnStartedAt: receipt.turnStartedAt,
+    nextTurn: false,
+    observedAt: activity.createdAt,
+    phase,
+  };
+}
+
+/** Called once as the live shelf retires an attempt. The shelf also closes
+ * for stops, failures and legacy turn-wide events. Only the exact native
+ * message evidence below merits an affirmative line under a user message. */
+export function readSettledSteerReceipt(
+  thread: Pick<Thread, "id" | "environmentId" | "session" | "latestTurn" | "activities">,
+  pending: {
+    readonly threadId: ThreadId;
+    readonly environmentId: EnvironmentId;
+    readonly messageId: MessageId;
+    readonly turnId: TurnId | null;
+    readonly turnStartedAt: string | null;
+    readonly providerInstanceId: string | null;
+    readonly subagentRuntimeId: string | null;
+    readonly intentSequence: number | null;
+    readonly requiresIntentSequence: boolean;
+    readonly snapshot: { readonly provider: string };
+  },
+): SteerMessageReceipt | null {
+  if (thread.id !== pending.threadId || thread.environmentId !== pending.environmentId) return null;
+  const { provider } = pending.snapshot;
+  if (
+    provider === "codex" &&
+    (thread.session?.provider !== "codex" ||
+      (pending.providerInstanceId !== null &&
+        pending.providerInstanceId !== thread.session.providerInstanceId) ||
+      (pending.subagentRuntimeId !== null &&
+        pending.subagentRuntimeId !== thread.session.subagentRuntimeId))
+  )
+    return null;
+  let acceptedTokens: Set<string> | undefined;
+  const witness: SteerWitness = {
+    pendingMessageId: pending.messageId,
+    pendingTurnId: pending.turnId,
+    pendingProviderInstanceId: pending.providerInstanceId,
+    pendingSubagentRuntimeId: pending.subagentRuntimeId,
+    pendingIntentSequence: pending.intentSequence,
+    requiresIntentSequence: pending.requiresIntentSequence,
+  };
+  for (let i = thread.activities.length - 1; i >= 0; i--) {
+    const activity = thread.activities[i];
+    if (
+      !activity?.turnId ||
+      (activity.kind !== "task.progress" &&
+        activity.kind !== GEMINI_STEER_SUBMISSION_ACTIVITY_KIND &&
+        activity.kind !== GEMINI_STEER_SETTLEMENT_ACTIVITY_KIND &&
+        activity.kind !== "provider.turn.steer.recovered" &&
+        activity.kind !== "provider.turn.steer.delivered")
+    )
+      continue;
+    const base = {
+      threadId: thread.id,
+      messageId: pending.messageId,
+      observedAt: activity.createdAt,
+      turnStartedAt:
+        activity.turnId === thread.latestTurn?.turnId
+          ? thread.latestTurn.startedAt
+          : activity.turnId === pending.turnId
+            ? pending.turnStartedAt
+            : null,
+      nextTurn: false,
+    };
+    if (provider === "claudeAgent") {
+      if (
+        !doesClaudeSteerProcessingActivityMatchPending({
+          ...witness,
+          activity,
+          session: thread.session,
+        })
+      )
+        continue;
+      return {
+        ...base,
+        provider,
+        phase: "picked-up",
+        nextTurn: activity.turnId !== pending.turnId,
+      };
+    }
+    if (provider === "gemini") {
+      if (!doesGeminiSteerReceiptMatchPending({ ...witness, activity })) continue;
+      // A unique request can be submitted before its command ACK. Bind any
+      // later settlement to the verified sequence on the submission itself.
+      const pendingIntentSequence = readIntentSequence(readUnknownRecord(activity.payload));
+      return settleGeminiMessageReceipt(
+        {
+          ...base,
+          provider,
+          phase: "submitted",
+          geminiWitness: { ...witness, pendingIntentSequence },
+        },
+        activity,
+      );
+    }
+    if (provider !== "codex" || !doesSteerActivityMatchPendingAttempt({ ...witness, activity }))
+      continue;
+    const payload = readUnknownRecord(activity.payload);
+    const delivered = readDeliveredSteerMessageId({ activityKind: activity.kind, payload });
+    const recovered = readRecoveredSteerMessageId({ activityKind: activity.kind, payload });
+    if (
+      (delivered === pending.messageId && payload?.deliveredTurnId === activity.turnId) ||
+      (recovered === pending.messageId && payload?.recoveredTurnId === activity.turnId)
+    ) {
+      if (pending.requiresIntentSequence && readIntentSequence(payload) !== pending.intentSequence)
+        continue;
+      return { ...base, provider, phase: "submitted", nextTurn: true };
+    }
+
+    // A legacy uncorrelated marker may settle the shelf. It cannot prove
+    // which message was processed. Do not accept a description text match.
+    // Canonical ingestion restores the message identity under usage and
+    // mirrors it on the activity. Conflicting aliases or a mismatched native
+    // token cannot substantiate pickup, even for unique first attempts.
+    const usage = readUnknownRecord(payload?.usage);
+    const token = readNonEmptyString(usage?.clientCorrelationId);
+    if (
+      activity.kind !== "task.progress" ||
+      !token ||
+      payload?.taskId !== `codex-turn-steer-processing:${token}` ||
+      usage?.messageId !== pending.messageId ||
+      (payload.messageId !== undefined && payload.messageId !== pending.messageId)
+    )
+      continue;
+    if (pending.requiresIntentSequence || activity.turnId !== pending.turnId) {
+      // A retry reuses its MessageId. A repaired provisional turn can also
+      // differ from the target. Bind either case to the exact acceptance
+      // and opaque processing token instead of activity order alone.
+      if (pending.intentSequence === null) continue;
+      // Index once even when a reconnect retained multiple processing rows.
+      if (!acceptedTokens) {
+        acceptedTokens = new Set();
+        for (const accepted of thread.activities) {
+          if (accepted.kind !== "provider.turn.steer.accepted" || !accepted.turnId) continue;
+          const evidence = readUnknownRecord(accepted.payload);
+          if (
+            evidence?.provider === "codex" &&
+            evidence.messageId === pending.messageId &&
+            evidence.acceptedTurnId === accepted.turnId &&
+            typeof evidence.clientCorrelationId === "string" &&
+            readIntentSequence(evidence) === pending.intentSequence
+          ) {
+            acceptedTokens.add(JSON.stringify([accepted.turnId, evidence.clientCorrelationId]));
+          }
+        }
+      }
+      if (!acceptedTokens.has(JSON.stringify([activity.turnId, token]))) continue;
+    }
+    return { ...base, provider, phase: "picked-up" };
+  }
+  return null;
+}
+
 export function deriveComposerSendState(options: {
   prompt: string;
   imageCount: number;
@@ -1084,7 +1278,6 @@ export async function waitForStartedServerThread(
 
 export interface LocalDispatchSnapshot {
   startedAt: string;
-  preparingWorktree: boolean;
   latestTurnTurnId: TurnId | null;
   latestTurnRequestedAt: string | null;
   latestTurnStartedAt: string | null;
@@ -1095,13 +1288,11 @@ export interface LocalDispatchSnapshot {
 
 export function createLocalDispatchSnapshot(
   activeThread: Thread | undefined,
-  options?: { preparingWorktree?: boolean },
 ): LocalDispatchSnapshot {
   const latestTurn = activeThread?.latestTurn ?? null;
   const session = activeThread?.session ?? null;
   return {
     startedAt: new Date().toISOString(),
-    preparingWorktree: Boolean(options?.preparingWorktree),
     latestTurnTurnId: latestTurn?.turnId ?? null,
     latestTurnRequestedAt: latestTurn?.requestedAt ?? null,
     latestTurnStartedAt: latestTurn?.startedAt ?? null,

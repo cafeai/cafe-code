@@ -28,7 +28,6 @@ const mocks = vi.hoisted(() => ({
   delete: vi.fn(),
   trash: vi.fn(),
   rename: vi.fn(),
-  gitStatus: vi.fn(),
   duplicate: vi.fn(),
   deleteGroup: vi.fn(),
   showMenu: vi.fn(),
@@ -71,10 +70,6 @@ vi.mock("../hooks/useSettings", async () => {
     useUpdateSettings: () => ({ updateSettings: vi.fn() }),
   };
 });
-vi.mock("../lib/gitStatusState", () => ({
-  useGitStatus: mocks.gitStatus,
-  resetGitStatusStateForTests: vi.fn(),
-}));
 
 const environmentId = EnvironmentId.make("standalone-navigation-fixture");
 const saved: SidebarThreadSummary = {
@@ -115,8 +110,6 @@ beforeEach(async () => {
   mocks.trash.mockResolvedValue(undefined);
   mocks.rename.mockReset();
   mocks.rename.mockResolvedValue(undefined);
-  mocks.gitStatus.mockReset();
-  mocks.gitStatus.mockReturnValue({ data: null });
   mocks.duplicate.mockReset().mockResolvedValue(undefined);
   mocks.showMenu.mockReset().mockResolvedValue(undefined);
   mocks.copyText.mockReset().mockResolvedValue(undefined);
@@ -521,7 +514,7 @@ describe("standalone Chats catalog", () => {
       await screen.unmount();
     }
   });
-  it("never treats forged standalone branch/worktree metadata as repository authority", async () => {
+  it("renders standalone rows cleanly without repository PR status or worktree actions", async () => {
     const forged = buildStandaloneCatalog({
       threads: [{ ...saved, branch: "foreign-branch", worktreePath: "/private/foreign-project" }],
       sortOrder: "updated_at",
@@ -539,8 +532,7 @@ describe("standalone Chats catalog", () => {
       />,
     );
     try {
-      expect(mocks.gitStatus).toHaveBeenCalledWith({ environmentId, cwd: null });
-      expect(mocks.gitStatus.mock.calls.every(([options]) => options.cwd === null)).toBe(true);
+      await expect.element(screen.getByTestId(`thread-row-${saved.id}`)).toBeVisible();
     } finally {
       await screen.unmount();
     }

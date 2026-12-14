@@ -1,4 +1,7 @@
-import { VisualLayers } from "~/renderPlugins/useRenderSlot";
+import { VisualLayers, useVisualSignals } from "~/renderPlugins/useRenderSlot";
+import { deriveTurnActivity, useCompactionPulse } from "~/renderPlugins/turnActivity";
+import { useQuotaWarning } from "~/renderPlugins/quotaWarning";
+import { visualState } from "~/renderPlugins/visualState";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import {
@@ -11,6 +14,7 @@ import {
   IsoDateTime,
   type DesktopRendererDebugSnapshot,
   isProviderDriverKind,
+  providerSupportsConversationRollback,
   MessageId,
   CommandId,
   EventId,
@@ -53,7 +57,6 @@ import { formatCodexAsyncQuestionAnswer } from "@cafecode/shared/codexAsyncQuest
 import { cafeSecretIssueMessage } from "../cafeSecrets/feedback";
 import { CLAUDE_SHORTER_CONTINUATION_PROMPT } from "@cafecode/shared/claudeResponseLimits";
 import { Debouncer } from "@tanstack/react-pacer";
-import { useInfiniteQuery } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
@@ -67,8 +70,6 @@ import {
   type TouchEvent as ReactTouchEvent,
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { useGitStatus } from "~/lib/gitStatusState";
-import { gitBranchSearchInfiniteQueryOptions } from "~/lib/gitReactQuery";
 import { supportsStandaloneChats } from "../lib/standaloneChats";
 import { readWorkspaceEnvironmentDescriptor } from "../environments/workspace";
 import {
@@ -80,6 +81,7 @@ import {
   deriveSubagentConcurrencyPresentation,
 } from "../subagentConcurrency";
 import {
+  codexPostTurnPreference,
   deriveCodexContextWindowPresentation,
   inheritedCodexContextWindowOverride,
   requestedCodexAutoCompactTokenLimit,
@@ -89,7 +91,7 @@ import { useDesktopDebugEnabled } from "~/lib/desktopDebugState";
 import { usePrimaryEnvironmentId } from "../environments/primary";
 import { getWsConnectionStatus, useWsConnectionStatus } from "../rpc/wsConnectionState";
 import { providerSkillsScopeRevision } from "./chat/useProviderSkills";
-import type { ProviderQuotaContext } from "./chat/useProviderQuota";
+import { useProviderQuota, type ProviderQuotaContext } from "./chat/useProviderQuota";
 import { geminiQuotaTarget } from "./chat/useGeminiQuotaRefresh";
 import { claudeChatQuotaScope, selectedQuotaDriver } from "../lib/claudeSessionQuota";
 import { readEnvironmentApi } from "../environmentApi";
@@ -154,6 +156,7 @@ import { createProjectSelectorByRef, createThreadSelectorByRef } from "../storeS
 import { useUiStateStore } from "../uiStateStore";
 import {
   DEFAULT_RUNTIME_MODE,
+  type ChatAttachment,
   type ChatMessage,
   type SessionPhase,
   type Thread,
@@ -162,7 +165,6 @@ import {
 import { useTheme } from "../hooks/useTheme";
 import { useTurnDiffSummaries } from "../hooks/useTurnDiffSummaries";
 import { useCommandPaletteStore } from "../commandPaletteStore";
-import { buildTemporaryWorktreeBranchName } from "@cafecode/shared/git";
 import { useHasOnScreenKeyboard, useIsMobile, useMediaQuery } from "../hooks/useMediaQuery";
 import { useHorizontalCanvasSwipe } from "../hooks/useTouchGestures";
 import { triggerHaptic } from "../lib/haptics";
@@ -218,7 +220,7 @@ import { resolveAppModelSelectionForInstance } from "../modelSelection";
 import {
   type ComposerImageAttachment,
   type ComposerThreadDraftState,
-  type DraftThreadEnvMode,
+  type ComposerThreadTarget,
   deriveEffectiveComposerModelState,
   useComposerDraftStore,
   flushComposerDraftPersistence,
@@ -230,8 +232,13 @@ import {
   type FollowUpQueueViewItem,
   type SteeringFollowUpViewItem,
 } from "./chat/ChatComposer";
+import { getComposerProviderState, getComposerTraitModels } from "./chat/composerProviderState";
 import { useComposerOutboxState, type OutboxReservation } from "../composerOutbox";
-import { readyComposerFiles, composerFileFromAttachment } from "../attachments/composerFiles";
+import {
+  readyComposerFiles,
+  composerFileFromAttachment,
+  type ComposerFileAttachment,
+} from "../attachments/composerFiles";
 import { validateComposerAttachmentsForProvider } from "../attachments/providerImagePolicy";
 import {
   createFollowUpQueuePersistence,
@@ -277,7 +284,6 @@ import {
   type ThreadGoalSetPatch,
 } from "./chat/ThreadGoalControl";
 import { NoActiveThreadState } from "./NoActiveThreadState";
-import { resolveEffectiveEnvMode } from "./BranchToolbar.logic";
 import { ProviderStatusBanner } from "./chat/ProviderStatusBanner";
 import { ThreadErrorBanner } from "./chat/ThreadErrorBanner";
 import {
@@ -312,9 +318,9 @@ import {
   readRecoveredSteerMessageId,
   readFileAsDataUrl,
   readSteerProcessingMessageId,
+  readSettledSteerReceipt,
   restoreCanonicalRetryImages,
   resolveFollowUpQueuePhase,
-  resolveSendEnvMode,
   revokeBlobPreviewUrl,
   revokeUserMessagePreviewUrls,
   shouldResolvePendingSteerDispatch,
@@ -322,6 +328,7 @@ import {
   shouldPinTimelineToEndForLocalMessage,
   shouldWriteThreadErrorToCurrentServerThread,
 } from "./ChatView.logic";
+import { useSteerReceipts } from "./chat/useSteerReceipts";
 import { useComposerHandleContext } from "../composerHandleContext";
 import type { ProviderDiagnosticAction } from "../providerDiagnostic";
 import type { TimelineViewPosition } from "./chat/timelineViewState";
@@ -401,6 +408,20 @@ import {
 // Recognize old saved messages when restoring retries; new image-only messages use empty text.
 const LEGACY_IMAGE_ONLY_BOOTSTRAP_PROMPT =
   "[User attached one or more images without additional text. Respond using the conversation context and the attached image(s).]";
+const FILE_ONLY_BOOTSTRAP_PROMPT =
+  "[User attached files without additional text. Use the conversation context and the attached file copies.]";
+
+function normalizeRevertedMessagePromptText(message: ChatMessage): string {
+  const hasAttachments = (message.attachments?.length ?? 0) > 0;
+  if (
+    hasAttachments &&
+    (message.text === FILE_ONLY_BOOTSTRAP_PROMPT ||
+      message.text === LEGACY_IMAGE_ONLY_BOOTSTRAP_PROMPT)
+  ) {
+    return "";
+  }
+  return message.text;
+}
 const EMPTY_ACTIVITIES: OrchestrationThreadActivity[] = [];
 const EMPTY_PROPOSED_PLANS: Thread["proposedPlans"] = [];
 const TIMELINE_USER_SCROLL_INTENT_SETTLE_MS = 250;
@@ -612,6 +633,7 @@ interface ComposerSendSnapshot {
   readonly deliveryPriority?: import("@cafecode/contracts").ProviderDeliveryPriority;
   readonly subagentLimits?: SubagentLimits;
   readonly codexContextWindowOverride?: number | null;
+  readonly codexPostTurnPercent?: number | null;
   promptText: string;
   images: ComposerImageAttachment[];
   files: import("@cafecode/contracts").ChatFileAttachment[];
@@ -727,6 +749,8 @@ interface PendingSteerDispatch {
   readonly commandId: CommandId;
   readonly requiresIntentSequence: boolean;
   readonly turnId: TurnId | null;
+  /** Display clock only. Do not substitute the latest turn after a handoff. */
+  readonly turnStartedAt: string | null;
   /** Stop settlement requires the active Claude turn observed at admission. */
   readonly claudeActiveTurnId: TurnId | null;
   /** Exact native owner observed at the final steer admission boundary. */
@@ -750,6 +774,65 @@ interface ManualStopBarrier {
   readonly threadId: ThreadId;
   readonly interruptedTurnId: TurnId | null;
   readonly requestedAt: string;
+}
+
+interface PendingMessageRevert {
+  readonly id: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly routeThreadKey: string;
+  readonly draftTarget: ComposerThreadTarget;
+  readonly messageId: MessageId;
+  readonly turnCount: number;
+  readonly promptText: string;
+  readonly images: ComposerImageAttachment[];
+  readonly files: ComposerFileAttachment[];
+  readonly baselineActivityIds: ReadonlySet<string>;
+}
+
+/**
+ * Capture reverted user attachments before dispatching `thread.checkpoint.revert`
+ * because server projection prunes unreferenced message image files on revert.
+ */
+async function snapshotRevertedMessageAttachments(
+  envId: EnvironmentId,
+  targetThreadId: ThreadId,
+  attachments: readonly ChatAttachment[] | undefined,
+): Promise<{
+  images: ComposerImageAttachment[];
+  files: ComposerFileAttachment[];
+}> {
+  const files: ComposerFileAttachment[] = [];
+  const images: ComposerImageAttachment[] = [];
+  for (const attachment of attachments ?? []) {
+    if (attachment.type === "file") {
+      files.push(composerFileFromAttachment(envId, targetThreadId, attachment));
+      continue;
+    }
+    if (attachment.type === "image" && attachment.previewUrl) {
+      try {
+        const response = await fetch(attachment.previewUrl, { credentials: "include" });
+        if (!response.ok) continue;
+        const blob = await response.blob();
+        if (blob.size === 0) continue;
+        const mimeType = blob.type || attachment.mimeType || "image/png";
+        const file = new File([blob], attachment.name, { type: mimeType });
+        const previewUrl = URL.createObjectURL(file);
+        images.push({
+          type: "image",
+          id: crypto.randomUUID(),
+          name: attachment.name,
+          mimeType,
+          sizeBytes: file.size || attachment.sizeBytes,
+          previewUrl,
+          file,
+        });
+      } catch {
+        // Skip unreadable preview gracefully without blocking revert.
+      }
+    }
+  }
+  return { images, files };
 }
 
 function pendingSteerDispatchesForThread(
@@ -1082,20 +1165,9 @@ function useLocalDispatchState(input: {
 }) {
   const [localDispatch, setLocalDispatch] = useState<LocalDispatchSnapshot | null>(null);
 
-  const beginLocalDispatch = useCallback(
-    (options?: { preparingWorktree?: boolean }) => {
-      const preparingWorktree = Boolean(options?.preparingWorktree);
-      setLocalDispatch((current) => {
-        if (current) {
-          return current.preparingWorktree === preparingWorktree
-            ? current
-            : { ...current, preparingWorktree };
-        }
-        return createLocalDispatchSnapshot(input.activeThread, options);
-      });
-    },
-    [input.activeThread],
-  );
+  const beginLocalDispatch = useCallback(() => {
+    setLocalDispatch((current) => current ?? createLocalDispatchSnapshot(input.activeThread));
+  }, [input.activeThread]);
 
   const resetLocalDispatch = useCallback(() => {
     setLocalDispatch(null);
@@ -1134,7 +1206,6 @@ function useLocalDispatchState(input: {
     beginLocalDispatch,
     resetLocalDispatch,
     localDispatchStartedAt: localDispatch?.startedAt ?? null,
-    isPreparingWorktree: localDispatch?.preparingWorktree ?? false,
     isSendBusy: localDispatch !== null && !serverAcknowledgedLocalDispatch,
     serverAcknowledgedLocalDispatch,
   };
@@ -1222,6 +1293,9 @@ export default function ChatView(props: ChatViewProps) {
   const composerContextOverride = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.codexContextWindowOverride,
   );
+  const composerPostTurnPercent = useComposerDraftStore(
+    (store) => store.getComposerDraft(composerDraftTarget)?.codexPostTurnPercent,
+  );
   const composerActiveProvider = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.activeProvider ?? null,
   );
@@ -1233,7 +1307,6 @@ export default function ChatView(props: ChatViewProps) {
     (store) => store.restoreComposerContentIfEmpty,
   );
   const clearComposerDraftContent = useComposerDraftStore((store) => store.clearComposerContent);
-  const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const draftThread = useComposerDraftStore((store) =>
     routeKind === "server"
       ? store.getDraftSessionByRef(routeThreadRef)
@@ -1294,6 +1367,8 @@ export default function ChatView(props: ChatViewProps) {
   const optimisticUserMessagesRef = useRef(optimisticUserMessages);
   optimisticUserMessagesRef.current = optimisticUserMessages;
   const [optimisticOwner, setOptimisticOwner] = useState(routeThreadKey);
+  const optimisticOwnerRef = useRef(optimisticOwner);
+  optimisticOwnerRef.current = optimisticOwner;
   const currentRouteThreadKeyRef = useRef(routeThreadKey);
   currentRouteThreadKeyRef.current = routeThreadKey;
   const chatViewMountedRef = useRef(false);
@@ -1314,6 +1389,28 @@ export default function ChatView(props: ChatViewProps) {
     () => new Set<string>(),
   );
   const [isRevertingCheckpoint, setIsRevertingCheckpoint] = useState(false);
+  const [pendingRevert, setPendingRevert] = useState<PendingMessageRevert | null>(null);
+  const pendingRevertRef = useRef<PendingMessageRevert | null>(null);
+  const revertConfirmationInFlightRef = useRef(false);
+  const pendingRevertThread = useStore((state) =>
+    pendingRevert
+      ? selectThreadByRef(
+          state,
+          scopeThreadRef(pendingRevert.environmentId, pendingRevert.threadId),
+        )
+      : undefined,
+  );
+  useEffect(() => {
+    return () => {
+      const pending = pendingRevertRef.current;
+      if (pending) {
+        for (const image of pending.images) {
+          revokeBlobPreviewUrl(image.previewUrl);
+        }
+        pendingRevertRef.current = null;
+      }
+    };
+  }, []);
   const [respondingRequestIds, setRespondingRequestIds] = useState<ApprovalRequestId[]>([]);
   const [respondingUserInputRequestIds, setRespondingUserInputRequestIds] = useState<
     ApprovalRequestId[]
@@ -1771,6 +1868,11 @@ export default function ChatView(props: ChatViewProps) {
     ),
   );
   const activeThreadId = activeThread?.id ?? null;
+  const { byMessage: steerReceipts, update: updateSteerReceipt } = useSteerReceipts(
+    runtimeKey,
+    activeThreadId,
+    activeThread?.activities ?? EMPTY_ACTIVITIES,
+  );
   const recordFollowUpQueueDebugAttempt = useCallback(
     (
       source: string,
@@ -2233,12 +2335,18 @@ export default function ChatView(props: ChatViewProps) {
           }
           continue;
         }
+        // Evaluate receipts only after the delivery owner has independently
+        // settled this attempt. A Stop or generic completion alone produces
+        // no positive evidence and cannot mark a sibling message as consumed.
+        const receipt = readSettledSteerReceipt(thread, pending);
+        if (receipt) updateSteerReceipt(thread.id, pending.messageId, receipt);
         next ??= { ...current };
         delete next[messageId];
       }
       return next ?? current;
     });
   }, [
+    updateSteerReceipt,
     watchedQueueAndSteerThreads,
     pendingSteerDispatchByMessageId,
     pendingSteerInterruptRecoveryByThreadId,
@@ -2519,6 +2627,23 @@ export default function ChatView(props: ChatViewProps) {
     selectedProviderByThreadId ?? threadProvider ?? ProviderDriverKind.make("codex"),
   );
   const selectedProvider: ProviderDriverKind = lockedProvider ?? unlockedSelectedProvider;
+  const threadRevertProvider: ProviderDriverKind | null = useMemo(() => {
+    if (!activeThread) return null;
+    if (activeThread.session?.provider) {
+      return activeThread.session.provider;
+    }
+    const instanceId = activeThread.modelSelection.instanceId;
+    const matchedStatus = providerStatuses.find((status) => status.instanceId === instanceId);
+    if (matchedStatus) {
+      return matchedStatus.driver;
+    }
+    if (isProviderDriverKind(instanceId)) {
+      return instanceId;
+    }
+    return null;
+  }, [activeThread, providerStatuses]);
+  const canRevertThreadProvider =
+    threadRevertProvider !== null && providerSupportsConversationRollback(threadRevertProvider);
   const phase = derivePhase(activeThread?.session ?? null);
   const connectingOwner = connectingStopOwner(activeThread ?? undefined);
   const preparationOwner = preparationStopOwner(activeThread);
@@ -2764,7 +2889,6 @@ export default function ChatView(props: ChatViewProps) {
     beginLocalDispatch,
     resetLocalDispatch,
     localDispatchStartedAt,
-    isPreparingWorktree,
     isSendBusy,
     serverAcknowledgedLocalDispatch,
   } = useLocalDispatchState({
@@ -3074,25 +3198,30 @@ export default function ChatView(props: ChatViewProps) {
   );
   const { turnDiffSummaries, inferredCheckpointTurnCountByTurnId } =
     useTurnDiffSummaries(activeThread);
-  const turnDiffSummaryByAssistantMessageId = useMemo(() => {
+  const { turnDiffSummaryByAssistantMessageId, turnDiffSummaryByTurnId } = useMemo(() => {
     const byMessageId = new Map<MessageId, TurnDiffSummary>();
+    const byTurnId = new Map<TurnId, TurnDiffSummary>();
     for (const summary of turnDiffSummaries) {
-      if (!summary.assistantMessageId) continue;
-      byMessageId.set(summary.assistantMessageId, summary);
+      byTurnId.set(summary.turnId, summary);
+      if (summary.assistantMessageId) {
+        byMessageId.set(summary.assistantMessageId, summary);
+      }
     }
-    return byMessageId;
+    return {
+      turnDiffSummaryByAssistantMessageId: byMessageId,
+      turnDiffSummaryByTurnId: byTurnId,
+    };
   }, [turnDiffSummaries]);
   const revertTurnCountByUserMessageId = useMemo(() => {
     const byUserMessageId = new Map<MessageId, number>();
-    // Detached transcripts keep historical checkpoint summaries for reading,
-    // not authority to restore files. Never surface their repository action.
-    if (activeThread?.projectId == null) return byUserMessageId;
+    if (!activeThread || !canRevertThreadProvider) return byUserMessageId;
     for (let index = 0; index < timelineEntries.length; index += 1) {
       const entry = timelineEntries[index];
       if (!entry || entry.kind !== "message" || entry.message.role !== "user") {
         continue;
       }
 
+      let matchedSummary: TurnDiffSummary | undefined;
       for (let nextIndex = index + 1; nextIndex < timelineEntries.length; nextIndex += 1) {
         const nextEntry = timelineEntries[nextIndex];
         if (!nextEntry || nextEntry.kind !== "message") {
@@ -3102,25 +3231,34 @@ export default function ChatView(props: ChatViewProps) {
           break;
         }
         const summary = turnDiffSummaryByAssistantMessageId.get(nextEntry.message.id);
-        if (!summary) {
-          continue;
-        }
-        const turnCount =
-          summary.checkpointTurnCount ?? inferredCheckpointTurnCountByTurnId[summary.turnId];
-        if (typeof turnCount !== "number") {
+        if (summary) {
+          matchedSummary = summary;
           break;
         }
-        byUserMessageId.set(entry.message.id, Math.max(0, turnCount - 1));
-        break;
       }
+      if (!matchedSummary && entry.message.turnId) {
+        matchedSummary = turnDiffSummaryByTurnId.get(entry.message.turnId);
+      }
+      if (!matchedSummary) {
+        continue;
+      }
+      const turnCount =
+        matchedSummary.checkpointTurnCount ??
+        inferredCheckpointTurnCountByTurnId[matchedSummary.turnId];
+      if (typeof turnCount !== "number") {
+        continue;
+      }
+      byUserMessageId.set(entry.message.id, Math.max(0, turnCount - 1));
     }
 
     return byUserMessageId;
   }, [
-    activeThread?.projectId,
+    activeThread,
+    canRevertThreadProvider,
     inferredCheckpointTurnCountByTurnId,
     timelineEntries,
     turnDiffSummaryByAssistantMessageId,
+    turnDiffSummaryByTurnId,
   ]);
 
   const completionSummary = useMemo(
@@ -3136,7 +3274,6 @@ export default function ChatView(props: ChatViewProps) {
     activeThread?.projectId === null
       ? null
       : (activeThread?.worktreePath ?? activeProject?.cwd ?? null);
-  const gitStatusQuery = useGitStatus({ environmentId, cwd: gitCwd });
   const keybindings = useDeviceKeybindings();
   const availableEditors = useServerAvailableEditors();
   const terminal = useServerTerminal();
@@ -4345,13 +4482,6 @@ export default function ChatView(props: ChatViewProps) {
   const activeThreadWorktreePath =
     activeThread?.projectId === null ? null : (activeThread?.worktreePath ?? null);
   const activeWorkspaceRoot = activeThreadWorktreePath ?? activeProjectCwd ?? undefined;
-  // Default true while loading to avoid toolbar flicker.
-  const isGitRepo = activeThread?.projectId != null && (gitStatusQuery.data?.isRepo ?? true);
-  const envLocked = Boolean(
-    activeThread &&
-    (activeThread.messages.length > 0 ||
-      (activeThread.session !== null && activeThread.session.status !== "closed")),
-  );
 
   const setThreadError = useCallback(
     (
@@ -5008,74 +5138,6 @@ export default function ChatView(props: ChatViewProps) {
     setExpandedImage(null);
   }, []);
 
-  const activeWorktreePath = activeThread?.worktreePath ?? null;
-  const derivedEnvMode: DraftThreadEnvMode = resolveEffectiveEnvMode({
-    activeWorktreePath,
-    hasServerThread: isServerThread,
-    draftThreadEnvMode: isLocalDraftThread ? draftThread?.envMode : undefined,
-  });
-  const canUseDraftThreadEnvMode = Boolean(
-    isServerThread &&
-    activeThread &&
-    activeThread.projectId !== null &&
-    activeThread.messages.length === 0 &&
-    activeThread.worktreePath === null &&
-    !envLocked,
-  );
-  const envMode: DraftThreadEnvMode = canUseDraftThreadEnvMode
-    ? (draftThread?.envMode ?? derivedEnvMode)
-    : derivedEnvMode;
-  const sendEnvMode = resolveSendEnvMode({
-    requestedEnvMode: envMode,
-    isGitRepo,
-  });
-  // Saved New worktree preferences need a base branch without a visible picker.
-  // Initialize it from this repository's current branch for the exact draft,
-  // retaining an explicitly chosen base branch.
-  const needsWorktreeBaseBranch = sendEnvMode === "worktree" && !activeWorktreePath;
-  const worktreeBaseBranchQuery = useInfiniteQuery(
-    gitBranchSearchInfiniteQueryOptions({
-      environmentId,
-      cwd: activeProjectCwd,
-      query: "",
-      enabled:
-        needsWorktreeBaseBranch &&
-        !activeThread?.branch &&
-        !gitStatusQuery.data?.refName &&
-        !activeEnvironmentUnavailable,
-    }),
-  );
-  const currentWorktreeBaseBranch =
-    needsWorktreeBaseBranch && !activeThread?.branch
-      ? (gitStatusQuery.data?.refName ??
-        worktreeBaseBranchQuery.data?.pages.flatMap((page) => page.refs).find((ref) => ref.current)
-          ?.name ??
-        null)
-      : null;
-  const activeThreadBranch =
-    activeThread?.projectId === null
-      ? null
-      : (activeThread?.branch ?? (needsWorktreeBaseBranch ? currentWorktreeBaseBranch : null));
-
-  useEffect(() => {
-    if (
-      !isLocalDraftThread ||
-      !needsWorktreeBaseBranch ||
-      draftThread?.branch ||
-      !currentWorktreeBaseBranch
-    ) {
-      return;
-    }
-    setDraftThreadContext(composerDraftTarget, { branch: currentWorktreeBaseBranch });
-  }, [
-    composerDraftTarget,
-    currentWorktreeBaseBranch,
-    draftThread?.branch,
-    isLocalDraftThread,
-    needsWorktreeBaseBranch,
-    setDraftThreadContext,
-  ]);
-
   useEffect(() => {
     const handler = (event: globalThis.KeyboardEvent) => {
       if (!pane.active || !pane.visible) return;
@@ -5101,92 +5163,6 @@ export default function ChatView(props: ChatViewProps) {
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
   }, [activeThreadId, composerRef, keybindings, pane.active, pane.visible]);
-
-  const onRevertToTurnCount = useCallback(
-    async (turnCount: number) => {
-      const api = readEnvironmentApi(environmentId);
-      const localApi = readLocalApi();
-      if (
-        !api ||
-        !localApi ||
-        !activeThread ||
-        activeThread.projectId === null ||
-        isRevertingCheckpoint
-      )
-        return;
-
-      if (activeEnvironmentUnavailable && activeEnvironmentUnavailableLabel) {
-        setThreadError(
-          activeThread.id,
-          uiText(
-            "Reconnect {environment} before reverting checkpoints.",
-            {
-              environment: activeEnvironmentUnavailableLabel,
-            },
-            undefined,
-            uiLocale,
-          ),
-        );
-        return;
-      }
-      if (phase === "running" || isSendBusy || isComposerConnecting) {
-        setThreadError(
-          activeThread.id,
-          uiText(
-            "Interrupt the current turn before reverting checkpoints.",
-            undefined,
-            undefined,
-            uiLocale,
-          ),
-        );
-        return;
-      }
-      const confirmed = await localApi.dialogs.confirm(
-        uiText(
-          "Revert this thread to checkpoint {checkpoint}?\nThis will revert tracked file changes between checkpoints in the shared workspace and discard newer messages and turn diffs in this thread. Untracked files and staging are preserved.\nThis action cannot be undone.",
-          { checkpoint: turnCount },
-          undefined,
-          uiLocale,
-        ),
-      );
-      if (!confirmed) {
-        return;
-      }
-
-      setIsRevertingCheckpoint(true);
-      setThreadError(activeThread.id, null);
-      try {
-        await api.orchestration.dispatchCommand({
-          type: "thread.checkpoint.revert",
-          commandId: newCommandId(),
-          threadId: activeThread.id,
-          turnCount,
-          createdAt: new Date().toISOString(),
-        });
-      } catch (err) {
-        setThreadError(
-          activeThread.id,
-          describeSendFailureMessage(
-            err,
-            uiText("Failed to revert thread state.", undefined, undefined, uiLocale),
-          ),
-        );
-      }
-      setIsRevertingCheckpoint(false);
-    },
-    [
-      activeThread,
-      activeEnvironmentUnavailable,
-      activeEnvironmentUnavailableLabel,
-      environmentId,
-      isComposerConnecting,
-      isRevertingCheckpoint,
-      isSendBusy,
-      phase,
-      setThreadError,
-      uiLocale,
-    ],
-  );
 
   const readComposerSnapshotForDispatch = (): ComposerSendSnapshot | null => {
     const sendCtx = composerRef.current?.getSendContext();
@@ -5256,6 +5232,9 @@ export default function ChatView(props: ChatViewProps) {
         : {}),
       ...(sendCtx.codexContextWindowOverride !== undefined
         ? { codexContextWindowOverride: sendCtx.codexContextWindowOverride }
+        : {}),
+      ...(sendCtx.codexPostTurnPercent !== undefined
+        ? { codexPostTurnPercent: sendCtx.codexPostTurnPercent }
         : {}),
       runtimeMode,
       interactionMode: chatInteractionModeForServer(environmentId, sendCtx.selectedProvider),
@@ -5999,7 +5978,7 @@ export default function ChatView(props: ChatViewProps) {
     setQueueDispatchInFlight(true);
     if (isVisibleThread) {
       setSendInFlight(true);
-      beginLocalDispatch({ preparingWorktree: false });
+      beginLocalDispatch();
     }
 
     // Automatic retry items retain the original durable message identity.
@@ -6450,6 +6429,9 @@ export default function ChatView(props: ChatViewProps) {
     const messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = outgoingTextForSnapshot(snapshot);
     const optimisticAttachments = optimisticAttachmentsForSnapshot(snapshot);
+    // A retry can deliberately reuse the original bubble. Retire its previous
+    // receipt before allowing the new attempt to become visible.
+    updateSteerReceipt(activeThread.id, messageIdForSend, null);
     updatePendingSteerDispatches((current) => {
       const next = {
         ...current,
@@ -6461,6 +6443,11 @@ export default function ChatView(props: ChatViewProps) {
           requiresIntentSequence: options?.queuedItem?.automaticSteerRetry != null,
           turnId:
             currentSteerSession?.activeTurnId ?? currentSteerThread?.latestTurn?.turnId ?? null,
+          turnStartedAt:
+            currentSteerThread?.latestTurn &&
+            currentSteerThread.latestTurn.turnId === currentSteerSession?.activeTurnId
+              ? currentSteerThread.latestTurn.startedAt
+              : null,
           // The latest completed turn can be a useful presentation fallback,
           // but it was not the active target of a steer admitted as a new start.
           claudeActiveTurnId:
@@ -6752,7 +6739,12 @@ export default function ChatView(props: ChatViewProps) {
           context.selectedModelOptionsForDispatch,
           context.selectedPromptEffort,
           context.subagentLimits,
-          context.codexContextWindowOverride,
+          // Object fields preserve omitted vs explicit reset across JSON
+          // serialization. Array slots alone would collapse both to null.
+          {
+            window: context.codexContextWindowOverride,
+            postTurn: context.codexPostTurnPercent,
+          },
           context.deliveryPriority,
           context.axiomWebEnabled,
           context.axiomCommand,
@@ -6760,7 +6752,16 @@ export default function ChatView(props: ChatViewProps) {
           draft?.activeProvider,
           draft?.modelSelectionByProvider,
           draft?.subagentLimits,
-          draft?.codexContextWindowOverride,
+          {
+            window: draft?.codexContextWindowOverride,
+            postTurn: draft?.codexPostTurnPercent,
+          },
+          "modelSelection" in thread
+            ? {
+                window: thread.codexContextWindowOverride,
+                postTurn: thread.codexPostTurnPercent,
+              }
+            : undefined,
           "modelSelection" in thread ? thread.modelSelection : undefined,
           thread.runtimeMode,
           thread.interactionMode,
@@ -7130,33 +7131,6 @@ export default function ChatView(props: ChatViewProps) {
     const sendAttemptThreadKey = routeThreadKey;
     const sendAttemptComposerDraftTarget = composerDraftTarget;
     const isFirstMessage = !isServerThread || activeThread.messages.length === 0;
-    const baseBranchForWorktree =
-      activeThread.projectId !== null &&
-      isFirstMessage &&
-      sendEnvMode === "worktree" &&
-      !activeThread.worktreePath
-        ? activeThreadBranch
-        : null;
-
-    // In worktree mode, require an explicit base branch so we don't silently
-    // fall back to local execution when branch selection is missing.
-    const shouldCreateWorktree =
-      activeThread.projectId !== null &&
-      isFirstMessage &&
-      sendEnvMode === "worktree" &&
-      !activeThread.worktreePath;
-    if (shouldCreateWorktree && !activeThreadBranch) {
-      setThreadError(
-        threadIdForSend,
-        uiText(
-          "Select a base branch before sending in New worktree mode.",
-          undefined,
-          undefined,
-          uiLocale,
-        ),
-      );
-      return;
-    }
 
     // Another pane may have consumed the row while secret references were
     // being revalidated. Claim before retiring the original or creating a copy.
@@ -7187,7 +7161,7 @@ export default function ChatView(props: ChatViewProps) {
     }
     keepSendingTabOpen();
     setSendInFlight(true);
-    beginLocalDispatch({ preparingWorktree: Boolean(baseBranchForWorktree) });
+    beginLocalDispatch();
 
     const composerImagesSnapshot = [...composerImages];
     const messageIdForSend = newMessageId();
@@ -7289,42 +7263,29 @@ export default function ChatView(props: ChatViewProps) {
         });
       }
 
-      const bootstrap =
-        isLocalDraftThread || baseBranchForWorktree
-          ? {
-              ...(isLocalDraftThread
-                ? {
-                    createThread: {
-                      projectId: activeThread.projectId,
-                      title,
-                      modelSelection: threadCreateModelSelection,
-                      runtimeMode,
-                      interactionMode: turnInteractionMode,
-                      ...(snapshot.subagentLimits !== undefined
-                        ? { subagentLimits: snapshot.subagentLimits }
-                        : {}),
-                      ...(snapshot.codexContextWindowOverride !== undefined
-                        ? { codexContextWindowOverride: snapshot.codexContextWindowOverride }
-                        : {}),
-                      branch: activeThread.projectId === null ? null : activeThreadBranch,
-                      worktreePath:
-                        activeThread.projectId === null ? null : activeThread.worktreePath,
-                      createdAt: activeThread.createdAt,
-                    },
-                  }
+      const bootstrap = isLocalDraftThread
+        ? {
+            createThread: {
+              projectId: activeThread.projectId,
+              title,
+              modelSelection: threadCreateModelSelection,
+              runtimeMode,
+              interactionMode: turnInteractionMode,
+              ...(snapshot.subagentLimits !== undefined
+                ? { subagentLimits: snapshot.subagentLimits }
                 : {}),
-              ...(baseBranchForWorktree && activeProject
-                ? {
-                    prepareWorktree: {
-                      projectCwd: activeProject.cwd,
-                      baseBranch: baseBranchForWorktree,
-                      branch: buildTemporaryWorktreeBranchName(),
-                    },
-                    runSetupScript: true,
-                  }
+              ...(snapshot.codexContextWindowOverride !== undefined
+                ? { codexContextWindowOverride: snapshot.codexContextWindowOverride }
                 : {}),
-            }
-          : undefined;
+              ...(snapshot.codexPostTurnPercent !== undefined
+                ? { codexPostTurnPercent: snapshot.codexPostTurnPercent }
+                : {}),
+              branch: activeThread.projectId === null ? null : (activeThread.branch ?? null),
+              worktreePath: activeThread.projectId === null ? null : activeThread.worktreePath,
+              createdAt: activeThread.createdAt,
+            },
+          }
+        : undefined;
       if (resend && !resend.isCurrent())
         throw new LocalChatActionError(
           uiText(
@@ -7335,7 +7296,7 @@ export default function ChatView(props: ChatViewProps) {
           ),
         );
       if (directOwner.retired) return;
-      beginLocalDispatch({ preparingWorktree: false });
+      beginLocalDispatch();
       turnSubmitted = true;
       await api.orchestration.dispatchCommand({
         type: "thread.turn.start",
@@ -7367,6 +7328,9 @@ export default function ChatView(props: ChatViewProps) {
         // replacement must never send this Codex-only policy to another driver.
         ...(snapshot.provider === "codex" && snapshot.codexContextWindowOverride !== undefined
           ? { codexContextWindowOverride: snapshot.codexContextWindowOverride }
+          : {}),
+        ...(snapshot.provider === "codex" && snapshot.codexPostTurnPercent !== undefined
+          ? { codexPostTurnPercent: snapshot.codexPostTurnPercent }
           : {}),
         runtimeMode,
         interactionMode: turnInteractionMode,
@@ -8291,6 +8255,535 @@ export default function ChatView(props: ChatViewProps) {
     },
     [],
   );
+
+  const onRevertToTurnCount = async (target: {
+    readonly messageId: MessageId;
+    readonly turnCount: number;
+  }) => {
+    const capturedEnvironmentId = environmentId;
+    const api = readEnvironmentApi(capturedEnvironmentId);
+    const localApi = readLocalApi();
+    if (
+      !api ||
+      !localApi ||
+      !activeThread ||
+      !canRevertThreadProvider ||
+      isRevertingCheckpoint ||
+      pendingRevertRef.current !== null ||
+      revertConfirmationInFlightRef.current
+    ) {
+      return;
+    }
+
+    const capturedThread = activeThread;
+    const capturedThreadRef = scopeThreadRef(capturedThread.environmentId, capturedThread.id);
+    const capturedRouteThreadKey = routeThreadKey;
+    const capturedDraftTarget = composerDraftTarget;
+
+    if (activeEnvironmentUnavailable && activeEnvironmentUnavailableLabel) {
+      setThreadError(
+        capturedThread.id,
+        uiText(
+          "Reconnect {environment} before reverting messages.",
+          {
+            environment: activeEnvironmentUnavailableLabel,
+          },
+          undefined,
+          uiLocale,
+        ),
+        capturedThreadRef,
+      );
+      return;
+    }
+    if (phase === "running" || isSendBusy || isComposerConnecting) {
+      setThreadError(
+        capturedThread.id,
+        uiText(
+          "Interrupt the current turn before reverting messages.",
+          undefined,
+          undefined,
+          uiLocale,
+        ),
+        capturedThreadRef,
+      );
+      return;
+    }
+
+    const currentDraft = useComposerDraftStore.getState().getComposerDraft(capturedDraftTarget);
+    if (!currentDraft?.queueEditingItemId) {
+      if ((currentDraft?.files ?? []).some((file) => file.status !== "ready")) {
+        setThreadError(
+          capturedThread.id,
+          uiText(
+            "Finish or remove every file upload before reverting.",
+            undefined,
+            undefined,
+            uiLocale,
+          ),
+          capturedThreadRef,
+        );
+        return;
+      }
+      if (needsCafeSecretAdmission(currentDraft?.prompt ?? "")) {
+        const composerSnapshot = readComposerSnapshotForDispatch();
+        const prepared = composerSnapshot
+          ? await prepareSnapshotCafeSecrets(composerSnapshot)
+          : null;
+        if (!prepared) {
+          return;
+        }
+      }
+    }
+
+    const targetMessage = capturedThread.messages.find(
+      (message) => message.id === target.messageId && message.role === "user",
+    );
+    if (!targetMessage) {
+      return;
+    }
+
+    revertConfirmationInFlightRef.current = true;
+    let confirmed = false;
+    try {
+      confirmed = await localApi.dialogs.confirm(
+        uiText(
+          "Revert conversation to this message?\nThis message will be moved back into your composer box, and newer messages will be discarded.\nThis action cannot be undone.",
+          undefined,
+          undefined,
+          uiLocale,
+        ),
+      );
+    } finally {
+      revertConfirmationInFlightRef.current = false;
+    }
+    if (!confirmed || !chatViewMountedRef.current) {
+      return;
+    }
+
+    setIsRevertingCheckpoint(true);
+    setThreadError(capturedThread.id, null, capturedThreadRef);
+    const { images, files } = await snapshotRevertedMessageAttachments(
+      capturedThread.environmentId,
+      capturedThread.id,
+      targetMessage.attachments,
+    );
+    if (!chatViewMountedRef.current) {
+      for (const image of images) {
+        revokeBlobPreviewUrl(image.previewUrl);
+      }
+      return;
+    }
+
+    const latestThread =
+      selectThreadByRef(useStore.getState(), capturedThreadRef) ?? capturedThread;
+    const nextPending: PendingMessageRevert = {
+      id: newCommandId(),
+      environmentId: capturedThread.environmentId,
+      threadId: capturedThread.id,
+      routeThreadKey: capturedRouteThreadKey,
+      draftTarget: capturedDraftTarget,
+      messageId: target.messageId,
+      turnCount: target.turnCount,
+      promptText: normalizeRevertedMessagePromptText(targetMessage),
+      images,
+      files,
+      baselineActivityIds: new Set(latestThread.activities.map((activity) => activity.id)),
+    };
+    pendingRevertRef.current = nextPending;
+    setPendingRevert(nextPending);
+
+    try {
+      await api.orchestration.dispatchCommand({
+        type: "thread.checkpoint.revert",
+        commandId: newCommandId(),
+        threadId: capturedThread.id,
+        turnCount: target.turnCount,
+        createdAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      for (const image of nextPending.images) {
+        revokeBlobPreviewUrl(image.previewUrl);
+      }
+      pendingRevertRef.current = null;
+      setPendingRevert(null);
+      setIsRevertingCheckpoint(false);
+      setThreadError(
+        capturedThread.id,
+        describeSendFailureMessage(
+          err,
+          uiText("Failed to revert messages.", undefined, undefined, uiLocale),
+        ),
+        capturedThreadRef,
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingRevert || pendingRevertRef.current?.id !== pendingRevert.id) {
+      return;
+    }
+    const targetRef = scopeThreadRef(pendingRevert.environmentId, pendingRevert.threadId);
+    if (!pendingRevertThread) {
+      for (const image of pendingRevert.images) {
+        revokeBlobPreviewUrl(image.previewUrl);
+      }
+      pendingRevertRef.current = null;
+      setPendingRevert(null);
+      setIsRevertingCheckpoint(false);
+      return;
+    }
+
+    const failureActivity = pendingRevertThread.activities.find(
+      (activity) =>
+        !pendingRevert.baselineActivityIds.has(activity.id) &&
+        activity.kind === "checkpoint.revert.failed",
+    );
+    if (failureActivity) {
+      const detail =
+        typeof failureActivity.payload === "object" &&
+        failureActivity.payload !== null &&
+        "detail" in failureActivity.payload &&
+        typeof failureActivity.payload.detail === "string"
+          ? failureActivity.payload.detail
+          : uiText("Failed to revert messages.", undefined, undefined, uiLocale);
+      for (const image of pendingRevert.images) {
+        revokeBlobPreviewUrl(image.previewUrl);
+      }
+      pendingRevertRef.current = null;
+      setPendingRevert(null);
+      setIsRevertingCheckpoint(false);
+      setThreadError(pendingRevert.threadId, detail, targetRef);
+      return;
+    }
+
+    const maxCheckpointTurnCount = pendingRevertThread.turnDiffSummaries.reduce(
+      (max, summary) => Math.max(max, summary.checkpointTurnCount ?? 0),
+      0,
+    );
+    const reverted =
+      !pendingRevertThread.messages.some((message) => message.id === pendingRevert.messageId) &&
+      maxCheckpointTurnCount <= pendingRevert.turnCount;
+    if (!reverted) {
+      return;
+    }
+
+    const settled = pendingRevert;
+    pendingRevertRef.current = null;
+    setPendingRevert(null);
+
+    void (async () => {
+      let transferredRevertedImages = false;
+      try {
+        if (optimisticOwnerRef.current === settled.routeThreadKey) {
+          setOptimisticUserMessages((existing) => {
+            for (const message of existing) {
+              revokeUserMessagePreviewUrls(message);
+            }
+            return [];
+          });
+        }
+
+        const draftStore = useComposerDraftStore.getState();
+        const currentDraftBeforeCancel = draftStore.getComposerDraft(settled.draftTarget);
+        const didCancelQueueEdit = Boolean(currentDraftBeforeCancel?.queueEditingItemId);
+        if (didCancelQueueEdit) {
+          const held = editingServerFollowUpRef.current;
+          if (
+            held &&
+            held.environmentId === settled.environmentId &&
+            held.threadId === settled.threadId
+          ) {
+            editingServerFollowUpRef.current = null;
+            releaseServerEditHold(held);
+          }
+          draftStore.finishQueueEdit(settled.draftTarget, false);
+        }
+
+        const retainedMessageIds = new Set(
+          pendingRevertThread.messages.map((message) => message.id),
+        );
+        const currentLocalItems = followUpQueueByThreadIdRef.current[settled.threadId] ?? [];
+        let remainingLocalItems = currentLocalItems.filter(
+          (item) =>
+            item.environmentId !== settled.environmentId ||
+            !item.automaticSteerRetry ||
+            retainedMessageIds.has(item.automaticSteerRetry.sourceMessageId),
+        );
+        if (remainingLocalItems.length !== currentLocalItems.length) {
+          const remainingSet = new Set(remainingLocalItems);
+          for (const item of currentLocalItems) {
+            if (!remainingSet.has(item)) {
+              revokeQueuedFollowUpPreviewUrls(item);
+            }
+          }
+          setFollowUpQueueByThreadId((current) => {
+            const next = { ...current };
+            if (remainingLocalItems.length === 0) {
+              delete next[settled.threadId];
+            } else {
+              next[settled.threadId] = remainingLocalItems;
+            }
+            return next;
+          });
+        }
+
+        const existingDraft = draftStore.getComposerDraft(settled.draftTarget);
+        const existingPrompt = existingDraft?.prompt ?? "";
+        const existingImages = existingDraft?.images ?? [];
+        const existingFiles = existingDraft?.files ?? [];
+        const hasExistingDraft =
+          existingPrompt.trim().length > 0 || existingImages.length > 0 || existingFiles.length > 0;
+
+        if (hasExistingDraft) {
+          let readyFiles: import("@cafecode/contracts").ChatFileAttachment[];
+          try {
+            readyFiles = readyComposerFiles(existingFiles, settled.environmentId, settled.threadId);
+          } catch (error) {
+            setThreadError(
+              settled.threadId,
+              error instanceof Error
+                ? error.message
+                : uiText(
+                    "Finish or remove every file upload before reverting.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  ),
+              targetRef,
+            );
+            return;
+          }
+
+          const serverConfigForTarget = getWorkspaceServerConfig(settled.environmentId);
+          const serverProviders = serverConfigForTarget?.providers ?? EMPTY_PROVIDERS;
+          const targetInstanceId =
+            existingDraft?.activeProvider ?? pendingRevertThread.modelSelection.instanceId;
+          const matchedProvider = serverProviders.find(
+            (provider) => provider.instanceId === targetInstanceId,
+          );
+          const stashDriver =
+            matchedProvider?.driver ??
+            (isProviderDriverKind(targetInstanceId)
+              ? targetInstanceId
+              : (pendingRevertThread.session?.provider ?? ProviderDriverKind.make("codex")));
+          const stashModelSelection =
+            existingDraft?.modelSelectionByProvider[targetInstanceId] ??
+            (targetInstanceId === pendingRevertThread.modelSelection.instanceId
+              ? pendingRevertThread.modelSelection
+              : createModelSelection(
+                  targetInstanceId,
+                  matchedProvider?.models.find((model) => !model.isCustom)?.slug ??
+                    pendingRevertThread.modelSelection.model,
+                ));
+          const stashProviderModels = matchedProvider?.models ?? [];
+          const stashInteractionMode = chatInteractionModeForServer(
+            settled.environmentId,
+            stashDriver,
+          );
+          const activeSendCtx =
+            !didCancelQueueEdit && currentRouteThreadKeyRef.current === settled.routeThreadKey
+              ? composerRef.current?.getSendContext()
+              : undefined;
+
+          let stashedPrompt = existingPrompt;
+          if (needsCafeSecretAdmission(existingPrompt)) {
+            const prepared = await prepareCafeSecretsForSend({
+              environmentId: settled.environmentId,
+              threadId: settled.threadId,
+              instanceId: stashModelSelection.instanceId,
+              driver: stashDriver,
+              text: existingPrompt,
+            });
+            if (!prepared.ok) {
+              if (currentRouteThreadKeyRef.current === settled.routeThreadKey) {
+                composerRef.current?.reportCafeSecretIssue(prepared.issue, existingPrompt);
+              } else {
+                setThreadError(
+                  settled.threadId,
+                  cafeSecretIssueMessage(prepared.issue, uiLocale),
+                  targetRef,
+                );
+              }
+              return;
+            }
+            stashedPrompt = prepared.text;
+          }
+
+          const targetCapabilities =
+            serverConfigForTarget?.environment.capabilities ??
+            readWorkspaceEnvironmentDescriptor(settled.environmentId)?.capabilities;
+          const useServerQueue = supportsServerFollowUpQueue(targetCapabilities);
+
+          if (useServerQueue) {
+            const api = readEnvironmentApi(settled.environmentId);
+            if (!api) {
+              setThreadError(
+                settled.threadId,
+                uiText("Cafe Code is not connected.", undefined, undefined, uiLocale),
+                targetRef,
+              );
+              return;
+            }
+            try {
+              const attachments = await buildServerFollowUpEnqueueAttachments(
+                existingImages,
+                readyFiles,
+              );
+              await api.orchestration.dispatchCommand({
+                type: "thread.follow-up.enqueue",
+                commandId: newCommandId(),
+                threadId: settled.threadId,
+                itemId: FollowUpQueueItemId.make(newMessageId()),
+                promptText: stashedPrompt,
+                attachments,
+                modelSelection: stashModelSelection,
+                ...(activeSendCtx?.deliveryPriority !== undefined && stashDriver === "claudeAgent"
+                  ? { deliveryPriority: activeSendCtx.deliveryPriority }
+                  : {}),
+                ...(existingDraft?.axiomWebEnabled !== undefined && stashDriver === "axiom"
+                  ? { axiomWebEnabled: existingDraft.axiomWebEnabled }
+                  : {}),
+                ...(existingDraft?.axiomCommand !== undefined && stashDriver === "axiom"
+                  ? { axiomCommand: existingDraft.axiomCommand }
+                  : {}),
+                ...(existingDraft?.axiomMcpRevision !== undefined && stashDriver === "axiom"
+                  ? { axiomMcpRevision: existingDraft.axiomMcpRevision }
+                  : {}),
+                runtimeMode: pendingRevertThread.runtimeMode,
+                interactionMode: stashInteractionMode,
+                pauseQueue: true,
+                createdAt: new Date().toISOString(),
+              });
+            } catch (error) {
+              setThreadError(
+                settled.threadId,
+                describeSendFailureMessage(
+                  error,
+                  uiText(
+                    "Failed to stash composer draft into paused queue.",
+                    undefined,
+                    undefined,
+                    uiLocale,
+                  ),
+                ),
+                targetRef,
+              );
+              return;
+            }
+          } else {
+            const stashedItem: FollowUpQueueItem = {
+              id: newMessageId(),
+              environmentId: settled.environmentId,
+              threadId: settled.threadId,
+              queuedAt: new Date().toISOString(),
+              expanded: false,
+              blockedReason: null,
+              dispatchState: "pending",
+              promptText: stashedPrompt,
+              images: existingImages.map(cloneComposerImageForRetry),
+              files: readyFiles,
+              provider: stashDriver,
+              model: stashModelSelection.model,
+              providerModels: stashProviderModels,
+              promptEffort: activeSendCtx?.selectedPromptEffort ?? null,
+              modelSelection: stashModelSelection,
+              runtimeMode: pendingRevertThread.runtimeMode,
+              interactionMode: stashInteractionMode,
+              ...(activeSendCtx?.deliveryPriority !== undefined && stashDriver === "claudeAgent"
+                ? { deliveryPriority: activeSendCtx.deliveryPriority }
+                : {}),
+              ...(activeSendCtx?.subagentLimits !== undefined
+                ? { subagentLimits: activeSendCtx.subagentLimits }
+                : {}),
+              ...(activeSendCtx?.codexContextWindowOverride !== undefined
+                ? { codexContextWindowOverride: activeSendCtx.codexContextWindowOverride }
+                : {}),
+              ...(existingDraft?.axiomWebEnabled !== undefined && stashDriver === "axiom"
+                ? { axiomWebEnabled: existingDraft.axiomWebEnabled }
+                : {}),
+              ...(existingDraft?.axiomCommand !== undefined && stashDriver === "axiom"
+                ? { axiomCommand: existingDraft.axiomCommand }
+                : {}),
+              ...(existingDraft?.axiomMcpRevision !== undefined && stashDriver === "axiom"
+                ? { axiomMcpRevision: existingDraft.axiomMcpRevision }
+                : {}),
+            };
+            const saved = await persistFollowUpQueues(settled.environmentId, {
+              [settled.threadId]: [stashedItem],
+            });
+            if (!saved.ok) {
+              revokeQueuedFollowUpPreviewUrls(stashedItem);
+              setThreadError(settled.threadId, saved.error, targetRef);
+              return;
+            }
+            updateManualStopBarrier(settled.threadId, {
+              threadId: settled.threadId,
+              interruptedTurnId: pendingRevertThread.latestTurn?.turnId ?? null,
+              requestedAt: new Date().toISOString(),
+            });
+            setFollowUpQueueByThreadId((current) => ({
+              ...current,
+              [settled.threadId]: [...(current[settled.threadId] ?? []), stashedItem],
+            }));
+            remainingLocalItems = [...remainingLocalItems, stashedItem];
+          }
+        }
+        if (remainingLocalItems.length > 0) {
+          updateManualStopBarrier(settled.threadId, {
+            threadId: settled.threadId,
+            interruptedTurnId: pendingRevertThread.latestTurn?.turnId ?? null,
+            requestedAt: new Date().toISOString(),
+          });
+        }
+
+        draftStore.clearComposerContent(settled.draftTarget);
+        for (const image of existingImages) {
+          revokeBlobPreviewUrl(image.previewUrl);
+        }
+        draftStore.setPrompt(settled.draftTarget, settled.promptText);
+        if (settled.images.length > 0) {
+          draftStore.addImages(settled.draftTarget, settled.images);
+        }
+        transferredRevertedImages = true;
+        if (settled.files.length > 0) {
+          draftStore.setFiles(settled.draftTarget, settled.files);
+        }
+        flushComposerDraftPersistence();
+
+        if (
+          chatViewMountedRef.current &&
+          currentRouteThreadKeyRef.current === settled.routeThreadKey
+        ) {
+          promptRef.current = settled.promptText;
+          composerImagesRef.current =
+            useComposerDraftStore.getState().getComposerDraft(settled.draftTarget)?.images ?? [];
+          composerRef.current?.resetCursorState({
+            prompt: settled.promptText,
+            cursor: collapseExpandedComposerCursor(settled.promptText, settled.promptText.length),
+            detectTrigger: false,
+          });
+          scheduleComposerFocus();
+        }
+      } finally {
+        if (!transferredRevertedImages) {
+          for (const image of settled.images) {
+            revokeBlobPreviewUrl(image.previewUrl);
+          }
+        }
+        setIsRevertingCheckpoint(false);
+      }
+    })();
+  }, [
+    pendingRevert,
+    pendingRevertThread,
+    persistFollowUpQueues,
+    releaseServerEditHold,
+    scheduleComposerFocus,
+    setFollowUpQueueByThreadId,
+    setThreadError,
+    uiLocale,
+    updateManualStopBarrier,
+  ]);
 
   const persistQueueEditor = () => {
     if (!flushComposerDraftPersistence())
@@ -9631,7 +10124,7 @@ export default function ChatView(props: ChatViewProps) {
     if (typeof targetTurnCount !== "number") {
       return;
     }
-    void onRevertToTurnCountRef.current(targetTurnCount);
+    void onRevertToTurnCountRef.current({ messageId, turnCount: targetTurnCount });
   }, []);
 
   const [messageForkSelection, setMessageForkSelection] = useState<{
@@ -9822,6 +10315,19 @@ export default function ChatView(props: ChatViewProps) {
     ],
   );
 
+  // Share the composer's current-turn stream check with the theme host. A
+  // dangling assistant item from a prior turn must never animate this turn.
+  const streamingReply = useMemo(
+    () =>
+      timelineMessages.some(
+        (message) =>
+          message.role === "assistant" &&
+          message.streaming &&
+          message.turnId === activeLatestTurn?.turnId,
+      ),
+    [timelineMessages, activeLatestTurn?.turnId],
+  );
+
   const chatActivity = useMemo(
     () =>
       uiPresentation.deriveChatActivityPresentation({
@@ -9830,14 +10336,9 @@ export default function ChatView(props: ChatViewProps) {
         liveWork,
         turnId: activeLatestTurn?.turnId ?? null,
         running: isWorking,
-        preparing: isPreparingWorktree,
+        preparing: false,
         connecting: isComposerConnecting,
-        streaming: timelineMessages.some(
-          (message) =>
-            message.role === "assistant" &&
-            message.streaming &&
-            message.turnId === activeLatestTurn?.turnId,
-        ),
+        streaming: streamingReply,
         approvalCount: pendingApprovals.length,
         questionCount: pendingUserInputs.filter((question) => question.isBlocking).length,
       }),
@@ -9847,18 +10348,50 @@ export default function ChatView(props: ChatViewProps) {
       liveWork,
       activeLatestTurn?.turnId,
       isWorking,
-      isPreparingWorktree,
       isComposerConnecting,
-      timelineMessages,
+      streamingReply,
       pendingApprovals.length,
       pendingUserInputs,
       uiPresentation,
     ],
   );
 
-  if (!activeThread) {
-    return <NoActiveThreadState />;
-  }
+  const requestedSignals = useVisualSignals();
+  // Only fold detailed activity if a currently enabled plugin uses it. Token
+  // deltas leave the activity window and work log unchanged.
+  const visualTurnId =
+    phase === "running" &&
+    activeLatestTurn?.state === "running" &&
+    activeThread?.session?.activeTurnId === activeLatestTurn.turnId
+      ? activeLatestTurn.turnId
+      : null;
+  const turnActivity = useMemo(
+    () =>
+      deriveTurnActivity({
+        activities: threadActivities,
+        workLogEntries,
+        turnId: visualTurnId,
+        runtimeId: subagentRuntimeId,
+        running:
+          requestedSignals.has("tool") ||
+          requestedSignals.has("reasoning") ||
+          requestedSignals.has("compacting") ||
+          requestedSignals.has("resting") ||
+          requestedSignals.has("responding"),
+      }),
+    [threadActivities, workLogEntries, visualTurnId, subagentRuntimeId, requestedSignals],
+  );
+
+  const compactionPulse = useCompactionPulse(
+    threadActivities,
+    routeThreadKey,
+    requestedSignals.has("compacting") &&
+      (visualTurnId !== null ||
+        (!isWorking && !isComposerConnecting && activeThread?.session?.status === "ready"))
+      ? visualTurnId
+      : undefined,
+    subagentRuntimeId,
+  );
 
   const shouldRenderPlanSidebar = planSidebarOpen && hasPlanSidebarContent;
   // The former viewport breakpoint assumed one chat. Desk panes use their own
@@ -9877,8 +10410,8 @@ export default function ChatView(props: ChatViewProps) {
   );
   const subagentPolicyExplicitInstanceId =
     composerActiveProvider ??
-    activeThread.session?.providerInstanceId ??
-    activeThread.modelSelection.instanceId ??
+    activeThread?.session?.providerInstanceId ??
+    activeThread?.modelSelection.instanceId ??
     activeProject?.defaultModelSelection?.instanceId ??
     null;
   const subagentPolicyDriver =
@@ -9890,7 +10423,7 @@ export default function ChatView(props: ChatViewProps) {
     ) ??
     ProviderDriverKind.make("codex");
   const subagentPolicyLockedInstanceId =
-    activeThread.session?.providerInstanceId ?? activeThread.modelSelection.instanceId;
+    activeThread?.session?.providerInstanceId ?? activeThread?.modelSelection.instanceId;
   const subagentPolicyLockedContinuationGroupKey = lockedProvider
     ? (subagentPolicyEntries.find((entry) => entry.instanceId === subagentPolicyLockedInstanceId)
         ?.continuationGroupKey ?? null)
@@ -9898,8 +10431,8 @@ export default function ChatView(props: ChatViewProps) {
   const subagentPolicyInstanceId = resolveComposerProviderInstance({
     entries: subagentPolicyEntries,
     activeProvider: composerActiveProvider,
-    sessionInstanceId: activeThread.session?.providerInstanceId,
-    threadInstanceId: activeThread.modelSelection.instanceId,
+    sessionInstanceId: activeThread?.session?.providerInstanceId,
+    threadInstanceId: activeThread?.modelSelection.instanceId,
     defaultInstanceId: settings.defaultProviderInstanceId,
     projectInstanceId: activeProject?.defaultModelSelection?.instanceId,
     selectedProvider: subagentPolicyDriver,
@@ -9913,11 +10446,11 @@ export default function ChatView(props: ChatViewProps) {
   );
   const sessionRailSubagentConcurrency = deriveSubagentConcurrencyPresentation({
     provider: subagentPolicyDriver,
-    limits: composerSubagentLimits ?? activeThread.subagentLimits,
+    limits: composerSubagentLimits ?? activeThread?.subagentLimits,
     inheritedLimit: inheritedSubagentPolicy.limit,
     inheritedSource: inheritedSubagentPolicy.source,
     configuredLimit:
-      activeThread.session?.providerInstanceId === subagentPolicyInstanceId &&
+      activeThread?.session?.providerInstanceId === subagentPolicyInstanceId &&
       activeThread.session.provider === subagentPolicyDriver
         ? activeThread.session.maxConcurrentSubagents
         : undefined,
@@ -9926,39 +10459,6 @@ export default function ChatView(props: ChatViewProps) {
   const contextPolicyStatus = providerStatuses.find(
     (status) => status.instanceId === subagentPolicyInstanceId && status.driver === "codex",
   );
-  const sessionRailContextOverride =
-    subagentPolicyDriver === "codex"
-      ? deriveCodexContextWindowPresentation({
-          requested:
-            composerContextOverride !== undefined
-              ? composerContextOverride
-              : activeThread.codexContextWindowOverride,
-          inherited: inheritedCodexContextWindowOverride(
-            settings,
-            subagentPolicyInstanceId,
-            subagentPolicyDriver,
-          ),
-          requestedAutoCompactTokenLimit: requestedCodexAutoCompactTokenLimit(
-            settings,
-            subagentPolicyInstanceId,
-            subagentPolicyDriver,
-          ),
-          configured:
-            activeThread.session?.providerInstanceId === subagentPolicyInstanceId &&
-            activeThread.session.provider === "codex"
-              ? activeThread.session.codexContextWindowOverride
-              : undefined,
-          configuredAutoCompactTokenLimit:
-            activeThread.session?.providerInstanceId === subagentPolicyInstanceId &&
-            activeThread.session.provider === "codex"
-              ? activeThread.session.codexAutoCompactTokenLimit
-              : undefined,
-          canApplyWhenIdle:
-            contextPolicyStatus?.enabled === true &&
-            contextPolicyStatus.runtimeCapabilities?.codexContextWindow === true &&
-            contextPolicyStatus.runtimeCapabilities.codexContextCompaction === true,
-        })
-      : null;
   const sessionRailProviderInstanceId = subagentPolicyInstanceId;
   const sessionRailProviderStatus =
     subagentPolicyEntries.find((entry) => entry.instanceId === sessionRailProviderInstanceId)
@@ -9969,20 +10469,90 @@ export default function ChatView(props: ChatViewProps) {
     instanceId: sessionRailProviderInstanceId,
     configuredDriver: settings.providerInstances?.[sessionRailProviderInstanceId]?.driver,
     snapshot: sessionRailProviderStatus,
-    session: activeThread.session,
+    session: activeThread?.session ?? null,
   });
-  const sessionRailSelectedModel = deriveEffectiveComposerModelState({
-    draft: {
-      activeProvider: composerActiveProvider,
-      modelSelectionByProvider: composerQuotaModels ?? {},
-    },
-    providers: providerStatuses,
-    selectedProvider: sessionRailQuotaDriver ?? subagentPolicyDriver,
-    selectedInstanceId: sessionRailProviderInstanceId,
-    threadModelSelection: activeThread.modelSelection,
-    projectModelSelection: activeProject?.defaultModelSelection,
-    settings,
-  }).selectedModel;
+  const { selectedModel: sessionRailSelectedModel, modelOptions: sessionRailModelOptions } =
+    deriveEffectiveComposerModelState({
+      draft: {
+        activeProvider: composerActiveProvider,
+        modelSelectionByProvider: composerQuotaModels ?? {},
+      },
+      providers: providerStatuses,
+      selectedProvider: sessionRailQuotaDriver ?? subagentPolicyDriver,
+      selectedInstanceId: sessionRailProviderInstanceId,
+      threadModelSelection: activeThread?.modelSelection,
+      projectModelSelection: activeProject?.defaultModelSelection,
+      settings,
+    });
+  // Use the options the composer would actually dispatch. A fallback
+  // catalogue may retain a saved effort that a fresh native list supersedes.
+  // Codex has no prompt-injected effort, so the rail needs no text subscription.
+  const railCodexOptions =
+    subagentPolicyDriver === "codex"
+      ? (() => {
+          const input = {
+            provider: subagentPolicyDriver,
+            model: sessionRailSelectedModel,
+            models:
+              subagentPolicyEntries.find(
+                (entry) => entry.instanceId === sessionRailProviderInstanceId,
+              )?.models ?? [],
+            modelOptions: sessionRailModelOptions?.[sessionRailProviderInstanceId],
+          };
+          return getComposerProviderState({
+            ...input,
+            models: getComposerTraitModels({
+              ...input,
+              source: sessionRailProviderStatus?.codexModelCatalogSource,
+            }),
+            prompt: "",
+          }).modelOptionsForDispatch;
+        })()
+      : undefined;
+  const sessionRailContextOverride =
+    subagentPolicyDriver === "codex"
+      ? deriveCodexContextWindowPresentation({
+          requested:
+            composerContextOverride !== undefined
+              ? composerContextOverride
+              : activeThread?.codexContextWindowOverride,
+          inherited: inheritedCodexContextWindowOverride(
+            settings,
+            subagentPolicyInstanceId,
+            subagentPolicyDriver,
+          ),
+          requestedAutoCompactTokenLimit: requestedCodexAutoCompactTokenLimit(
+            settings,
+            subagentPolicyInstanceId,
+            subagentPolicyDriver,
+          ),
+          postTurn: codexPostTurnPreference(settings, subagentPolicyInstanceId, {
+            model: sessionRailSelectedModel,
+            options: railCodexOptions,
+            chatPercent:
+              composerPostTurnPercent !== undefined
+                ? composerPostTurnPercent
+                : activeThread?.codexPostTurnPercent,
+            supported:
+              contextPolicyStatus?.enabled === true &&
+              contextPolicyStatus.runtimeCapabilities?.codexPostTurnCompaction === true,
+          }),
+          configured:
+            activeThread?.session?.providerInstanceId === subagentPolicyInstanceId &&
+            activeThread.session.provider === "codex"
+              ? activeThread.session.codexContextWindowOverride
+              : undefined,
+          configuredAutoCompactTokenLimit:
+            activeThread?.session?.providerInstanceId === subagentPolicyInstanceId &&
+            activeThread.session.provider === "codex"
+              ? activeThread.session.codexAutoCompactTokenLimit
+              : undefined,
+          canApplyWhenIdle:
+            contextPolicyStatus?.enabled === true &&
+            contextPolicyStatus.runtimeCapabilities?.codexContextWindow === true &&
+            contextPolicyStatus.runtimeCapabilities.codexContextCompaction === true,
+        })
+      : null;
   const sessionRailRateLimits = shouldSurfaceProviderAccountRateLimits(sessionRailProviderStatus)
     ? (sessionRailProviderStatus?.accountRateLimits ?? null)
     : null;
@@ -9991,7 +10561,7 @@ export default function ChatView(props: ChatViewProps) {
       ? quotaConnectionStatus.phase === "connected"
       : savedRuntime?.connectionState === "connected";
   const sessionRailQuotaContext: ProviderQuotaContext | undefined =
-    sessionRailQuotaDriver === "claudeAgent"
+    activeThread && sessionRailQuotaDriver === "claudeAgent"
       ? {
           environmentId,
           selectedModel: sessionRailSelectedModel,
@@ -10009,13 +10579,64 @@ export default function ChatView(props: ChatViewProps) {
           connected: quotaConnected,
         }
       : undefined;
+  const isMobileRightDrawerOpen = mobileSessionSheetOpen || shouldRenderPlanSidebar;
+  // Share the rail's visible-only subscription with this pane. The mobile
+  // sheet may be in a portal, so ancestry alone cannot identify its chat.
+  // Switching themes must never open, close or change a quota subscription.
+  const railQuota = useProviderQuota(
+    sessionRailQuotaContext,
+    sessionRailVisible || (shouldUsePlanSidebarSheet && isMobileRightDrawerOpen),
+  );
+  const quotaWarning = useQuotaWarning({
+    connected:
+      !!activeThread &&
+      requestedSignals.has("quotaWarning") &&
+      quotaConnected &&
+      (sessionRailQuotaDriver === "claudeAgent" || sessionRailProviderStatus?.enabled === true),
+    sessionQuota: railQuota,
+    rateLimits: sessionRailQuotaDriver === "claudeAgent" ? null : sessionRailRateLimits,
+    selectedModel: sessionRailSelectedModel,
+    antigravity: sessionRailQuotaDriver === "gemini",
+  });
+  const paneVisualState = visualState(requestedSignals, {
+    ...turnActivity,
+    compacting: turnActivity.compacting || compactionPulse,
+    connecting: isComposerConnecting,
+    responding: visualTurnId !== null && streamingReply,
+    // A queued follow-up and an unresolved receipt for a previous turn are
+    // not live steering. Reuse only this pane's in-flight composer dispatches.
+    steering:
+      requestedSignals.has("steering") &&
+      visualTurnId !== null &&
+      steeringFollowUpViewItems.some((item) => {
+        const pending = pendingSteerDispatchByMessageId[item.id];
+        return (
+          pending?.environmentId === environmentId &&
+          pending.turnId === visualTurnId &&
+          pending.providerInstanceId === (activeThread?.session?.providerInstanceId ?? null) &&
+          pending.subagentRuntimeId === (subagentRuntimeId ?? null)
+        );
+      }),
+    subagents: (chatActivity?.agentCount ?? 0) > 0,
+    quotaWarning,
+    approval: pendingApprovals.length > 0,
+    question: pendingUserInputs.length > 0,
+    turnState: activeLatestTurn?.state,
+    settled: latestTurnSettled,
+    busy: isWorking || codexRecovery !== null,
+    backgroundWork: (chatActivity?.taskCount ?? 0) > 0,
+    hasError:
+      !!activeThread?.error ||
+      activeThread?.session?.status === "error" ||
+      (activeLatestTurn?.state === "interrupted" && !!activeThread?.session?.lastError),
+  });
   const shouldRenderRightColumn =
     (shouldRenderPlanSidebar && !shouldUsePlanSidebarSheet) || sessionRailVisible;
-  const isMobileRightDrawerOpen = mobileSessionSheetOpen || shouldRenderPlanSidebar;
   const sidebarContext = useOptionalSidebar();
   const sidebarOpenMobile = sidebarContext?.isMobile ? sidebarContext.openMobile : false;
   const rightDrawerSwipeHandlers = useHorizontalCanvasSwipe({
     enabled:
+      !!activeThread &&
       shouldUsePlanSidebarSheet &&
       (isMobile || hasOnScreenKeyboard) &&
       !sidebarOpenMobile &&
@@ -10030,8 +10651,11 @@ export default function ChatView(props: ChatViewProps) {
 
   const headerSwipeRef = useRef<{ startX: number; startY: number } | null>(null);
   const suppressHeaderClickRef = useRef(false);
+  const headerEnvironmentId = activeThread?.environmentId;
+  const headerProjectId = activeThread?.projectId;
   const cycleHeaderConversation = useCallback(
     (direction: "previous" | "next") => {
+      if (!activeThreadId || !headerEnvironmentId) return;
       const currentTabKey =
         props.routeKind === "draft" && props.draftId
           ? deskTabKey({ kind: "draft", draftId: props.draftId })
@@ -10072,32 +10696,32 @@ export default function ChatView(props: ChatViewProps) {
       if (props.routeKind !== "server") return;
       const scopedThreads = selectThreadsForEnvironment(
         useStore.getState(),
-        activeThread.environmentId,
+        headerEnvironmentId,
       ).filter(
         (candidate) =>
           candidate.archivedAt == null &&
-          (activeThread.projectId !== null
-            ? candidate.projectId === activeThread.projectId
+          (headerProjectId !== null
+            ? candidate.projectId === headerProjectId
             : candidate.projectId === null),
       );
       const sortedThreads = sortThreads(scopedThreads, "updated_at");
       if (sortedThreads.length <= 1) return;
-      const currentIndex = sortedThreads.findIndex((candidate) => candidate.id === activeThread.id);
+      const currentIndex = sortedThreads.findIndex((candidate) => candidate.id === activeThreadId);
       if (currentIndex === -1) return;
       const delta = direction === "next" ? 1 : -1;
       const nextThread =
         sortedThreads[(currentIndex + delta + sortedThreads.length) % sortedThreads.length];
-      if (!nextThread || nextThread.id === activeThread.id) return;
+      if (!nextThread || nextThread.id === activeThreadId) return;
       triggerHaptic("tick");
       void navigate({
         to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(scopeThreadRef(activeThread.environmentId, nextThread.id)),
+        params: buildThreadRouteParams(scopeThreadRef(headerEnvironmentId, nextThread.id)),
       });
     },
     [
-      activeThread.environmentId,
-      activeThread.id,
-      activeThread.projectId,
+      headerEnvironmentId,
+      activeThreadId,
+      headerProjectId,
       navigate,
       props.draftId,
       props.routeKind,
@@ -10148,13 +10772,16 @@ export default function ChatView(props: ChatViewProps) {
     headerSwipeRef.current = null;
   }, []);
 
+  if (!activeThread) {
+    return <NoActiveThreadState />;
+  }
+
   const headerControls = (
     <ChatHeader
       compact={Boolean(props.navigationSlot) && !props.navigationShowsTitle}
       activeThreadEnvironmentId={activeThread.environmentId}
       activeThreadTitle={activeThread.title}
       activeProjectName={activeProject?.name}
-      isGitRepo={isGitRepo}
       openInCwd={gitCwd}
       keybindings={keybindings}
       availableEditors={availableEditors}
@@ -10166,6 +10793,7 @@ export default function ChatView(props: ChatViewProps) {
     <div
       ref={paneElementRef}
       data-visual-running={phase === "running"}
+      data-visual-state={paneVisualState}
       className="group/chat-view flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background"
     >
       {/* Top bar — hidden while the mobile composer has the on-screen keyboard
@@ -10305,6 +10933,7 @@ export default function ChatView(props: ChatViewProps) {
               failedMessageEditDisabled={!composerDraftEmpty}
               resentMessageIds={resentMessageIds}
               awaitingDeliveryMessageIds={awaitingDeliveryMessageIds}
+              steerReceipts={steerReceipts}
               automaticRecoveryTurnId={
                 codexRecovery !== null ? (activeLatestTurn?.turnId ?? null) : null
               }
@@ -10425,7 +11054,6 @@ export default function ChatView(props: ChatViewProps) {
                   stopInFlight={stopInFlight}
                   isConnecting={isComposerConnecting}
                   isSendBusy={isSendBusy}
-                  isPreparingWorktree={isPreparingWorktree}
                   environmentUnavailable={activeEnvironmentUnavailableState}
                   activePendingApproval={activePendingApproval}
                   pendingApprovals={pendingApprovals}
@@ -10531,6 +11159,7 @@ export default function ChatView(props: ChatViewProps) {
             {sessionRailVisible ? (
               <SessionRail
                 isTurnRunning={phase === "running"}
+                visualState={paneVisualState}
                 codexRecovery={codexRecovery}
                 onStopCodexRecovery={() => void onInterrupt()}
                 codexRecoveryStopDisabled={activeEnvironmentUnavailable || stopInFlight}
@@ -10545,6 +11174,7 @@ export default function ChatView(props: ChatViewProps) {
                   sessionRailProviderStatus,
                 )}
                 quotaContext={sessionRailQuotaContext}
+                sessionQuota={railQuota}
                 geminiQuotaTarget={
                   quotaConnected
                     ? geminiQuotaTarget(environmentId, sessionRailProviderStatus)
@@ -10598,6 +11228,7 @@ export default function ChatView(props: ChatViewProps) {
             <SessionRail
               active={isMobileRightDrawerOpen}
               isTurnRunning={phase === "running"}
+              visualState={paneVisualState}
               codexRecovery={codexRecovery}
               onStopCodexRecovery={() => void onInterrupt()}
               codexRecoveryStopDisabled={activeEnvironmentUnavailable || stopInFlight}
@@ -10612,6 +11243,7 @@ export default function ChatView(props: ChatViewProps) {
                 sessionRailProviderStatus,
               )}
               quotaContext={sessionRailQuotaContext}
+              sessionQuota={railQuota}
               geminiQuotaTarget={
                 quotaConnected
                   ? geminiQuotaTarget(environmentId, sessionRailProviderStatus)

@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  detectSourceControlProviderFromRemoteUrl,
-  getChangeRequestTerminologyForKind,
-  resolveChangeRequestPresentation,
+  detectSourceControlProviderKindFromRemoteUrl,
+  normalizeGitRemoteUrl,
   selectSourceControlCloneUrl,
 } from "./sourceControl.ts";
 
@@ -43,54 +42,51 @@ describe("selectSourceControlCloneUrl", () => {
   });
 });
 
-describe("source control presentation", () => {
-  it("uses merge request terminology for GitLab", () => {
-    expect(getChangeRequestTerminologyForKind("gitlab")).toEqual({
-      shortLabel: "MR",
-      singular: "merge request",
-    });
+describe("normalizeGitRemoteUrl", () => {
+  it("canonicalizes equivalent GitHub remotes across protocol variants", () => {
+    expect(normalizeGitRemoteUrl("git@github.com:T3Tools/T3Code.git")).toBe(
+      "github.com/t3tools/t3code",
+    );
+    expect(normalizeGitRemoteUrl("https://github.com/T3Tools/T3Code.git")).toBe(
+      "github.com/t3tools/t3code",
+    );
+    expect(normalizeGitRemoteUrl("ssh://git@github.com/T3Tools/T3Code")).toBe(
+      "github.com/t3tools/t3code",
+    );
   });
 
-  it("uses pull request terminology for GitHub-compatible providers", () => {
-    expect(getChangeRequestTerminologyForKind("github")).toEqual({
-      shortLabel: "PR",
-      singular: "pull request",
-    });
-    expect(getChangeRequestTerminologyForKind("azure-devops")).toEqual({
-      shortLabel: "PR",
-      singular: "pull request",
-    });
-    expect(getChangeRequestTerminologyForKind("bitbucket")).toEqual({
-      shortLabel: "PR",
-      singular: "pull request",
-    });
+  it("preserves nested group paths for providers like GitLab", () => {
+    expect(normalizeGitRemoteUrl("git@gitlab.com:T3Tools/platform/T3Code.git")).toBe(
+      "gitlab.com/t3tools/platform/t3code",
+    );
+    expect(normalizeGitRemoteUrl("https://gitlab.com/T3Tools/platform/T3Code.git")).toBe(
+      "gitlab.com/t3tools/platform/t3code",
+    );
   });
 
-  it("falls back to generic change request copy for unknown providers", () => {
-    expect(
-      resolveChangeRequestPresentation({ kind: "unknown", name: "forge", baseUrl: "" }),
-    ).toEqual(
-      expect.objectContaining({
-        shortName: "change request",
-        longName: "change request",
-      }),
+  it("drops explicit ports from URL-shaped remotes", () => {
+    expect(normalizeGitRemoteUrl("https://gitlab.company.com:8443/team/project.git")).toBe(
+      "gitlab.company.com/team/project",
+    );
+    expect(normalizeGitRemoteUrl("ssh://git@gitlab.company.com:2222/team/project.git")).toBe(
+      "gitlab.company.com/team/project",
     );
   });
 });
 
-describe("detectSourceControlProviderFromRemoteUrl", () => {
+describe("detectSourceControlProviderKindFromRemoteUrl", () => {
   it("detects common source control hosts", () => {
-    expect(detectSourceControlProviderFromRemoteUrl("git@github.com:owner/repo.git")?.kind).toBe(
+    expect(detectSourceControlProviderKindFromRemoteUrl("git@github.com:owner/repo.git")).toBe(
       "github",
     );
+    expect(detectSourceControlProviderKindFromRemoteUrl("https://gitlab.com/group/repo.git")).toBe(
+      "gitlab",
+    );
     expect(
-      detectSourceControlProviderFromRemoteUrl("https://gitlab.com/group/repo.git")?.kind,
-    ).toBe("gitlab");
-    expect(
-      detectSourceControlProviderFromRemoteUrl("https://dev.azure.com/org/project/_git/repo")?.kind,
+      detectSourceControlProviderKindFromRemoteUrl("https://dev.azure.com/org/project/_git/repo"),
     ).toBe("azure-devops");
     expect(
-      detectSourceControlProviderFromRemoteUrl("git@bitbucket.org:workspace/repo.git")?.kind,
+      detectSourceControlProviderKindFromRemoteUrl("git@bitbucket.org:workspace/repo.git"),
     ).toBe("bitbucket");
   });
 });

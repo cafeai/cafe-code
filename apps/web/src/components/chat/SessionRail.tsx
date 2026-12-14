@@ -12,7 +12,11 @@ import { isLiveSubagentStatus, type SubagentRosterEntry } from "../subagents/Sub
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { ContextWindowDetails } from "./ContextWindowDetails";
-import { useProviderQuota, type ProviderQuotaContext } from "./useProviderQuota";
+import {
+  useProviderQuota,
+  type ProviderQuotaContext,
+  type ProviderQuotaState,
+} from "./useProviderQuota";
 import type { GeminiQuotaTarget } from "./useGeminiQuotaRefresh";
 import type { SubagentConcurrencyPresentation } from "../../subagentConcurrency";
 import type { CodexContextWindowPresentation } from "../../codexContextWindow";
@@ -157,6 +161,7 @@ export function CodexRecoveryNotice(props: {
 
 interface SessionRailProps {
   readonly isTurnRunning?: boolean;
+  readonly visualState?: string | undefined;
   readonly plan: ComposerTaskProgressPlan | null | undefined;
   readonly subagents?: ReadonlyArray<WorkLogEntry>;
   readonly onOpenSubagentDetail?:
@@ -166,6 +171,7 @@ interface SessionRailProps {
   readonly rateLimits?: ServerProviderAccountRateLimits | null | undefined;
   readonly showAntigravityQuotaStatus?: boolean | undefined;
   readonly quotaContext?: ProviderQuotaContext | undefined;
+  readonly sessionQuota?: ProviderQuotaState | undefined;
   readonly geminiQuotaTarget?: GeminiQuotaTarget | undefined;
   readonly usageResetAction?: ReactNode;
   readonly subagentConcurrency?: SubagentConcurrencyPresentation | null;
@@ -184,7 +190,13 @@ export const SessionRail = memo(
   forwardRef<HTMLDivElement, SessionRailProps>(function SessionRail(props, ref) {
     const uiLocale = useUiLocale();
 
-    const sessionQuota = useProviderQuota(props.quotaContext, props.active ?? true);
+    // A standalone rail owns its subscription. A chat supplies the very same
+    // observation to the rail and the pane, including a portaled mobile rail.
+    const localQuota = useProviderQuota(
+      props.sessionQuota ? undefined : props.quotaContext,
+      props.active ?? true,
+    );
+    const sessionQuota = props.active === false ? localQuota : (props.sessionQuota ?? localQuota);
     const plan = props.plan;
     const hasPlan = Boolean(plan && plan.steps.length > 0);
     const subagents = (props.subagents ?? []).filter(
@@ -202,6 +214,7 @@ export const SessionRail = memo(
         tabIndex={-1}
         data-session-rail="true"
         data-visual-running={props.isTurnRunning ?? false}
+        data-visual-state={props.visualState}
         className={cn(
           // Docking slides the rail in from its edge (docs/style-guide.md §8).
           "flex min-h-0 w-full flex-1 animate-enter-from-end flex-col outline-none",

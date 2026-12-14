@@ -7,7 +7,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { page } from "vitest/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  GLOBAL_MCP_PROVIDER_KINDS,
   GlobalMcpServerId,
+  ThreadId,
   GlobalMcpServerName,
   type GlobalMcpListResult,
   type GlobalMcpProbeResult,
@@ -17,12 +22,15 @@ import {
 } from "@cafecode/contracts";
 import { getUiLocale, setUiLocale } from "@cafecode/shared/i18n";
 import { ownNotificationFixture } from "../notificationFixture.test.fixture";
+import { ComposerConnectors } from "../chat/ComposerConnectors";
+import type { ConnectorContext } from "./ConnectorList";
 import { GlobalMcpSettings } from "./GlobalMcpSettings";
 
 const harness = vi.hoisted(() => ({
   backendUrl: "http://127.0.0.1:3774/",
   openExternal: vi.fn<(_url: string) => Promise<void>>(),
-  listGlobalMcp: vi.fn<() => Promise<GlobalMcpListResult>>(),
+  listGlobalMcp:
+    vi.fn<(input?: Pick<ConnectorContext, "session">) => Promise<GlobalMcpListResult>>(),
   saveGlobalMcp: vi.fn<(input: GlobalMcpSaveInput) => Promise<GlobalMcpServerSummary>>(),
   deleteGlobalMcp: vi.fn<(input: { id: string }) => Promise<{ deleted: boolean }>>(),
   setGlobalMcpEnabled:
@@ -70,11 +78,31 @@ const NOW = "2026-12-01T00:00:00.000Z";
 const originalLocale = getUiLocale();
 let fixture: ReturnType<typeof ownNotificationFixture>;
 
-function mount() {
+function mount(picker?: NonNullable<ConnectorContext["session"]>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return fixture.mount(
     <QueryClientProvider client={client}>
-      <GlobalMcpSettings />
+      {picker ? (
+        <ComposerConnectors
+          environmentId={EnvironmentId.make("test-local")}
+          provider={ProviderDriverKind.make("codex")}
+          displayName="Codex Personal"
+          instanceId={ProviderInstanceId.make(picker.instanceId)}
+          connected
+          threadId={picker.threadId}
+          session={{
+            provider: ProviderDriverKind.make("codex"),
+            providerInstanceId: ProviderInstanceId.make(picker.instanceId),
+            status: "ready",
+            orchestrationStatus: "ready",
+            createdAt: NOW,
+            updatedAt: NOW,
+            subagentRuntimeId: picker.runtimeId,
+          }}
+        />
+      ) : (
+        <GlobalMcpSettings />
+      )}
     </QueryClientProvider>,
   );
 }
@@ -196,6 +224,81 @@ describe("GlobalMcpSettings", () => {
     setUiLocale(originalLocale);
   });
 
+  it("distinguishes live revisions and reviews connector setup for the selected provider before saving", async () => {
+    const session = {
+      threadId: ThreadId.make("thread-1"),
+      runtimeId: "00da3e48-58d5-4c6c-b704-2f631f8e4a21",
+      instanceId: "codex-personal",
+    };
+    const current = makeHttpServer({ oauthStatus: "connected" });
+    const changed = makeHttpServer({
+      id: GlobalMcpServerId.make("srv_2"),
+      name: GlobalMcpServerName.make("calendar"),
+      oauthStatus: "connected",
+    });
+    harness.servers = [current, changed];
+    // Keep the opening snapshot fixed through the post-save refetch. Newly
+    // saved servers cannot become available in an existing provider session.
+    harness.listGlobalMcp.mockImplementation(async () => ({
+      canManage: true,
+      servers: [...harness.servers],
+      sessionSelection: [
+        { id: current.id, updatedAt: current.updatedAt },
+        { id: changed.id, updatedAt: "2026-11-30T00:00:00.000Z" },
+      ],
+    }));
+    await mount(session);
+    expect(harness.listGlobalMcp).not.toHaveBeenCalled();
+    await fixture.run(() => page.getByRole("button", { name: "Connectors", exact: true }).click());
+
+    const button = (name: string | RegExp) => page.getByRole("button", { name });
+    const click = (name: string | RegExp) => fixture.run(() => button(name).click());
+    await expect.element(button("This chat")).toHaveAttribute("aria-pressed", "true");
+    expect(harness.listGlobalMcp).toHaveBeenCalledWith({ session });
+    await expect.element(button(/example\s*In session/)).toBeVisible();
+    await expect.element(button(/calendar\s*Update pending/)).toBeVisible();
+
+    // The catalogue opens a review form. Simply browsing must not sign in,
+    // run commands or mutate the user's existing server configuration.
+    await click("Browse");
+    await expect.element(button(/^Linear/)).toBeVisible();
+    expect(harness.probeGlobalMcp).not.toHaveBeenCalled();
+    await click(/^Linear/);
+    const input = page.getByLabelText("URL, command, or JSON");
+    await expect.element(input).toHaveValue("https://mcp.linear.app/mcp");
+    await expect.element(page.getByRole("checkbox", { name: "Codex" })).toBeChecked();
+    await expect.element(page.getByRole("checkbox", { name: "Claude" })).not.toBeChecked();
+    await click("Cancel");
+    await click("Paste setup");
+    await fixture.run(() =>
+      input.fill(
+        JSON.stringify({
+          mcpServers: { notes: { command: "notes-mcp", args: ["--stdio"] } },
+        }),
+      ),
+    );
+    await expect.element(page.getByLabelText("Server name")).toHaveValue("notes");
+    expect(harness.saveGlobalMcp).not.toHaveBeenCalled();
+    expect(harness.setGlobalMcpEnabled).not.toHaveBeenCalled();
+    expect(harness.deleteGlobalMcp).not.toHaveBeenCalled();
+
+    await click("Add server");
+    await expect.element(button(/notes\s*Outside session/)).toBeVisible();
+    expect(harness.saveGlobalMcp).toHaveBeenCalledTimes(1);
+    expect(harness.saveGlobalMcp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "notes",
+        transport: "stdio",
+        command: "notes-mcp",
+        args: ["--stdio"],
+        disabledProviders: GLOBAL_MCP_PROVIDER_KINDS.filter((kind) => kind !== "codex"),
+      }),
+    );
+    expect(harness.testGlobalMcp).not.toHaveBeenCalled();
+    expect(harness.startGlobalMcpOAuth).not.toHaveBeenCalled();
+    expect(harness.openExternal).not.toHaveBeenCalled();
+  });
+
   it("auto-detects OAuth remote URL, signs in on add, tests tools, toggles, and deletes", async () => {
     await mount();
     await expect.element(page.getByText("No MCP servers added yet.")).toBeVisible();
@@ -203,7 +306,12 @@ describe("GlobalMcpSettings", () => {
     // Only one Add server button exists on the page, and Advanced stays collapsed initially.
     expect(page.getByRole("button", { name: /Add .*server/i }).elements()).toHaveLength(1);
     await fixture.run(() => page.getByRole("button", { name: "Add server" }).click());
-    await expect.element(page.getByText("Enabled providers")).not.toBeInTheDocument();
+    // Settings keeps the global defaults, while composer setup selects just the current provider.
+    await expect.element(page.getByRole("checkbox", { name: "Claude" })).toBeChecked();
+    await expect.element(page.getByRole("checkbox", { name: "Codex" })).toBeChecked();
+    await expect
+      .element(page.getByRole("button", { name: "Advanced" }))
+      .toHaveAttribute("aria-expanded", "false");
 
     // Paste a remote URL -> auto-fills name, probes auth, and upgrades CTA to "Add & sign in".
     await fixture.run(() =>
@@ -248,11 +356,39 @@ describe("GlobalMcpSettings", () => {
     expect(harness.setGlobalMcpEnabled).toHaveBeenCalledWith({ id: "srv_1", enabled: false });
     await fixture.run(() => page.getByRole("button", { name: "Sign out" }).click());
     expect(harness.disconnectGlobalMcpOAuth).toHaveBeenCalledWith({ id: "srv_1" });
+    await expect.element(page.getByText("list_issues")).not.toBeInTheDocument();
     await fixture.run(() => page.getByRole("button", { name: "Delete example" }).click());
     expect(harness.deleteGlobalMcp).toHaveBeenCalledWith({ id: "srv_1" });
     await expect.element(page.getByText("No MCP servers added yet.")).toBeVisible();
   });
 
+  it("keeps the confirmed prefix of a batch visible without retrying uncertain writes", async () => {
+    await mount();
+    harness.saveGlobalMcp
+      .mockResolvedValueOnce(makeHttpServer({ name: GlobalMcpServerName.make("docs") }))
+      .mockRejectedValueOnce(new Error("lost acknowledgement"));
+    await fixture.run(() => page.getByRole("button", { name: "Add server" }).click());
+    await fixture.run(() =>
+      page.getByLabelText("URL, command, or JSON").fill(
+        JSON.stringify({
+          mcpServers: {
+            docs: { url: "https://mcp.example.com/docs" },
+            tasks: { command: "tasks" },
+            notes: { command: "notes" },
+          },
+        }),
+      ),
+    );
+    await fixture.run(() => page.getByRole("button", { name: "Import 3 servers" }).click());
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByText("Saved", { exact: true })).toBeVisible();
+    await expect.element(dialog.getByText("Unconfirmed", { exact: true })).toBeVisible();
+    await expect.element(dialog.getByText("Not attempted", { exact: true })).toBeVisible();
+    await expect
+      .element(dialog.getByRole("button", { name: "Import 3 servers" }))
+      .not.toBeInTheDocument();
+    expect(harness.saveGlobalMcp).toHaveBeenCalledTimes(2);
+  });
   it("auto-detects local stdio commands, static header URLs, and pasted JSON in the single input", async () => {
     await mount();
 

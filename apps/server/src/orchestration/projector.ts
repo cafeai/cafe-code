@@ -499,6 +499,9 @@ export function projectEvent(
             ...(payload.codexContextWindowOverride !== undefined
               ? { codexContextWindowOverride: payload.codexContextWindowOverride }
               : {}),
+            ...(payload.codexPostTurnPercent !== undefined
+              ? { codexPostTurnPercent: payload.codexPostTurnPercent }
+              : {}),
             runtimeMode: DEFAULT_RUNTIME_MODE,
             interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
             branch: payload.branch,
@@ -659,6 +662,9 @@ export function projectEvent(
             ...(payload.codexContextWindowOverride !== undefined
               ? { codexContextWindowOverride: payload.codexContextWindowOverride }
               : {}),
+            ...(payload.codexPostTurnPercent !== undefined
+              ? { codexPostTurnPercent: payload.codexPostTurnPercent }
+              : {}),
             ...(payload.branch !== undefined ? { branch: payload.branch } : {}),
             ...(payload.worktreePath !== undefined ? { worktreePath: payload.worktreePath } : {}),
             updatedAt: payload.updatedAt,
@@ -796,6 +802,9 @@ export function projectEvent(
                 : {}),
               ...(payload.codexContextWindowOverride !== undefined
                 ? { codexContextWindowOverride: payload.codexContextWindowOverride }
+                : {}),
+              ...(payload.codexPostTurnPercent !== undefined
+                ? { codexPostTurnPercent: payload.codexPostTurnPercent }
                 : {}),
               runtimeMode: DEFAULT_RUNTIME_MODE,
               interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -1415,7 +1424,11 @@ export function projectEvent(
             payload.item,
           ].toSorted(compareQueuedFollowUps);
           const paused =
-            payload.resumeQueue === true ? false : (thread.followUpQueuePaused ?? false);
+            payload.pauseQueue === true
+              ? true
+              : payload.resumeQueue === true
+                ? false
+                : (thread.followUpQueuePaused ?? false);
           return {
             ...nextBase,
             threads: updateThreadWithFollowUpState(
