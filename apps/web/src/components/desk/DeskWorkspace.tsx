@@ -77,7 +77,9 @@ import { isMacPlatform } from "../../lib/utils";
 import { isElectron } from "../../env";
 import { useMacDesktopTitlebar } from "../../hooks/useMacDesktopTitlebar";
 import { useDeskTabMetadata, readDeskTabMetadata } from "./useDeskTabMetadata";
-import { useDeskChatActions } from "./useDeskChatActions";
+import { useDeskChatActions, useDeskDeletionLabel } from "./useDeskChatActions";
+import { useDelayedFlag } from "../../hooks/useDelayedFlag";
+import { Spinner } from "../ui/spinner";
 import { useDeskOpenActions } from "./useDeskOpenActions";
 import {
   deskDropEdge,
@@ -379,6 +381,8 @@ function ChatTab({
   const uiLocale = useUiLocale();
 
   const meta = useDeskTabMetadata(target);
+  const deletionLabel = useDeskDeletionLabel(meta.threadRef);
+  const showDeleting = useDelayedFlag(Boolean(deletionLabel));
   const dispatch = useDeskStore((s) => s.dispatch);
   const selected = group.activeTabKey === tabKey;
   const drag = useDraggable({
@@ -413,11 +417,13 @@ function ChatTab({
         {...drag.attributes}
         className="desk-tab"
         role="tab"
+        aria-description={deletionLabel}
+        aria-busy={deletionLabel ? true : undefined}
         aria-selected={selected}
         tabIndex={selected || (group.activeTabKey === null && index === 0) ? 0 : -1}
         data-desk-tab-key={tabKey}
         data-preview={group.previewTabKey === tabKey}
-        title={`${meta.title}${meta.projectName ? ` · ${meta.projectName}` : ""}`}
+        title={`${meta.title}${meta.projectName ? ` · ${meta.projectName}` : ""}${deletionLabel ? ` · ${deletionLabel}` : ""}`}
         onClick={() => {
           dispatch({ type: "select", tabKey });
           focusTabAfterSelection(tabKey);
@@ -455,7 +461,11 @@ function ChatTab({
         }}
       >
         {/* Same status vocabulary as the sidebar rows and project rows. */}
-        <ThreadStatusLabel status={meta.status} />
+        {deletionLabel && showDeleting ? (
+          <Spinner aria-hidden="true" className="size-3.5" />
+        ) : (
+          <ThreadStatusLabel status={meta.status} />
+        )}
         <span className="desk-tab-title">{meta.title}</span>
       </button>
       <Tooltip>

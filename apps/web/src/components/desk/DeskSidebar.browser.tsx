@@ -1180,46 +1180,79 @@ describe("Desk sidebar", () => {
     expect(mocks.confirm).not.toHaveBeenCalled();
   });
 
-  it("deduplicates permanent deletion while consent or the purge acknowledgement is pending", async () => {
-    const { screen } = await setup();
+  it("shows confirmed deletion only on the affected chat and deduplicates pending requests", async (context) => {
+    const fixture = createDeskActionFixture(context);
+    const peer = summary("Another chat");
+    const { dispatch } = useDeskStore.getState();
+    dispatch({ type: "open", target: chat });
+    dispatch({ type: "open", target: targetFor(peer) });
+    const { screen } = await fixture.mount([
+      summary("Chat fixture", { id: chat.threadRef.threadId }),
+      peer,
+    ]);
     const row = screen.getByRole("button", { name: "Chat fixture", exact: true });
-    const open = () =>
-      row
-        .element()
-        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    const other = screen.getByRole("button", { name: peer.title, exact: true });
+    const open = () => fixture.input(() => row.click({ button: "right" }));
+    // Release the synthetic dialog and purge even if a preceding assertion fails.
     let consent!: (accepted: boolean) => void;
-    mocks.confirm.mockImplementationOnce(
-      () =>
-        new Promise<boolean>((resolve) => {
-          consent = resolve;
-        }),
-    );
-    mocks.showMenu.mockResolvedValue("delete-forever");
-    open();
-    await expect.poll(() => mocks.confirm.mock.calls.length).toBe(1);
-    open();
-    await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(2);
-    expect(mocks.confirm).toHaveBeenCalledOnce();
-    expect(mocks.delete).not.toHaveBeenCalled();
-    consent(false);
-    await vi.waitFor(() => expect(mocks.confirm.mock.results[0]?.value).resolves.toBe(false));
     let finishPurge!: () => void;
-    mocks.hardDelete.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          finishPurge = resolve;
-        }),
-    );
-    open();
-    await expect.poll(() => mocks.hardDelete.mock.calls.length).toBe(1);
-    open();
-    await expect.poll(() => mocks.showMenu.mock.calls.length).toBe(4);
-    expect(mocks.delete).toHaveBeenCalledOnce();
-    expect(mocks.hardDelete).toHaveBeenCalledOnce();
-    finishPurge();
-    await expect
-      .poll(() => Object.values(useDeskStore.getState().desk.groups).flatMap((group) => group.tabs))
-      .not.toContain(deskTabKey(chat));
+    const decision = new Promise<boolean>((resolve) => {
+      consent = resolve;
+    });
+    const purge = new Promise<void>((resolve) => {
+      finishPurge = resolve;
+    });
+    const release = () => {
+      consent(false);
+      finishPurge();
+    };
+    context.signal.addEventListener("abort", release, { once: true });
+    try {
+      mocks.confirm.mockReturnValueOnce(decision);
+      mocks.hardDelete.mockReturnValueOnce(purge);
+      mocks.showMenu.mockResolvedValue("delete-forever");
+      await open();
+      await expect.poll(() => mocks.confirm.mock.calls.length).toBe(1);
+      await open();
+      expect(mocks.showMenu.mock.calls[1]?.[0]).toContainEqual({
+        id: "delete-forever",
+        label: "Delete permanently…",
+        destructive: true,
+        disabled: true,
+      });
+      expect(row.element().hasAttribute("aria-busy")).toBe(false);
+      expect(mocks.confirm).toHaveBeenCalledOnce();
+      expect(mocks.delete).not.toHaveBeenCalled();
+      consent(false);
+      await decision;
+
+      await open();
+      await expect.poll(() => mocks.hardDelete.mock.calls.length).toBe(1);
+      await expect.element(row).toHaveAttribute("aria-busy", "true");
+      await expect.element(row.getByText("Deleting chat…")).toBeVisible();
+      expect(other.element().hasAttribute("aria-busy")).toBe(false);
+      await open();
+      expect(mocks.showMenu.mock.calls[3]?.[0]).toContainEqual({
+        id: "delete-forever",
+        label: "Deleting chat…",
+        destructive: true,
+        disabled: true,
+      });
+      expect(mocks.confirm).toHaveBeenCalledTimes(2);
+      expect(mocks.delete).toHaveBeenCalledOnce();
+      expect(mocks.hardDelete).toHaveBeenCalledOnce();
+      finishPurge();
+      await expect
+        .poll(() =>
+          Object.values(useDeskStore.getState().desk.groups).flatMap((group) => group.tabs),
+        )
+        .not.toContain(deskTabKey(chat));
+      await expect.element(other).toBeInTheDocument();
+    } finally {
+      release();
+      context.signal.removeEventListener("abort", release);
+      await fixture.cleanup();
+    }
   });
 
   it.for(["archive", "delete"] as const)(

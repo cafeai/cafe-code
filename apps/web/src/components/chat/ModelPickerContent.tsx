@@ -87,7 +87,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
    * model set but are free to diverge via customModels).
    */
   modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
-  /** True while the picker-open catalogue refresh is in flight. */
+  /** Browsing starts discovery without selecting an account for dispatch. */
+  onBrowseInstance?: (instanceId: ProviderInstanceId) => void;
+  /** True while a picker catalogue refresh is in flight. */
   refreshing?: boolean;
   layout?: "popover" | "sheet";
   onRequestClose?: () => void;
@@ -105,6 +107,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     keybindings: providedKeybindings,
     modelOptionsByInstance,
     instanceEntries,
+    onBrowseInstance,
     onInstanceModelChange,
   } = props;
   const [searchQuery, setSearchQuery] = useState("");
@@ -138,11 +141,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const handleSelectInstance = useCallback(
     (instanceId: ProviderInstanceId | "favorites") => {
       setSelectedInstanceId(instanceId);
+      if (instanceId !== "favorites") onBrowseInstance?.(instanceId);
       window.requestAnimationFrame(() => {
         focusSearchInput();
       });
     },
-    [focusSearchInput],
+    [focusSearchInput, onBrowseInstance],
   );
 
   useLayoutEffect(() => {

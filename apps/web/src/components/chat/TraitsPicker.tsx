@@ -18,6 +18,7 @@ import {
 import { memo, useCallback, useState } from "react";
 import type { VariantProps } from "class-variance-authority";
 import { ChevronDownIcon } from "lucide-react";
+import { Spinner } from "../ui/spinner";
 import { Button, buttonVariants } from "../ui/button";
 import {
   Menu,
@@ -264,6 +265,7 @@ export function getTraitsTriggerEffortLabel(
 }
 
 export interface TraitsMenuContentProps {
+  persistentCheck?: { checking: boolean; retry: () => void } | undefined;
   provider: ProviderDriverKind;
   providerInstanceId?: ProviderInstanceId;
   models: ReadonlyArray<ServerProviderModel>;
@@ -287,6 +289,7 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
   modelOptions,
   allowPromptInjectedEffort = true,
   section = "all",
+  persistentCheck,
   ...persistence
 }: TraitsMenuContentProps & TraitsPersistence) {
   const uiLocale = useUiLocale();
@@ -464,6 +467,21 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
                 </MenuRadioItem>
               ))}
             </MenuRadioGroup>
+            {descriptor.id === "reasoningEffort" && persistentCheck ? (
+              persistentCheck.checking ? (
+                <div
+                  role="status"
+                  className="flex items-center gap-2 px-2 py-1.5 text-muted-foreground text-xs"
+                >
+                  <Spinner aria-hidden="true" className="size-3.5" />
+                  {uiText("Checking Persistent…", undefined, undefined, uiLocale)}
+                </div>
+              ) : (
+                <MenuItem inset closeOnClick={false} onClick={persistentCheck.retry}>
+                  {uiText("Retry Persistent check", undefined, undefined, uiLocale)}
+                </MenuItem>
+              )
+            ) : null}
           </MenuGroup>
         </div>
       ))}

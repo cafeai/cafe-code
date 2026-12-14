@@ -3,7 +3,7 @@ import {
   type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
 } from "@cafecode/contracts";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { VariantProps } from "class-variance-authority";
 import { ChevronDownIcon } from "lucide-react";
 import { uiText } from "@cafecode/shared/i18n";
@@ -60,8 +60,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const uiLocale = useUiLocale();
   const useBottomDrawer = useHasOnScreenKeyboard();
   const [uncontrolledIsMenuOpen, setUncontrolledIsMenuOpen] = useState(false);
-  const [refreshingRequest, setRefreshingRequest] = useState<number | null>(null);
-  const refreshRequestRef = useRef(0);
+  const [pendingRefreshes, setPendingRefreshes] = useState(0);
+  const requestedInstances = useRef(new Set<ProviderInstanceId>());
   const isMenuOpen = props.open ?? uncontrolledIsMenuOpen;
   const wasMenuOpenRef = useRef(false);
   const isDisabled = props.disabled;
@@ -107,29 +107,50 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     };
   }, [isMenuOpen]);
 
+  // The account that opens the picker need not own the chosen model. Request
+  // each visited account at most once per open, including when the user returns
+  // to a row after its request settled. The live provider feed owns the result.
+  const refreshOnce = useCallback(
+    (instanceId: ProviderInstanceId) => {
+      const requested = requestedInstances.current;
+      if (!isMenuOpen || isDisabled || !requestModelsRefresh || requested.has(instanceId)) return;
+      requested.add(instanceId);
+      const pending = requestModelsRefresh(instanceId);
+      if (!(pending instanceof Promise)) return;
+      setPendingRefreshes((count) => count + 1);
+      // Keep progress visible until all overlapping reads settle. A response
+      // belonging to a previous opening cannot clear the new indicator.
+      const settle = () => {
+        if (requestedInstances.current === requested) setPendingRefreshes((count) => count - 1);
+      };
+      pending.then(settle, settle);
+    },
+    [isMenuOpen, isDisabled, requestModelsRefresh],
+  );
+
   useEffect(() => {
     const wasOpen = wasMenuOpenRef.current;
     wasMenuOpenRef.current = isMenuOpen;
-    if (!wasOpen && isMenuOpen && !isDisabled) {
-      // Match Codex 0.152's picker-open model/list refresh without holding the
-      // popover closed. Existing props remain rendered while the bounded
-      // server request runs, so selection, keyboard highlight, and stale
-      // options survive both latency and failure.
-      const pending = requestModelsRefresh?.(activeInstanceId);
-      if (pending instanceof Promise) {
-        // Presentation only: the request itself stays single-flight per open.
-        // A later open's request supersedes this one's indicator.
-        const request = ++refreshRequestRef.current;
-        setRefreshingRequest(request);
-        const settle = () =>
-          setRefreshingRequest((current) => (current === request ? null : current));
-        pending.then(settle, settle);
-      }
+    if (!wasOpen && isMenuOpen) refreshOnce(activeInstanceId);
+    if (wasOpen && !isMenuOpen) {
+      requestedInstances.current = new Set();
+      setPendingRefreshes(0);
     }
-  }, [activeInstanceId, isDisabled, isMenuOpen, requestModelsRefresh]);
+  }, [activeInstanceId, isMenuOpen, refreshOnce]);
+
+  const refreshBrowsedCodex = useCallback(
+    (instanceId: ProviderInstanceId) => {
+      const entry = props.instanceEntries.find((candidate) => candidate.instanceId === instanceId);
+      if (entry?.driverKind === "codex" && entry.enabled && entry.isAvailable)
+        refreshOnce(instanceId);
+    },
+    [props.instanceEntries, refreshOnce],
+  );
 
   const handleInstanceModelChange = (instanceId: ProviderInstanceId, model: string) => {
     if (props.disabled) return;
+    // Favorites, search and shortcuts may skip the account rail entirely.
+    refreshBrowsedCodex(instanceId);
     props.onInstanceModelChange(instanceId, model);
     setIsMenuOpen(false);
   };
@@ -206,7 +227,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       instanceEntries={props.instanceEntries}
       {...(props.keybindings ? { keybindings: props.keybindings } : {})}
       modelOptionsByInstance={props.modelOptionsByInstance}
-      refreshing={refreshingRequest !== null}
+      refreshing={pendingRefreshes > 0}
+      onBrowseInstance={refreshBrowsedCodex}
       layout={layout}
       onRequestClose={() => setIsMenuOpen(false)}
       onInstanceModelChange={handleInstanceModelChange}

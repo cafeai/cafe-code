@@ -23,6 +23,7 @@ import {
   getTraitsTriggerEffortLabel,
   shouldRenderTraitsControls,
   TraitsMenuContent,
+  type TraitsMenuContentProps,
   TraitsPicker,
 } from "./TraitsPicker";
 
@@ -45,6 +46,7 @@ export type ComposerProviderState = {
 };
 
 type TraitsRenderInput = {
+  persistentCheck?: TraitsMenuContentProps["persistentCheck"];
   provider: ProviderDriverKind;
   providerInstanceId: ProviderInstanceId;
   threadRef?: ScopedThreadRef;
@@ -209,6 +211,7 @@ function renderTraitsControl(
       model={model}
       modelOptions={modelOptions}
       section={section}
+      persistentCheck={input.persistentCheck}
       prompt={prompt}
       onPromptChange={onPromptChange}
     />

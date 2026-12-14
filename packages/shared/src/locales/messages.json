@@ -13,7 +13,7 @@
   },
   " (pending)": {
     "message": " (pending)",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1666"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1648"]
   },
   " (required)": {
     "message": " (required)",
@@ -83,14 +83,14 @@
     "locations": [
       "apps/web/src/attachments/providerImagePolicy.ts:130",
       "apps/web/src/attachments/providerImagePolicy.ts:144",
-      "apps/web/src/components/chat/ChatComposer.tsx:3420"
+      "apps/web/src/components/chat/ChatComposer.tsx:3418"
     ]
   },
   "''{name}'' uses an image format not supported by this provider. Use PNG, JPEG, or WebP.": {
     "message": "''{name}'' uses an image format not supported by this provider. Use PNG, JPEG, or WebP.",
     "locations": [
       "apps/web/src/attachments/providerImagePolicy.ts:119",
-      "apps/web/src/components/chat/ChatComposer.tsx:3410"
+      "apps/web/src/components/chat/ChatComposer.tsx:3408"
     ]
   },
   "'<1m'": {
@@ -115,19 +115,19 @@
   },
   "/compact": {
     "message": "/compact",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2112"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2109"]
   },
   "/goal": {
     "message": "/goal",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2128"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2125"]
   },
   "/model": {
     "message": "/model",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2101"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2098"]
   },
   "1 follow-up requeued": {
     "message": "1 follow-up requeued",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:522"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:523"]
   },
   "1 of <slot1></slot1>": {
     "message": "1 of <slot1></slot1>",
@@ -135,15 +135,15 @@
   },
   "1 steer needs attention": {
     "message": "1 steer needs attention",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:516"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:517"]
   },
   "1 steer waiting for compaction": {
     "message": "1 steer waiting for compaction",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:519"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:520"]
   },
   "1 steer waiting for review": {
     "message": "1 steer waiting for review",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:521"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:522"]
   },
   "12-hour": {
     "message": "12-hour",
@@ -303,7 +303,7 @@
   },
   "About context-window overrides": {
     "message": "About context-window overrides",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:65"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:67"]
   },
   "About cost estimates": {
     "message": "About cost estimates",
@@ -452,7 +452,7 @@
   "Accepted": {
     "message": "Accepted",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:470",
+      "apps/web/src/components/chat/ChatComposer.tsx:471",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1938"
     ]
   },
@@ -479,10 +479,25 @@
     "message": "Account default",
     "locations": [
       "apps/web/src/codexContextWindow.ts:103",
-      "apps/web/src/components/chat/CodexContextWindowControl.tsx:294",
       "apps/web/src/components/chat/SubagentConcurrencyControl.tsx:249",
       "apps/web/src/subagentConcurrency.ts:160"
     ]
+  },
+  "Account default · Native": {
+    "message": "Account default · Native",
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:331"]
+  },
+  "Account default · {percent}% after replies": {
+    "message": "Account default · {percent}% after replies",
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:332"]
+  },
+  "Account default · {tokens} tokens": {
+    "message": "Account default · {tokens} tokens",
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:341"]
+  },
+  "Account limit · {tokens} tokens": {
+    "message": "Account limit · {tokens} tokens",
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:324"]
   },
   "Account on hold": {
     "message": "Account on hold",
@@ -539,7 +554,7 @@
   },
   "Activate group {value0}": {
     "message": "Activate group {value0}",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:571"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:582"]
   },
   "Active": {
     "message": "Active",
@@ -772,11 +787,11 @@
   },
   "After final replies · {percent}% pending support": {
     "message": "After final replies · {percent}% pending support",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:133"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:135"]
   },
   "After final replies · {percent}% requested": {
     "message": "After final replies · {percent}% requested",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:127"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:129"]
   },
   "After reload, this may already have been delivered. Check the chat before sending or removing it.": {
     "message": "After reload, this may already have been delivered. Check the chat before sending or removing it.",
@@ -853,7 +868,7 @@
   },
   "All Desk chats": {
     "message": "All Desk chats",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:665"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:676"]
   },
   "All supported providers": {
     "message": "All supported providers",
@@ -1110,7 +1125,7 @@
   },
   "Applies only to extended Astra 6.3 chats on Persistent.": {
     "message": "Applies only to extended Astra 6.3 chats on Persistent.",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:214"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:265"]
   },
   "Applies to new sessions across all chats on the selected providers.": {
     "message": "Applies to new sessions across all chats on the selected providers.",
@@ -1150,7 +1165,7 @@
   },
   "Approve or decline to continue": {
     "message": "Approve or decline to continue",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4563"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4561"]
   },
   "Approximate active CPU time for the Cafe Code server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves.": {
     "message": "Approximate active CPU time for the Cafe Code server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves.",
@@ -1172,7 +1187,7 @@
   },
   "Archive chat": {
     "message": "Archive chat",
-    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:36"]
+    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:57"]
   },
   "Archive {value0}": {
     "message": "Archive {value0}",
@@ -1226,19 +1241,19 @@
   },
   "Ask anything · $ skills · / commands": {
     "message": "Ask anything · $ skills · / commands",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4582"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4580"]
   },
   "Ask anything · / commands": {
     "message": "Ask anything · / commands",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4588"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4586"]
   },
   "Ask anything…": {
     "message": "Ask anything…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4253"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4251"]
   },
   "Ask for follow-up changes…": {
     "message": "Ask for follow-up changes…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4580"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4578"]
   },
   "Ask permissions": {
     "message": "Ask permissions",
@@ -1267,7 +1282,7 @@
   },
   "Attach files after answering plan questions.": {
     "message": "Attach files after answering plan questions.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3528"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3526"]
   },
   "Attach files or images": {
     "message": "Attach files or images",
@@ -1588,6 +1603,10 @@
   "Blank follows your Codex settings and model defaults.": {
     "message": "Blank follows your Codex settings and model defaults.",
     "locations": ["apps/web/src/components/settings/ProviderInstanceCard.tsx:788"]
+  },
+  "Blank or Reset uses {target}.": {
+    "message": "Blank or Reset uses {target}.",
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:358"]
   },
   "Blank reuses your existing grok login.": {
     "message": "Blank reuses your existing grok login.",
@@ -2066,7 +2085,7 @@
   },
   "Cancel editing": {
     "message": "Cancel editing",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4400"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4398"]
   },
   "Cancel new keybinding": {
     "message": "Cancel new keybinding",
@@ -2174,7 +2193,7 @@
   },
   "Chat groups": {
     "message": "Chat groups",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1476"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1486"]
   },
   "Chat history": {
     "message": "Chat history",
@@ -2201,7 +2220,7 @@
     "message": "Chat title",
     "locations": [
       "apps/web/src/components/Sidebar.tsx:691",
-      "apps/web/src/components/desk/DeskSidebar.tsx:342"
+      "apps/web/src/components/desk/DeskSidebar.tsx:345"
     ]
   },
   "Chat title can''t be empty": {
@@ -2319,12 +2338,12 @@
     "message": "Check the chat's connection and current activity before trying again.",
     "locations": [
       "apps/web/src/components/Sidebar.tsx:1226",
-      "apps/web/src/components/desk/useDeskChatActions.ts:157"
+      "apps/web/src/components/desk/useDeskChatActions.ts:181"
     ]
   },
   "Check the connection and Trash before trying again. The action was not automatically repeated.": {
     "message": "Check the connection and Trash before trying again. The action was not automatically repeated.",
-    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:151"]
+    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:175"]
   },
   "Check the connection and try again.": {
     "message": "Check the connection and try again.",
@@ -2397,6 +2416,10 @@
   "Checked {time}": {
     "message": "Checked {time}",
     "locations": ["apps/web/src/components/sidebar/SidebarDevBadge.tsx:162"]
+  },
+  "Checking Persistent…": {
+    "message": "Checking Persistent…",
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:477"]
   },
   "Checking branch hash.": {
     "message": "Checking branch hash.",
@@ -2550,11 +2573,11 @@
   },
   "Claude commands load once this chat connects.": {
     "message": "Claude commands load once this chat connects.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4346"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4344"]
   },
   "Claude commands unavailable. Reopen to retry, or type one.": {
     "message": "Claude commands unavailable. Reopen to retry, or type one.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4355"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4353"]
   },
   "Claude configuration needs attention": {
     "message": "Claude configuration needs attention",
@@ -2618,15 +2641,15 @@
   "Clear": {
     "message": "Clear",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:687",
+      "apps/web/src/components/chat/ChatComposer.tsx:688",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:433",
-      "apps/web/src/components/desk/DeskSidebar.tsx:828",
+      "apps/web/src/components/desk/DeskSidebar.tsx:839",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:315"
     ]
   },
   "Clear Desk filter": {
     "message": "Clear Desk filter",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:812"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:823"]
   },
   "Clear Task Atrium errors": {
     "message": "Clear Task Atrium errors",
@@ -2638,7 +2661,7 @@
   },
   "Clear desk": {
     "message": "Clear desk",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:824"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:835"]
   },
   "Clear saved end date": {
     "message": "Clear saved end date",
@@ -2745,7 +2768,8 @@
     "locations": [
       "apps/web/src/components/CommandPalette.tsx:1806",
       "apps/web/src/components/Sidebar.tsx:614",
-      "apps/web/src/components/desk/DeskSidebar.tsx:254",
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:479",
+      "apps/web/src/components/desk/DeskSidebar.tsx:255",
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:277",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:478",
       "apps/web/src/components/settings/GlobalMcpSettings.tsx:2170",
@@ -2765,11 +2789,11 @@
   },
   "Close all tabs": {
     "message": "Close all tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1144"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1154"]
   },
   "Close all tabs in group": {
     "message": "Close all tabs in group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1138"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1148"]
   },
   "Close an open tab and try again.": {
     "message": "Close an open tab and try again.",
@@ -2785,7 +2809,7 @@
   },
   "Close idle chats": {
     "message": "Close idle chats",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:833"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:844"]
   },
   "Close image preview": {
     "message": "Close image preview",
@@ -2796,7 +2820,7 @@
   },
   "Close other tabs": {
     "message": "Close other tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1092"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1102"]
   },
   "Close plan sidebar": {
     "message": "Close plan sidebar",
@@ -2805,27 +2829,27 @@
   "Close tab": {
     "message": "Close tab",
     "locations": [
-      "apps/web/src/components/desk/DeskSidebar.tsx:223",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1086"
+      "apps/web/src/components/desk/DeskSidebar.tsx:224",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1096"
     ]
   },
   "Close tab (chat keeps running)": {
     "message": "Close tab (chat keeps running)",
     "locations": [
-      "apps/web/src/components/desk/DeskSidebar.tsx:447",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:474"
+      "apps/web/src/components/desk/DeskSidebar.tsx:458",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:484"
     ]
   },
   "Close tab {value0}": {
     "message": "Close tab {value0}",
     "locations": [
-      "apps/web/src/components/desk/DeskSidebar.tsx:433",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:466"
+      "apps/web/src/components/desk/DeskSidebar.tsx:444",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:476"
     ]
   },
   "Close tabs to the right": {
     "message": "Close tabs to the right",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1098"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1108"]
   },
   "Close this account's Cafe chats before changing its native sign-in.": {
     "message": "Close this account's Cafe chats before changing its native sign-in.",
@@ -2861,7 +2885,7 @@
   "Codex chooses when to compact.": {
     "message": "Codex chooses when to compact.",
     "locations": [
-      "apps/web/src/components/chat/CodexContextWindowControl.tsx:229",
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:280",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:946"
     ]
   },
@@ -2875,6 +2899,7 @@
       "apps/web/src/codexContextWindow.ts:105",
       "apps/web/src/codexContextWindow.ts:268",
       "apps/web/src/codexContextWindow.ts:272",
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:340",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:769"
     ]
   },
@@ -2888,15 +2913,15 @@
   },
   "Codex is compacting the active turn; Cafe Code will retry this steer automatically when compaction finishes.": {
     "message": "Codex is compacting the active turn; Cafe Code will retry this steer automatically when compaction finishes.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:579"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:580"]
   },
   "Codex is compacting this turn. Your message is preserved while delivery waits.": {
     "message": "Codex is compacting this turn. Your message is preserved while delivery waits.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:489"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:490"]
   },
   "Codex is reviewing the active turn; Cafe Code will send this follow-up automatically when the active turn is ready.": {
     "message": "Codex is reviewing the active turn; Cafe Code will send this follow-up automatically when the active turn is ready.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:588"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:589"]
   },
   "Codex limits spawned agents that stay open.": {
     "message": "Codex limits spawned agents that stay open.",
@@ -2908,11 +2933,11 @@
   },
   "Codex received your message and hasn''t picked it up yet.": {
     "message": "Codex received your message and hasn''t picked it up yet.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:481"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:482"]
   },
   "Codex received your message. Waiting for it to pick it up.": {
     "message": "Codex received your message. Waiting for it to pick it up.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:473"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:474"]
   },
   "Codex recovery cancelled": {
     "message": "Codex recovery cancelled",
@@ -2948,7 +2973,7 @@
   },
   "Collapse queued message": {
     "message": "Collapse queued message",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:824"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:825"]
   },
   "Collapse {value0}": {
     "message": "Collapse {value0}",
@@ -2972,21 +2997,21 @@
     "message": "Combined attachments exceed the 80MB limit.",
     "locations": [
       "apps/web/src/attachments/providerImagePolicy.ts:172",
-      "apps/web/src/components/chat/ChatComposer.tsx:3458"
+      "apps/web/src/components/chat/ChatComposer.tsx:3456"
     ]
   },
   "Combined attachments exceed this provider's {limit} limit.": {
     "message": "Combined attachments exceed this provider's {limit} limit.",
     "locations": [
       "apps/web/src/attachments/providerImagePolicy.ts:174",
-      "apps/web/src/components/chat/ChatComposer.tsx:3459"
+      "apps/web/src/components/chat/ChatComposer.tsx:3457"
     ]
   },
   "Combined images exceed this provider's {limit} limit.": {
     "message": "Combined images exceed this provider's {limit} limit.",
     "locations": [
       "apps/web/src/attachments/providerImagePolicy.ts:161",
-      "apps/web/src/components/chat/ChatComposer.tsx:3447"
+      "apps/web/src/components/chat/ChatComposer.tsx:3445"
     ]
   },
   "Command": {
@@ -3068,7 +3093,7 @@
   },
   "Compact conversation context (between turns)": {
     "message": "Compact conversation context (between turns)",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2113"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2110"]
   },
   "Compacted": {
     "message": "Compacted",
@@ -3089,6 +3114,14 @@
   "Compaction could not start": {
     "message": "Compaction could not start",
     "locations": ["apps/web/src/workLogPresentation.ts:282"]
+  },
+  "Compaction limit": {
+    "message": "Compaction limit",
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:352"]
+  },
+  "Compaction limit…": {
+    "message": "Compaction limit…",
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1781"]
   },
   "Compaction mode": {
     "message": "Compaction mode",
@@ -3179,7 +3212,7 @@
   },
   "Composer tools": {
     "message": "Composer tools",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3948"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3946"]
   },
   "Composer: Steer Active Turn": {
     "message": "Composer: Steer Active Turn",
@@ -3455,7 +3488,7 @@
   "Context used (%)": {
     "message": "Context used (%)",
     "locations": [
-      "apps/web/src/components/chat/CodexContextWindowControl.tsx:320",
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:412",
       "apps/web/src/components/chat/CodexPostTurnControl.tsx:66",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:958"
     ]
@@ -3463,13 +3496,13 @@
   "Context window": {
     "message": "Context window",
     "locations": [
-      "apps/web/src/components/chat/CodexContextWindowControl.tsx:271",
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:353",
       "apps/web/src/components/chat/ContextWindowDetails.tsx:86"
     ]
   },
   "Context window (tokens)": {
     "message": "Context window (tokens)",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:280"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:367"]
   },
   "Context window and provider quota details.": {
     "message": "Context window and provider quota details.",
@@ -3493,7 +3526,7 @@
   },
   "Context window…": {
     "message": "Context window…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1786"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1777"]
   },
   "Continue": {
     "message": "Continue",
@@ -3620,7 +3653,7 @@
     "locations": [
       "apps/web/src/components/Sidebar.logic.ts:74",
       "apps/web/src/components/Sidebar.tsx:1308",
-      "apps/web/src/components/desk/useDeskChatActions.ts:34"
+      "apps/web/src/components/desk/useDeskChatActions.ts:55"
     ]
   },
   "Copy code": {
@@ -3957,7 +3990,7 @@
   },
   "Could not finish the chat action": {
     "message": "Could not finish the chat action",
-    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:148"]
+    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:172"]
   },
   "Could not insert. Your draft is unchanged.": {
     "message": "Could not insert. Your draft is unchanged.",
@@ -4141,7 +4174,7 @@
   },
   "Could not rename this chat. Check the connection and press Enter to retry.": {
     "message": "Could not rename this chat. Check the connection and press Enter to retry.",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:199"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:200"]
   },
   "Could not repair chat": {
     "message": "Could not repair chat",
@@ -4217,9 +4250,13 @@
     "message": "Could not save this chat''s subagent limit. Try again when connected.",
     "locations": ["apps/web/src/components/chat/SubagentConcurrencyControl.tsx:278"]
   },
+  "Could not save this chat’s compaction limit.": {
+    "message": "Could not save this chat’s compaction limit.",
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:461"]
+  },
   "Could not save this chat’s context override. Try again when connected.": {
     "message": "Could not save this chat’s context override. Try again when connected.",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:349"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:467"]
   },
   "Could not save this environment. Try again.": {
     "message": "Could not save this environment. Try again.",
@@ -4693,11 +4730,11 @@
   },
   "Daybreak is unavailable for this account and model. Turn the saved setting off to continue.": {
     "message": "Daybreak is unavailable for this account and model. Turn the saved setting off to continue.",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:519"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:537"]
   },
   "Daybreak level": {
     "message": "Daybreak level",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:377"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:380"]
   },
   "Daybreak off": {
     "message": "Daybreak off",
@@ -4833,7 +4870,7 @@
   },
   "Delete chat \"{title}\" permanently?": {
     "message": "Delete chat \"{title}\" permanently?",
-    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:117"]
+    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:138"]
   },
   "Delete forever": {
     "message": "Delete forever",
@@ -4856,7 +4893,7 @@
   },
   "Delete permanently…": {
     "message": "Delete permanently…",
-    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:40"]
+    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:61"]
   },
   "Delete provider instance {value0}": {
     "message": "Delete provider instance {value0}",
@@ -4904,6 +4941,13 @@
     "message": "Deleted {deleted} · From group \"{title}\"",
     "locations": ["apps/web/src/components/settings/ChatHistorySettings.tsx:882"]
   },
+  "Deleting chat…": {
+    "message": "Deleting chat…",
+    "locations": [
+      "apps/web/src/components/desk/useDeskChatActions.ts:40",
+      "apps/web/src/components/desk/useDeskChatActions.ts:61"
+    ]
+  },
   "Delivery failed. Review and retry sending.": {
     "message": "Delivery failed. Review and retry sending.",
     "locations": ["apps/web/src/lib/serverFollowUpQueue.ts:146"]
@@ -4948,7 +4992,7 @@
   },
   "Desk open chats": {
     "message": "Desk open chats",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:720"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:731"]
   },
   "Desktop": {
     "message": "Desktop",
@@ -5368,11 +5412,11 @@
   },
   "Draft attachment could not be saved locally and may be lost on navigation.": {
     "message": "Draft attachment could not be saved locally and may be lost on navigation.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4516"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4514"]
   },
   "Draft attachment may not persist": {
     "message": "Draft attachment may not persist",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4500"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4498"]
   },
   "Drag to resize sidebar": {
     "message": "Drag to resize sidebar",
@@ -5383,7 +5427,7 @@
     "locations": [
       "apps/web/src/components/Sidebar.logic.ts:71",
       "apps/web/src/components/Sidebar.tsx:1300",
-      "apps/web/src/components/desk/useDeskChatActions.ts:30"
+      "apps/web/src/components/desk/useDeskChatActions.ts:51"
     ]
   },
   "Duplicated from": {
@@ -5423,7 +5467,7 @@
     "locations": [
       "apps/desktop/src/window/DesktopApplicationMenu.ts:190",
       "apps/web/src/components/chat/AxiomMcpControl.tsx:221",
-      "apps/web/src/components/chat/ChatComposer.tsx:777",
+      "apps/web/src/components/chat/ChatComposer.tsx:778",
       "apps/web/src/components/chat/MessagesTimeline.tsx:2535",
       "apps/web/src/components/chat/ScheduledFollowups.tsx:424",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:437",
@@ -5465,7 +5509,7 @@
   },
   "Edit queued message": {
     "message": "Edit queued message",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:908"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:909"]
   },
   "Edit secret": {
     "message": "Edit secret",
@@ -5507,7 +5551,7 @@
   },
   "Editing queued message. Your draft is saved.": {
     "message": "Editing queued message. Your draft is saved.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4374"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4372"]
   },
   "Editor: Open Favorite": {
     "message": "Editor: Open Favorite",
@@ -5573,7 +5617,7 @@
   },
   "Enable and sign in to this Codex account to discover skills.": {
     "message": "Enable and sign in to this Codex account to discover skills.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2291"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2288"]
   },
   "Enable chat completion notifications": {
     "message": "Enable chat completion notifications",
@@ -5663,9 +5707,9 @@
   "Enlarge the window to restore all groups": {
     "message": "Enlarge the window to restore all groups",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1497",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1511",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:713"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1507",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1521",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:723"
     ]
   },
   "Enlarge {alt}": {
@@ -5744,7 +5788,7 @@
   "Enter a positive whole token count within the supported numeric range.": {
     "message": "Enter a positive whole token count within the supported numeric range.",
     "locations": [
-      "apps/web/src/components/chat/CodexContextWindowControl.tsx:301",
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:388",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:779"
     ]
   },
@@ -5790,7 +5834,7 @@
   "Enter a whole number from 1 to 100.": {
     "message": "Enter a whole number from 1 to 100.",
     "locations": [
-      "apps/web/src/components/chat/CodexContextWindowControl.tsx:331",
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:424",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:975"
     ]
   },
@@ -5918,7 +5962,7 @@
   },
   "Estimate for the saved effective context choice at the next safe opening, not a currently applied or native-reported threshold. Uses the reviewed default total-scope 90% ceiling and any lower explicit compaction request. Actual model caps, accounting scope and buffers may differ.": {
     "message": "Estimate for the saved effective context choice at the next safe opening, not a currently applied or native-reported threshold. Uses the reviewed default total-scope 90% ceiling and any lower explicit compaction request. Actual model caps, accounting scope and buffers may differ.",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:39"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:41"]
   },
   "Estimated cost": {
     "message": "Estimated cost",
@@ -5992,11 +6036,11 @@
   },
   "Expand composer": {
     "message": "Expand composer",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4248"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4246"]
   },
   "Expand composer tools": {
     "message": "Expand composer tools",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3949"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3947"]
   },
   "Expand diagram": {
     "message": "Expand diagram",
@@ -6008,7 +6052,7 @@
   },
   "Expand queued message": {
     "message": "Expand queued message",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:825"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:826"]
   },
   "Expand stacked notices": {
     "message": "Expand stacked notices",
@@ -6141,7 +6185,7 @@
       "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:230",
       "apps/web/src/components/chat/ScheduledFollowups.tsx:121",
       "apps/web/src/components/chat/WorkflowTasks.tsx:24",
-      "apps/web/src/components/desk/DeskSidebar.tsx:668",
+      "apps/web/src/components/desk/DeskSidebar.tsx:679",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1959",
       "apps/web/src/subagent-activity.ts:43"
     ]
@@ -6496,11 +6540,11 @@
   },
   "Filter": {
     "message": "Filter",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:767"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:778"]
   },
   "Filter Desk chats by status": {
     "message": "Filter Desk chats by status",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:763"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:774"]
   },
   "Filter by provider": {
     "message": "Filter by provider",
@@ -6598,13 +6642,13 @@
   "Focus group": {
     "message": "Focus group",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1197",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:714"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1207",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:724"
     ]
   },
   "Focus {value0}": {
     "message": "Focus {value0}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:707"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:717"]
   },
   "Follow-up created.": {
     "message": "Follow-up created.",
@@ -6616,7 +6660,7 @@
   },
   "Follow-up requeued after provider steer rejection": {
     "message": "Follow-up requeued after provider steer rejection",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:564"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:565"]
   },
   "Follow-up saved.": {
     "message": "Follow-up saved.",
@@ -6628,7 +6672,7 @@
   },
   "Follow-up steering into active turn": {
     "message": "Follow-up steering into active turn",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:701"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:702"]
   },
   "Follows your accent color.": {
     "message": "Follows your accent color.",
@@ -6653,10 +6697,6 @@
   "For this chat (1–64). Blank uses the account default.": {
     "message": "For this chat (1–64). Blank uses the account default.",
     "locations": ["apps/web/src/components/chat/SubagentConcurrencyControl.tsx:221"]
-  },
-  "For this chat. Blank uses the account default.": {
-    "message": "For this chat. Blank uses the account default.",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:273"]
   },
   "Force Reload": {
     "message": "Force Reload",
@@ -6945,8 +6985,8 @@
   "Group name": {
     "message": "Group name",
     "locations": [
-      "apps/web/src/components/desk/DeskSidebar.tsx:547",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1596"
+      "apps/web/src/components/desk/DeskSidebar.tsx:558",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1606"
     ]
   },
   "Group projects": {
@@ -6963,7 +7003,7 @@
   },
   "Groups organize open chats without moving their projects.": {
     "message": "Groups organize open chats without moving their projects.",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1572"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1582"]
   },
   "HEAD": {
     "message": "HEAD",
@@ -7553,7 +7593,7 @@
   },
   "Keep open": {
     "message": "Keep open",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1076"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1086"]
   },
   "Keep schedule": {
     "message": "Keep schedule",
@@ -7581,7 +7621,7 @@
   },
   "Keeps working across multiple steps and can use substantially more tokens.": {
     "message": "Keeps working across multiple steps and can use substantially more tokens.",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:444"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:447"]
   },
   "Key removed.": {
     "message": "Key removed.",
@@ -7904,7 +7944,7 @@
     "message": "Loading…",
     "locations": [
       "apps/web/src/components/ThreadMetadataDialog.tsx:195",
-      "apps/web/src/components/chat/ChatComposer.tsx:608",
+      "apps/web/src/components/chat/ChatComposer.tsx:609",
       "apps/web/src/components/chat/MessagesTimeline.tsx:3672",
       "apps/web/src/components/chat/MessagesTimeline.tsx:4208",
       "apps/web/src/components/visualizations/InlineMcpAppBridge.tsx:312",
@@ -8077,7 +8117,7 @@
   },
   "Matching context counts do not prove that the compaction request was applied. Missing or different recorded requests remain pending; unknown runtime support does not promise idle adoption.": {
     "message": "Matching context counts do not prove that the compaction request was applied. Missing or different recorded requests remain pending; unknown runtime support does not promise idle adoption.",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:45"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:47"]
   },
   "Matrix": {
     "message": "Matrix",
@@ -8140,7 +8180,7 @@
   },
   "Merge into {group}": {
     "message": "Merge into {group}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1166"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1176"]
   },
   "Mermaid diagram": {
     "message": "Mermaid diagram",
@@ -8206,7 +8246,7 @@
   },
   "Minimize composer tools": {
     "message": "Minimize composer tools",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3950"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3948"]
   },
   "Mobile": {
     "message": "Mobile",
@@ -8252,13 +8292,13 @@
   },
   "Model picker": {
     "message": "Model picker",
-    "locations": ["apps/web/src/components/chat/ProviderModelPicker.tsx:232"]
+    "locations": ["apps/web/src/components/chat/ProviderModelPicker.tsx:254"]
   },
   "Model settings": {
     "message": "Model settings",
     "locations": [
       "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:686",
-      "apps/web/src/components/chat/TraitsPicker.tsx:579"
+      "apps/web/src/components/chat/TraitsPicker.tsx:597"
     ]
   },
   "Model slugs must be {value0} characters or less.": {
@@ -8355,14 +8395,14 @@
   },
   "Move tab to {group}": {
     "message": "Move tab to {group}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1122"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1132"]
   },
   "Move to Trash": {
     "message": "Move to Trash",
     "locations": [
       "apps/web/src/components/Sidebar.logic.ts:86",
       "apps/web/src/components/Sidebar.tsx:1317",
-      "apps/web/src/components/desk/useDeskChatActions.ts:37",
+      "apps/web/src/components/desk/useDeskChatActions.ts:58",
       "apps/web/src/components/settings/ChatHistorySettings.tsx:330",
       "apps/web/src/components/settings/ChatHistorySettings.tsx:440"
     ]
@@ -8379,7 +8419,7 @@
     "locations": [
       "apps/web/src/components/Sidebar.logic.ts:72",
       "apps/web/src/components/Sidebar.tsx:1305",
-      "apps/web/src/components/desk/useDeskChatActions.ts:33"
+      "apps/web/src/components/desk/useDeskChatActions.ts:54"
     ]
   },
   "Move up": {
@@ -8393,8 +8433,8 @@
   "Move {value0} group": {
     "message": "Move {value0} group",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:356",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:357"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:358",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:359"
     ]
   },
   "Move {value0} up": {
@@ -8432,7 +8472,7 @@
   },
   "Native default": {
     "message": "Native default",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:502"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:520"]
   },
   "Native request ID": {
     "message": "Native request ID",
@@ -8487,7 +8527,7 @@
   },
   "Needs you": {
     "message": "Needs you",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:666"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:677"]
   },
   "Needs your approval": {
     "message": "Needs your approval",
@@ -8563,7 +8603,7 @@
   },
   "New chat in active tab group": {
     "message": "New chat in active tab group",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:746"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:757"]
   },
   "New chat in {value0}": {
     "message": "New chat in {value0}",
@@ -8601,7 +8641,7 @@
   },
   "New group from tabs to the right": {
     "message": "New group from tabs to the right",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1114"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1124"]
   },
   "New model": {
     "message": "New model",
@@ -8852,12 +8892,12 @@
   },
   "No matching chats": {
     "message": "No matching chats",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:840"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:851"]
   },
   "No matching command.": {
     "message": "No matching command.",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:2304",
+      "apps/web/src/components/chat/ChatComposer.tsx:2301",
       "apps/web/src/components/chat/ComposerCommandMenu.tsx:197"
     ]
   },
@@ -8879,11 +8919,11 @@
   },
   "No models found": {
     "message": "No models found",
-    "locations": ["apps/web/src/components/chat/ModelPickerContent.tsx:711"]
+    "locations": ["apps/web/src/components/chat/ModelPickerContent.tsx:715"]
   },
   "No open chats": {
     "message": "No open chats",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:1026"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:1037"]
   },
   "No orchestrator data.": {
     "message": "No orchestrator data.",
@@ -8975,7 +9015,7 @@
   "No skills found. Try / to browse provider commands.": {
     "message": "No skills found. Try / to browse provider commands.",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:2297",
+      "apps/web/src/components/chat/ChatComposer.tsx:2294",
       "apps/web/src/components/chat/ComposerCommandMenu.tsx:186"
     ]
   },
@@ -9264,7 +9304,7 @@
   "Off": {
     "message": "Off",
     "locations": [
-      "apps/web/src/components/chat/TraitsPicker.tsx:509",
+      "apps/web/src/components/chat/TraitsPicker.tsx:527",
       "apps/web/src/components/settings/AmbianceSettings.tsx:405",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:867",
       "apps/web/src/components/settings/SettingsPanels.tsx:127",
@@ -9299,7 +9339,7 @@
   "On": {
     "message": "On",
     "locations": [
-      "apps/web/src/components/chat/TraitsPicker.tsx:506",
+      "apps/web/src/components/chat/TraitsPicker.tsx:524",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:863"
     ]
   },
@@ -9387,7 +9427,7 @@
   },
   "Open a chat": {
     "message": "Open a chat",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1404"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1414"]
   },
   "Open a file from this command": {
     "message": "Open a file from this command",
@@ -9408,8 +9448,8 @@
   "Open chats": {
     "message": "Open chats",
     "locations": [
-      "apps/web/src/components/desk/DeskSidebar.tsx:731",
-      "apps/web/src/components/desk/DeskSidebar.tsx:740"
+      "apps/web/src/components/desk/DeskSidebar.tsx:742",
+      "apps/web/src/components/desk/DeskSidebar.tsx:751"
     ]
   },
   "Open diagnostics": {
@@ -9496,7 +9536,7 @@
   },
   "Open tabs": {
     "message": "Open tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1616"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1626"]
   },
   "Open the Cafe Code releases page in your browser to install the DMG.": {
     "message": "Open the Cafe Code releases page in your browser to install the DMG.",
@@ -9953,7 +9993,7 @@
   "Paused": {
     "message": "Paused",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:663",
+      "apps/web/src/components/chat/ChatComposer.tsx:664",
       "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:40",
       "apps/web/src/components/chat/ScheduledFollowups.tsx:92",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:59"
@@ -10016,11 +10056,11 @@
   },
   "Persistent (saved)": {
     "message": "Persistent (saved)",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:251"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:252"]
   },
   "Persistent is saved. Codex has not confirmed the available efforts yet.": {
     "message": "Persistent is saved. Codex has not confirmed the available efforts yet.",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:385"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:388"]
   },
   "Personal": {
     "message": "Personal",
@@ -10060,7 +10100,7 @@
   },
   "Pin session information": {
     "message": "Pin session information",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1206"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1216"]
   },
   "Plain text": {
     "message": "Plain text",
@@ -10211,7 +10251,7 @@
   },
   "Preview queued image {value0}": {
     "message": "Preview queued image {value0}",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:950"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:951"]
   },
   "Preview reuses one temporary tab; double-click keeps it.": {
     "message": "Preview reuses one temporary tab; double-click keeps it.",
@@ -10220,7 +10260,7 @@
   "Preview {value0}": {
     "message": "Preview {value0}",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4471",
+      "apps/web/src/components/chat/ChatComposer.tsx:4469",
       "apps/web/src/components/chat/MessagesTimeline.tsx:2331"
     ]
   },
@@ -10729,7 +10769,7 @@
   },
   "Queued message prompt": {
     "message": "Queued message prompt",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:981"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:982"]
   },
   "Queued message was not sent, but its paused state could not be saved": {
     "message": "Queued message was not sent, but its paused state could not be saved",
@@ -10737,11 +10777,11 @@
   },
   "Queued steer waiting for Codex context compaction": {
     "message": "Queued steer waiting for Codex context compaction",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:577"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:578"]
   },
   "Queued steer waiting for Codex review": {
     "message": "Queued steer waiting for Codex review",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:586"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:587"]
   },
   "Quit": {
     "message": "Quit",
@@ -11047,7 +11087,7 @@
   },
   "Refreshing Claude commands…": {
     "message": "Refreshing Claude commands…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4353"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4351"]
   },
   "Rejected": {
     "message": "Rejected",
@@ -11184,7 +11224,7 @@
   "Remove": {
     "message": "Remove",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:807",
+      "apps/web/src/components/chat/ChatComposer.tsx:808",
       "apps/web/src/components/settings/AndroidRelayConnectionSettings.tsx:141",
       "apps/web/src/components/settings/AndroidRelayConnectionSettings.tsx:168",
       "apps/web/src/components/settings/KeybindingsSettings.tsx:1018",
@@ -11264,7 +11304,7 @@
   },
   "Remove queued message": {
     "message": "Remove queued message",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:919"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:920"]
   },
   "Remove saved environment?": {
     "message": "Remove saved environment?",
@@ -11294,7 +11334,7 @@
     "message": "Remove {value0}",
     "locations": [
       "apps/web/src/components/Sidebar.tsx:3347",
-      "apps/web/src/components/chat/ChatComposer.tsx:4530",
+      "apps/web/src/components/chat/ChatComposer.tsx:4528",
       "apps/web/src/components/chat/FileAttachmentPill.tsx:116",
       "apps/web/src/components/chat/FileAttachmentPill.tsx:216",
       "apps/web/src/components/settings/ProviderModelsSection.tsx:424"
@@ -11306,15 +11346,15 @@
       "apps/web/src/components/Sidebar.tsx:1293",
       "apps/web/src/components/Sidebar.tsx:852",
       "apps/web/src/components/Sidebar.tsx:860",
-      "apps/web/src/components/desk/DeskSidebar.tsx:261",
-      "apps/web/src/components/desk/DeskSidebar.tsx:272"
+      "apps/web/src/components/desk/DeskSidebar.tsx:262",
+      "apps/web/src/components/desk/DeskSidebar.tsx:273"
     ]
   },
   "Rename (F2)": {
     "message": "Rename (F2)",
     "locations": [
       "apps/web/src/components/Sidebar.tsx:954",
-      "apps/web/src/components/desk/DeskSidebar.tsx:423"
+      "apps/web/src/components/desk/DeskSidebar.tsx:434"
     ]
   },
   "Rename chat": {
@@ -11327,25 +11367,25 @@
   "Rename chat…": {
     "message": "Rename chat…",
     "locations": [
-      "apps/web/src/components/desk/DeskSidebar.tsx:219",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1082"
+      "apps/web/src/components/desk/DeskSidebar.tsx:220",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1092"
     ]
   },
   "Rename group": {
     "message": "Rename group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:681"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:691"]
   },
   "Rename group (F2)": {
     "message": "Rename group (F2)",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:612"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:623"]
   },
   "Rename group {value0}": {
     "message": "Rename group {value0}",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:598"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:609"]
   },
   "Rename group…": {
     "message": "Rename group…",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1160"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1170"]
   },
   "Rename project": {
     "message": "Rename project",
@@ -11356,13 +11396,13 @@
   },
   "Rename tab group": {
     "message": "Rename tab group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1570"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1580"]
   },
   "Rename {value0}": {
     "message": "Rename {value0}",
     "locations": [
       "apps/web/src/components/Sidebar.tsx:955",
-      "apps/web/src/components/desk/DeskSidebar.tsx:409"
+      "apps/web/src/components/desk/DeskSidebar.tsx:420"
     ]
   },
   "Rendering diagram": {
@@ -11372,8 +11412,8 @@
   "Reopen closed tab": {
     "message": "Reopen closed tab",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1150",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1409"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1160",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1419"
     ]
   },
   "Reorder {value0}": {
@@ -11473,11 +11513,11 @@
   },
   "Request compaction at {percent}% context use.": {
     "message": "Request compaction at {percent}% context use.",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:238"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:289"]
   },
   "Request compaction at {percent}% context use. The manual token limit still applies.": {
     "message": "Request compaction at {percent}% context use. The manual token limit still applies.",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:244"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:295"]
   },
   "Request failures": {
     "message": "Request failures",
@@ -11504,7 +11544,7 @@
   },
   "Requeued": {
     "message": "Requeued",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:565"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:566"]
   },
   "Require an authenticator code when signing in remotely.": {
     "message": "Require an authenticator code when signing in remotely.",
@@ -11524,7 +11564,7 @@
       "apps/web/src/components/MarkdownTableViewer.tsx:227",
       "apps/web/src/components/MermaidBlock.tsx:192",
       "apps/web/src/components/OnboardingScreen.tsx:672",
-      "apps/web/src/components/chat/CodexContextWindowControl.tsx:360",
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:483",
       "apps/web/src/components/chat/SubagentConcurrencyControl.tsx:289"
     ]
   },
@@ -11568,7 +11608,7 @@
   },
   "Resize chat groups": {
     "message": "Resize chat groups",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:829"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:839"]
   },
   "Resolve unsent messages before sending more. Your draft is still here.": {
     "message": "Resolve unsent messages before sending more. Your draft is still here.",
@@ -11676,9 +11716,9 @@
   "Restore all groups": {
     "message": "Restore all groups",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1196",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:706",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:712"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1206",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:716",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:722"
     ]
   },
   "Restore group": {
@@ -11687,7 +11727,7 @@
   },
   "Restore layout": {
     "message": "Restore layout",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1506"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1516"]
   },
   "Restore protected connection checks?": {
     "message": "Restore protected connection checks?",
@@ -11700,7 +11740,7 @@
   "Resume": {
     "message": "Resume",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:677",
+      "apps/web/src/components/chat/ChatComposer.tsx:678",
       "apps/web/src/components/chat/ScheduledFollowups.tsx:417",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:455"
     ]
@@ -11714,7 +11754,7 @@
     "locations": [
       "apps/web/src/codexRecovery.ts:573",
       "apps/web/src/components/ThreadSecretsDialog.tsx:341",
-      "apps/web/src/components/chat/ChatComposer.tsx:786",
+      "apps/web/src/components/chat/ChatComposer.tsx:787",
       "apps/web/src/components/chat/ConnectionStatusIndicator.tsx:291",
       "apps/web/src/components/chat/MarkdownImage.tsx:202",
       "apps/web/src/components/chat/MessagesTimeline.tsx:2512",
@@ -11726,6 +11766,10 @@
       "apps/web/src/components/settings/DictationSettings.tsx:551",
       "apps/web/src/components/visualizations/VisualizationCard.tsx:965"
     ]
+  },
+  "Retry Persistent check": {
+    "message": "Retry Persistent check",
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:481"]
   },
   "Retry connection": {
     "message": "Retry connection",
@@ -11744,11 +11788,11 @@
   },
   "Retry delivery": {
     "message": "Retry delivery",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:886"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:887"]
   },
   "Retry delivery of this exact message and its attachments.": {
     "message": "Retry delivery of this exact message and its attachments.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:876"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:877"]
   },
   "Retry details": {
     "message": "Retry details",
@@ -11931,11 +11975,11 @@
   },
   "Run provider command": {
     "message": "Run provider command",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2158"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2155"]
   },
   "Run provider skill": {
     "message": "Run provider skill",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2179"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2176"]
   },
   "Run requested. It will wait if this chat is busy.": {
     "message": "Run requested. It will wait if this chat is busy.",
@@ -11950,7 +11994,7 @@
     "locations": [
       "apps/web/src/components/atrium/TaskAtrium.tsx:1413",
       "apps/web/src/components/chat/ScheduledFollowups.tsx:115",
-      "apps/web/src/components/desk/DeskSidebar.tsx:667"
+      "apps/web/src/components/desk/DeskSidebar.tsx:678"
     ]
   },
   "Running build: {hash}": {
@@ -12012,7 +12056,7 @@
   },
   "Runtime support is unconfirmed. You can save a subagent limit; chats continue with the current provider policy if it cannot be applied.": {
     "message": "Runtime support is unconfirmed. You can save a subagent limit; chats continue with the current provider policy if it cannot be applied.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1655"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1637"]
   },
   "Runtime warning": {
     "message": "Runtime warning",
@@ -12054,11 +12098,11 @@
       "apps/web/src/components/Sidebar.tsx:3536",
       "apps/web/src/components/ThreadMetadataDialog.tsx:311",
       "apps/web/src/components/ThreadSecretsDialog.tsx:687",
-      "apps/web/src/components/chat/CodexContextWindowControl.tsx:374",
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:499",
       "apps/web/src/components/chat/ProposedPlanCard.tsx:286",
       "apps/web/src/components/chat/SubagentConcurrencyControl.tsx:292",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:422",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1602",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1612",
       "apps/web/src/components/settings/AgentsSettings.tsx:485",
       "apps/web/src/components/settings/ConnectionsSettings.tsx:1396",
       "apps/web/src/components/settings/GlobalMcpSettings.tsx:2059",
@@ -12118,7 +12162,7 @@
   },
   "Save to queue": {
     "message": "Save to queue",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4391"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4389"]
   },
   "Save to workspace": {
     "message": "Save to workspace",
@@ -12246,6 +12290,7 @@
   "Saving…": {
     "message": "Saving…",
     "locations": [
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:182",
       "apps/web/src/components/chat/ProposedPlanCard.tsx:285",
       "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:903",
       "apps/web/src/hooks/useRenameChat.tsx:116"
@@ -12400,15 +12445,15 @@
   },
   "Search models...": {
     "message": "Search models...",
-    "locations": ["apps/web/src/components/chat/ModelPickerContent.tsx:643"]
+    "locations": ["apps/web/src/components/chat/ModelPickerContent.tsx:647"]
   },
   "Search open tabs": {
     "message": "Search open tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1622"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1632"]
   },
   "Search open tabs…": {
     "message": "Search open tabs…",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1156"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1166"]
   },
   "Search settings": {
     "message": "Search settings",
@@ -12471,7 +12516,7 @@
     "locations": [
       "apps/web/src/components/Sidebar.logic.ts:75",
       "apps/web/src/components/Sidebar.tsx:1314",
-      "apps/web/src/components/desk/useDeskChatActions.ts:35"
+      "apps/web/src/components/desk/useDeskChatActions.ts:56"
     ]
   },
   "Security warning: this server's certificate has changed.": {
@@ -12496,11 +12541,11 @@
   },
   "Select a chat in this group.": {
     "message": "Select a chat in this group.",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1618"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1628"]
   },
   "Select a provider and model.": {
     "message": "Select a provider and model.",
-    "locations": ["apps/web/src/components/chat/ProviderModelPicker.tsx:234"]
+    "locations": ["apps/web/src/components/chat/ProviderModelPicker.tsx:256"]
   },
   "Select one or more.": {
     "message": "Select one or more.",
@@ -12579,13 +12624,13 @@
   "Sending": {
     "message": "Sending",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:462",
+      "apps/web/src/components/chat/ChatComposer.tsx:463",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:269"
     ]
   },
   "Sending your message. Waiting for Codex to confirm receipt.": {
     "message": "Sending your message. Waiting for Codex to confirm receipt.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:465"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:466"]
   },
   "Sending…": {
     "message": "Sending…",
@@ -12986,7 +13031,7 @@
   },
   "Shows this chat’s saved choice and recorded session configuration, not verified model capacity. Changes wait for a safe idle turn and never interrupt current work. Codex controls supported capacity, reserved headroom and compaction. Reset inherits the account default, or Codex settings when it is blank.": {
     "message": "Shows this chat’s saved choice and recorded session configuration, not verified model capacity. Changes wait for a safe idle turn and never interrupt current work. Codex controls supported capacity, reserved headroom and compaction. Reset inherits the account default, or Codex settings when it is blank.",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:33"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:35"]
   },
   "Sidebar": {
     "message": "Sidebar",
@@ -13164,11 +13209,11 @@
   },
   "Skills are available once this chat's workspace has been created.": {
     "message": "Skills are available once this chat's workspace has been created.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2277"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2274"]
   },
   "Skills unavailable. Close and reopen the picker to retry.": {
     "message": "Skills unavailable. Close and reopen the picker to retry.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2284"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2281"]
   },
   "Skip": {
     "message": "Skip",
@@ -13284,7 +13329,7 @@
   "Source: <slot1></slot1>.": {
     "message": "Source: <slot1></slot1>.",
     "locations": [
-      "apps/web/src/components/chat/CodexContextWindowControl.tsx:81",
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:83",
       "apps/web/src/components/chat/SubagentConcurrencyControl.tsx:62"
     ]
   },
@@ -13340,11 +13385,11 @@
   },
   "Split below": {
     "message": "Split below",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1108"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1118"]
   },
   "Split right": {
     "message": "Split right",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1107"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1117"]
   },
   "Stage: {stage}": {
     "message": "Stage: {stage}",
@@ -13407,7 +13452,7 @@
   },
   "Starting {value0}...": {
     "message": "Starting {value0}...",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1974"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1971"]
   },
   "Starting…": {
     "message": "Starting…",
@@ -13464,7 +13509,7 @@
   },
   "Steering": {
     "message": "Steering",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:496"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:497"]
   },
   "Step {value0} / {value1}": {
     "message": "Step {value0} / {value1}",
@@ -13473,7 +13518,7 @@
   "Stop": {
     "message": "Stop",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4306",
+      "apps/web/src/components/chat/ChatComposer.tsx:4304",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:160",
       "apps/web/src/components/chat/SessionRail.tsx:156",
       "apps/web/src/components/visualizations/VisualizationCard.tsx:837",
@@ -13503,7 +13548,7 @@
   "Stop generation": {
     "message": "Stop generation",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4307",
+      "apps/web/src/components/chat/ChatComposer.tsx:4305",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:161"
     ]
   },
@@ -13514,7 +13559,7 @@
   "Stop recovery": {
     "message": "Stop recovery",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4304",
+      "apps/web/src/components/chat/ChatComposer.tsx:4302",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:158"
     ]
   },
@@ -13623,7 +13668,7 @@
   },
   "Subagent limit…": {
     "message": "Subagent limit…",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1665"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1647"]
   },
   "Subagent pages for {value0}": {
     "message": "Subagent pages for {value0}",
@@ -13679,7 +13724,7 @@
   },
   "Submitting prompt...": {
     "message": "Submitting prompt...",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1972"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:1969"]
   },
   "Submitting…": {
     "message": "Submitting…",
@@ -13731,7 +13776,7 @@
   },
   "Swap with {group}": {
     "message": "Swap with {group}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1180"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1190"]
   },
   "Switch": {
     "message": "Switch",
@@ -13742,7 +13787,7 @@
   },
   "Switch the model for this chat": {
     "message": "Switch the model for this chat",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2102"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2099"]
   },
   "Switched from {from} to {to}{hasModel, select, yes { · {model}} other {}}": {
     "message": "Switched from {from} to {to}{hasModel, select, yes { · {model}} other {}}",
@@ -13785,7 +13830,7 @@
   },
   "Tab actions": {
     "message": "Tab actions",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:744"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:754"]
   },
   "Tab bar": {
     "message": "Tab bar",
@@ -14142,7 +14187,7 @@
   },
   "The manual token limit takes priority. Choose Custom to use both.": {
     "message": "The manual token limit takes priority. Choose Custom to use both.",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:221"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:272"]
   },
   "The model is busy right now. Try again shortly, or choose another model.": {
     "message": "The model is busy right now. Try again shortly, or choose another model.",
@@ -14186,7 +14231,7 @@
   },
   "The provider did not accept this live steer. Cafe Code preserved it and will send it automatically when the active turn is ready.": {
     "message": "The provider did not accept this live steer. Cafe Code preserved it and will send it automatically when the active turn is ready.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:566"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:567"]
   },
   "The provider didn't report which model served these tokens. They're counted but not priced.": {
     "message": "The provider didn't report which model served these tokens. They're counted but not priced.",
@@ -14514,7 +14559,7 @@
   },
   "These file handles could not be saved in browser storage. Keep this page open and free storage before reloading.": {
     "message": "These file handles could not be saved in browser storage. Keep this page open and free storage before reloading.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4447"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4445"]
   },
   "These tools have owner access to Cafe. Turning them off blocks new requests; it doesn't undo work already started. Chat scheduling stays available separately and still requires approval in Tasks. Cafe connects them automatically when it starts Codex, Claude, Grok or a local OpenCode chat, without changing agent configuration files. Axiom and external OpenCode servers do not support this connection.": {
     "message": "These tools have owner access to Cafe. Turning them off blocks new requests; it doesn't undo work already started. Chat scheduling stays available separately and still requires approval in Tasks. Cafe connects them automatically when it starts Codex, Claude, Grok or a local OpenCode chat, without changing agent configuration files. Axiom and external OpenCode servers do not support this connection.",
@@ -14538,11 +14583,11 @@
   },
   "This Codex runtime can’t apply an override. Reset can still clear this chat’s saved choice.": {
     "message": "This Codex runtime can’t apply an override. Reset can still clear this chat’s saved choice.",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:339"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:450"]
   },
   "This Daybreak setting is unavailable. Choose a supported setting before sending.": {
     "message": "This Daybreak setting is unavailable. Choose a supported setting before sending.",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:409"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:412"]
   },
   "This Gemini sign-in attempt is no longer active. Close this dialog and try again.": {
     "message": "This Gemini sign-in attempt is no longer active. Close this dialog and try again.",
@@ -14598,7 +14643,7 @@
   },
   "This cannot be undone.": {
     "message": "This cannot be undone.",
-    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:129"]
+    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:150"]
   },
   "This chat": {
     "message": "This chat",
@@ -14797,7 +14842,7 @@
   },
   "This removes local chat history, activity, provider session mappings, attachments, and checkpoint metadata.": {
     "message": "This removes local chat history, activity, provider session mappings, attachments, and checkpoint metadata.",
-    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:123"]
+    "locations": ["apps/web/src/components/desk/useDeskChatActions.ts:144"]
   },
   "This replaces {name} and turns it off.": {
     "message": "This replaces {name} and turns it off.",
@@ -14814,6 +14859,10 @@
   "This revision cannot replace the installed copy.": {
     "message": "This revision cannot replace the installed copy.",
     "locations": ["apps/web/src/components/settings/RenderPluginSettings.tsx:280"]
+  },
+  "This rule applies to Astra 6.3 on Persistent with a context window above {tokens} tokens.": {
+    "message": "This rule applies to Astra 6.3 on Persistent with a context window above {tokens} tokens.",
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:258"]
   },
   "This run could not be admitted to the chat.": {
     "message": "This run could not be admitted to the chat.",
@@ -14853,7 +14902,7 @@
   },
   "This saved tier is unavailable. Choose an available tier before sending.": {
     "message": "This saved tier is unavailable. Choose an available tier before sending.",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:397"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:400"]
   },
   "This schedule is no longer available. No changes were made.": {
     "message": "This schedule is no longer available. No changes were made.",
@@ -15245,7 +15294,7 @@
   },
   "Turn unavailable Daybreak off": {
     "message": "Turn unavailable Daybreak off",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:532"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:550"]
   },
   "Two-factor authentication": {
     "message": "Two-factor authentication",
@@ -15260,7 +15309,7 @@
   },
   "Type an answer, or leave blank to use the selection": {
     "message": "Type an answer, or leave blank to use the selection",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:218"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:219"]
   },
   "URL, command, or JSON": {
     "message": "URL, command, or JSON",
@@ -15284,7 +15333,7 @@
   },
   "Ultrathink": {
     "message": "Ultrathink",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:243"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:244"]
   },
   "Unable to browse projects": {
     "message": "Unable to browse projects",
@@ -15528,7 +15577,7 @@
   },
   "Unpin session information": {
     "message": "Unpin session information",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1205"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1215"]
   },
   "Unpriced": {
     "message": "Unpriced",
@@ -15793,7 +15842,7 @@
   },
   "Upload failed. Retry, or remove this file before sending.": {
     "message": "Upload failed. Retry, or remove this file before sending.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3373"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3371"]
   },
   "Upload not completed. Remove this file and select it again.": {
     "message": "Upload not completed. Remove this file and select it again.",
@@ -15801,11 +15850,11 @@
   },
   "Uploaded file copies": {
     "message": "Uploaded file copies",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4408"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4406"]
   },
   "Uploaded to another destination. Remove and select again.": {
     "message": "Uploaded to another destination. Remove and select again.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4428"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4426"]
   },
   "Uploading copy…": {
     "message": "Uploading copy…",
@@ -16156,7 +16205,7 @@
   },
   "View or update the Codex goal": {
     "message": "View or update the Codex goal",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2129"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2126"]
   },
   "View usage": {
     "message": "View usage",
@@ -16234,7 +16283,7 @@
   },
   "Wait for the current submission before adding more files.": {
     "message": "Wait for the current submission before adding more files.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3516"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3514"]
   },
   "Wait for the current turn to finish before compacting.": {
     "message": "Wait for the current turn to finish before compacting.",
@@ -16243,7 +16292,7 @@
   "Waiting": {
     "message": "Waiting",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:478",
+      "apps/web/src/components/chat/ChatComposer.tsx:479",
       "apps/web/src/components/chat/WorkflowTasks.tsx:15",
       "apps/web/src/subagent-activity.ts:35"
     ]
@@ -16283,8 +16332,8 @@
   "Waiting for compaction": {
     "message": "Waiting for compaction",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:486",
-      "apps/web/src/components/chat/ChatComposer.tsx:578"
+      "apps/web/src/components/chat/ChatComposer.tsx:487",
+      "apps/web/src/components/chat/ChatComposer.tsx:579"
     ]
   },
   "Waiting for local work.": {
@@ -16297,7 +16346,7 @@
   },
   "Waiting for review": {
     "message": "Waiting for review",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:587"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:588"]
   },
   "Waiting for sign-in": {
     "message": "Waiting for sign-in",
@@ -16309,7 +16358,18 @@
   },
   "Waiting for the provider to pick up your message.": {
     "message": "Waiting for the provider to pick up your message.",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:499"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:500"]
+  },
+  "Waiting for the server to confirm the reset.": {
+    "message": "Waiting for the server to confirm the reset.",
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:434"]
+  },
+  "Waiting for the server to confirm this change.": {
+    "message": "Waiting for the server to confirm this change.",
+    "locations": [
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:184",
+      "apps/web/src/components/chat/CodexContextWindowControl.tsx:440"
+    ]
   },
   "Waiting for the workspace to respond.": {
     "message": "Waiting for the workspace to respond.",
@@ -16551,8 +16611,8 @@
   "Write custom answer": {
     "message": "Write custom answer",
     "locations": [
-      "apps/web/src/components/chat/ChatComposer.tsx:4202",
-      "apps/web/src/components/chat/ChatComposer.tsx:4205"
+      "apps/web/src/components/chat/ChatComposer.tsx:4200",
+      "apps/web/src/components/chat/ChatComposer.tsx:4203"
     ]
   },
   "Write custom instructions applied to sessions on this server…": {
@@ -16584,7 +16644,7 @@
     "message": "You can attach up to {limit} files or images per message.",
     "locations": [
       "apps/web/src/attachments/providerImagePolicy.ts:109",
-      "apps/web/src/components/chat/ChatComposer.tsx:3432"
+      "apps/web/src/components/chat/ChatComposer.tsx:3430"
     ]
   },
   "You can install it with <slot1></slot1>": {
@@ -16593,7 +16653,7 @@
   },
   "You can save {percent}%. After-reply compaction needs Codex 0.177.4 or later with runtime support.": {
     "message": "You can save {percent}%. After-reply compaction needs Codex 0.177.4 or later with runtime support.",
-    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:231"]
+    "locations": ["apps/web/src/components/chat/CodexContextWindowControl.tsx:282"]
   },
   "You have no earned resets available. Your limits reset on schedule.": {
     "message": "You have no earned resets available. Your limits reset on schedule.",
@@ -16645,7 +16705,7 @@
   },
   "Your prompt contains \"ultrathink\" in the text. Remove it to change this option.": {
     "message": "Your prompt contains \"ultrathink\" in the text. Remove it to change this option.",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:419"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:422"]
   },
   "Your provider requested a one-time confirmation. This can still appear with automatic permissions enabled.": {
     "message": "Your provider requested a one-time confirmation. This can still appear with automatic permissions enabled.",
@@ -17703,11 +17763,11 @@
   },
   "{count, plural, one {# attachment} other {# attachments}}": {
     "message": "{count, plural, one {# attachment} other {# attachments}}",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4274"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4272"]
   },
   "{count, plural, one {# attachment} other {# attachments}} attached — expand composer": {
     "message": "{count, plural, one {# attachment} other {# attachments}} attached — expand composer",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4264"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4262"]
   },
   "{count, plural, one {# attempt} other {# attempts}}": {
     "message": "{count, plural, one {# attempt} other {# attempts}}",
@@ -17742,7 +17802,7 @@
   },
   "{count, plural, one {# message queued} other {# messages queued}}": {
     "message": "{count, plural, one {# message queued} other {# messages queued}}",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:506"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:507"]
   },
   "{count, plural, one {# message sent} other {# messages sent}}": {
     "message": "{count, plural, one {# message sent} other {# messages sent}}",
@@ -17750,7 +17810,7 @@
   },
   "{count, plural, one {# message steering} other {# messages steering}}": {
     "message": "{count, plural, one {# message steering} other {# messages steering}}",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:532"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:533"]
   },
   "{count, plural, one {# more changed file} other {# more changed files}}": {
     "message": "{count, plural, one {# more changed file} other {# more changed files}}",
@@ -17782,7 +17842,7 @@
   },
   "{count, plural, one {# steer waiting} other {# steers waiting}}": {
     "message": "{count, plural, one {# steer waiting} other {# steers waiting}}",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:525"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:526"]
   },
   "{count, plural, one {# subagent} other {# subagents}}": {
     "message": "{count, plural, one {# subagent} other {# subagents}}",
@@ -18020,7 +18080,7 @@
   },
   "{label} {state, select, on {On} other {Off}}": {
     "message": "{label} {state, select, on {On} other {Off}}",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:259"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:260"]
   },
   "{label} · after {count, plural, one {# reconnect} other {# reconnects}}": {
     "message": "{label} · after {count, plural, one {# reconnect} other {# reconnects}}",
@@ -18049,7 +18109,7 @@
   },
   "{label}{isDefault, select, yes { (default)} other {}}": {
     "message": "{label}{isDefault, select, yes { (default)} other {}}",
-    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:455"]
+    "locations": ["apps/web/src/components/chat/TraitsPicker.tsx:458"]
   },
   "{message} Hint: {hint}": {
     "message": "{message} Hint: {hint}",
@@ -18263,7 +18323,7 @@
   },
   "{state, select, connecting {{environment} is connecting} other {{environment} is disconnected}}": {
     "message": "{state, select, connecting {{environment} is connecting} other {{environment} is disconnected}}",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4567"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:4565"]
   },
   "{state, select, running {Archiving Cafe Code thread} completed {Archived Cafe Code thread} other {Could not archive Cafe Code thread}}": {
     "message": "{state, select, running {Archiving Cafe Code thread} completed {Archived Cafe Code thread} other {Could not archive Cafe Code thread}}",
@@ -18540,7 +18600,7 @@
   },
   "{value0} chat group": {
     "message": "{value0} chat group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:777"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:787"]
   },
   "{value0} chats generating": {
     "message": "{value0} chats generating",
@@ -18605,19 +18665,19 @@
   },
   "{value0} skill": {
     "message": "{value0} skill",
-    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2178"]
+    "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2175"]
   },
   "{value0} tab actions": {
     "message": "{value0} tab actions",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:728"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:738"]
   },
   "{value0} tab group": {
     "message": "{value0} tab group",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:977"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:988"]
   },
   "{value0} tabs": {
     "message": "{value0} tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:570"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:580"]
   },
   "{value0} waiting on you. Everything else is moving on its own.": {
     "message": "{value0} waiting on you. Everything else is moving on its own.",

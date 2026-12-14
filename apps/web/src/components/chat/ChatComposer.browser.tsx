@@ -27,19 +27,25 @@ import { useUiStateStore } from "../../uiStateStore";
 import { ChatComposer, type ChatComposerHandle, type ChatComposerProps } from "./ChatComposer";
 import { ScrollToBottomControl } from "./ScrollToBottomControl";
 
-const { quotaConnection, subscribeQuota, subscribeGeminiQuotaRefresh, manageProviderMcp } =
-  vi.hoisted(() => ({
-    quotaConnection: { connected: false },
-    manageProviderMcp: vi.fn(),
-    subscribeGeminiQuotaRefresh: vi.fn(),
-    subscribeQuota:
-      vi.fn<
-        (
-          input: ProviderSessionQuotaInput,
-          listener: (result: ProviderSessionQuotaResult) => void,
-        ) => () => void
-      >(),
-  }));
+const {
+  quotaConnection,
+  subscribeQuota,
+  subscribeGeminiQuotaRefresh,
+  manageProviderMcp,
+  refreshProviderModels,
+} = vi.hoisted(() => ({
+  quotaConnection: { connected: false },
+  manageProviderMcp: vi.fn(),
+  refreshProviderModels: vi.fn().mockResolvedValue(undefined),
+  subscribeGeminiQuotaRefresh: vi.fn(),
+  subscribeQuota:
+    vi.fn<
+      (
+        input: ProviderSessionQuotaInput,
+        listener: (result: ProviderSessionQuotaResult) => void,
+      ) => () => void
+    >(),
+}));
 
 // Only the unrelated external environment integrations are replaced. Provider
 // selection, draft resolution, menu placement, dialog ownership and outgoing
@@ -59,7 +65,7 @@ vi.mock("../../environments/runtime", () => {
         subscribeProviderQuota: subscribeQuota,
         subscribeGeminiQuotaRefresh,
         manageProviderMcp,
-        refreshProviders: vi.fn().mockResolvedValue(undefined),
+        refreshProviders: refreshProviderModels,
         getClientSettings: vi.fn().mockResolvedValue(null),
         updateClientSettings: vi.fn().mockResolvedValue(undefined),
       },
@@ -517,49 +523,118 @@ async function waitForTabEntrance() {
   await Promise.all(tab.getAnimations({ subtree: true }).map((animation) => animation.finished));
 }
 
+function astraProvider(
+  id: ProviderInstanceId,
+  source: "native" | "fallback",
+  persistent: boolean,
+): ServerProvider {
+  return {
+    ...provider("codex", id, "Codex work"),
+    codexModelCatalogSource: source,
+    models: [
+      {
+        slug: "gpt-6.3-astra",
+        name: "GPT-6.3-Astra",
+        isCustom: false,
+        capabilities: createModelCapabilities({
+          optionDescriptors: [
+            {
+              id: "reasoningEffort",
+              label: "Reasoning",
+              type: "select",
+              currentValue: "medium",
+              options: [
+                { id: "medium", label: "Medium", isDefault: true },
+                ...(persistent ? [{ id: "persistent", label: "Persistent" }] : []),
+              ],
+            },
+          ],
+        }),
+      },
+    ],
+  };
+}
+
 describe("provider-specific composer menu actions", () => {
-  it("sends the selected Persistent mode for Astra 6.3", async (context) => {
+  it("checks a restored Astra selection when ready and respects a native list without Persistent", async (context) => {
     const owner = createComposerOwner(context, "composer-controls");
     await owner.run(async () => {
       const instanceId = ProviderInstanceId.make("codex");
-      const slug = "gpt-6.3-astra";
-      const selection = createModelSelection(instanceId, slug);
-      const codex: ServerProvider = {
-        ...provider("codex", instanceId, "Codex personal"),
-        codexModelCatalogSource: "native",
-        models: [
-          {
-            slug,
-            name: "GPT-6.3-Astra",
-            isCustom: false,
-            capabilities: createModelCapabilities({
-              optionDescriptors: [
-                {
-                  id: "reasoningEffort",
-                  label: "Reasoning",
-                  type: "select",
-                  currentValue: "medium",
-                  options: [
-                    { id: "medium", label: "Medium", isDefault: true },
-                    { id: "persistent", label: "Persistent" },
-                  ],
-                },
-              ],
-            }),
-          },
-        ],
-      };
-      const onSend = vi.fn<ChatComposerProps["onSend"]>();
+      const fallback = astraProvider(instanceId, "fallback", false);
+      const selection = createModelSelection(instanceId, "gpt-6.3-astra");
       await using fixture = await mountComposer(
         1100,
         {
           activeThread: { ...thread(), modelSelection: selection },
           activeThreadModelSelection: selection,
-          providerStatuses: [codex],
-          onSend,
+          providerStatuses: [{ ...fallback, auth: { status: "unknown" } }],
         },
         owner,
       );
+      expect(refreshProviderModels).not.toHaveBeenCalled();
+      await fixture.setPane({ active: false, visible: false });
+      await fixture.update({ providerStatuses: [fallback] });
+      expect(refreshProviderModels).not.toHaveBeenCalled();
+      await fixture.setPane({ active: true, visible: true });
+      await owner.observe("assertion", () =>
+        vi.waitFor(() =>
+          expect(refreshProviderModels).toHaveBeenCalledExactlyOnceWith({
+            instanceId,
+            scope: "models",
+          }),
+        ),
+      );
+      await fixture.update({ providerStatuses: [astraProvider(instanceId, "native", false)] });
+      await owner.observe("controls", () =>
+        page.getByRole("button", { name: "More composer controls", exact: true }).click(),
+      );
+      await owner.observe("assertion", () =>
+        expect.element(page.getByRole("menuitemradio", { name: "Medium (default)" })).toBeVisible(),
+      );
+      expect(
+        page.getByRole("menuitemradio", { name: "Persistent", exact: true }).query(),
+      ).toBeNull();
+      expect(page.getByText("Retry Persistent check").query()).toBeNull();
+      expect(refreshProviderModels).toHaveBeenCalledOnce();
+      expect(fixture.onSend).not.toHaveBeenCalled();
+      await closeComposerControlsWithKeyboard(owner);
+    });
+  });
+
+  it("discovers Persistent on a newly selected Astra account and sends it on the first message", async (context) => {
+    const owner = createComposerOwner(context, "composer-controls");
+    await owner.run(async () => {
+      const instanceId = ProviderInstanceId.make("codex-work");
+      const slug = "gpt-6.3-astra";
+      const codex = astraProvider(instanceId, "native", true);
+      const fallback = astraProvider(instanceId, "fallback", false);
+      const onSend = vi.fn<ChatComposerProps["onSend"]>();
+      const personal = providers[0]!;
+      let failLookup!: () => void;
+      const pending = new Promise<void>((resolve, reject) => {
+        context.onTestFinished(() => resolve());
+        failLookup = () => reject(new Error("Synthetic model list failure"));
+      });
+      refreshProviderModels.mockResolvedValueOnce(undefined).mockReturnValueOnce(pending);
+      await using fixture = await mountComposer(
+        1100,
+        { providerStatuses: [personal, fallback], onSend },
+        owner,
+      );
+      const trigger = fixture.host.querySelector<HTMLElement>(
+        '[data-chat-provider-model-picker="true"]',
+      )!;
+      await owner.observe("selection", () => page.elementLocator(trigger).click());
+      await owner.observe("selection", () =>
+        page.getByRole("button", { name: "Codex work", exact: true }).click(),
+      );
+      await owner.observe("selection", () =>
+        page.getByRole("listbox").getByText("GPT-6.3-Astra", { exact: true }).click(),
+      );
+      expect(refreshProviderModels.mock.calls).toEqual([
+        [{ instanceId: personal.instanceId, scope: "models" }],
+        [{ instanceId, scope: "models" }],
+      ]);
       const submitSelection = vi.fn();
       onSend.mockImplementation((event) => {
         event?.preventDefault();
@@ -569,9 +644,22 @@ describe("provider-specific composer menu actions", () => {
       await owner.observe("controls", () =>
         page.getByRole("button", { name: "More composer controls", exact: true }).click(),
       );
-      await owner.observe("controls", () =>
-        page.getByRole("menuitemradio", { name: "Persistent", exact: true }).click(),
+      await owner.observe("assertion", () =>
+        expect.element(page.getByText("Checking Persistent…")).toBeVisible(),
       );
+      const persistent = page.getByRole("menuitemradio", { name: "Persistent", exact: true });
+      expect(persistent.query()).toBeNull();
+      // The read can fail or finish without publishing a new catalogue. Retry
+      // in the same open menu without changing the draft or sending a prompt.
+      failLookup();
+      await owner.observe("controls", () =>
+        page.getByRole("menuitem", { name: "Retry Persistent check" }).click(),
+      );
+      expect(refreshProviderModels).toHaveBeenCalledTimes(3);
+      expect(refreshProviderModels).toHaveBeenLastCalledWith({ instanceId, scope: "models" });
+      await fixture.update({ providerStatuses: [personal, codex] });
+      await owner.observe("controls", () => persistent.click());
+      expect(onSend).not.toHaveBeenCalled();
       await closeComposerControlsWithKeyboard(owner);
       await owner.observe("controls", () =>
         page.getByRole("button", { name: "Send message", exact: true }).click(),
@@ -1316,6 +1404,7 @@ describe("provider-specific composer menu actions", () => {
     subscribeQuota.mockReset();
     subscribeGeminiQuotaRefresh.mockReset();
     manageProviderMcp.mockReset();
+    refreshProviderModels.mockReset().mockResolvedValue(undefined);
     useUiStateStore.setState({ composerTabCollapsed: false });
     applyInterfaceScalePercent(100);
     document.documentElement.classList.remove("dark");
