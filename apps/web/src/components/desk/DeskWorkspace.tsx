@@ -949,6 +949,15 @@ export default function DeskWorkspace() {
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+  useEffect(() => {
+    const container = root.current;
+    const focused = document.activeElement;
+    if (!container || !(focused instanceof HTMLElement) || !container.contains(focused)) return;
+    const pane = focused.closest<HTMLElement>(".desk-pane");
+    if (pane && pane.dataset.active === "false") {
+      focused.blur();
+    }
+  }, [desk.activeGroupId]);
   // Fit the saved preferences to the current viewport without rewriting them.
   // Old extreme ratios and temporarily smaller windows must not turn a usable
   // split into automatic focus mode and remove its only resize handle.

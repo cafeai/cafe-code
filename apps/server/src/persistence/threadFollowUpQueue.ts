@@ -9,6 +9,7 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
+  TurnId,
 } from "@cafecode/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -643,5 +644,150 @@ export const isThreadBusyForFollowUpDispatch = Effect.fn("isThreadBusyForFollowU
 
     const steerBarriers = yield* readAcceptedCodexSteerRecoveryBarriers(sql, [threadId]);
     return busy?.busy === 1 || steerBarriers.length > 0;
+  },
+);
+
+/**
+ * Determine whether a thread completion notification should be suppressed
+ * because an immediately runnable follow-up prompt is queued (or was already
+ * dispatched into a newer turn before this check ran).
+ */
+export const hasImmediateFollowUpForCompletion = Effect.fn("hasImmediateFollowUpForCompletion")(
+  function* (input: {
+    readonly sql: SqlClient.SqlClient;
+    readonly threadId: ThreadId;
+    readonly completedTurnId?: TurnId | null | undefined;
+    readonly hasActiveEditHold?:
+      | ((threadId: ThreadId, itemId: FollowUpQueueItemId) => Effect.Effect<boolean>)
+      | undefined;
+  }): Effect.fn.Return<boolean, never> {
+    const headRows = yield* input.sql<{
+      readonly itemId: string;
+      readonly blockedCode: string | null;
+      readonly paused: number;
+    }>`
+      SELECT
+        f.item_id AS "itemId",
+        f.blocked_code AS "blockedCode",
+        COALESCE(s.paused, 0) AS "paused"
+      FROM projection_thread_follow_ups f
+      LEFT JOIN projection_thread_follow_up_state s ON s.thread_id = f.thread_id
+      WHERE f.thread_id = ${input.threadId}
+      ORDER BY f.sort_order ASC, f.queued_at ASC, f.item_id ASC
+      LIMIT 1
+    `.pipe(Effect.catch(() => Effect.succeed([] as const)));
+
+    const head = headRows[0];
+    if (head !== undefined && head.paused === 0 && head.blockedCode === null) {
+      const held = input.hasActiveEditHold
+        ? yield* input.hasActiveEditHold(input.threadId, FollowUpQueueItemId.make(head.itemId))
+        : false;
+      if (!held) {
+        return true;
+      }
+    }
+
+    const completedTurnId = input.completedTurnId ?? null;
+    if (completedTurnId !== null) {
+      const completedTurnRows = yield* input.sql<{ readonly rowId: number }>`
+        SELECT row_id AS "rowId"
+        FROM projection_turns
+        WHERE thread_id = ${input.threadId} AND turn_id = ${completedTurnId}
+        LIMIT 1
+      `.pipe(Effect.catch(() => Effect.succeed([] as const)));
+      const completedRow = completedTurnRows[0];
+
+      if (completedRow !== undefined) {
+        const newerTurnRows = yield* input.sql<{ readonly present: number }>`
+          SELECT 1 AS "present"
+          FROM projection_turns
+          WHERE thread_id = ${input.threadId}
+            AND row_id > ${completedRow.rowId}
+            AND (
+              (turn_id IS NULL AND state IN ('pending', 'running') AND completed_at IS NULL)
+              OR (turn_id IS NOT NULL AND turn_id <> ${completedTurnId})
+            )
+          LIMIT 1
+        `.pipe(Effect.catch(() => Effect.succeed([] as const)));
+        if (newerTurnRows.length > 0) {
+          return true;
+        }
+      }
+
+      const sessionRows = yield* input.sql<{
+        readonly status: string;
+        readonly activeTurnId: string | null;
+      }>`
+        SELECT status, active_turn_id AS "activeTurnId"
+        FROM projection_thread_sessions
+        WHERE thread_id = ${input.threadId}
+        LIMIT 1
+      `.pipe(Effect.catch(() => Effect.succeed([] as const)));
+      const session = sessionRows[0];
+      if (
+        session !== undefined &&
+        ((session.status === "running" &&
+          session.activeTurnId !== null &&
+          session.activeTurnId !== completedTurnId) ||
+          (session.status === "starting" && completedRow !== undefined))
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  },
+);
+
+/**
+ * Determine whether a previously persisted completion notification has been
+ * superseded by an immediately runnable queued follow-up or active/pending turn.
+ */
+export const hasActiveWorkOrImmediateFollowUp = Effect.fn("hasActiveWorkOrImmediateFollowUp")(
+  function* (input: {
+    readonly sql: SqlClient.SqlClient;
+    readonly threadId: ThreadId;
+    readonly hasActiveEditHold?:
+      | ((threadId: ThreadId, itemId: FollowUpQueueItemId) => Effect.Effect<boolean>)
+      | undefined;
+  }): Effect.fn.Return<boolean, never> {
+    if (
+      yield* hasImmediateFollowUpForCompletion({
+        sql: input.sql,
+        threadId: input.threadId,
+        hasActiveEditHold: input.hasActiveEditHold,
+      })
+    ) {
+      return true;
+    }
+
+    const activeRows = yield* input.sql<{ readonly active: number }>`
+      SELECT (
+        EXISTS (
+          SELECT 1 FROM projection_turns pending
+          WHERE pending.thread_id = ${input.threadId}
+            AND pending.turn_id IS NULL
+            AND pending.state IN ('pending', 'running')
+            AND pending.completed_at IS NULL
+        )
+        OR EXISTS (
+          SELECT 1 FROM projection_thread_sessions session
+          WHERE session.thread_id = ${input.threadId}
+            AND (session.active_turn_id IS NOT NULL OR session.status IN ('starting', 'running'))
+            AND NOT (session.status = 'running' AND EXISTS (
+              SELECT 1 FROM projection_threads thread
+              JOIN projection_turns terminal ON terminal.thread_id = thread.thread_id
+                AND terminal.turn_id = thread.latest_turn_id
+              WHERE thread.thread_id = session.thread_id
+                AND terminal.turn_id = session.active_turn_id
+                AND terminal.state IN ('completed', 'interrupted', 'error')
+                AND terminal.completed_at IS NOT NULL
+                AND terminal.completed_at >= session.updated_at
+            ))
+        )
+      ) AS "active"
+    `.pipe(Effect.catch(() => Effect.succeed([] as const)));
+
+    return activeRows[0]?.active === 1;
   },
 );

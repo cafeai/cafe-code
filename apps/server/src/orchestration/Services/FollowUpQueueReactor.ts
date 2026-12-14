@@ -61,6 +61,15 @@ export interface FollowUpQueueReactorShape {
     threadId: ThreadId,
     itemId: FollowUpQueueItemId,
   ) => Effect.Effect<boolean>;
+
+  /**
+   * Check whether any WebSocket connection currently holds a non-expired
+   * edit lease on the given queued follow-up item.
+   */
+  readonly hasActiveEditHold?: (
+    threadId: ThreadId,
+    itemId: FollowUpQueueItemId,
+  ) => Effect.Effect<boolean>;
 }
 
 export class FollowUpQueueReactor extends Context.Service<

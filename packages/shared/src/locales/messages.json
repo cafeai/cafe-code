@@ -1000,7 +1000,7 @@
   },
   "An unexpected router error occurred.": {
     "message": "An unexpected router error occurred.",
-    "locations": ["apps/web/src/routes/__root.tsx:388"]
+    "locations": ["apps/web/src/routes/__root.tsx:385"]
   },
   "An unknown error occurred. Please try again later.": {
     "message": "An unknown error occurred. Please try again later.",
@@ -2135,7 +2135,7 @@
   },
   "Chat groups": {
     "message": "Chat groups",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1453"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1462"]
   },
   "Chat history": {
     "message": "Chat history",
@@ -2715,11 +2715,11 @@
   },
   "Close all tabs": {
     "message": "Close all tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1123"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1132"]
   },
   "Close all tabs in group": {
     "message": "Close all tabs in group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1117"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1126"]
   },
   "Close an open tab and try again.": {
     "message": "Close an open tab and try again.",
@@ -2746,7 +2746,7 @@
   },
   "Close other tabs": {
     "message": "Close other tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1078"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1087"]
   },
   "Close plan sidebar": {
     "message": "Close plan sidebar",
@@ -2756,7 +2756,7 @@
     "message": "Close tab",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:217",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1072"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1081"
     ]
   },
   "Close tab (chat keeps running)": {
@@ -2775,7 +2775,7 @@
   },
   "Close tabs to the right": {
     "message": "Close tabs to the right",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1084"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1093"]
   },
   "Close this account's Cafe chats before changing its native sign-in.": {
     "message": "Close this account's Cafe chats before changing its native sign-in.",
@@ -5567,7 +5567,7 @@
   "Enlarge the window to restore all groups": {
     "message": "Enlarge the window to restore all groups",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1474",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1483",
       "apps/web/src/components/desk/DeskWorkspace.tsx:712"
     ]
   },
@@ -6437,9 +6437,9 @@
     "message": "Finished running",
     "locations": [
       "apps/server/src/notifications/FcmPushTransport.ts:140",
-      "apps/server/src/notifications/WebPushNotifications.ts:126",
-      "apps/web/src/components/DesktopNotificationWatcher.tsx:44",
-      "apps/web/src/components/DesktopNotificationWatcher.tsx:479"
+      "apps/server/src/notifications/WebPushNotifications.ts:129",
+      "apps/web/src/components/DesktopNotificationWatcher.tsx:59",
+      "apps/web/src/components/DesktopNotificationWatcher.tsx:676"
     ]
   },
   "Finished schedules ({value0})": {
@@ -6487,7 +6487,7 @@
   "Focus group": {
     "message": "Focus group",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1176",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1185",
       "apps/web/src/components/desk/DeskWorkspace.tsx:713"
     ]
   },
@@ -6835,7 +6835,7 @@
     "message": "Group name",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:541",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1563"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1572"
     ]
   },
   "Group projects": {
@@ -6852,7 +6852,7 @@
   },
   "Groups organize open chats without moving their projects.": {
     "message": "Groups organize open chats without moving their projects.",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1539"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1548"]
   },
   "HTML source": {
     "message": "HTML source",
@@ -6935,7 +6935,7 @@
   },
   "Hide error details": {
     "message": "Hide error details",
-    "locations": ["apps/web/src/routes/__root.tsx:367"]
+    "locations": ["apps/web/src/routes/__root.tsx:364"]
   },
   "Hide failure details": {
     "message": "Hide failure details",
@@ -7330,7 +7330,7 @@
   },
   "Invalid keybindings configuration": {
     "message": "Invalid keybindings configuration",
-    "locations": ["apps/web/src/routes/__root.tsx:727"]
+    "locations": ["apps/web/src/routes/__root.tsx:686"]
   },
   "Invalid pairing token. Check the token and try again.": {
     "message": "Invalid pairing token. Check the token and try again.",
@@ -7426,7 +7426,7 @@
   },
   "Keep open": {
     "message": "Keep open",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1062"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1071"]
   },
   "Keep schedule": {
     "message": "Keep schedule",
@@ -7480,11 +7480,11 @@
   },
   "Keybindings configuration reloaded successfully.": {
     "message": "Keybindings configuration reloaded successfully.",
-    "locations": ["apps/web/src/routes/__root.tsx:713"]
+    "locations": ["apps/web/src/routes/__root.tsx:672"]
   },
   "Keybindings updated": {
     "message": "Keybindings updated",
-    "locations": ["apps/web/src/routes/__root.tsx:712"]
+    "locations": ["apps/web/src/routes/__root.tsx:671"]
   },
   "Keyboard": {
     "message": "Keyboard",
@@ -8020,7 +8020,7 @@
   },
   "Merge into {group}": {
     "message": "Merge into {group}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1145"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1154"]
   },
   "Mermaid diagram": {
     "message": "Mermaid diagram",
@@ -8231,7 +8231,7 @@
   },
   "Move tab to {group}": {
     "message": "Move tab to {group}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1101"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1110"]
   },
   "Move to Trash": {
     "message": "Move to Trash",
@@ -8594,7 +8594,7 @@
   },
   "No additional error details are available.": {
     "message": "No additional error details are available.",
-    "locations": ["apps/web/src/routes/__root.tsx:403"]
+    "locations": ["apps/web/src/routes/__root.tsx:400"]
   },
   "No agents reported.": {
     "message": "No agents reported.",
@@ -8609,7 +8609,7 @@
     "locations": [
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1668",
       "apps/web/src/editorPreferences.ts:205",
-      "apps/web/src/routes/__root.tsx:761"
+      "apps/web/src/routes/__root.tsx:720"
     ]
   },
   "No changes": {
@@ -9241,7 +9241,7 @@
   },
   "Open a chat": {
     "message": "Open a chat",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1381"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1390"]
   },
   "Open a file from this command": {
     "message": "Open a file from this command",
@@ -9318,7 +9318,7 @@
     "locations": [
       "apps/web/src/components/settings/KeybindingsSettings.tsx:1425",
       "apps/web/src/components/settings/KeybindingsSettings.tsx:1439",
-      "apps/web/src/routes/__root.tsx:733"
+      "apps/web/src/routes/__root.tsx:692"
     ]
   },
   "Open logs folder": {
@@ -9350,7 +9350,7 @@
   },
   "Open tabs": {
     "message": "Open tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1583"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1592"]
   },
   "Open the Cafe Code releases page in your browser to install the DMG.": {
     "message": "Open the Cafe Code releases page in your browser to install the DMG.",
@@ -9885,7 +9885,7 @@
   },
   "Pin session information": {
     "message": "Pin session information",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1185"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1194"]
   },
   "Plain text": {
     "message": "Plain text",
@@ -10934,7 +10934,7 @@
     "message": "Reload app",
     "locations": [
       "apps/web/src/components/auth/PairingRouteSurface.tsx:281",
-      "apps/web/src/routes/__root.tsx:357"
+      "apps/web/src/routes/__root.tsx:354"
     ]
   },
   "Remote HTTP": {
@@ -11145,7 +11145,7 @@
     "message": "Rename chat…",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:213",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1068"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1077"
     ]
   },
   "Rename group": {
@@ -11162,7 +11162,7 @@
   },
   "Rename group…": {
     "message": "Rename group…",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1139"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1148"]
   },
   "Rename project": {
     "message": "Rename project",
@@ -11173,7 +11173,7 @@
   },
   "Rename tab group": {
     "message": "Rename tab group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1537"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1546"]
   },
   "Rename {value0}": {
     "message": "Rename {value0}",
@@ -11189,8 +11189,8 @@
   "Reopen closed tab": {
     "message": "Reopen closed tab",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1129",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1386"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1138",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1395"
     ]
   },
   "Reorder {value0}": {
@@ -11485,7 +11485,7 @@
   "Restore all groups": {
     "message": "Restore all groups",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1175",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1184",
       "apps/web/src/components/desk/DeskWorkspace.tsx:705",
       "apps/web/src/components/desk/DeskWorkspace.tsx:711"
     ]
@@ -11496,7 +11496,7 @@
   },
   "Restore layout": {
     "message": "Restore layout",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1483"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1492"]
   },
   "Restore protected connection checks?": {
     "message": "Restore protected connection checks?",
@@ -11867,7 +11867,7 @@
       "apps/web/src/components/chat/ProposedPlanCard.tsx:286",
       "apps/web/src/components/chat/SubagentConcurrencyControl.tsx:292",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:422",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1569",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1578",
       "apps/web/src/components/settings/AgentsSettings.tsx:485",
       "apps/web/src/components/settings/ConnectionsSettings.tsx:1396",
       "apps/web/src/components/settings/GlobalMcpSettings.tsx:1785",
@@ -12048,7 +12048,7 @@
   },
   "Saving your progress before Cafe Code takes a nap.": {
     "message": "Saving your progress before Cafe Code takes a nap.",
-    "locations": ["apps/web/src/routes/__root.tsx:316"]
+    "locations": ["apps/web/src/routes/__root.tsx:313"]
   },
   "Saving…": {
     "message": "Saving…",
@@ -12204,11 +12204,11 @@
   },
   "Search open tabs": {
     "message": "Search open tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1589"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1598"]
   },
   "Search open tabs…": {
     "message": "Search open tabs…",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1135"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1144"]
   },
   "Search or create a Git ref.": {
     "message": "Search or create a Git ref.",
@@ -12293,7 +12293,7 @@
   },
   "See ya later...": {
     "message": "See ya later...",
-    "locations": ["apps/web/src/routes/__root.tsx:310"]
+    "locations": ["apps/web/src/routes/__root.tsx:307"]
   },
   "Select": {
     "message": "Select",
@@ -12309,7 +12309,7 @@
   },
   "Select a chat in this group.": {
     "message": "Select a chat in this group.",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1585"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1594"]
   },
   "Select a provider and model.": {
     "message": "Select a provider and model.",
@@ -12671,7 +12671,7 @@
   },
   "Show error details": {
     "message": "Show error details",
-    "locations": ["apps/web/src/routes/__root.tsx:364"]
+    "locations": ["apps/web/src/routes/__root.tsx:361"]
   },
   "Show failure details": {
     "message": "Show failure details",
@@ -13057,7 +13057,7 @@
   },
   "Something went wrong.": {
     "message": "Something went wrong.",
-    "locations": ["apps/web/src/routes/__root.tsx:348"]
+    "locations": ["apps/web/src/routes/__root.tsx:345"]
   },
   "Soon": {
     "message": "Soon",
@@ -13150,11 +13150,11 @@
   },
   "Split below": {
     "message": "Split below",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1093"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1102"]
   },
   "Split right": {
     "message": "Split right",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1092"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1101"]
   },
   "Stage: {stage}": {
     "message": "Stage: {stage}",
@@ -13529,7 +13529,7 @@
   },
   "Swap with {group}": {
     "message": "Swap with {group}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1159"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1168"]
   },
   "Switch": {
     "message": "Switch",
@@ -14967,7 +14967,7 @@
   },
   "Try again": {
     "message": "Try again",
-    "locations": ["apps/web/src/routes/__root.tsx:354"]
+    "locations": ["apps/web/src/routes/__root.tsx:351"]
   },
   "Try again from the update button.": {
     "message": "Try again from the update button.",
@@ -15110,7 +15110,7 @@
     "message": "Unable to open keybindings file",
     "locations": [
       "apps/web/src/components/settings/KeybindingsSettings.tsx:1287",
-      "apps/web/src/routes/__root.tsx:752"
+      "apps/web/src/routes/__root.tsx:711"
     ]
   },
   "Unable to open link.": {
@@ -15256,7 +15256,7 @@
   },
   "Unknown error opening file.": {
     "message": "Unknown error opening file.",
-    "locations": ["apps/web/src/routes/__root.tsx:768"]
+    "locations": ["apps/web/src/routes/__root.tsx:727"]
   },
   "Unknown error removing project.": {
     "message": "Unknown error removing project.",
@@ -15294,7 +15294,7 @@
   },
   "Unpin session information": {
     "message": "Unpin session information",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1184"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1193"]
   },
   "Unpriced": {
     "message": "Unpriced",
@@ -16090,16 +16090,16 @@
     "message": "Waiting for your approval",
     "locations": [
       "apps/server/src/notifications/FcmPushTransport.ts:138",
-      "apps/web/src/components/DesktopNotificationWatcher.tsx:42"
+      "apps/web/src/components/DesktopNotificationWatcher.tsx:57"
     ]
   },
   "Waiting for your input": {
     "message": "Waiting for your input",
     "locations": [
       "apps/server/src/notifications/FcmPushTransport.ts:136",
-      "apps/server/src/notifications/WebPushNotifications.ts:130",
-      "apps/web/src/components/DesktopNotificationWatcher.tsx:40",
-      "apps/web/src/components/DesktopNotificationWatcher.tsx:478"
+      "apps/server/src/notifications/WebPushNotifications.ts:133",
+      "apps/web/src/components/DesktopNotificationWatcher.tsx:55",
+      "apps/web/src/components/DesktopNotificationWatcher.tsx:675"
     ]
   },
   "Waiting for {count, plural, one {# agent} other {# agents}}…": {
@@ -18649,6 +18649,6 @@
   },
   "💙": {
     "message": "💙",
-    "locations": ["apps/web/src/routes/__root.tsx:312"]
+    "locations": ["apps/web/src/routes/__root.tsx:309"]
   }
 }

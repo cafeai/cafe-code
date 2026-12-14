@@ -2672,4 +2672,33 @@ describe("Desk workspace navigation chrome", () => {
       await cleanup();
     }
   });
+
+  it("blurs stale focus in an inactive split pane when external navigation activates another pane", async () => {
+    const { screen, cleanup } = await setup(["one", "two"]);
+    try {
+      useDeskStore.getState().dispatch({
+        type: "split",
+        tabKey: key("two"),
+        targetGroupId: "g1",
+        edge: "right",
+      });
+      const firstComposer = screen.getByRole("textbox", { name: "Existing composer one" });
+      await expect.element(firstComposer).toBeVisible();
+      await firstComposer.click();
+      await expect.element(firstComposer).toHaveFocus();
+      await vi.waitFor(() => expect(useDeskStore.getState().desk.activeGroupId).toBe("g1"));
+
+      // Simulate clicking a notification or deep link for a chat already open in g2.
+      mocks.params = { environmentId, threadId: "two" };
+      for (const notify of mocks.routeListeners) notify();
+
+      await vi.waitFor(() => {
+        expect(useDeskStore.getState().desk.activeGroupId).toBe("g2");
+        expect(useDeskStore.getState().desk.groups.g2?.activeTabKey).toBe(key("two"));
+      });
+      await expect.element(firstComposer).not.toHaveFocus();
+    } finally {
+      await cleanup();
+    }
+  });
 });

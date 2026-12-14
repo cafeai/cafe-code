@@ -65,4 +65,15 @@ describe("thread notification admission", () => {
       ),
     ).toBe("user-input");
   });
+
+  it("suppresses completion notifications when a prompt is queued, while still delivering input requests", () => {
+    const preferences = { notificationsEnabled: true, userInputNotificationsEnabled: true };
+    const queuedIdle: ThreadNotificationState = { ...idle, hasQueuedFollowUp: true };
+    const queuedQuestion: ThreadNotificationState = { ...question, hasQueuedFollowUp: true };
+
+    expect(getThreadNotificationKind(running, queuedIdle, preferences)).toBeNull();
+    expect(isThreadNotificationPending("completion", queuedIdle)).toBe(false);
+    expect(getThreadNotificationKind(running, queuedQuestion, preferences)).toBe("user-input");
+    expect(isThreadNotificationPending("user-input", queuedQuestion)).toBe(true);
+  });
 });

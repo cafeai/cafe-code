@@ -1,13 +1,26 @@
-import type { EnvironmentId, ServerNotificationPayload } from "@cafecode/contracts";
+import type {
+  EnvironmentId,
+  ScopedThreadRef,
+  ServerNotificationPayload,
+  ThreadId,
+} from "@cafecode/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getUiLocale, subscribeUiLocale, uiText } from "@cafecode/shared/i18n";
 import { useParams, useRouter } from "@tanstack/react-router";
 import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
 
+import { hasImmediateClientQueuedFollowUp } from "../chatPaneContext";
+import { useCommandPaletteStore } from "../commandPaletteStore";
+import { useComposerDraftStore } from "../composerDraftStore";
+import { deskTabKey } from "../deskModel";
+import { useStore } from "../store";
 import { useWorkspaceSidebarThreads } from "../environments/workspaceData";
 import { useWorkspaceEnvironmentId } from "../environments/workspace";
 import { usePrimaryEnvironmentId } from "../environments/primary";
-import { useSavedEnvironmentRuntimeStore } from "../environments/runtime/catalog";
+import {
+  useSavedEnvironmentRegistryStore,
+  useSavedEnvironmentRuntimeStore,
+} from "../environments/runtime/catalog";
 import { isElectron } from "../env";
 import { readAndroidBridge } from "../environments/android/bridge";
 import { useSettings } from "../hooks/useSettings";
@@ -18,6 +31,7 @@ import { shouldNotifyScheduledTurn } from "../lib/scheduledNotification";
 import {
   desktopThreadNotificationTag,
   hasNativeNotificationBridge,
+  parseDesktopThreadNotificationTag,
   sendDesktopNotification,
 } from "../lib/desktopNotifications";
 import {
@@ -25,6 +39,7 @@ import {
   syncAndroidNativePushSubscription,
   unregisterAndroidNativePushToken,
 } from "../lib/androidNativePush";
+import { useTaskAtriumStore } from "./atrium/taskAtriumStore";
 import { isAgentCreatedChat } from "./Sidebar.logic";
 import {
   getThreadNotificationKind,
@@ -75,18 +90,69 @@ async function deliverDeviceNotification(input: {
   readonly title: string;
   readonly body: string;
   readonly tag: string;
+  readonly onClick?: (tag: string) => void;
 }): Promise<void> {
   if (isElectron || hasNativeNotificationBridge()) {
-    await sendDesktopNotification(input);
+    await sendDesktopNotification({
+      title: input.title,
+      body: input.body,
+      tag: input.tag,
+    });
     return;
   }
   if (typeof Notification !== "undefined" && Notification.permission === "granted") {
     try {
-      new Notification(input.title, { body: input.body, tag: input.tag });
+      const notification = new Notification(input.title, {
+        body: input.body,
+        tag: input.tag,
+      });
+      notification.onclick = () => {
+        if (typeof window !== "undefined") {
+          window.focus();
+        }
+        input.onClick?.(input.tag);
+        notification.close();
+      };
     } catch {
       // Ignore browser Notification constructor errors (e.g. mobile Chrome SW-only).
     }
   }
+}
+
+const PENDING_TAP_TTL_MS = 15_000;
+
+interface PendingNotificationTap {
+  readonly tag: string;
+  readonly environmentId: EnvironmentId;
+  readonly capturedRouteKey: string | null;
+  readonly expiresAtMs: number;
+}
+
+type NotificationTagResolution =
+  | { readonly status: "found"; readonly threadRef: ScopedThreadRef }
+  | { readonly status: "pending"; readonly environmentId: EnvironmentId }
+  | { readonly status: "invalid" | "unavailable" };
+
+function hasImmediateQueuedFollowUpForThread(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): boolean {
+  const editingItemId =
+    useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(environmentId, threadId))
+      ?.queueEditingItemId ?? null;
+  if (
+    hasImmediateClientQueuedFollowUp(environmentId, threadId, {
+      isEditing: editingItemId !== null,
+    })
+  ) {
+    return true;
+  }
+  const envState = useStore.getState().environmentStateById[environmentId];
+  if (!envState || envState.followUpQueuePausedByThreadId?.[threadId] === true) {
+    return false;
+  }
+  const head = envState.queuedFollowUpsByThreadId?.[threadId]?.[0];
+  return head !== undefined && head.blockedCode === null && editingItemId !== head.id;
 }
 
 /**
@@ -114,8 +180,15 @@ export function DesktopNotificationWatcher() {
   });
   const activeThreadKey =
     routeTarget?.kind === "server" ? scopedThreadKey(routeTarget.threadRef) : null;
+  const activeRouteKey = routeTarget ? deskTabKey(routeTarget) : null;
   const activeThreadKeyRef = useRef(activeThreadKey);
   activeThreadKeyRef.current = activeThreadKey;
+  const activeRouteKeyRef = useRef(activeRouteKey);
+  activeRouteKeyRef.current = activeRouteKey;
+  const environmentIdRef = useRef(environmentId);
+  environmentIdRef.current = environmentId;
+  const primaryEnvironmentIdRef = useRef(primaryEnvironmentId);
+  primaryEnvironmentIdRef.current = primaryEnvironmentId;
   const preferencesRef = useRef(settings);
   preferencesRef.current = settings;
   const statesByKeyRef = useRef<Map<string, ThreadNotificationState> | null>(null);
@@ -129,16 +202,128 @@ export function DesktopNotificationWatcher() {
     >(),
   );
   const activeTagsByEnvRef = useRef(new Map<EnvironmentId, Set<string>>());
-  const mountedRef = useRef(true);
+  const isMountedRef = useRef(true);
+  const legacyWatcherActiveRef = useRef(true);
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
-  const pendingTapTagRef = useRef<string | null>(null);
+  const pendingTapRef = useRef<PendingNotificationTap | null>(null);
   const [androidPushToken, setAndroidPushToken] = useState<string | null>(null);
   const [androidPushSyncNonce, setAndroidPushSyncNonce] = useState(0);
   const [uiLocale, setUiLocaleState] = useState(() => getUiLocale());
   const syncedAndroidPushKeyByEnvRef = useRef(new Map<EnvironmentId, string>());
   const lastRegisteredAndroidTokenByEnvRef = useRef(new Map<EnvironmentId, string>());
   const nativeSupported = isElectron || hasNativeNotificationBridge();
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      pendingTapRef.current !== null &&
+      pendingTapRef.current.capturedRouteKey !== activeRouteKey
+    ) {
+      pendingTapRef.current = null;
+    }
+  }, [activeRouteKey]);
+
+  const resolveNotificationTagTarget = (tag: string): NotificationTagResolution => {
+    const currentThread = threadsRef.current.find(
+      (candidate) =>
+        candidate.archivedAt == null &&
+        tag === desktopThreadNotificationTag(scopeThreadRef(candidate.environmentId, candidate.id)),
+    );
+    if (currentThread) {
+      return {
+        status: "found",
+        threadRef: scopeThreadRef(currentThread.environmentId, currentThread.id),
+      };
+    }
+
+    const parsed = parseDesktopThreadNotificationTag(tag);
+    if (!parsed) {
+      return { status: "invalid" };
+    }
+
+    const envState = useStore.getState().environmentStateById[parsed.environmentId];
+    const shell = envState?.threadShellById[parsed.threadId];
+    const summary = envState?.sidebarThreadSummaryById[parsed.threadId];
+    const notArchived =
+      (shell !== undefined || summary !== undefined) &&
+      (shell?.archivedAt ?? null) === null &&
+      (summary?.archivedAt ?? null) === null;
+    if (notArchived) {
+      return {
+        status: "found",
+        threadRef: scopeThreadRef(parsed.environmentId, parsed.threadId),
+      };
+    }
+
+    const knownEnvironment =
+      parsed.environmentId === environmentIdRef.current ||
+      parsed.environmentId === primaryEnvironmentIdRef.current ||
+      Boolean(useSavedEnvironmentRegistryStore.getState().byId[parsed.environmentId]) ||
+      envState !== undefined;
+    if (knownEnvironment && !envState?.bootstrapComplete) {
+      return { status: "pending", environmentId: parsed.environmentId };
+    }
+
+    return { status: "unavailable" };
+  };
+
+  const navigateToClickedThread = (threadRef: ScopedThreadRef) => {
+    pendingTapRef.current = null;
+    useTaskAtriumStore.getState().setOpen(false);
+    useCommandPaletteStore.getState().setOpen(false);
+    useCommandPaletteStore.getState().clearOpenIntent();
+    void router.navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(threadRef),
+    });
+  };
+
+  const handleNotificationClickRef = useRef<(tag: string) => void>(() => {});
+  handleNotificationClickRef.current = (tag: string) => {
+    const resolution = resolveNotificationTagTarget(tag);
+    if (resolution.status === "found") {
+      navigateToClickedThread(resolution.threadRef);
+      return;
+    }
+    if (resolution.status === "pending") {
+      pendingTapRef.current = {
+        tag,
+        environmentId: resolution.environmentId,
+        capturedRouteKey: activeRouteKeyRef.current,
+        expiresAtMs: Date.now() + PENDING_TAP_TTL_MS,
+      };
+      return;
+    }
+    pendingTapRef.current = null;
+  };
+
+  const flushPendingTapRef = useRef<() => void>(() => {});
+  flushPendingTapRef.current = () => {
+    const pending = pendingTapRef.current;
+    if (!pending) return;
+    if (
+      Date.now() > pending.expiresAtMs ||
+      pending.capturedRouteKey !== activeRouteKeyRef.current
+    ) {
+      pendingTapRef.current = null;
+      return;
+    }
+    const resolution = resolveNotificationTagTarget(pending.tag);
+    if (resolution.status === "found") {
+      navigateToClickedThread(resolution.threadRef);
+      return;
+    }
+    if (resolution.status !== "pending") {
+      pendingTapRef.current = null;
+    }
+  };
 
   const serverNotificationEnvIds = useMemo<readonly EnvironmentId[]>(() => {
     const ids: EnvironmentId[] = [];
@@ -168,41 +353,22 @@ export function DesktopNotificationWatcher() {
   // 1. Native notification tap routing (Desktop & Android).
   useEffect(() => {
     if (!nativeSupported) return;
-    const routeByTag = (tag: string): boolean => {
-      const thread = threadsRef.current.find(
-        (candidate) =>
-          tag ===
-          desktopThreadNotificationTag(scopeThreadRef(candidate.environmentId, candidate.id)),
-      );
-      if (!thread) return false;
-      pendingTapTagRef.current = null;
-      void router.navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),
-      });
-      return true;
+    const handleClick = (tag: string) => {
+      handleNotificationClickRef.current(tag);
     };
-    const handleNotificationClick = (tag: string) => {
-      if (!routeByTag(tag)) {
-        pendingTapTagRef.current = tag;
-      }
-    };
-    if (pendingTapTagRef.current) {
-      routeByTag(pendingTapTagRef.current);
-    }
-    const offDesktop = window.desktopBridge?.onNotificationClick?.(handleNotificationClick);
+    const offDesktop = window.desktopBridge?.onNotificationClick?.(handleClick);
     const android = readAndroidBridge();
     const offAndroid = android?.onNativeEvent((event) => {
       if (event.type === "notification-click") {
-        handleNotificationClick(event.tag);
+        handleClick(event.tag);
       }
     });
     if (android?.consumePendingNotificationTag) {
       void android
         .consumePendingNotificationTag()
         .then((tag) => {
-          if (mountedRef.current && tag) {
-            handleNotificationClick(tag);
+          if (isMountedRef.current && tag) {
+            handleClick(tag);
           }
         })
         .catch(() => {});
@@ -211,7 +377,21 @@ export function DesktopNotificationWatcher() {
       offDesktop?.();
       offAndroid?.();
     };
-  }, [nativeSupported, router, threads]);
+  }, [nativeSupported, router]);
+
+  useEffect(() => {
+    if (pendingTapRef.current) {
+      flushPendingTapRef.current();
+    }
+  }, [threads]);
+
+  useEffect(() => {
+    return useStore.subscribe(() => {
+      if (pendingTapRef.current) {
+        flushPendingTapRef.current();
+      }
+    });
+  }, []);
 
   // 2. Server-driven multi-environment notification & dismissal stream.
   useEffect(() => {
@@ -257,6 +437,12 @@ export function DesktopNotificationWatcher() {
               ? preferencesRef.current.notificationsEnabled
               : preferencesRef.current.userInputNotificationsEnabled;
           if (!enabled) return;
+          if (
+            notification.kind === "completion" &&
+            hasImmediateQueuedFollowUpForThread(envId, notification.threadId)
+          ) {
+            return;
+          }
 
           const key = scopedThreadKey(scopeThreadRef(envId, notification.threadId));
           if (
@@ -278,6 +464,7 @@ export function DesktopNotificationWatcher() {
             title: notification.title.slice(0, 256),
             body: localizedNotificationBody(notification.kind),
             tag: notification.tag,
+            onClick: (tag) => handleNotificationClickRef.current(tag),
           });
         }
       });
@@ -390,11 +577,11 @@ export function DesktopNotificationWatcher() {
 
   // 3. Legacy fallback for older servers without `clientPresence` stream.
   useEffect(() => {
-    mountedRef.current = true;
+    legacyWatcherActiveRef.current = true;
     statesByKeyRef.current = null;
     const pending = pendingByKeyRef.current;
     return () => {
-      mountedRef.current = false;
+      legacyWatcherActiveRef.current = false;
       pending.clear();
     };
   }, [environmentId]);
@@ -414,6 +601,9 @@ export function DesktopNotificationWatcher() {
           (thread.session?.provider === "gemini" &&
             (running || thread.session.status === "ready") &&
             thread.hasPendingApprovals),
+        hasQueuedFollowUp:
+          thread.session?.orchestrationStatus === "starting" ||
+          hasImmediateQueuedFollowUpForThread(thread.environmentId, thread.id),
       };
       next.set(key, current);
       const pending = pendingByKeyRef.current.get(key);
@@ -458,7 +648,8 @@ export function DesktopNotificationWatcher() {
         thread.id,
         turnId,
       ).then((notify) => {
-        if (!mountedRef.current || pendingByKeyRef.current.get(key) !== candidate) return;
+        if (!legacyWatcherActiveRef.current || pendingByKeyRef.current.get(key) !== candidate)
+          return;
         pendingByKeyRef.current.delete(key);
         const enabled =
           kind === "user-input"
@@ -471,6 +662,12 @@ export function DesktopNotificationWatcher() {
           document.hasFocus()
         )
           return;
+        if (
+          kind === "completion" &&
+          hasImmediateQueuedFollowUpForThread(thread.environmentId, thread.id)
+        ) {
+          return;
+        }
         void sendDesktopNotification({
           title: thread.title.slice(0, 256),
           body:

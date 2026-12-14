@@ -24,7 +24,12 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerEnvironment } from "../environment/Services/ServerEnvironment.ts";
+import { FollowUpQueueReactor } from "../orchestration/Services/FollowUpQueueReactor.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import {
+  hasActiveWorkOrImmediateFollowUp,
+  hasImmediateFollowUpForCompletion,
+} from "../persistence/threadFollowUpQueue.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ScheduledFollowups } from "../scheduledFollowups/service.ts";
 import { ClientPresenceRegistry } from "./ClientPresenceRegistry.ts";
@@ -106,6 +111,10 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
     const webPush = yield* WebPushNotifications;
     const nativePushRegistry = yield* NativePushRegistry;
     const nativePushTransport = yield* NativeMobilePushTransport;
+    const followUpQueueReactor = yield* Effect.serviceOption(FollowUpQueueReactor);
+    const hasActiveEditHold = Option.isSome(followUpQueueReactor)
+      ? followUpQueueReactor.value.hasActiveEditHold
+      : undefined;
 
     const broadcastPubSub = yield* PubSub.unbounded<CoordinatorStreamBroadcast>();
     const catchUpFiberRef = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
@@ -198,6 +207,17 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
         const alreadyRead =
           row.kind === "completion" && row.lastReadAt !== null && row.lastReadAt >= row.createdAt;
         if (isDeletedOrArchived || alreadyRead) {
+          resolvedIds.push(row.id);
+          continue;
+        }
+        const supersededByQueuedOrActiveWork =
+          row.kind === "completion" &&
+          (yield* hasActiveWorkOrImmediateFollowUp({
+            sql,
+            threadId: ThreadId.make(row.threadId),
+            hasActiveEditHold,
+          }));
+        if (supersededByQueuedOrActiveWork) {
           resolvedIds.push(row.id);
           continue;
         }
@@ -406,6 +426,17 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
       if (shellOption.value.origin?.classification === "agent") {
         return;
       }
+      if (
+        input.kind === "completion" &&
+        (yield* hasImmediateFollowUpForCompletion({
+          sql,
+          threadId: input.threadId,
+          completedTurnId: input.turnId ?? null,
+          hasActiveEditHold,
+        }))
+      ) {
+        return;
+      }
 
       const descriptor = yield* serverEnvironment.getDescriptor;
       const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
@@ -545,6 +576,23 @@ export const makeNotificationCoordinator = (config: NotificationCoordinatorConfi
         yield* Effect.forkScoped(
           Stream.runForEach(providerService.streamEvents, (event) => {
             const threadId = ThreadId.make(String(event.threadId));
+            if (event.type === "turn.started") {
+              return sql<{ readonly present: number }>`
+                SELECT 1 AS "present"
+                FROM pending_notifications
+                WHERE thread_id = ${threadId}
+                  AND kind = 'completion'
+                  AND resolved_at IS NULL
+                LIMIT 1
+              `.pipe(
+                Effect.catch(() => Effect.succeed([] as const)),
+                Effect.flatMap((rows) =>
+                  rows.length > 0
+                    ? dismissThread(threadId, "resolved", ["completion"])
+                    : Effect.void,
+                ),
+              );
+            }
             if (event.type === "turn.completed") {
               return notifyEvent({
                 threadId,

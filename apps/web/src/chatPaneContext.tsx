@@ -98,6 +98,55 @@ export function isChatSendInFlight(environment: string, thread: string): boolean
   return false;
 }
 
+interface ClientQueuedFollowUpEntry {
+  readonly environmentId: string;
+  readonly blockedReason: string | null;
+  readonly dispatchState?: "pending" | "claimed";
+}
+
+/**
+ * Observe whether any mounted chat runtime currently has an immediately
+ * runnable client-side queued follow-up (or an in-flight queue dispatch) for
+ * this exact environment/thread. Read-only: never creates a runtime or mutates
+ * queue ownership.
+ */
+export function hasImmediateClientQueuedFollowUp(
+  environment: string,
+  thread: string,
+  options?: { readonly isEditing?: boolean },
+): boolean {
+  for (const runtime of mountedChatRuntimes) {
+    const pendingQueue = runtime.readResource<{
+      readonly ref: { readonly current: Record<string, unknown> };
+    }>(`chat-runtime:${environment}:pending-queue`);
+    if (pendingQueue?.ref.current?.[thread] !== undefined) {
+      return true;
+    }
+    const stops = runtime.readResource<{
+      readonly current: Record<string, unknown>;
+    }>(`chat-runtime:${environment}:stops`);
+    if (stops?.current?.[thread] !== undefined) {
+      continue;
+    }
+    if (options?.isEditing === true) {
+      continue;
+    }
+    const queues = runtime.readResource<{
+      readonly ref: {
+        readonly current: Record<string, readonly ClientQueuedFollowUpEntry[]>;
+      };
+    }>(`chat-runtime:${environment}:queues`);
+    const items = queues?.ref.current?.[thread]?.filter(
+      (item) => item.environmentId === environment,
+    );
+    const head = items?.[0];
+    if (head !== undefined && head.blockedReason === null && head.dispatchState !== "claimed") {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function ChatPaneRuntimeProvider({ children }: { children: ReactNode }) {
   const [registry] = useState(createChatPaneRuntimeRegistry);
   const disposal = useRef<ReturnType<typeof setTimeout> | null>(null);

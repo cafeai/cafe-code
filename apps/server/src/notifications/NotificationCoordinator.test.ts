@@ -1,17 +1,28 @@
 import {
   AuthSessionId,
+  CommandId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   EnvironmentId,
+  EventId,
+  FollowUpQueueItemId,
   IsoDateTime,
+  MessageId,
+  ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
+  TurnId,
   type ExecutionEnvironmentDescriptor,
   type OrchestrationThreadShell,
+  type ProviderRuntimeEvent,
   type ServerNotificationStreamEvent,
 } from "@cafecode/contracts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -19,9 +30,24 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { describe, expect, it } from "vitest";
 
 import { SessionCredentialService } from "../auth/Services/SessionCredentialService.ts";
+import { ServerConfig } from "../config.ts";
 import { ServerEnvironment } from "../environment/Services/ServerEnvironment.ts";
+import { FollowUpQueueReactorLive } from "../orchestration/Layers/FollowUpQueueReactor.ts";
+import { OrchestrationEngineLive } from "../orchestration/Layers/OrchestrationEngine.ts";
+import { OrchestrationProjectionPipelineLive } from "../orchestration/Layers/ProjectionPipeline.ts";
+import { OrchestrationProjectionSnapshotQueryLive } from "../orchestration/Layers/ProjectionSnapshotQuery.ts";
+import {
+  FollowUpQueueReactor,
+  type FollowUpQueueReactorShape,
+} from "../orchestration/Services/FollowUpQueueReactor.ts";
+import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { OrchestrationCommandReceiptRepositoryLive } from "../persistence/Layers/OrchestrationCommandReceipts.ts";
+import { OrchestrationEventStoreLive } from "../persistence/Layers/OrchestrationEventStore.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import { RepositoryIdentityResolverLive } from "../project/Layers/RepositoryIdentityResolver.ts";
+import type { ProviderInstance } from "../provider/ProviderDriver.ts";
+import { ProviderInstanceRegistry } from "../provider/Services/ProviderInstanceRegistry.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ScheduledFollowups } from "../scheduledFollowups/service.ts";
 import { ClientPresenceRegistry, ClientPresenceRegistryLive } from "./ClientPresenceRegistry.ts";
@@ -74,7 +100,13 @@ function makeFakeThreadShell(threadId: ThreadId, title: string): OrchestrationTh
   };
 }
 
-function makeHarness(threads: ReadonlyArray<{ readonly id: ThreadId; readonly title: string }>) {
+function makeHarness(
+  threads: ReadonlyArray<{ readonly id: ThreadId; readonly title: string }>,
+  options?: {
+    readonly providerEvents?: Stream.Stream<ProviderRuntimeEvent>;
+    readonly followUpQueueReactor?: FollowUpQueueReactorShape;
+  },
+) {
   const webPushSent: Array<{ readonly threadId: ThreadId; readonly kind: string }> = [];
   const shellById = new Map(threads.map((t) => [t.id, makeFakeThreadShell(t.id, t.title)]));
 
@@ -89,7 +121,7 @@ function makeHarness(threads: ReadonlyArray<{ readonly id: ThreadId; readonly ti
         Effect.succeed(Option.fromUndefinedOr(shellById.get(threadId))),
     }),
     Layer.mock(ProviderService)({
-      streamEvents: Stream.empty,
+      streamEvents: options?.providerEvents ?? Stream.empty,
     }),
     Layer.mock(ScheduledFollowups)({
       notification: () => Effect.succeed({ notify: true }),
@@ -116,6 +148,9 @@ function makeHarness(threads: ReadonlyArray<{ readonly id: ThreadId; readonly ti
       sendNotification: () => Effect.void,
       sendDismiss: () => Effect.void,
     }),
+    ...(options?.followUpQueueReactor
+      ? [Layer.succeed(FollowUpQueueReactor, options.followUpQueueReactor)]
+      : []),
   );
 
   const notifLayer = Layer.effect(
@@ -141,6 +176,29 @@ function seedThreadRow(threadId: ThreadId, title: string, createdAt = "2026-01-0
       ) VALUES (
         ${threadId}, NULL, ${title}, '{"provider":"codex","model":"gpt-5.4"}', 'full-access', 'default',
         NULL, NULL, NULL, ${createdAt}, ${createdAt}, NULL, NULL
+      )
+    `;
+  });
+}
+
+function seedFollowUpRow(input: {
+  readonly threadId: ThreadId;
+  readonly itemId: string;
+  readonly sortOrder?: number;
+  readonly blockedCode?: string | null;
+}) {
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO projection_thread_follow_ups (
+        thread_id, item_id, sort_order, revision, prompt_text, attachments_json,
+        model_selection_json, runtime_mode, interaction_mode, queued_at, updated_at,
+        blocked_code, blocked_reason
+      ) VALUES (
+        ${input.threadId}, ${input.itemId}, ${input.sortOrder ?? 0}, 1, 'Queued prompt', '[]',
+        '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'default',
+        '2026-01-01T10:00:00.000Z', '2026-01-01T10:00:00.000Z',
+        ${input.blockedCode ?? null}, ${input.blockedCode ? "Blocked" : null}
       )
     `;
   });
@@ -380,6 +438,670 @@ describe("ThreadReadStateService & NotificationCoordinator (15-minute Desktop in
           yield* Fiber.interrupt(mobileFiber);
         }),
       ).pipe(Effect.provide(Layer.merge(layer, TestClock.layer()))),
+    );
+  });
+
+  it("suppresses completion notifications for runnable queued follow-ups while honoring paused, blocked, edit-held, and input/approval states", async () => {
+    const t1 = ThreadId.make("thread-queue-1");
+    const t2 = ThreadId.make("thread-queue-2");
+    const heldItemId = FollowUpQueueItemId.make("fu-held");
+    let activeEditHold = false;
+
+    const { layer, webPushSent } = makeHarness(
+      [
+        { id: t1, title: "Chat One" },
+        { id: t2, title: "Chat Two" },
+      ],
+      {
+        followUpQueueReactor: {
+          start: () => Effect.void,
+          drain: Effect.void,
+          requestEvaluation: () => Effect.void,
+          setEditHold: () => Effect.void,
+          releaseConnectionEditHolds: () => Effect.void,
+          clearThreadEditHolds: () => Effect.void,
+          hasActiveEditHold: (threadId, itemId) =>
+            Effect.succeed(activeEditHold && threadId === t1 && itemId === heldItemId),
+        },
+      },
+    );
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const presence = yield* ClientPresenceRegistry;
+          const coordinator = yield* NotificationCoordinator;
+
+          yield* TestClock.setTime(Date.parse("2026-01-01T10:20:00.000Z"));
+          yield* seedThreadRow(t1, "Chat One", "2026-01-01T09:50:00.000Z");
+          yield* seedThreadRow(t2, "Chat Two", "2026-01-01T09:50:00.000Z");
+          yield* coordinator.start();
+          yield* Effect.yieldNow;
+
+          const desktopSession = AuthSessionId.make("sess-desktop");
+          const mobileSession = AuthSessionId.make("sess-mobile");
+          yield* presence.reportPresence({
+            connectionId: "conn-desktop",
+            sessionId: desktopSession,
+            presence: {
+              clientKind: "desktop",
+              focused: false,
+              userActive: false,
+              visibleThreadIds: [],
+            },
+          });
+          yield* presence.reportPresence({
+            connectionId: "conn-mobile",
+            sessionId: mobileSession,
+            presence: {
+              clientKind: "mobile",
+              focused: false,
+              userActive: false,
+              visibleThreadIds: [],
+            },
+          });
+
+          const desktopEvents = yield* Queue.unbounded<ServerNotificationStreamEvent>();
+          const mobileEvents = yield* Queue.unbounded<ServerNotificationStreamEvent>();
+          const desktopFiber = yield* coordinator
+            .subscribeClient({ connectionId: "conn-desktop", fallbackKind: "desktop" })
+            .pipe(
+              Stream.runForEach((ev) => Queue.offer(desktopEvents, ev)),
+              Effect.forkScoped,
+            );
+          const mobileFiber = yield* coordinator
+            .subscribeClient({ connectionId: "conn-mobile", fallbackKind: "mobile" })
+            .pipe(
+              Stream.runForEach((ev) => Queue.offer(mobileEvents, ev)),
+              Effect.forkScoped,
+            );
+          yield* Effect.yieldNow;
+          yield* Queue.take(desktopEvents);
+          yield* Queue.take(mobileEvents);
+
+          // 1. Runnable queued follow-up on t1 suppresses t1 completion across all channels,
+          //    does NOT suppress t2 completion, and does NOT suppress t1 user-input/approval.
+          yield* seedFollowUpRow({ threadId: t1, itemId: heldItemId, sortOrder: 0 });
+          yield* coordinator.notifyEvent({
+            threadId: t1,
+            kind: "completion",
+            turnId: TurnId.make("turn-1"),
+          });
+          yield* Effect.yieldNow;
+          expect(yield* Queue.clear(desktopEvents)).toEqual([]);
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+          expect(webPushSent).toEqual([]);
+          const ledgerAfterSuppress = yield* sql<{ readonly count: number }>`
+            SELECT COUNT(*) AS "count" FROM pending_notifications WHERE thread_id = ${t1}
+          `;
+          expect(ledgerAfterSuppress[0]?.count).toBe(0);
+
+          yield* coordinator.notifyEvent({
+            threadId: t2,
+            kind: "completion",
+            turnId: TurnId.make("turn-t2"),
+          });
+          const t2Completion = yield* Queue.take(desktopEvents);
+          expect(t2Completion.type === "notify" && t2Completion.notification.threadId).toBe(t2);
+          yield* Queue.clear(mobileEvents);
+
+          yield* coordinator.notifyEvent({ threadId: t1, kind: "user-input" });
+          const t1Input = yield* Queue.take(desktopEvents);
+          expect(t1Input.type === "notify" && t1Input.notification.kind).toBe("user-input");
+          yield* Queue.clear(mobileEvents);
+
+          yield* coordinator.notifyEvent({ threadId: t1, kind: "approval" });
+          const t1Approval = yield* Queue.take(desktopEvents);
+          expect(t1Approval.type === "notify" && t1Approval.notification.kind).toBe("approval");
+          yield* Queue.clear(mobileEvents);
+
+          // 2. Active edit hold on head item means queue will wait -> DO notify completion.
+          activeEditHold = true;
+          yield* coordinator.notifyEvent({
+            threadId: t1,
+            kind: "completion",
+            turnId: TurnId.make("turn-2"),
+          });
+          const heldCompletion = yield* Queue.take(desktopEvents);
+          expect(heldCompletion.type === "notify" && heldCompletion.notification.kind).toBe(
+            "completion",
+          );
+          yield* Queue.clear(mobileEvents);
+          activeEditHold = false;
+
+          // 3. Paused queue -> DO notify completion.
+          yield* sql`
+            INSERT INTO projection_thread_follow_up_state (thread_id, paused, updated_at)
+            VALUES (${t1}, 1, '2026-01-01T10:21:00.000Z')
+          `;
+          yield* coordinator.notifyEvent({
+            threadId: t1,
+            kind: "completion",
+            turnId: TurnId.make("turn-3"),
+          });
+          const pausedCompletion = yield* Queue.take(desktopEvents);
+          expect(pausedCompletion.type === "notify" && pausedCompletion.notification.kind).toBe(
+            "completion",
+          );
+          yield* Queue.clear(mobileEvents);
+
+          // 4. Unpaused, but head item is blocked (even with an unblocked item behind it) -> DO notify.
+          yield* sql`UPDATE projection_thread_follow_up_state SET paused = 0 WHERE thread_id = ${t1}`;
+          yield* sql`
+            UPDATE projection_thread_follow_ups
+            SET blocked_code = 'provider-unavailable', blocked_reason = 'Blocked'
+            WHERE thread_id = ${t1} AND item_id = ${heldItemId}
+          `;
+          yield* seedFollowUpRow({ threadId: t1, itemId: "fu-behind", sortOrder: 1 });
+          yield* coordinator.notifyEvent({
+            threadId: t1,
+            kind: "completion",
+            turnId: TurnId.make("turn-4"),
+          });
+          const blockedHeadCompletion = yield* Queue.take(desktopEvents);
+          expect(
+            blockedHeadCompletion.type === "notify" && blockedHeadCompletion.notification.kind,
+          ).toBe("completion");
+
+          yield* Fiber.interrupt(desktopFiber);
+          yield* Fiber.interrupt(mobileFiber);
+        }),
+      ).pipe(Effect.provide(Layer.merge(layer, TestClock.layer()))),
+    );
+  });
+
+  it("handles queue-pop race via projection_turns/sessions, cleans up on turn.started, and skips stale catch-up rows", async () => {
+    const t1 = ThreadId.make("thread-race-1");
+    const t2 = ThreadId.make("thread-race-2");
+    const providerPubSub = Effect.runSync(PubSub.unbounded<ProviderRuntimeEvent>());
+
+    const { layer, webPushSent } = makeHarness(
+      [
+        { id: t1, title: "Race Chat" },
+        { id: t2, title: "Catch-Up Chat" },
+      ],
+      {
+        providerEvents: Stream.fromPubSub(providerPubSub),
+      },
+    );
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const presence = yield* ClientPresenceRegistry;
+          const coordinator = yield* NotificationCoordinator;
+
+          yield* TestClock.setTime(Date.parse("2026-01-01T10:00:00.000Z"));
+          yield* seedThreadRow(t1, "Race Chat", "2026-01-01T09:50:00.000Z");
+          yield* seedThreadRow(t2, "Catch-Up Chat", "2026-01-01T09:50:00.000Z");
+          yield* coordinator.start();
+          yield* Effect.yieldNow;
+
+          const desktopSession = AuthSessionId.make("sess-desktop");
+          const mobileSession = AuthSessionId.make("sess-mobile");
+          yield* presence.reportPresence({
+            connectionId: "conn-desktop",
+            sessionId: desktopSession,
+            presence: {
+              clientKind: "desktop",
+              focused: true,
+              userActive: true,
+              visibleThreadIds: [],
+            },
+          });
+          yield* presence.reportPresence({
+            connectionId: "conn-desktop",
+            sessionId: desktopSession,
+            presence: {
+              clientKind: "desktop",
+              focused: false,
+              userActive: false,
+              visibleThreadIds: [],
+            },
+          });
+          yield* presence.reportPresence({
+            connectionId: "conn-mobile",
+            sessionId: mobileSession,
+            presence: {
+              clientKind: "mobile",
+              focused: false,
+              userActive: false,
+              visibleThreadIds: [],
+            },
+          });
+
+          const desktopEvents = yield* Queue.unbounded<ServerNotificationStreamEvent>();
+          const mobileEvents = yield* Queue.unbounded<ServerNotificationStreamEvent>();
+          const desktopFiber = yield* coordinator
+            .subscribeClient({ connectionId: "conn-desktop", fallbackKind: "desktop" })
+            .pipe(
+              Stream.runForEach((ev) => Queue.offer(desktopEvents, ev)),
+              Effect.forkScoped,
+            );
+          const mobileFiber = yield* coordinator
+            .subscribeClient({ connectionId: "conn-mobile", fallbackKind: "mobile" })
+            .pipe(
+              Stream.runForEach((ev) => Queue.offer(mobileEvents, ev)),
+              Effect.forkScoped,
+            );
+          yield* Effect.yieldNow;
+          yield* Queue.take(desktopEvents);
+          yield* Queue.take(mobileEvents);
+
+          // A. Negative guard: if completedTurnId is NOT in projection_turns yet and an unpromoted
+          //    turn_id IS NULL pending row exists (from the completing turn itself), do NOT falsely suppress.
+          const unrecordedTurn = TurnId.make("turn-unrecorded");
+          yield* sql`
+            INSERT INTO projection_turns (
+              thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json
+            ) VALUES (
+              ${t1}, NULL, 'msg-unrecorded', 'pending', '2026-01-01T10:00:01.000Z', '[]'
+            )
+          `;
+          yield* coordinator.notifyEvent({
+            threadId: t1,
+            kind: "completion",
+            turnId: unrecordedTurn,
+          });
+          const unrecordedNotif = yield* Queue.take(desktopEvents);
+          expect(unrecordedNotif.type).toBe("notify");
+
+          // turn.started dismisses the unresolved completion row on t1.
+          yield* PubSub.publish(providerPubSub, {
+            eventId: EventId.make("evt-turn-start-1"),
+            provider: ProviderDriverKind.make("codex"),
+            threadId: t1,
+            turnId: TurnId.make("turn-next-after-unrecorded"),
+            createdAt: IsoDateTime.make("2026-01-01T10:00:02.000Z"),
+            type: "turn.started",
+          } as ProviderRuntimeEvent);
+          const dismissOnStart = yield* Queue.take(desktopEvents);
+          expect(dismissOnStart.type).toBe("dismiss");
+          if (dismissOnStart.type === "dismiss") {
+            expect(dismissOnStart.threadId).toBe(t1);
+            expect(dismissOnStart.reason).toBe("resolved");
+          }
+          yield* Queue.clear(mobileEvents);
+
+          // turn.started when NO completion notification is pending must NOT emit a spurious dismiss.
+          yield* PubSub.publish(providerPubSub, {
+            eventId: EventId.make("evt-turn-start-noop"),
+            provider: ProviderDriverKind.make("codex"),
+            threadId: t1,
+            turnId: TurnId.make("turn-noop"),
+            createdAt: IsoDateTime.make("2026-01-01T10:00:03.000Z"),
+            type: "turn.started",
+          } as ProviderRuntimeEvent);
+          yield* Effect.yieldNow;
+          expect(yield* Queue.clear(desktopEvents)).toEqual([]);
+
+          // B. Race case: FollowUpQueueReactor already popped the queue and inserted a newer pending
+          //    turn after completedTurn -> suppress completion notification!
+          yield* sql`DELETE FROM projection_turns WHERE thread_id = ${t1}`;
+          const completedTurn = TurnId.make("turn-completed-race");
+          yield* sql`
+            INSERT INTO projection_turns (
+              thread_id, turn_id, state, requested_at, completed_at, checkpoint_files_json
+            ) VALUES (
+              ${t1}, ${completedTurn}, 'completed', '2026-01-01T10:01:00.000Z', '2026-01-01T10:01:05.000Z', '[]'
+            )
+          `;
+          yield* sql`
+            INSERT INTO projection_turns (
+              thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json
+            ) VALUES (
+              ${t1}, NULL, 'msg-follow-up-dispatched', 'pending', '2026-01-01T10:01:06.000Z', '[]'
+            )
+          `;
+          yield* coordinator.notifyEvent({
+            threadId: t1,
+            kind: "completion",
+            turnId: completedTurn,
+          });
+          yield* Effect.yieldNow;
+          expect(yield* Queue.clear(desktopEvents)).toEqual([]);
+
+          // C. Catch-up flush skips stale pending completion row when a runnable follow-up or active
+          //    turn appears during the 15-minute window, and marks it resolved in SQLite.
+          yield* coordinator.notifyEvent({
+            threadId: t2,
+            kind: "completion",
+            turnId: TurnId.make("turn-catchup"),
+          });
+          const t2Initial = yield* Queue.take(desktopEvents);
+          expect(t2Initial.type).toBe("notify");
+
+          yield* sql`
+            INSERT INTO projection_thread_follow_ups (
+              thread_id, item_id, sort_order, revision, prompt_text, attachments_json,
+              model_selection_json, runtime_mode, interaction_mode, queued_at, updated_at,
+              blocked_code, blocked_reason
+            ) VALUES (
+              ${t2}, 'fu-catchup', 0, 1, 'Queued during window', '[]',
+              '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'default',
+              '2026-01-01T10:05:00.000Z', '2026-01-01T10:05:00.000Z', NULL, NULL
+            )
+          `;
+          yield* TestClock.adjust("16 minutes");
+          yield* Effect.yieldNow;
+          expect(yield* Queue.clear(mobileEvents)).toEqual([]);
+          expect(webPushSent).toEqual([]);
+          const unresolvedCatchup = yield* sql<{ readonly count: number }>`
+            SELECT COUNT(*) AS "count"
+            FROM pending_notifications
+            WHERE thread_id = ${t2} AND resolved_at IS NULL
+          `;
+          expect(unresolvedCatchup[0]?.count).toBe(0);
+
+          yield* Fiber.interrupt(desktopFiber);
+          yield* Fiber.interrupt(mobileFiber);
+        }),
+      ).pipe(Effect.provide(Layer.merge(layer, TestClock.layer()))),
+    );
+  });
+
+  it("end-to-end with FollowUpQueueReactor suppresses Turn 1 completion and notifies after queued Turn 2 finishes", async () => {
+    const INSTANCE_ID = ProviderInstanceId.make("codex");
+    const projectId = ProjectId.make("project-e2e-notif");
+    const threadId = ThreadId.make("thread-e2e-notif");
+    const providerPubSub = Effect.runSync(PubSub.unbounded<ProviderRuntimeEvent>());
+
+    const baseInfra = OrchestrationProjectionSnapshotQueryLive.pipe(
+      Layer.provideMerge(
+        OrchestrationEngineLive.pipe(
+          Layer.provide(OrchestrationProjectionSnapshotQueryLive),
+          Layer.provide(OrchestrationProjectionPipelineLive),
+        ),
+      ),
+      Layer.provideMerge(OrchestrationProjectionPipelineLive),
+      Layer.provideMerge(OrchestrationEventStoreLive),
+      Layer.provideMerge(OrchestrationCommandReceiptRepositoryLive),
+      Layer.provideMerge(RepositoryIdentityResolverLive),
+      Layer.provideMerge(SqlitePersistenceMemory),
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-notif-e2e-test-" })),
+      Layer.provideMerge(NodeServices.layer),
+    );
+
+    const providerDeps = Layer.mergeAll(
+      baseInfra,
+      Layer.mock(ProviderService)({
+        streamEvents: Stream.fromPubSub(providerPubSub),
+        listSessions: () => Effect.succeed([]),
+      }),
+      Layer.mock(ProviderInstanceRegistry)({
+        getInstance: (instanceId) =>
+          Effect.succeed(
+            instanceId === INSTANCE_ID
+              ? ({
+                  instanceId: INSTANCE_ID,
+                  driverKind: ProviderDriverKind.make("codex"),
+                  enabled: true,
+                } as unknown as ProviderInstance)
+              : undefined,
+          ),
+      }),
+      Layer.succeed(ServerEnvironment, {
+        getEnvironmentId: Effect.succeed(ENV_ID),
+        getDescriptor: Effect.succeed(TEST_DESCRIPTOR),
+      }),
+      Layer.mock(ScheduledFollowups)({
+        notification: () => Effect.succeed({ notify: true }),
+      }),
+      Layer.mock(SessionCredentialService)({
+        cookieName: "cafe_test",
+        httpsCookieName: "cafe_test_https",
+        streamChanges: Stream.empty,
+      }),
+      Layer.succeed(WebPushNotifications, {
+        getPublicKey: () => Effect.succeed("pub"),
+        saveSubscription: () => Effect.void,
+        removeSubscription: () => Effect.void,
+        updateSubscriptionLocale: () => Effect.void,
+        notifyThreadDirect: () => Effect.void,
+        startSessionReconciliation: () => Effect.void,
+        start: () => Effect.void,
+      }),
+      Layer.succeed(NativeMobilePushTransport, {
+        isConfigured: false,
+        sendNotification: () => Effect.void,
+        sendDismiss: () => Effect.void,
+      }),
+    );
+
+    const e2eLayer = Layer.effect(
+      NotificationCoordinator,
+      makeNotificationCoordinator({ desktopInactivityDelayMs: 15 * 60 * 1_000 }),
+    ).pipe(
+      Layer.provideMerge(FollowUpQueueReactorLive),
+      Layer.provideMerge(NativePushRegistryLive),
+      Layer.provideMerge(ClientPresenceRegistryLive),
+      Layer.provideMerge(ThreadReadStateLive),
+      Layer.provideMerge(providerDeps),
+    );
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const engine = yield* OrchestrationEngineService;
+          const reactor = yield* FollowUpQueueReactor;
+          const coordinator = yield* NotificationCoordinator;
+          const presence = yield* ClientPresenceRegistry;
+          const snapshotQuery = yield* ProjectionSnapshotQuery;
+
+          yield* reactor.start();
+          yield* coordinator.start();
+          yield* Effect.yieldNow;
+
+          yield* presence.reportPresence({
+            connectionId: "conn-desktop",
+            sessionId: AuthSessionId.make("sess-desktop"),
+            presence: {
+              clientKind: "desktop",
+              focused: false,
+              userActive: false,
+              visibleThreadIds: [],
+            },
+          });
+
+          const desktopEvents = yield* Queue.unbounded<ServerNotificationStreamEvent>();
+          const desktopFiber = yield* coordinator
+            .subscribeClient({ connectionId: "conn-desktop", fallbackKind: "desktop" })
+            .pipe(
+              Stream.runForEach((ev) => Queue.offer(desktopEvents, ev)),
+              Effect.forkScoped,
+            );
+          yield* Effect.yieldNow;
+          yield* Queue.take(desktopEvents);
+
+          yield* engine.dispatch({
+            type: "project.create",
+            commandId: CommandId.make("cmd-e2e-proj"),
+            projectId,
+            title: "E2E Project",
+            workspaceRoot: "/tmp/e2e-notif",
+            createdAt: "2026-01-01T10:00:00.000Z",
+          });
+          yield* engine.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("cmd-e2e-thread"),
+            threadId,
+            projectId,
+            title: "E2E Chat",
+            modelSelection: { instanceId: INSTANCE_ID, model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            branch: null,
+            worktreePath: null,
+            createdAt: "2026-01-01T10:00:00.000Z",
+          });
+
+          const turn1 = TurnId.make("turn-e2e-1");
+          yield* engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make("cmd-e2e-start-1"),
+            threadId,
+            message: {
+              messageId: MessageId.make("msg-e2e-1"),
+              role: "user",
+              text: "First prompt",
+              attachments: [],
+            },
+            runtimeMode: "full-access",
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            createdAt: "2026-01-01T10:00:01.000Z",
+          });
+          yield* engine.dispatch({
+            type: "thread.session.set",
+            commandId: CommandId.make("cmd-e2e-sess-1"),
+            threadId,
+            session: {
+              threadId,
+              status: "running",
+              providerName: "codex",
+              providerInstanceId: INSTANCE_ID,
+              runtimeMode: "full-access",
+              activeTurnId: turn1,
+              lastError: null,
+              updatedAt: "2026-01-01T10:00:01.000Z",
+            },
+            createdAt: "2026-01-01T10:00:01.000Z",
+          });
+
+          const fu1 = FollowUpQueueItemId.make("fu-e2e-1");
+          yield* engine.dispatch({
+            type: "thread.follow-up.enqueue",
+            commandId: CommandId.make("cmd-e2e-enq-1"),
+            threadId,
+            itemId: fu1,
+            promptText: "Queued follow-up",
+            attachments: [],
+            modelSelection: { instanceId: INSTANCE_ID, model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            createdAt: "2026-01-01T10:00:02.000Z",
+          });
+
+          // Complete turn 1 and emit turn.completed while FollowUpQueueReactor wakes & dispatches fu1.
+          yield* engine.dispatch({
+            type: "thread.turn.diff.complete",
+            commandId: CommandId.make("cmd-e2e-diff-1"),
+            threadId,
+            turnId: turn1,
+            checkpointTurnCount: 1,
+            checkpointRef: "refs/cafe/checkpoints/turn-e2e-1" as never,
+            status: "ready",
+            files: [],
+            completedAt: "2026-01-01T10:00:03.000Z",
+            createdAt: "2026-01-01T10:00:03.000Z",
+          });
+          yield* engine.dispatch({
+            type: "thread.session.set",
+            commandId: CommandId.make("cmd-e2e-ready-1"),
+            threadId,
+            session: {
+              threadId,
+              status: "ready",
+              providerName: "codex",
+              providerInstanceId: INSTANCE_ID,
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: "2026-01-01T10:00:03.000Z",
+            },
+            createdAt: "2026-01-01T10:00:03.000Z",
+          });
+          yield* PubSub.publish(providerPubSub, {
+            eventId: EventId.make("evt-e2e-completed-1"),
+            provider: ProviderDriverKind.make("codex"),
+            threadId,
+            turnId: turn1,
+            createdAt: IsoDateTime.make("2026-01-01T10:00:03.000Z"),
+            type: "turn.completed",
+            payload: { state: "completed" },
+          } as ProviderRuntimeEvent);
+
+          // Wait until FollowUpQueueReactor dispatches fu1 cleanly.
+          for (let attempt = 0; attempt < 40; attempt++) {
+            yield* Effect.yieldNow;
+            yield* reactor.drain;
+            const snap = yield* snapshotQuery.getSnapshot();
+            const thread = snap.threads.find((entry) => entry.id === threadId);
+            if (thread?.messages.some((m) => m.id === MessageId.make(fu1))) {
+              break;
+            }
+            yield* Effect.sleep("10 millis");
+          }
+          expect(yield* Queue.clear(desktopEvents)).toEqual([]);
+
+          // Now run and complete turn 2 (queue empty) -> completion notification MUST fire!
+          const turn2 = TurnId.make("turn-e2e-2");
+          yield* engine.dispatch({
+            type: "thread.session.set",
+            commandId: CommandId.make("cmd-e2e-sess-2"),
+            threadId,
+            session: {
+              threadId,
+              status: "running",
+              providerName: "codex",
+              providerInstanceId: INSTANCE_ID,
+              runtimeMode: "full-access",
+              activeTurnId: turn2,
+              lastError: null,
+              updatedAt: "2026-01-01T10:00:04.000Z",
+            },
+            pendingMessageId: MessageId.make(fu1),
+            createdAt: "2026-01-01T10:00:04.000Z",
+          });
+          yield* engine.dispatch({
+            type: "thread.turn.diff.complete",
+            commandId: CommandId.make("cmd-e2e-diff-2"),
+            threadId,
+            turnId: turn2,
+            checkpointTurnCount: 2,
+            checkpointRef: "refs/cafe/checkpoints/turn-e2e-2" as never,
+            status: "ready",
+            files: [],
+            completedAt: "2026-01-01T10:00:05.000Z",
+            createdAt: "2026-01-01T10:00:05.000Z",
+          });
+          yield* engine.dispatch({
+            type: "thread.session.set",
+            commandId: CommandId.make("cmd-e2e-ready-2"),
+            threadId,
+            session: {
+              threadId,
+              status: "ready",
+              providerName: "codex",
+              providerInstanceId: INSTANCE_ID,
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: "2026-01-01T10:00:05.000Z",
+            },
+            createdAt: "2026-01-01T10:00:05.000Z",
+          });
+          yield* PubSub.publish(providerPubSub, {
+            eventId: EventId.make("evt-e2e-completed-2"),
+            provider: ProviderDriverKind.make("codex"),
+            threadId,
+            turnId: turn2,
+            createdAt: IsoDateTime.make("2026-01-01T10:00:05.000Z"),
+            type: "turn.completed",
+            payload: { state: "completed" },
+          } as ProviderRuntimeEvent);
+
+          const finalNotification = yield* Queue.take(desktopEvents);
+          expect(finalNotification.type).toBe("notify");
+          if (finalNotification.type === "notify") {
+            expect(finalNotification.notification.threadId).toBe(threadId);
+            expect(finalNotification.notification.kind).toBe("completion");
+          }
+
+          yield* Fiber.interrupt(desktopFiber);
+        }),
+      ).pipe(Effect.provide(e2eLayer)),
     );
   });
 });

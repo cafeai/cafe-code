@@ -128,6 +128,15 @@ const make = Effect.gen(function* () {
       return false;
     });
 
+  const hasActiveEditHoldForItem: NonNullable<FollowUpQueueReactorShape["hasActiveEditHold"]> = (
+    threadId,
+    itemId,
+  ) =>
+    Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
+      return hasActiveEditHold(threadId, itemId, nowMs);
+    });
+
   const blockHeadItem = Effect.fn("FollowUpQueueReactor.blockHeadItem")(function* (input: {
     readonly threadId: ThreadId;
     readonly item: OrchestrationQueuedFollowUp;
@@ -538,6 +547,7 @@ const make = Effect.gen(function* () {
     releaseConnectionEditHolds,
     clearThreadEditHolds,
     hasForeignEditHold,
+    hasActiveEditHold: hasActiveEditHoldForItem,
   } satisfies FollowUpQueueReactorShape;
 });
 

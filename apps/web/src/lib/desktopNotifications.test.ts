@@ -5,6 +5,7 @@ import {
   getDesktopNotificationDiagnostics,
   hasNativeNotificationBridge,
   openDesktopNotificationSettings,
+  parseDesktopThreadNotificationTag,
   requestDesktopNotificationPermission,
   sendDesktopNotification,
 } from "./desktopNotifications";
@@ -21,6 +22,40 @@ it("keeps delimiter-bearing environment and chat identities distinct", () => {
     threadId: ThreadId.make("b-c"),
   });
   expect(first).not.toBe(second);
+});
+
+it("parses valid length-prefixed thread notification tags and rejects malformed or legacy tags", () => {
+  const refs = [
+    {
+      environmentId: EnvironmentId.make("env-local"),
+      threadId: ThreadId.make("thread-1"),
+    },
+    {
+      environmentId: EnvironmentId.make("env:with:colons-and-dashes"),
+      threadId: ThreadId.make("thread:with:colons-and-dashes"),
+    },
+  ] as const;
+  for (const ref of refs) {
+    const tag = desktopThreadNotificationTag(ref);
+    expect(parseDesktopThreadNotificationTag(tag)).toEqual(ref);
+  }
+
+  for (const invalid of [
+    "",
+    "foreign-tag",
+    "cafe-code-thread-legacy-id",
+    "cafe-code-thread:",
+    "cafe-code-thread:0::thread-1",
+    "cafe-code-thread:01:a:thread-1",
+    "cafe-code-thread:-2:ab:thread-1",
+    "cafe-code-thread:99999999999999999999:ab:thread-1",
+    "cafe-code-thread:4:env:thread-1",
+    "cafe-code-thread:3:env:",
+    "cafe-code-thread:3:   :thread-1",
+    "cafe-code-thread:3:env:   ",
+  ]) {
+    expect(parseDesktopThreadNotificationTag(invalid)).toBeNull();
+  }
 });
 
 it("returns finite failure for absent bridges, malformed results and opaque exceptions", async () => {

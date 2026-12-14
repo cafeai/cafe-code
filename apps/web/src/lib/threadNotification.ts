@@ -6,6 +6,7 @@ export interface ThreadNotificationState {
   readonly running: boolean;
   readonly turnId: TurnId | null;
   readonly userInputPending: boolean;
+  readonly hasQueuedFollowUp?: boolean;
 }
 
 export function getThreadNotificationKind(
@@ -26,7 +27,8 @@ export function getThreadNotificationKind(
     preferences.notificationsEnabled &&
     previous.running &&
     !current.running &&
-    !current.userInputPending
+    !current.userInputPending &&
+    !current.hasQueuedFollowUp
   ) {
     return "completion";
   }
@@ -39,5 +41,5 @@ export function isThreadNotificationPending(
 ): boolean {
   return kind === "user-input"
     ? current.userInputPending
-    : !current.running && !current.userInputPending;
+    : !current.running && !current.userInputPending && !current.hasQueuedFollowUp;
 }

@@ -36,12 +36,22 @@ export interface DeskStoreState {
   readonly reconcileDraftEditors: (draftIds: readonly DraftId[]) => void;
   readonly bindEnvironment: (environmentId: EnvironmentId | null) => void;
   readonly applyServerDesk: (environmentId: EnvironmentId, remote: WorkspaceDeskState) => void;
+  readonly acknowledgeServerDeskRevision: (environmentId: EnvironmentId, revision: number) => void;
+  readonly applyRebasedServerDesk: (
+    environmentId: EnvironmentId,
+    nextDesk: DeskState,
+    revision: number,
+  ) => void;
   readonly dispatch: (action: DeskAction) => void;
   readonly flushPersistence: () => void;
   readonly serverDeskRevision: number | null;
 }
 
-type DeskStructuralChangeListener = (environmentId: EnvironmentId, next: DeskState) => void;
+type DeskStructuralChangeListener = (
+  environmentId: EnvironmentId,
+  next: DeskState,
+  previous: DeskState,
+) => void;
 const deskStructuralChangeListeners = new Set<DeskStructuralChangeListener>();
 
 export function subscribeDeskStructuralChanges(listener: DeskStructuralChangeListener): () => void {
@@ -51,9 +61,13 @@ export function subscribeDeskStructuralChanges(listener: DeskStructuralChangeLis
   };
 }
 
-function emitDeskStructuralChange(environmentId: EnvironmentId, next: DeskState): void {
+function emitDeskStructuralChange(
+  environmentId: EnvironmentId,
+  next: DeskState,
+  previous: DeskState,
+): void {
   for (const listener of deskStructuralChangeListeners) {
-    listener(environmentId, next);
+    listener(environmentId, next, previous);
   }
 }
 
@@ -73,6 +87,7 @@ function browserStorage(): StateStorage | null {
  * without providers, authenticated APIs, or the singleton application store. */
 export function createDeskStore(resolveStorage: () => StateStorage | null = browserStorage) {
   let pendingResize: DeskState | null = null;
+  let pendingResizeBase: DeskState | null = null;
   let pendingResizeNotifyStructural = false;
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
   let listeningWindow: Window | null = null;
@@ -96,22 +111,31 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
     if (resizeTimer !== null) clearTimeout(resizeTimer);
     resizeTimer = null;
     pendingResize = null;
+    pendingResizeBase = null;
     pendingResizeNotifyStructural = false;
     listeningWindow?.removeEventListener("pagehide", flushPersistence);
     listeningWindow = null;
   };
   const flushPersistence = () => {
     const latest = pendingResize;
+    const base = pendingResizeBase ?? latest;
     const notifyStructural = pendingResizeNotifyStructural;
     discardPendingResize();
     if (latest !== null) {
       persist(latest);
-      if (notifyStructural && latest.environmentId !== null) {
-        emitDeskStructuralChange(latest.environmentId, latest);
+      if (notifyStructural && base !== null && latest.environmentId !== null) {
+        emitDeskStructuralChange(latest.environmentId, latest, base);
       }
     }
   };
-  const scheduleResizePersistence = (desk: DeskState, notifyStructural: boolean) => {
+  const scheduleResizePersistence = (
+    desk: DeskState,
+    previous: DeskState,
+    notifyStructural: boolean,
+  ) => {
+    if (pendingResizeBase === null) {
+      pendingResizeBase = previous;
+    }
     pendingResize = desk;
     pendingResizeNotifyStructural = pendingResizeNotifyStructural || notifyStructural;
     if (resizeTimer !== null) return;
@@ -199,7 +223,7 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
       discardPendingResize();
       persist(next);
       if (next.environmentId !== null) {
-        emitDeskStructuralChange(next.environmentId, next);
+        emitDeskStructuralChange(next.environmentId, next, current.desk);
       }
       return true;
     },
@@ -252,13 +276,36 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
     applyServerDesk: (environmentId, remote) => {
       const current = get();
       if (current.desk.environmentId !== environmentId) return;
-      if (current.serverDeskRevision !== null && remote.revision < current.serverDeskRevision) {
+      if (current.serverDeskRevision !== null && remote.revision <= current.serverDeskRevision) {
         return;
       }
       const merged = mergeWorkspaceDeskState(current.desk, remote);
       set({ desk: merged, serverDeskRevision: remote.revision });
       discardPendingResize();
       persist(merged);
+    },
+    acknowledgeServerDeskRevision: (environmentId, revision) => {
+      const current = get();
+      if (current.desk.environmentId !== environmentId) return;
+      if (current.serverDeskRevision !== null && revision <= current.serverDeskRevision) {
+        return;
+      }
+      set({ serverDeskRevision: revision });
+    },
+    applyRebasedServerDesk: (environmentId, nextDesk, revision) => {
+      const current = get();
+      if (
+        current.desk.environmentId !== environmentId ||
+        nextDesk.environmentId !== environmentId
+      ) {
+        return;
+      }
+      if (current.serverDeskRevision !== null && revision < current.serverDeskRevision) {
+        return;
+      }
+      set({ desk: nextDesk, serverDeskRevision: revision });
+      discardPendingResize();
+      persist(nextDesk);
     },
     dispatch: (action) => {
       const { desk: current, activeDraftId, draftEditors, openPolicy } = get();
@@ -295,14 +342,21 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
           toWorkspaceDeskState(next, 0),
         );
       set({ desk: next, ...(activeDraftId && leavesEditor ? { activeDraftId: null } : {}) });
-      if (action.type === "resize") scheduleResizePersistence(next, structuralChanged);
-      else {
+      if (action.type === "resize") {
+        scheduleResizePersistence(next, current, structuralChanged);
+      } else {
         // A tab operation includes the latest resize and must be immediately
         // durable. Cancel the stale pending snapshot instead of writing both.
+        const hadPendingStructuralResize = pendingResizeNotifyStructural;
+        const resizeBase = pendingResizeBase;
         discardPendingResize();
         persist(next);
-        if (structuralChanged && next.environmentId !== null) {
-          emitDeskStructuralChange(next.environmentId, next);
+        if ((structuralChanged || hadPendingStructuralResize) && next.environmentId !== null) {
+          emitDeskStructuralChange(
+            next.environmentId,
+            next,
+            hadPendingStructuralResize && resizeBase ? resizeBase : current,
+          );
         }
       }
     },

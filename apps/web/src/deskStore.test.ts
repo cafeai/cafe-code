@@ -1,8 +1,13 @@
 import { EnvironmentId, ThreadId } from "@cafecode/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createDeskState, deskTabKey, serializeDesk } from "./deskModel";
-import { createDeskStore, DESK_RESIZE_PERSIST_INTERVAL_MS, deskStorageKey } from "./deskStore";
+import { createDeskState, deskTabKey, serializeDesk, toWorkspaceDeskState } from "./deskModel";
+import {
+  createDeskStore,
+  DESK_RESIZE_PERSIST_INTERVAL_MS,
+  deskStorageKey,
+  subscribeDeskStructuralChanges,
+} from "./deskStore";
 import { createMemoryStorage, type StateStorage } from "./lib/storage";
 import type { ThreadRouteTarget } from "./threadRoutes";
 import { DraftId } from "./composerDraftStore";
@@ -285,6 +290,135 @@ describe("Desk store", () => {
     expect(storage.getItem(deskStorageKey(environmentId))).toBe(
       serializeDesk(store.getState().desk),
     );
+  });
+  it("ignores equal or stale server revisions without dropping a newly kept tab, and supports acknowledgment and rebased updates", () => {
+    const storage = createMemoryStorage();
+    const store = createDeskStore(() => storage);
+    store.getState().bindEnvironment(environmentId);
+
+    const firstTarget = target();
+    const secondTarget: ThreadRouteTarget = {
+      kind: "server",
+      threadRef: { environmentId, threadId: ThreadId.make("second") },
+    };
+    store.getState().dispatch({ type: "open", target: firstTarget });
+    const rev1 = toWorkspaceDeskState(store.getState().desk, 1);
+
+    // Equal revision after serverDeskRevision === 1 must not clobber a newly kept tab.
+    store.getState().applyServerDesk(environmentId, rev1);
+    expect(store.getState().serverDeskRevision).toBe(1);
+
+    store.getState().dispatch({ type: "open", target: secondTarget, preview: true });
+    store.getState().dispatch({ type: "keepOpen", tabKey: deskTabKey(secondTarget) });
+    const deskAfterKeepOpen = store.getState().desk;
+
+    // Duplicate same-revision event must be ignored completely.
+    store.getState().applyServerDesk(environmentId, rev1);
+    expect(store.getState().desk).toBe(deskAfterKeepOpen);
+    expect(store.getState().desk.groups.g1?.tabs).toEqual([
+      deskTabKey(firstTarget),
+      deskTabKey(secondTarget),
+    ]);
+
+    // Older revision is also ignored.
+    store.getState().applyServerDesk(environmentId, { ...rev1, revision: 0 });
+    expect(store.getState().desk).toBe(deskAfterKeepOpen);
+
+    // acknowledgeServerDeskRevision advances revision without disturbing desk identity or local preview.
+    const thirdTarget: ThreadRouteTarget = {
+      kind: "server",
+      threadRef: { environmentId, threadId: ThreadId.make("third") },
+    };
+    store.getState().dispatch({ type: "open", target: thirdTarget, preview: true });
+    const withPreview = store.getState().desk;
+    store.getState().acknowledgeServerDeskRevision(environmentId, 2);
+    expect(store.getState().serverDeskRevision).toBe(2);
+    expect(store.getState().desk).toBe(withPreview);
+    expect(store.getState().desk.groups.g1?.previewTabKey).toBe(deskTabKey(thirdTarget));
+    // Stale ack is ignored.
+    store.getState().acknowledgeServerDeskRevision(environmentId, 2);
+    expect(store.getState().serverDeskRevision).toBe(2);
+
+    // Strictly newer revision applies via applyServerDesk.
+    const rev3Remote = {
+      ...rev1,
+      revision: 3,
+      groups: {
+        ...rev1.groups,
+        g1: {
+          ...rev1.groups.g1!,
+          threadIds: [ThreadId.make("same-id"), ThreadId.make("remote-added")],
+        },
+      },
+    };
+    store.getState().applyServerDesk(environmentId, rev3Remote);
+    expect(store.getState().serverDeskRevision).toBe(3);
+
+    // applyRebasedServerDesk updates desk, revision, and localStorage cleanly.
+    const customRebased = {
+      ...deskAfterKeepOpen,
+      groups: {
+        ...deskAfterKeepOpen.groups,
+        g1: { ...deskAfterKeepOpen.groups.g1!, name: "Rebased Main" },
+      },
+    };
+    store.getState().applyRebasedServerDesk(environmentId, customRebased, 4);
+    expect(store.getState().serverDeskRevision).toBe(4);
+    expect(store.getState().desk).toBe(customRebased);
+    expect(storage.getItem(deskStorageKey(environmentId))).toBe(serializeDesk(customRebased));
+  });
+
+  it("emits (environmentId, next, previous) on structural open, keepOpen, draft promotion, and resize flush", () => {
+    const events: Array<{ env: EnvironmentId; prevTabs: number; nextTabs: number }> = [];
+    const unsubscribe = subscribeDeskStructuralChanges((env, next, previous) => {
+      events.push({
+        env,
+        prevTabs: next ? (previous.groups.g1?.tabs.length ?? 0) : -1,
+        nextTabs: next.groups.g1?.tabs.length ?? 0,
+      });
+    });
+    try {
+      const storage = createMemoryStorage();
+      const store = createDeskStore(() => storage);
+      store.getState().bindEnvironment(environmentId);
+
+      const t1 = target();
+      const t2: ThreadRouteTarget = {
+        kind: "server",
+        threadRef: { environmentId, threadId: ThreadId.make("preview-then-kept") },
+      };
+      store.getState().dispatch({ type: "open", target: t1 });
+      // Preview open is non-structural.
+      store.getState().dispatch({ type: "open", target: t2, preview: true });
+      // keepOpen emits with previous still holding only [t1] (preview excluded from previous snapshot, or present locally as preview).
+      store.getState().dispatch({ type: "keepOpen", tabKey: deskTabKey(t2) });
+
+      const draftId = DraftId.make("structural-draft");
+      store.getState().showDraftEditor(draftId);
+      expect(
+        store.getState().promoteDraftEditor(draftId, {
+          environmentId,
+          threadId: ThreadId.make("promoted-structural"),
+        }),
+      ).toBe(true);
+
+      expect(events).toHaveLength(3);
+      expect(events[0]).toEqual({ env: environmentId, prevTabs: 0, nextTabs: 1 });
+      expect(events[1]).toEqual({ env: environmentId, prevTabs: 2, nextTabs: 2 });
+      expect(events[2]).toEqual({ env: environmentId, prevTabs: 2, nextTabs: 3 });
+
+      store
+        .getState()
+        .dispatch({ type: "split", tabKey: deskTabKey(t2), targetGroupId: "g1", edge: "right" });
+      const layout = store.getState().desk.layout;
+      if (layout.kind !== "split") throw new Error("Expected split layout");
+      events.length = 0;
+      store.getState().dispatch({ type: "resize", splitId: layout.id, ratio: 0.35 });
+      store.getState().flushPersistence();
+      expect(events).toHaveLength(1);
+    } finally {
+      unsubscribe();
+    }
   });
 });
 

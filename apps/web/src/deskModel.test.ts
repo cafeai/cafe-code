@@ -9,10 +9,13 @@ import {
   deskGroupIds,
   deskTabKey,
   hydrateDesk,
+  mergeWorkspaceDeskState,
+  rebaseWorkspaceDeskState,
   reduceDesk,
   reduceDeskWithPolicy,
   resolveDeskOpenPolicy,
   serializeDesk,
+  toWorkspaceDeskState,
   type DeskAction,
   type DeskLayout,
   type DeskState,
@@ -725,5 +728,72 @@ describe("Desk persistence admission", () => {
     expect(reduceDesk(state, { type: "open", target: server("x"), groupId: "toString" })).toBe(
       state,
     );
+  });
+});
+
+describe("Desk server state rebasing", () => {
+  it("preserves a newly kept preview tab and its active selection when remote adds another tab", () => {
+    let baseLocal = populated(1); // [t0]
+    const base = toWorkspaceDeskState(baseLocal, 1);
+
+    // Local user opens B as preview (excluded from server snapshot), then keeps it open.
+    let local = reduceDesk(baseLocal, { type: "open", target: server("B"), preview: true });
+    local = reduceDesk(local, { type: "keepOpen", tabKey: key("B") });
+
+    // Remote client concurrently added C on top of revision 1 -> [t0, C].
+    let remoteState = reduceDesk(baseLocal, { type: "open", target: server("C") });
+    const remote = toWorkspaceDeskState(remoteState, 2);
+
+    const rebased = rebaseWorkspaceDeskState(local, base, remote);
+    assertInvariants(rebased);
+    expect(rebased.groups.g1?.tabs).toEqual([key("t0"), key("C"), key("B")]);
+    expect(rebased.groups.g1?.previewTabKey).toBeUndefined();
+    expect(rebased.groups.g1?.activeTabKey).toBe(key("B"));
+  });
+
+  it("re-applies local closures while admitting concurrent remote additions", () => {
+    const baseLocal = populated(2); // [t0, t1]
+    const base = toWorkspaceDeskState(baseLocal, 1);
+    const local = reduceDesk(baseLocal, { type: "close", tabKey: key("t0") });
+
+    const remoteState = reduceDesk(baseLocal, { type: "open", target: server("C") });
+    const remote = toWorkspaceDeskState(remoteState, 2);
+
+    const rebased = rebaseWorkspaceDeskState(local, base, remote);
+    assertInvariants(rebased);
+    expect(rebased.groups.g1?.tabs).toEqual([key("t1"), key("C")]);
+  });
+
+  it("preserves local splits, group renames, and ratios verbatim when remote structure matches base", () => {
+    const baseLocal = populated(2);
+    const base = toWorkspaceDeskState(baseLocal, 1);
+    let local = reduceDesk(baseLocal, {
+      type: "split",
+      tabKey: key("t1"),
+      targetGroupId: "g1",
+      edge: "right",
+    });
+    local = reduceDesk(local, { type: "renameGroup", groupId: "g2", name: "Sidecar" });
+    const splitId = local.layout.kind === "split" ? local.layout.id : "s1";
+    local = reduceDesk(local, { type: "resize", splitId, ratio: 0.35 });
+
+    const sameRemote = toWorkspaceDeskState(baseLocal, 4);
+    expect(rebaseWorkspaceDeskState(local, base, sameRemote)).toBe(local);
+  });
+
+  it("treats remote as authoritative when base is null and preserves local previews/drafts", () => {
+    let local = populated(2); // stale [t0, t1]
+    local = reduceDesk(local, { type: "open", target: draft("draft-1") });
+    local = reduceDesk(local, { type: "open", target: server("preview-x"), preview: true });
+
+    const remote = toWorkspaceDeskState(populated(1), 5); // [t0]
+    const merged = rebaseWorkspaceDeskState(local, null, remote);
+    expect(merged).toEqual(mergeWorkspaceDeskState(local, remote));
+    expect(merged.groups.g1?.tabs).toEqual([
+      key("t0"),
+      deskTabKey(draft("draft-1")),
+      key("preview-x"),
+    ]);
+    expect(merged.groups.g1?.previewTabKey).toBe(key("preview-x"));
   });
 });

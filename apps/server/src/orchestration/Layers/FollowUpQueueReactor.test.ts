@@ -906,26 +906,33 @@ describe("FollowUpQueueReactor", () => {
 
         // Connection A acquires an edit hold on itemId.
         const hasForeignEditHold = reactor.hasForeignEditHold!;
+        const hasActiveEditHold = reactor.hasActiveEditHold!;
         yield* reactor.setEditHold("conn-a", threadId, itemId);
         assert.equal(yield* hasForeignEditHold("conn-a", threadId, itemId), false);
         assert.equal(yield* hasForeignEditHold("conn-b", threadId, itemId), true);
+        assert.equal(yield* hasActiveEditHold(threadId, itemId), true);
 
         // Renewing within 60s keeps the hold alive.
         yield* TestClock.adjust("40 seconds");
         assert.equal(yield* hasForeignEditHold("conn-b", threadId, itemId), true);
+        assert.equal(yield* hasActiveEditHold(threadId, itemId), true);
         yield* reactor.setEditHold("conn-a", threadId, itemId);
         yield* TestClock.adjust("40 seconds");
         assert.equal(yield* hasForeignEditHold("conn-b", threadId, itemId), true);
+        assert.equal(yield* hasActiveEditHold(threadId, itemId), true);
 
         // Failing to renew past 60s expires the hold automatically.
         yield* TestClock.adjust("61 seconds");
         assert.equal(yield* hasForeignEditHold("conn-b", threadId, itemId), false);
+        assert.equal(yield* hasActiveEditHold(threadId, itemId), false);
 
         // Explicit release clears immediately.
         yield* reactor.setEditHold("conn-a", threadId, itemId);
         assert.equal(yield* hasForeignEditHold("conn-b", threadId, itemId), true);
+        assert.equal(yield* hasActiveEditHold(threadId, itemId), true);
         yield* reactor.setEditHold("conn-a", threadId, null);
         assert.equal(yield* hasForeignEditHold("conn-b", threadId, itemId), false);
+        assert.equal(yield* hasActiveEditHold(threadId, itemId), false);
       }).pipe(
         Effect.scoped,
         Effect.provide(Layer.merge(makeReactorTestLayer(), TestClock.layer())),

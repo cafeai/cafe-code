@@ -41,12 +41,15 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import webpush from "web-push";
 import { fromJsonStringPretty } from "@cafecode/shared/schemaJson";
 
 import { ServerConfig } from "../config.ts";
 import { ServerEnvironment } from "../environment/Services/ServerEnvironment.ts";
+import { FollowUpQueueReactor } from "../orchestration/Services/FollowUpQueueReactor.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { hasImmediateFollowUpForCompletion } from "../persistence/threadFollowUpQueue.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 
 // Push services only require a syntactically valid contact; self-hosted
@@ -215,6 +218,11 @@ const initializeWebPushNotifications = Effect.gen(function* () {
   const serverEnvironment = yield* ServerEnvironment;
   const clientSettings = yield* ServerClientSettingsService;
   const pathService = yield* Path.Path;
+  const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const followUpQueueReactor = yield* Effect.serviceOption(FollowUpQueueReactor);
+  const hasActiveEditHold = Option.isSome(followUpQueueReactor)
+    ? followUpQueueReactor.value.hasActiveEditHold
+    : undefined;
 
   const statePath = pathService.join(config.stateDir, "web-push.json");
   const stateMutex = yield* Semaphore.make(1);
@@ -612,31 +620,41 @@ const initializeWebPushNotifications = Effect.gen(function* () {
             recentInputEvents.delete(recentInputEvents.values().next().value!);
           }
         }
-        return scheduledFollowups
-          .notification(
-            ThreadId.make(String(event.threadId)),
-            event.turnId ? TurnId.make(String(event.turnId)) : null,
-          )
-          .pipe(
-            Effect.catch(() => Effect.succeed({ notify: true })),
-            Effect.flatMap(({ notify }) =>
-              notify
-                ? notifyThread(
-                    ThreadId.make(String(event.threadId)),
-                    event.type === "user-input.requested" ? "user-input" : "completion",
-                  )
-                : Effect.void,
-            ),
-            Effect.catchCause((cause) => {
-              if (Cause.hasInterruptsOnly(cause)) {
-                return Effect.failCause(cause);
-              }
-              return Effect.logWarning("web push reactor failed to process thread notification", {
-                threadId: event.threadId,
-                cause: Cause.pretty(cause),
-              });
-            }),
-          );
+        const threadId = ThreadId.make(String(event.threadId));
+        const turnId = event.turnId ? TurnId.make(String(event.turnId)) : null;
+        return scheduledFollowups.notification(threadId, turnId).pipe(
+          Effect.catch(() => Effect.succeed({ notify: true })),
+          Effect.flatMap(({ notify }) => {
+            if (!notify) {
+              return Effect.void;
+            }
+            if (event.type === "user-input.requested") {
+              return notifyThread(threadId, "user-input");
+            }
+            const suppressForQueue = Option.isSome(sqlOption)
+              ? hasImmediateFollowUpForCompletion({
+                  sql: sqlOption.value,
+                  threadId,
+                  completedTurnId: turnId,
+                  hasActiveEditHold,
+                })
+              : Effect.succeed(false);
+            return suppressForQueue.pipe(
+              Effect.flatMap((suppressed) =>
+                suppressed ? Effect.void : notifyThread(threadId, "completion"),
+              ),
+            );
+          }),
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) {
+              return Effect.failCause(cause);
+            }
+            return Effect.logWarning("web push reactor failed to process thread notification", {
+              threadId: event.threadId,
+              cause: Cause.pretty(cause),
+            });
+          }),
+        );
       }),
     );
   });

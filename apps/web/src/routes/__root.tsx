@@ -49,12 +49,9 @@ import { readLocalApi } from "../localApi";
 import { getLocalShellCapabilities } from "../localCapabilities";
 import { useSettings, useClientSettingsHydrated } from "../hooks/useSettings";
 import { RenderPlugins } from "../renderPlugins/RenderPlugins";
-import {
-  hasNonDefaultWorkspaceDeskStructure,
-  resolveDeskOpenPolicy,
-  toWorkspaceDeskState,
-} from "../deskModel";
+import { resolveDeskOpenPolicy } from "../deskModel";
 import { subscribeDeskStructuralChanges, useDeskStore } from "../deskStore";
+import { createDeskServerSyncController } from "../deskServerSync";
 import { readEnvironmentApi } from "../environmentApi";
 import { applyWorkspaceStateSnapshotToStore } from "../hooks/useWorkspaceState";
 import {
@@ -472,67 +469,29 @@ function DeskServerSync() {
   const serverConfig = useServerConfig(deskEnvironmentId);
   const serverDeskSupported = Boolean(serverConfig?.environment.capabilities?.serverDesk);
   const remoteDesk = serverConfig?.workspaceState?.desk ?? null;
-  const seededEnvironmentsRef = useRef<Set<string>>(new Set());
+  const controllerRef = useRef<ReturnType<typeof createDeskServerSyncController> | null>(null);
 
   useEffect(() => {
-    if (!deskEnvironmentId || !serverDeskSupported) return;
-    if (remoteDesk !== null) {
-      useDeskStore.getState().applyServerDesk(deskEnvironmentId, remoteDesk);
-      return;
-    }
-    if (seededEnvironmentsRef.current.has(deskEnvironmentId)) return;
-    const localDesk = useDeskStore.getState().desk;
-    if (localDesk.environmentId !== deskEnvironmentId) return;
-    if (!hasNonDefaultWorkspaceDeskStructure(localDesk)) return;
-    const workspaceApi = readEnvironmentApi(deskEnvironmentId)?.workspace;
-    if (!workspaceApi) return;
-    seededEnvironmentsRef.current.add(deskEnvironmentId);
-    const seed = toWorkspaceDeskState(localDesk, 0);
-    void workspaceApi
-      .updateDesk({ desk: seed })
-      .then((snapshot) => {
-        applyWorkspaceStateSnapshotToStore(deskEnvironmentId, snapshot);
-        if (snapshot.desk) {
-          useDeskStore.getState().applyServerDesk(deskEnvironmentId, snapshot.desk);
-        }
-      })
-      .catch(() => {
-        seededEnvironmentsRef.current.delete(deskEnvironmentId);
-      });
-  }, [deskEnvironmentId, remoteDesk, serverDeskSupported]);
-
-  useEffect(() => {
-    if (!deskEnvironmentId || !serverDeskSupported) return;
-    return subscribeDeskStructuralChanges((changedEnvId, nextDesk) => {
-      if (changedEnvId !== deskEnvironmentId) return;
-      const workspaceApi = readEnvironmentApi(changedEnvId)?.workspace;
-      if (!workspaceApi) return;
-      const currentRevision = useDeskStore.getState().serverDeskRevision;
-      const nextPayload = toWorkspaceDeskState(nextDesk, (currentRevision ?? 0) + 1);
-      void workspaceApi
-        .updateDesk({
-          desk: nextPayload,
-          ...(currentRevision !== null ? { expectedRevision: currentRevision } : {}),
-        })
-        .then((snapshot) => {
-          applyWorkspaceStateSnapshotToStore(changedEnvId, snapshot);
-          if (snapshot.desk) {
-            useDeskStore.getState().applyServerDesk(changedEnvId, snapshot.desk);
-          }
-        })
-        .catch(() => {
-          void workspaceApi
-            .getState()
-            .then((snapshot) => {
-              applyWorkspaceStateSnapshotToStore(changedEnvId, snapshot);
-              if (snapshot.desk) {
-                useDeskStore.getState().applyServerDesk(changedEnvId, snapshot.desk);
-              }
-            })
-            .catch(() => undefined);
-        });
+    const controller = createDeskServerSyncController({
+      getDeskStoreState: () => useDeskStore.getState(),
+      subscribeStructuralChanges: subscribeDeskStructuralChanges,
+      readWorkspaceApi: (envId) => readEnvironmentApi(envId)?.workspace,
+      applyWorkspaceSnapshot: applyWorkspaceStateSnapshotToStore,
     });
-  }, [deskEnvironmentId, serverDeskSupported]);
+    controllerRef.current = controller;
+    return () => {
+      controllerRef.current = null;
+      controller.dispose();
+    };
+  }, []);
+
+  useEffect(() => {
+    controllerRef.current?.syncEnvironmentConfig({
+      environmentId: deskEnvironmentId,
+      serverDeskSupported,
+      remoteDesk,
+    });
+  }, [deskEnvironmentId, remoteDesk, serverDeskSupported]);
 
   return null;
 }

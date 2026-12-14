@@ -12,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import type * as Scope from "effect/Scope";
 import { describe, expect, it, vi } from "vitest";
 import { AuthSessionId } from "@cafecode/contracts/auth";
@@ -23,6 +24,7 @@ import {
   type SessionCredentialChange,
 } from "../auth/Services/SessionCredentialService.ts";
 import { ServerConfig } from "../config.ts";
+import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ScheduledFollowups } from "../scheduledFollowups/service.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -638,5 +640,131 @@ describe("session-owned Web Push", () => {
         yield* Effect.promise(() => vi.waitFor(() => expect(send).toHaveBeenCalledOnce()));
       }),
     );
+  });
+
+  it("suppresses completion pushes when an unpaused unblocked follow-up is queued, while pushing user-input and paused/blocked/empty states", async () => {
+    send.mockClear();
+    generateVAPIDKeys.mockClear();
+    const root = await realpath(await mkdtemp(join(tmpdir(), "cafe-push-queue-")));
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const settings = yield* ServerClientSettingsService;
+            const changes = yield* PubSub.unbounded<SessionCredentialChange>();
+            const completions = yield* PubSub.unbounded<{
+              type: "turn.completed" | "user-input.requested";
+              threadId: ThreadId;
+              eventId?: EventId;
+            }>();
+            const threadId = ThreadId.make("fixture");
+            const active = new Set([owner.sessionId]);
+
+            yield* sql`
+              INSERT INTO projection_threads (
+                thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
+                branch, worktree_path, latest_turn_id, created_at, updated_at, archived_at, deleted_at
+              ) VALUES (
+                ${threadId}, NULL, 'Synthetic thread', '{"provider":"codex","model":"gpt-5.4"}',
+                'full-access', 'default', NULL, NULL, NULL,
+                '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', NULL, NULL
+              )
+            `;
+
+            const service = yield* makeWebPushNotifications.pipe(
+              Effect.provideService(SqlClient.SqlClient, sql),
+              Effect.provideService(ServerClientSettingsService, settings),
+              Effect.provideService(ServerConfig, { stateDir: root } as never),
+              Effect.provideService(SessionCredentialService, {
+                validateActiveSession: (identity: { readonly sessionId: AuthSessionId }) =>
+                  active.has(identity.sessionId)
+                    ? Effect.void
+                    : Effect.fail(new SessionCredentialError({ message: "Revoked" })),
+                streamChanges: Stream.fromPubSub(changes),
+              } as never),
+              Effect.provideService(ProviderService, {
+                streamEvents: Stream.fromPubSub(completions),
+              } as never),
+              Effect.provideService(ScheduledFollowups, {
+                notification: () => Effect.succeed({ notify: true }),
+              } as never),
+              Effect.provideService(ProjectionSnapshotQuery, {
+                getThreadShellById: () =>
+                  Effect.succeed(Option.some({ title: "Synthetic thread" })),
+              } as never),
+              Effect.provideService(ServerEnvironment, {
+                getDescriptor: Effect.succeed({ environmentId: "fixture" }),
+              } as never),
+              Effect.provide(NodeServices.layer),
+            );
+
+            yield* service.getPublicKey();
+            yield* service.saveSubscription({
+              owner,
+              subscription: { ...subscription, notifyOnUserInput: true },
+            });
+            yield* service.start();
+            yield* Effect.yieldNow;
+
+            // Seed unpaused, unblocked queued follow-up -> completion suppressed, user-input delivered.
+            yield* sql`
+              INSERT INTO projection_thread_follow_ups (
+                thread_id, item_id, sort_order, revision, prompt_text, attachments_json,
+                model_selection_json, runtime_mode, interaction_mode, queued_at, updated_at,
+                blocked_code, blocked_reason
+              ) VALUES (
+                ${threadId}, 'fu-push-1', 0, 1, 'Queued prompt', '[]',
+                '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'default',
+                '2026-01-01T00:00:01.000Z', '2026-01-01T00:00:01.000Z', NULL, NULL
+              )
+            `;
+            yield* PubSub.publish(completions, { type: "turn.completed", threadId });
+            yield* PubSub.publish(completions, {
+              type: "user-input.requested",
+              threadId,
+              eventId: EventId.make("input-while-queued"),
+            });
+            yield* Effect.promise(() => vi.waitFor(() => expect(send).toHaveBeenCalledOnce()));
+            expect(decodePushPayload(send.mock.calls[0]?.[1]).body).toBe("Waiting for your input");
+
+            // Pause queue -> completion delivered.
+            yield* sql`
+              INSERT INTO projection_thread_follow_up_state (thread_id, paused, updated_at)
+              VALUES (${threadId}, 1, '2026-01-01T00:00:02.000Z')
+            `;
+            yield* PubSub.publish(completions, { type: "turn.completed", threadId });
+            yield* Effect.promise(() => vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2)));
+            expect(decodePushPayload(send.mock.calls[1]?.[1]).body).toBe("Finished running");
+
+            // Unpause, block head -> completion delivered.
+            yield* sql`UPDATE projection_thread_follow_up_state SET paused = 0 WHERE thread_id = ${threadId}`;
+            yield* sql`
+              UPDATE projection_thread_follow_ups
+              SET blocked_code = 'provider-unavailable', blocked_reason = 'Disabled'
+              WHERE thread_id = ${threadId} AND item_id = 'fu-push-1'
+            `;
+            yield* PubSub.publish(completions, { type: "turn.completed", threadId });
+            yield* Effect.promise(() => vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3)));
+            expect(decodePushPayload(send.mock.calls[2]?.[1]).body).toBe("Finished running");
+
+            // Empty queue -> completion delivered.
+            yield* sql`DELETE FROM projection_thread_follow_ups WHERE thread_id = ${threadId}`;
+            yield* PubSub.publish(completions, { type: "turn.completed", threadId });
+            yield* Effect.promise(() => vi.waitFor(() => expect(send).toHaveBeenCalledTimes(4)));
+            expect(decodePushPayload(send.mock.calls[3]?.[1]).body).toBe("Finished running");
+          }),
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              SqlitePersistenceMemory,
+              ServerClientSettingsService.layerTest().pipe(Layer.provideMerge(NodeServices.layer)),
+            ),
+          ),
+        ),
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

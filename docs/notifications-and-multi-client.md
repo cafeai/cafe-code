@@ -24,6 +24,7 @@ Cafe Code separates state strictly by ownership tier so Desktop, Browser, Relay,
 - **Presence & Notification Coordinator (SQLite Migration 117 — `pending_notifications`, `notification_presence_meta`)**:
   - Clients report focus, OS idle state (`powerMonitor.getSystemIdleTime() < 60s` on Desktop), and visible thread IDs via `client.reportPresence`.
   - Notifications are suppressed whenever any focused active device is viewing that thread.
+  - Completion notifications are suppressed when an immediately runnable follow-up prompt is queued (or a newer turn has already started), and stale pending completion notifications are resolved when a new turn starts or during catch-up evaluation.
   - **Desktop clients** receive live notifications immediately over `subscribeNotifications`.
   - **Phone / Mobile clients** wait until Desktop has been inactive/unfocused for **15 minutes**, at which point the coordinator flushes coalesced catch-up notifications for still-unread/unresolved items from that window and notifies both Desktop and Mobile going forward.
   - **Cross-device clearing**:

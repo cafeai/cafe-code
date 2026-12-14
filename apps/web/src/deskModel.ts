@@ -1195,3 +1195,107 @@ export function mergeWorkspaceDeskState(local: DeskState, remote: WorkspaceDeskS
     nextId: Math.max(local.nextId, remote.nextId),
   });
 }
+
+/**
+ * Rebases local structural Desk mutations made since `base` onto a newer
+ * server-authoritative `remote` snapshot, preserving newly opened/kept server
+ * tabs, local tab closures, local previews/drafts, and the active tab/group.
+ */
+export function rebaseWorkspaceDeskState(
+  local: DeskState,
+  base: WorkspaceDeskState | null,
+  remote: WorkspaceDeskState,
+): DeskState {
+  const environmentId = local.environmentId;
+  if (environmentId === null) return local;
+  if (base !== null && areWorkspaceDeskStructuresEqual(base, remote)) {
+    return local;
+  }
+
+  let rebased = mergeWorkspaceDeskState(local, remote);
+  if (base === null) return rebased;
+
+  const baseServerKeys = new Set<string>();
+  for (const group of Object.values(base.groups)) {
+    for (const threadId of group.threadIds) {
+      baseServerKeys.add(
+        deskTabKey({
+          kind: "server",
+          threadRef: { environmentId, threadId },
+        }),
+      );
+    }
+  }
+
+  const localProjected = toWorkspaceDeskState(local, 0);
+  const localKeptGroupByKey = new Map<string, string>();
+  for (const group of Object.values(localProjected.groups)) {
+    for (const threadId of group.threadIds) {
+      localKeptGroupByKey.set(
+        deskTabKey({
+          kind: "server",
+          threadRef: { environmentId, threadId },
+        }),
+        group.id,
+      );
+    }
+  }
+
+  const localPreviewKeys = new Set<string>(
+    Object.values(local.groups).flatMap((group) =>
+      group.previewTabKey ? [group.previewTabKey] : [],
+    ),
+  );
+  const localActiveKey = local.groups[local.activeGroupId]?.activeTabKey ?? null;
+
+  // Re-apply locally added or kept (e.g. promoted from preview) server tabs.
+  const fallbackGroupId = deskGroupIds(rebased.layout)[0] ?? rebased.activeGroupId;
+  for (const [tabKey, localGroupId] of localKeptGroupByKey) {
+    if (baseServerKeys.has(tabKey)) continue;
+    const existingGroup = deskGroupForTab(rebased, tabKey);
+    if (!existingGroup) {
+      const target = ownTarget(local, tabKey);
+      if (!target) continue;
+      const targetGroupId = ownGroup(rebased, localGroupId) ? localGroupId : fallbackGroupId;
+      rebased = reduceDesk(rebased, {
+        type: "open",
+        target,
+        groupId: targetGroupId,
+        activate: false,
+        preview: false,
+      });
+    } else if (existingGroup.previewTabKey === tabKey) {
+      rebased = keepTab(rebased, tabKey);
+    }
+  }
+
+  // Re-apply locally closed server tabs without appending duplicate undo entries.
+  for (const tabKey of baseServerKeys) {
+    if (localKeptGroupByKey.has(tabKey) || localPreviewKeys.has(tabKey)) continue;
+    if (deskGroupForTab(rebased, tabKey)) {
+      rebased = closeTabs(rebased, [tabKey], false);
+    }
+  }
+
+  // Restore the local active tab and pane selection without dismissing previews.
+  if (localActiveKey) {
+    const activeGroup = deskGroupForTab(rebased, localActiveKey);
+    if (activeGroup) {
+      const focusedGroupId = rebased.focusedGroupId === null ? null : activeGroup.id;
+      rebased = {
+        ...rebased,
+        activeGroupId: activeGroup.id,
+        focusedGroupId,
+        groups:
+          activeGroup.activeTabKey === localActiveKey
+            ? rebased.groups
+            : {
+                ...rebased.groups,
+                [activeGroup.id]: { ...activeGroup, activeTabKey: localActiveKey },
+              },
+      };
+    }
+  }
+
+  return pruneTargets(rebased);
+}

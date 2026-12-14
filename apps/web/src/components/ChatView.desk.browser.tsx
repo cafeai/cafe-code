@@ -23,6 +23,7 @@ import {
 } from "./ChatViewBrowser.shared";
 import { scopeThreadRef } from "@cafecode/client-runtime";
 import {
+  DEFAULT_WORKSPACE_STATE_SNAPSHOT,
   EventId,
   MessageId,
   ORCHESTRATION_WS_METHODS,
@@ -31,10 +32,14 @@ import {
   ProviderInstanceId,
   ThreadId,
   TurnId,
+  WS_METHODS,
+  type WorkspaceDeskState,
+  WorkspaceStateError,
 } from "@cafecode/contracts";
 import { createModelSelection } from "@cafecode/shared/model";
 import { describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { failBrowserWsRpc } from "../../test/wsRpcHarness";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { deskTabKey, hydrateDesk } from "../deskModel";
 import { deskStorageKey, useDeskStore } from "../deskStore";
@@ -2029,5 +2034,126 @@ describe("ChatView full app (desk)", () => {
       await owner.own("controls", () => expect.element(scrollControl).not.toBeInTheDocument());
       expect(fadeContainer.getAttribute("data-bottom-fade")).toBe("true");
     });
+  });
+
+  it("keeps a notification preview chat open and active when sending collides with a remote serverDesk update", async () => {
+    const thirdId = "thread-desk-remote-peer" as ThreadId;
+    const thirdKey = deskTabKey({
+      kind: "server",
+      threadRef: scopeThreadRef(LOCAL_ENVIRONMENT_ID, thirdId),
+    });
+    const base = withSecondThread(
+      createSnapshotForTargetUser({
+        targetMessageId: MessageId.make("desk-server-sync-conflict"),
+        targetText: "Notification preview send conflict fixture",
+      }),
+    );
+    const snapshot: OrchestrationReadModel = {
+      ...base,
+      threads: [...base.threads, { ...base.threads[0]!, id: thirdId, title: "Remote peer chat" }],
+    };
+
+    const rev1Desk: WorkspaceDeskState = {
+      revision: 1,
+      nextId: 2,
+      groups: { g1: { id: "g1", name: "Main", threadIds: [THREAD_ID] } },
+      layout: { kind: "leaf", groupId: "g1" },
+    };
+
+    let serverRevision = 2; // Another device already added thirdId at revision 2.
+    let serverThreadIds: ThreadId[] = [THREAD_ID, thirdId];
+    const updateCalls: Array<Record<string, unknown>> = [];
+
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot,
+      configureFixture: (next) => {
+        next.serverConfig = {
+          ...next.serverConfig,
+          environment: {
+            ...next.serverConfig.environment,
+            capabilities: {
+              ...next.serverConfig.environment.capabilities,
+              serverDesk: true,
+            },
+          },
+          workspaceState: {
+            ...DEFAULT_WORKSPACE_STATE_SNAPSHOT,
+            revision: 1,
+            desk: rev1Desk,
+          },
+        };
+      },
+      resolveRpc: (body) => {
+        if (body._tag === WS_METHODS.workspaceUpdateDesk) {
+          updateCalls.push(body);
+          if (body.expectedRevision !== serverRevision) {
+            return failBrowserWsRpc(
+              new WorkspaceStateError({ message: "Workspace Desk revision conflict." }),
+            );
+          }
+          serverRevision += 1;
+          const nextDesk = body.desk as WorkspaceDeskState;
+          serverThreadIds = [...(nextDesk.groups.g1?.threadIds ?? [])];
+          return {
+            ...DEFAULT_WORKSPACE_STATE_SNAPSHOT,
+            revision: serverRevision,
+            desk: { ...nextDesk, revision: serverRevision },
+          };
+        }
+        if (body._tag === WS_METHODS.workspaceGetState) {
+          return {
+            ...DEFAULT_WORKSPACE_STATE_SNAPSHOT,
+            revision: serverRevision,
+            desk: {
+              revision: serverRevision,
+              nextId: 2,
+              groups: { g1: { id: "g1", name: "Main", threadIds: serverThreadIds } },
+              layout: { kind: "leaf", groupId: "g1" },
+            },
+          };
+        }
+        if (body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand) {
+          return { sequence: 2 };
+        }
+        return undefined;
+      },
+    });
+
+    try {
+      await vi.waitFor(() => expect(useDeskStore.getState().serverDeskRevision).toBe(1));
+
+      // Simulate clicking a notification for secondId: opens it as a preview tab.
+      await mounted.router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: LOCAL_ENVIRONMENT_ID, threadId: secondId },
+      });
+
+      const secondTab = page.getByRole("tab", { name: "Second Desk chat", exact: true });
+      await expect.element(secondTab).toHaveAttribute("data-preview", "true");
+      expect(mounted.router.state.location.pathname).toBe(serverThreadPath(secondId));
+      expect(updateCalls).toHaveLength(0);
+
+      // Type and send a message in the preview chat -> keepOpen collides with server rev 2 -> rebases to rev 3.
+      await waitForComposerEditor();
+      useComposerDraftStore.getState().setPrompt(secondRef, "Message from notification chat");
+      await expect
+        .element(page.getByTestId("composer-editor"))
+        .toHaveTextContent("Message from notification chat");
+      await page.getByRole("button", { name: "Send message", exact: true }).click();
+
+      await vi.waitFor(() => expect(useDeskStore.getState().serverDeskRevision).toBe(3));
+      expect(updateCalls).toHaveLength(2);
+      await expect.element(secondTab).toHaveAttribute("data-preview", "false");
+      await expect.element(secondTab).toHaveAttribute("aria-selected", "true");
+      expect(useDeskStore.getState().desk.groups.g1?.tabs).toEqual([firstKey, thirdKey, secondKey]);
+      expect(mounted.router.state.location.pathname).toBe(serverThreadPath(secondId));
+
+      await waitForLayout();
+      expect(mounted.router.state.location.pathname).toBe(serverThreadPath(secondId));
+      expect(useDeskStore.getState().desk.groups.g1?.activeTabKey).toBe(secondKey);
+    } finally {
+      await mounted.cleanup();
+    }
   });
 });
