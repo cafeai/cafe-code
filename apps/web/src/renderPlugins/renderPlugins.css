@@ -1,0 +1,147 @@
+[data-render-slot="progressFill"] > [data-render-plugin] {
+  container: cafe-progress-fill / inline-size;
+}
+
+html[data-cafe-background-animations="paused"]:is(
+    [data-cafe-visibility="hidden"],
+    [data-cafe-window-focus="blurred"]
+  )
+  :is([data-render-slot], [data-visual-stack]) {
+  --cafe-plugin-play-state: paused;
+}
+
+[data-plugin-theme-preview] {
+  --grid-stops:
+    transparent 0, var(--grid-line) var(--theme-grid-feather) 1px,
+    transparent calc(1px + var(--theme-grid-feather)) 1.25rem;
+  --grid-line: color-mix(in srgb, var(--theme-accent) 11%, transparent);
+  font-family: var(--font-sans);
+  display: grid;
+  align-items: end;
+  min-height: 20rem;
+  padding: 1.5rem;
+  background:
+    var(--theme-wallpaper) center 0.85rem / 100% calc(100% - 7.25rem) no-repeat,
+    repeating-linear-gradient(var(--theme-grid-angle), var(--grid-stops)),
+    repeating-linear-gradient(calc(var(--theme-grid-angle) + 90deg), var(--grid-stops)),
+    var(--theme-canvas);
+}
+
+[data-plugin-title-strip] {
+  align-self: start;
+  height: 2.75rem;
+  margin: -1.5rem -1.5rem 1.5rem;
+  --shade: color-mix(in srgb, var(--theme-panel) 53%, transparent);
+  background:
+    linear-gradient(var(--shade), var(--shade)),
+    var(--theme-title-art) center / auto 100% repeat-x,
+    var(--theme-panel);
+}
+
+[data-plugin-theme-sample] {
+  position: relative;
+  border: 1px solid var(--theme-accent);
+  border-radius: 0.55rem;
+  background: color-mix(in srgb, var(--theme-panel) 90%, transparent);
+  --foreground: var(--theme-text);
+  --muted-foreground: var(--theme-muted);
+}
+
+[data-plugin-theme-sample]::after {
+  content: "";
+  position: absolute;
+  inset: -0.78rem;
+  pointer-events: none;
+  background-image: var(--theme-tools);
+  background-repeat: no-repeat;
+  background-size: 1.5rem 1.5rem;
+  background-position:
+    left top,
+    right top,
+    left bottom,
+    right bottom;
+}
+
+[data-plugin-theme-preview] [data-progress-fill] {
+  background-image: linear-gradient(90deg, var(--theme-accent), var(--theme-highlight));
+}
+
+[data-plugin-theme-preview="grid"] {
+  align-items: center;
+  min-height: 10rem;
+  --grid-line: color-mix(in srgb, var(--theme-accent) 6%, transparent);
+}
+
+[data-plugin-theme-preview][data-plugin-chrome="pixel"] [data-plugin-theme-sample] {
+  border-radius: var(--radius-sm);
+}
+
+[data-plugin-theme-preview][data-plugin-chrome="pixel"] [data-plugin-theme-sample]::after {
+  inset: -0.625rem;
+}
+
+/* Paint-only mounts. The clip margin allows small corner overhangs without
+   giving a child the ability to extend the scrollable area of its host. */
+[data-visual-stack] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  overflow: clip;
+  overflow-clip-margin: 12px;
+}
+[data-visual-stack] > span {
+  position: absolute;
+  translate: -50% -50%;
+  display: none;
+}
+[data-visual-stack] > span > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: center / contain no-repeat;
+}
+:is(
+  [data-work-log],
+  [data-historical-work-log-row],
+  [data-subagent-turn-group],
+  [data-chat-composer-mobile-collapsed],
+  [data-chat-view-header]
+):has(> [data-visual-stack]) {
+  position: relative;
+}
+@media (forced-colors: none) {
+  [data-session-rail-scroll]:has(+ [data-rail-companion] > [data-visual-stack="railSpace"]) {
+    flex: 0 1 auto;
+    height: auto;
+  }
+  [data-rail-companion]:has(> [data-visual-stack]) {
+    display: block;
+    flex: 1 0 0;
+    position: relative;
+    overflow: clip;
+  }
+}
+[data-visual-preview] {
+  isolation: isolate;
+  overflow: clip;
+  color: var(--foreground);
+}
+[data-plugin-theme-preview] [data-visual-sample="chat"] {
+  background:
+    repeating-linear-gradient(var(--theme-grid-angle), var(--grid-stops)),
+    repeating-linear-gradient(calc(var(--theme-grid-angle) + 90deg), var(--grid-stops)),
+    var(--theme-canvas);
+}
+[data-plugin-theme-preview] [data-visual-sample] {
+  --foreground: var(--theme-text);
+  --muted-foreground: var(--theme-muted);
+  --background: var(--theme-panel);
+  color: var(--theme-text);
+}
+[data-visual-preview] [data-visual-sample] [data-rail-companion] {
+  min-height: 7rem;
+  flex: none;
+  --rail-line: var(--border);
+  --rail-ledge: var(--card);
+}

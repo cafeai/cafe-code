@@ -14,11 +14,13 @@ describe("SettingsSidebarNav", () => {
     expect(items.map((item) => item.label)).toEqual([
       "General",
       "Appearance",
+      "Plugins",
       "Chats & tabs",
       "Chat history",
       "Notifications",
       "Keyboard",
       "Agents",
+      "MCP servers",
       "Voice",
       "Git",
       "Remote access",
@@ -28,16 +30,19 @@ describe("SettingsSidebarNav", () => {
     expect(isSettingsNavItemActive(general, "/settings/system")).toBe(true);
     const appearance = items.find((item) => item.to === "/settings/appearance")!;
     expect(isSettingsNavItemActive(appearance, "/settings/ambiance")).toBe(true);
+    expect(items.find((item) => item.label === "Plugins")?.to).toBe("/settings/plugins");
+    expect(isSettingsNavItemActive(appearance, "/settings/plugins")).toBe(false);
     // Archive and Trash are two tabs of one Chat history page.
     const history = items.find((item) => item.to === "/settings/archived")!;
     expect(isSettingsNavItemActive(history, "/settings/recently-deleted")).toBe(true);
   });
 
-  it("highlights Agents for the former Cafe tools page and account detail pages", () => {
-    const agents = SETTINGS_NAV_GROUPS.flatMap((group) => group.items).find(
-      (item) => item.to === "/settings/providers",
-    )!;
-    expect(isSettingsNavItemActive(agents, "/settings/mcp")).toBe(true);
+  it("highlights Agents for account detail pages and MCP servers for /settings/mcp", () => {
+    const items = SETTINGS_NAV_GROUPS.flatMap((group) => group.items);
+    const agents = items.find((item) => item.to === "/settings/providers")!;
+    const mcp = items.find((item) => item.to === "/settings/mcp")!;
+    expect(isSettingsNavItemActive(agents, "/settings/mcp")).toBe(false);
+    expect(isSettingsNavItemActive(mcp, "/settings/mcp")).toBe(true);
     expect(isSettingsNavItemActive(agents, "/settings/providers/codex_work")).toBe(true);
     expect(isSettingsNavItemActive(agents, "/settings/provider")).toBe(false);
   });

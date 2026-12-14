@@ -1,7 +1,9 @@
+import { VisualLayers } from "~/renderPlugins/useRenderSlot";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import {
   type ApprovalRequestId,
+  type ClientOrchestrationCommand,
   DEFAULT_MODEL,
   defaultInstanceIdForDriver,
   type EnvironmentId,
@@ -55,6 +57,7 @@ import { Debouncer } from "@tanstack/react-pacer";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -225,11 +228,13 @@ import {
   type FollowUpQueueViewItem,
   type SteeringFollowUpViewItem,
 } from "./chat/ChatComposer";
+import { useComposerOutboxState, type OutboxReservation } from "../composerOutbox";
 import {
   readyComposerFiles,
   composerFileFromAttachment,
   type ComposerFileAttachment,
 } from "../attachments/composerFiles";
+import { validateComposerAttachmentsForProvider } from "../attachments/providerImagePolicy";
 import {
   createFollowUpQueuePersistence,
   type FollowUpQueueClaim,
@@ -631,6 +636,72 @@ interface ComposerSendSnapshot {
   modelSelection: ModelSelection;
   runtimeMode: RuntimeMode;
   interactionMode: ProviderInteractionMode;
+}
+
+type ServerEnqueueCommand = Extract<
+  ClientOrchestrationCommand,
+  { type: "thread.follow-up.enqueue" }
+>;
+
+/**
+ * The transport has already retried this exact command through its reconnect
+ * window. Only a new user gesture may consult it. Keep the original image bytes
+ * and options in memory with the command, never in the persisted draft or the
+ * automatic queue. The draft is only a compare-and-clear token for the editor.
+ */
+interface UnconfirmedEnqueue {
+  readonly reservation: OutboxReservation;
+  readonly command: ServerEnqueueCommand;
+  readonly draft: ComposerThreadDraftState | null;
+}
+
+/** A changed provider choice cannot inherit a previous command's authority. */
+function sameEnqueuePolicy(command: ServerEnqueueCommand, snapshot: ComposerSendSnapshot) {
+  return (
+    command.runtimeMode === snapshot.runtimeMode &&
+    command.interactionMode === snapshot.interactionMode &&
+    command.deliveryPriority === snapshot.deliveryPriority &&
+    command.axiomWebEnabled === snapshot.axiomWebEnabled &&
+    command.axiomCommand?.name === snapshot.axiomCommand?.name &&
+    command.axiomMcpRevision === snapshot.axiomMcpRevision &&
+    JSON.stringify(command.modelSelection) === JSON.stringify(snapshot.modelSelection)
+  );
+}
+
+/**
+ * Compare editable content independently of background image-persistence
+ * metadata. The draft store replaces the image and file arrays on every edit.
+ * A fresh edit of the same queue item has its own volatile owner, including
+ * after hydration, so old save acknowledgements cannot close its successor.
+ */
+function sameComposerContent(
+  current: ComposerThreadDraftState | null,
+  expected: ComposerThreadDraftState | null,
+) {
+  return (
+    current?.prompt === expected?.prompt &&
+    current?.images === expected?.images &&
+    current?.files === expected?.files &&
+    current?.queueEditingItemId === expected?.queueEditingItemId &&
+    current?.queueEditingOwner === expected?.queueEditingOwner &&
+    current?.axiomWebEnabled === expected?.axiomWebEnabled &&
+    current?.axiomCommand?.name === expected?.axiomCommand?.name &&
+    current?.axiomMcpRevision === expected?.axiomMcpRevision
+  );
+}
+
+interface UnsentMessage {
+  readonly reservation: OutboxReservation;
+  readonly message: ChatMessage;
+  readonly snapshot: ComposerSendSnapshot;
+}
+
+interface DirectMessageOutbox {
+  readonly rows: readonly UnsentMessage[];
+}
+
+function disposeDirectMessageOutbox(outbox: DirectMessageOutbox) {
+  for (const row of outbox.rows) revokeUserMessagePreviewUrls(row.message);
 }
 
 interface FollowUpQueueItem extends ComposerSendSnapshot {
@@ -1265,10 +1336,26 @@ export default function ChatView(props: ChatViewProps) {
   const [threadGoalDialog, setThreadGoalDialog] =
     useState<ThreadGoalDialogRequest>(CLOSED_THREAD_GOAL_DIALOG);
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<ChatMessage[]>([]);
+  // Keep exact request identity across Settings as well as Desk navigation.
+  const outboxScope = JSON.stringify([environmentId, threadId]);
+  const [
+    unconfirmedEnqueue,
+    setUnconfirmedEnqueue,
+    unconfirmedEnqueueRef,
+    enqueueRegistry,
+    enqueueOwner,
+  ] = useComposerOutboxState<UnconfirmedEnqueue | null>(
+    routeThreadRef,
+    "queue",
+    () => null,
+    (entry) => entry === null,
+  );
   const [stickTimelineToEndRevision, setStickTimelineToEndRevision] = useState(0);
   const optimisticUserMessagesRef = useRef(optimisticUserMessages);
   optimisticUserMessagesRef.current = optimisticUserMessages;
-  const optimisticUserMessagesOwnerThreadKeyRef = useRef(routeThreadKey);
+  const [optimisticOwner, setOptimisticOwner] = useState(routeThreadKey);
+  const optimisticOwnerRef = useRef(optimisticOwner);
+  optimisticOwnerRef.current = optimisticOwner;
   const currentRouteThreadKeyRef = useRef(routeThreadKey);
   currentRouteThreadKeyRef.current = routeThreadKey;
   const chatViewMountedRef = useRef(false);
@@ -1372,13 +1459,22 @@ export default function ChatView(props: ChatViewProps) {
     sendInFlightByThread.set(threadId, gate);
     return gate;
   }, [sendInFlightByThread, threadId]);
-  // Exact composer content of each unsent direct-send row in this route, so
-  // Edit can move it back into the composer. Renderer-local and route-scoped;
-  // it never authorizes a send by itself.
-  const failedSendSnapshotByMessageIdRef = useRef<Map<MessageId, ComposerSendSnapshot>>(new Map());
-  // Saved (server) unsent messages already sent again in this route. Their
-  // history row stays, so mark it instead of offering a second retry.
-  const [resentMessageIds, setResentMessageIds] = useState<ReadonlySet<MessageId>>(() => new Set());
+  // The authenticated window owns failed previews. Switching Desk tabs may unmount
+  // this component in the middle of an RPC, but cannot lose or replay input.
+  // The immutable row and its original editable content travel together.
+  const [outbox, setOutbox, outboxRef, directRegistry, directOwner] =
+    useComposerOutboxState<DirectMessageOutbox>(
+      routeThreadRef,
+      "direct",
+      () => ({ rows: [] }),
+      (entry) => entry.rows.length === 0,
+      disposeDirectMessageOutbox,
+    );
+  // A retried server row remains in history. Another view of this same chat
+  // must keep the consumed marker instead of offering a second retry.
+  const [resentMessageIds, setResentMessageIds, resentMessageIdsRef] = useChatPaneSharedState<
+    ReadonlySet<MessageId>
+  >(`resent-messages:${outboxScope}`, () => new Set());
   const queueDispatchInFlightRef = useChatPaneResource(`${runtimeKey}queue-io`, () => ({
     current: false,
   }));
@@ -1466,15 +1562,6 @@ export default function ChatView(props: ChatViewProps) {
       chatViewMountedRef.current = false;
     };
   }, []);
-  useEffect(() => {
-    // Unsent-row state belongs to the route's optimistic rows, which reset on
-    // every route change. Another environment may reuse the same ThreadId.
-    const snapshots = failedSendSnapshotByMessageIdRef.current;
-    return () => {
-      snapshots.clear();
-      setResentMessageIds((current) => (current.size === 0 ? current : new Set()));
-    };
-  }, [routeThreadKey]);
   const updatePendingSteerDispatches = useCallback(
     (
       updater: (
@@ -2406,7 +2493,6 @@ export default function ChatView(props: ChatViewProps) {
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
     readonly itemId: FollowUpQueueItemId;
-    readonly revision: number;
   } | null>(null);
   const migratedLegacyQueueKeysRef = useRef(new Set<string>());
   const versionMismatch = uiPresentation.resolveServerConfigVersionMismatch(serverConfig);
@@ -2425,6 +2511,30 @@ export default function ChatView(props: ChatViewProps) {
   const versionMismatchServerLabel = uiText("server", undefined, undefined, uiLocale);
   const composerBannerItems = useMemo<ComposerBannerStackItem[]>(() => {
     const items: ComposerBannerStackItem[] = [];
+    if (unconfirmedEnqueue) {
+      items.push({
+        id: `unconfirmed-enqueue:${unconfirmedEnqueue.command.commandId}`,
+        variant: "warning",
+        icon: <TriangleAlertIcon />,
+        title: uiText("Queue delivery is unconfirmed.", undefined, undefined, uiLocale),
+        description: uiText(
+          "Check the queue and chat. Submit the unchanged draft to retry the same request. Dismissing this notice lets you queue a new request, which could duplicate the message.",
+          undefined,
+          undefined,
+          uiLocale,
+        ),
+        dismissLabel: uiText("Dismiss queue delivery warning", undefined, undefined, uiLocale),
+        onDismiss: () => {
+          // Dismissals are animated. A delayed callback must not retire a
+          // different receipt installed while that animation was running.
+          setUnconfirmedEnqueue((current) => {
+            if (current !== unconfirmedEnqueue) return current;
+            current.reservation.release();
+            return null;
+          });
+        },
+      });
+    }
     if (
       liveWork &&
       (liveWork?.unconfirmedAgentIds?.length || liveWork?.unconfirmedAgentIdsTruncated) &&
@@ -2476,6 +2586,8 @@ export default function ChatView(props: ChatViewProps) {
     }
     return items;
   }, [
+    unconfirmedEnqueue,
+    setUnconfirmedEnqueue,
     liveWork,
     activeThread?.session,
     activeThread?.pendingRequestRetentionTruncated,
@@ -2982,19 +3094,34 @@ export default function ChatView(props: ChatViewProps) {
     // environment/thread ownership as persisted messages. Route effects run
     // after paint, so gate synchronously here as well: two environments may
     // legitimately reuse the same provider-independent ThreadId.
-    if (
-      optimisticUserMessagesOwnerThreadKeyRef.current !== routeThreadKey ||
-      optimisticUserMessages.length === 0
-    ) {
+    const optimistic = optimisticOwner === routeThreadKey ? optimisticUserMessages : [];
+    if (optimistic.length === 0 && outbox.rows.length === 0) {
       return serverMessagesWithPreviewHandoff;
     }
-    const serverIds = new Set(serverMessagesWithPreviewHandoff.map((message) => message.id));
-    const pendingMessages = optimisticUserMessages.filter((message) => !serverIds.has(message.id));
+    // A rejection may arrive before React has even committed the optimistic
+    // insert. Prefer the durable server projection, then the retained failure,
+    // then the local in-flight row. Never paint two copies of one identity.
+    const seen = new Set(serverMessagesWithPreviewHandoff.map((message) => message.id));
+    const pendingMessages: ChatMessage[] = [];
+    for (const { message } of outbox.rows) {
+      if (!seen.has(message.id)) pendingMessages.push(message);
+      seen.add(message.id);
+    }
+    for (const message of optimistic) {
+      if (!seen.has(message.id)) pendingMessages.push(message);
+    }
     if (pendingMessages.length === 0) {
       return serverMessagesWithPreviewHandoff;
     }
     return [...serverMessagesWithPreviewHandoff, ...pendingMessages];
-  }, [serverMessages, attachmentPreviewHandoffByMessageId, optimisticUserMessages, routeThreadKey]);
+  }, [
+    serverMessages,
+    attachmentPreviewHandoffByMessageId,
+    optimisticUserMessages,
+    optimisticOwner,
+    routeThreadKey,
+    outbox,
+  ]);
   const failedUserMessageIds = useMemo(
     () => deriveFailedUserMessageIds({ messages: timelineMessages, activities: threadActivities }),
     [timelineMessages, threadActivities],
@@ -4937,7 +5064,7 @@ export default function ChatView(props: ChatViewProps) {
 
   useEffect(() => {
     if (!activeThread?.id) return;
-    if (optimisticUserMessagesOwnerThreadKeyRef.current !== routeThreadKey) return;
+    if (optimisticOwner !== routeThreadKey) return;
     if (activeThread.messages.length === 0) {
       return;
     }
@@ -4967,11 +5094,12 @@ export default function ChatView(props: ChatViewProps) {
     activeThread?.messages,
     handoffAttachmentPreviews,
     optimisticUserMessages,
+    optimisticOwner,
     routeThreadKey,
   ]);
 
   useEffect(() => {
-    optimisticUserMessagesOwnerThreadKeyRef.current = routeThreadKey;
+    setOptimisticOwner(routeThreadKey);
     setOptimisticUserMessages((existing) => {
       for (const message of existing) {
         revokeUserMessagePreviewUrls(message);
@@ -5044,6 +5172,16 @@ export default function ChatView(props: ChatViewProps) {
       );
       return null;
     }
+    const attachmentIssue = validateComposerAttachmentsForProvider({
+      provider: sendCtx.selectedProvider,
+      images: sendCtx.images,
+      files,
+      locale: uiLocale,
+    });
+    if (attachmentIssue) {
+      setThreadError(activeThread.id, attachmentIssue);
+      return null;
+    }
     return {
       promptText: promptRef.current,
       images: [...sendCtx.images],
@@ -5082,7 +5220,7 @@ export default function ChatView(props: ChatViewProps) {
       model: snapshot.model,
       models: snapshot.providerModels,
       effort: snapshot.promptEffort,
-      text: snapshot.promptText || (snapshot.files.length > 0 ? FILE_ONLY_BOOTSTRAP_PROMPT : ""),
+      text: snapshot.promptText,
     });
 
   const clearActiveComposerContent = (expected: ComposerThreadDraftState | null) => {
@@ -5092,16 +5230,7 @@ export default function ChatView(props: ChatViewProps) {
     // a stale component must never erase the reopened editor's newer draft.
     // Content arrays are immutable in the draft store. Provider/default edits
     // may change the surrounding record without changing this exact payload.
-    if (
-      current?.prompt !== expected?.prompt ||
-      current?.images !== expected?.images ||
-      current?.files !== expected?.files ||
-      current?.queueEditingItemId !== expected?.queueEditingItemId ||
-      current?.axiomWebEnabled !== expected?.axiomWebEnabled ||
-      current?.axiomCommand?.name !== expected?.axiomCommand?.name ||
-      current?.axiomMcpRevision !== expected?.axiomMcpRevision
-    )
-      return;
+    if (!sameComposerContent(current, expected)) return;
     clearComposerDraftContent(composerDraftTarget);
     if (!chatViewMountedRef.current || currentRouteThreadKeyRef.current !== routeThreadKey) return;
     promptRef.current = "";
@@ -5114,6 +5243,28 @@ export default function ChatView(props: ChatViewProps) {
       scheduleComposerFocus();
     }
   };
+
+  // An exact queue item or its promoted user message is positive evidence of
+  // admission. An empty reconnect snapshot, another user's identical text, or
+  // a terminal turn says nothing about this request. Never dispatch here.
+  const observeEnqueue = useEffectEvent((attempt: UnconfirmedEnqueue) => {
+    if (unconfirmedEnqueueRef.current !== attempt) return;
+    attempt.reservation.release();
+    setUnconfirmedEnqueue(null);
+    if (attempt.draft) clearActiveComposerContent(attempt.draft);
+  });
+  useLayoutEffect(() => {
+    if (!unconfirmedEnqueue || !serverThread) return;
+    const { itemId } = unconfirmedEnqueue.command;
+    if (
+      serverThread.queuedFollowUps?.some((item) => item.id === itemId) ||
+      serverThread.messages.some(
+        (message) => message.role === "user" && message.id === MessageId.make(itemId),
+      )
+    ) {
+      observeEnqueue(unconfirmedEnqueue);
+    }
+  }, [serverThread, unconfirmedEnqueue]);
 
   const restoreComposerSnapshotForRetry = (snapshot: ComposerSendSnapshot): boolean => {
     const retryComposerImages = snapshot.images.map(cloneComposerImageForRetry);
@@ -5149,24 +5300,36 @@ export default function ChatView(props: ChatViewProps) {
     return true;
   };
 
-  /** Removes one local unsent row of this route; saved history is never touched. */
-  const removeLocalUnsentRow = (messageId: MessageId) => {
-    failedSendSnapshotByMessageIdRef.current.delete(messageId);
-    setOptimisticUserMessages((existing) => {
-      if (optimisticUserMessagesOwnerThreadKeyRef.current !== routeThreadKey) return existing;
-      const row = existing.find((message) => message.id === messageId);
-      if (!row || (row.sendFailed !== true && row.sendUncertain !== true)) return existing;
-      revokeUserMessagePreviewUrls(row);
-      return existing.filter((message) => message.id !== messageId);
-    });
-  };
+  // Shared setters synchronously publish to all panes before returning. A
+  // late acknowledgement or explicit deletion retires only the matching row.
+  const removeLocalUnsentRow = useCallback(
+    (messageId: MessageId) => {
+      const current = outboxRef.current;
+      const row = current.rows.find((entry) => entry.message.id === messageId);
+      if (!row) return;
+      row.reservation.release();
+      setOutbox({ rows: current.rows.filter((entry) => entry !== row) });
+      revokeUserMessagePreviewUrls(row.message);
+    },
+    [outboxRef, setOutbox],
+  );
+
+  useEffect(() => {
+    if (!serverMessages?.length || !outbox.rows.length) return;
+    const delivered = new Set(
+      serverMessages.filter((message) => message.role === "user").map((message) => message.id),
+    );
+    for (const row of outbox.rows) {
+      if (delivered.has(row.message.id)) removeLocalUnsentRow(row.message.id);
+    }
+  }, [serverMessages, outbox, removeLocalUnsentRow]);
 
   // Edit moves an unsent message back into an empty composer and removes its
   // row, so the same text never sits in both places.
   const onEditFailedMessage = (messageId: MessageId) => {
     if (resendInFlightRef.current?.messageId === messageId) return;
-    const snapshot = failedSendSnapshotByMessageIdRef.current.get(messageId);
-    if (!snapshot || !restoreComposerSnapshotForRetry(snapshot)) return;
+    const row = outboxRef.current.rows.find((entry) => entry.message.id === messageId);
+    if (!row?.message.sendFailed || !restoreComposerSnapshotForRetry(row.snapshot)) return;
     removeLocalUnsentRow(messageId);
   };
 
@@ -5179,6 +5342,7 @@ export default function ChatView(props: ChatViewProps) {
     snapshot: ComposerSendSnapshot,
     options: {
       readonly preserveComposer?: boolean;
+      readonly admittedDraft?: ComposerThreadDraftState | null;
       readonly id?: string;
       readonly activate?: boolean;
     } = {},
@@ -5194,6 +5358,28 @@ export default function ChatView(props: ChatViewProps) {
         activeThread.id,
         uiText(
           "Run /compact directly after the current turn finishes; compaction commands cannot be queued.",
+          undefined,
+          undefined,
+          uiLocale,
+        ),
+      );
+      return false;
+    }
+    // Async answers have their own stable question identity. For ordinary
+    // input, even a reconnect that changed capabilities must not fall through
+    // to the legacy auto-dispatch queue while delivery is unresolved.
+    const prior = options.id ? null : unconfirmedEnqueueRef.current;
+    if (
+      prior &&
+      (!isServerFollowUpQueue ||
+        !isServerThread ||
+        prior.command.promptText !== snapshot.promptText ||
+        !sameEnqueuePolicy(prior.command, snapshot))
+    ) {
+      setThreadError(
+        activeThread.id,
+        uiText(
+          "Check the previous queue request before submitting a different message. Dismiss the queue warning to start a new request.",
           undefined,
           undefined,
           uiLocale,
@@ -5247,15 +5433,71 @@ export default function ChatView(props: ChatViewProps) {
           return true;
         }
       }
-      const itemId = FollowUpQueueItemId.make(options.id ?? newMessageId());
+      if (enqueueOwner.retired) return false;
+      let reservation = options.id
+        ? null
+        : enqueueRegistry.reserve(
+            routeThreadRef,
+            snapshot.images.reduce((sum, image) => sum + image.sizeBytes, 0),
+            prior?.reservation,
+          );
+      if (!options.id && !reservation) {
+        setThreadError(
+          activeThread.id,
+          uiText(
+            "Resolve unsent messages before sending more. Your draft is still here.",
+            undefined,
+            undefined,
+            uiLocale,
+          ),
+        );
+        return false;
+      }
+      const itemId =
+        prior?.command.itemId ?? FollowUpQueueItemId.make(options.id ?? newMessageId());
       const nowIso = new Date().toISOString();
+      let submitted: ServerEnqueueCommand | null = null;
       setSendInFlight(true);
       try {
         const attachments = await buildServerFollowUpEnqueueAttachments(
           snapshot.images,
           snapshot.files,
         );
-        await api.orchestration.dispatchCommand({
+        if (prior) {
+          // Re-read immutable bytes for the explicit retry. A newly attached
+          // file with identical name/size must never borrow an old command.
+          const previous = prior.command.attachments;
+          if (
+            attachments.length !== previous.length ||
+            attachments.some((attachment, index) => {
+              const old = previous[index];
+              return (
+                !old ||
+                old.name !== attachment.name ||
+                old.mimeType !== attachment.mimeType ||
+                old.sizeBytes !== attachment.sizeBytes ||
+                (attachment.type === "image"
+                  ? old.type !== "image" || old.dataUrl !== attachment.dataUrl
+                  : old.type !== "file" || old.id !== attachment.id)
+              );
+            })
+          ) {
+            setThreadError(
+              activeThread.id,
+              uiText(
+                "Attachments changed. Check the previous queue request before dismissing the warning and starting a new request.",
+                undefined,
+                undefined,
+                uiLocale,
+              ),
+            );
+            return false;
+          }
+          // The projection or a dismissal may have consumed it during image IO.
+          if (unconfirmedEnqueueRef.current !== prior) return false;
+        }
+        if (enqueueOwner.retired) return false;
+        submitted = prior?.command ?? {
           type: "thread.follow-up.enqueue",
           commandId: newCommandId(),
           threadId: activeThread.id,
@@ -5276,15 +5518,22 @@ export default function ChatView(props: ChatViewProps) {
           runtimeMode: snapshot.runtimeMode,
           interactionMode: snapshot.interactionMode,
           createdAt: nowIso,
-        });
+        };
+        await api.orchestration.dispatchCommand(submitted);
+        submitted = null;
+        if (enqueueOwner.retired) return false;
+        if (prior) {
+          prior.reservation.release();
+          setUnconfirmedEnqueue((current) => (current === prior ? null : current));
+        }
         const stoppedDuringEnqueue =
           options.activate &&
           (manualStopGenerationByThreadIdRef.current[activeThread.id] ?? 0) !==
             stopGenerationAtAdmission;
         if (currentRouteThreadKeyRef.current === routeThreadKey) {
           setThreadError(activeThread.id, null);
-          if (!options.preserveComposer) clearActiveComposerContent(composerContentAtAdmission);
         }
+        if (!options.preserveComposer) clearActiveComposerContent(composerContentAtAdmission);
         if (options.activate && !stoppedDuringEnqueue) {
           updateManualStopBarrier(activeThread.id, null);
           const mode =
@@ -5312,6 +5561,25 @@ export default function ChatView(props: ChatViewProps) {
         }
         return true;
       } catch (error) {
+        if (!options.id && submitted && isIndeterminateTransportError(error)) {
+          // Only the actual enqueue RPC can create an uncertain delivery.
+          // Never retain an unrelated (possibly still raw) draft read after
+          // an earlier asynchronous steer preparation.
+          const admitted =
+            options.admittedDraft !== undefined
+              ? options.admittedDraft
+              : composerContentAtAdmission;
+          if (!prior && reservation && !enqueueOwner.retired) {
+            reservation.settled();
+            setUnconfirmedEnqueue({
+              reservation,
+              command: submitted,
+              draft: admitted?.prompt === snapshot.promptText ? admitted : null,
+            });
+            reservation = null;
+          }
+          return false;
+        }
         setThreadError(
           activeThread.id,
           describeSendFailureMessage(
@@ -5321,6 +5589,7 @@ export default function ChatView(props: ChatViewProps) {
         );
         return false;
       } finally {
+        reservation?.release();
         setSendInFlight(false);
       }
     }
@@ -6073,7 +6342,10 @@ export default function ChatView(props: ChatViewProps) {
         // becomes that same immutable queue snapshot, preserving its account
         // and priority while protecting any composer text typed during prep.
         if (!options?.queuedItem) {
-          const queued = await enqueueFollowUpSnapshot(snapshot, { preserveComposer: true });
+          const queued = await enqueueFollowUpSnapshot(snapshot, {
+            preserveComposer: true,
+            admittedDraft: composerContentAtAdmission,
+          });
           if (queued) clearActiveComposerContent(composerContentAtAdmission);
         }
         return;
@@ -6109,7 +6381,10 @@ export default function ChatView(props: ChatViewProps) {
       // composer choice as an immutable follow-up for an idle turn.
       setSendInFlight(false);
       if (!options?.queuedItem) {
-        const queued = await enqueueFollowUpSnapshot(snapshot, { preserveComposer: true });
+        const queued = await enqueueFollowUpSnapshot(snapshot, {
+          preserveComposer: true,
+          admittedDraft: composerContentAtAdmission,
+        });
         if (queued) clearActiveComposerContent(composerContentAtAdmission);
       }
       return;
@@ -6560,19 +6835,34 @@ export default function ChatView(props: ChatViewProps) {
     // needs Reset; ordinary sends are admitted below before any dispatch.
     const composerSnapshot = resend?.snapshot ?? readComposerSnapshotForDispatch();
     if (!composerSnapshot) return;
+    const unconfirmedAtSubmit = unconfirmedEnqueueRef.current;
     // Fresh input and stored-message resends both pass secret admission:
     // escapes are retained verbatim; references are revalidated per chat.
     const snapshot = await prepareSnapshotCafeSecrets(
       composerSnapshot,
       resend ? "resend" : "composer",
     );
-    if (!snapshot) return;
+    // A matching projection may have consumed the old draft while secret
+    // references were being checked. This gesture cannot become a fresh send.
+    if (!snapshot || (!resend && unconfirmedEnqueueRef.current !== unconfirmedAtSubmit)) return;
     const {
       images: composerImages,
       provider: ctxSelectedProvider,
       model: ctxSelectedModel,
       modelSelection: ctxSelectedModelSelection,
     } = snapshot;
+    if (resend) {
+      const attachmentIssue = validateComposerAttachmentsForProvider({
+        provider: ctxSelectedProvider,
+        images: composerImages,
+        files: snapshot.files,
+        locale: uiLocale,
+      });
+      if (attachmentIssue) {
+        setThreadError(activeThread.id, attachmentIssue);
+        return;
+      }
+    }
     const promptForSend = snapshot.promptText;
     const { trimmedPrompt: trimmed, hasSendableContent } = deriveComposerSendState({
       prompt: promptForSend,
@@ -6661,6 +6951,17 @@ export default function ChatView(props: ChatViewProps) {
         ? parseStandaloneComposerGoalCommand(trimmed)
         : null;
     if (standaloneGoalCommand !== null) {
+      // Capture the scoped, prepared command before the first goal RPC. The
+      // user can keep typing or reopen the chat during the round trip.
+      const goalDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+      if (
+        !goalDraft ||
+        goalDraft.prompt !== promptForSend ||
+        goalDraft.images.length ||
+        goalDraft.files.length ||
+        goalDraft.queueEditingItemId
+      )
+        return;
       if (standaloneGoalCommand.action === "set" || standaloneGoalCommand.action === "resume") {
         updateManualStopBarrier(activeThread.id, null);
       }
@@ -6723,10 +7024,11 @@ export default function ChatView(props: ChatViewProps) {
         );
         return;
       }
-      promptRef.current = "";
-      clearComposerDraftContent(composerDraftTarget);
-      composerRef.current?.resetCursorState();
-      scheduleComposerFocus();
+      // Even replacing the command with the same text is a new editable
+      // generation. Never reset a different pane's cursor on late completion.
+      if (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget) === goalDraft) {
+        clearActiveComposerContent(goalDraft);
+      }
       return;
     }
     // Sending new user intent explicitly releases a prior Stop barrier. The
@@ -6741,7 +7043,12 @@ export default function ChatView(props: ChatViewProps) {
         canSteerPriorityToSession(snapshot, activeThread.session),
     });
     if (resend && delivery !== "send") return;
-    if (delivery === "queue") {
+    // A retry remains an enqueue even if the root settled during reconnect.
+    // Running it as a new turn or steer would bypass the original receipt.
+    if (
+      delivery === "queue" ||
+      (!resend && unconfirmedEnqueueRef.current?.command.promptText === snapshot.promptText)
+    ) {
       if (!hasSendableContent) return;
       keepSendingTabOpen();
       pinTimelineToEndForLocalMessage();
@@ -6776,6 +7083,33 @@ export default function ChatView(props: ChatViewProps) {
     const sendAttemptComposerDraftTarget = composerDraftTarget;
     const isFirstMessage = !isServerThread || activeThread.messages.length === 0;
 
+    // Another pane may have consumed the row while secret references were
+    // being revalidated. Claim before retiring the original or creating a copy.
+    if (
+      sendInFlightRef.current ||
+      queueDispatchInFlightRef.current ||
+      (resend && !resend.isCurrent())
+    )
+      return;
+    if (directOwner.retired) return;
+    const reservation = directRegistry.reserve(
+      routeThreadRef,
+      composerImages.reduce((sum, image) => sum + image.sizeBytes, 0),
+      outboxRef.current.rows.find((row) => row.message.id === resend?.replacesMessageId)
+        ?.reservation,
+    );
+    if (!reservation) {
+      setThreadError(
+        activeThread.id,
+        uiText(
+          "Resolve unsent messages before sending more. Your draft is still here.",
+          undefined,
+          undefined,
+          uiLocale,
+        ),
+      );
+      return;
+    }
     keepSendingTabOpen();
     setSendInFlight(true);
     beginLocalDispatch();
@@ -6784,35 +7118,19 @@ export default function ChatView(props: ChatViewProps) {
     const messageIdForSend = newMessageId();
     const messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = outgoingTextForSnapshot(snapshot);
-    const turnAttachmentsPromise = buildAttachmentsForSnapshot(snapshot);
     const optimisticAttachments = optimisticAttachmentsForSnapshot(snapshot);
     pinTimelineToEndForLocalMessage();
 
+    setOptimisticOwner(sendAttemptThreadKey);
     setOptimisticUserMessages((existing) => {
-      const ownsExistingMessages =
-        optimisticUserMessagesOwnerThreadKeyRef.current === sendAttemptThreadKey;
+      const ownsExistingMessages = optimisticOwner === sendAttemptThreadKey;
       if (!ownsExistingMessages) {
         for (const message of existing) {
           revokeUserMessagePreviewUrls(message);
         }
       }
-      optimisticUserMessagesOwnerThreadKeyRef.current = sendAttemptThreadKey;
-      // A retry replaces its unsent row instead of adding a second copy of
-      // the same text. The retry carries a fresh message identity, so the old
-      // row is retired here rather than reused.
-      const replacedId = ownsExistingMessages ? resend?.replacesMessageId : undefined;
-      const kept =
-        replacedId === undefined
-          ? ownsExistingMessages
-            ? existing
-            : []
-          : existing.filter((message) => {
-              if (message.id !== replacedId) return true;
-              revokeUserMessagePreviewUrls(message);
-              return false;
-            });
       return [
-        ...kept,
+        ...(ownsExistingMessages ? existing : []),
         {
           id: messageIdForSend,
           role: "user",
@@ -6825,7 +7143,7 @@ export default function ChatView(props: ChatViewProps) {
       ];
     });
     if (resend?.replacesMessageId !== undefined) {
-      failedSendSnapshotByMessageIdRef.current.delete(resend.replacesMessageId);
+      removeLocalUnsentRow(resend.replacesMessageId);
     }
 
     resend?.onAdmitted();
@@ -6838,6 +7156,7 @@ export default function ChatView(props: ChatViewProps) {
     }
 
     let turnStartSucceeded = false;
+    let turnSubmitted = false;
     const turnInteractionMode = chatInteractionModeForServer(
       activeThread.environmentId,
       ctxSelectedProvider,
@@ -6872,6 +7191,9 @@ export default function ChatView(props: ChatViewProps) {
         ctxSelectedModelSelection.options,
       );
 
+      // Attach a rejection handler before awaiting any metadata RPC. A local
+      // read failure is definitely unsent even when the network is also down.
+      const turnAttachments = await buildAttachmentsForSnapshot(snapshot);
       // Auto-title from first message
       if (isFirstMessage && isServerThread) {
         await api.orchestration.dispatchCommand({
@@ -6892,7 +7214,6 @@ export default function ChatView(props: ChatViewProps) {
         });
       }
 
-      const turnAttachments = await turnAttachmentsPromise;
       const bootstrap = isLocalDraftThread
         ? {
             createThread: {
@@ -6922,7 +7243,9 @@ export default function ChatView(props: ChatViewProps) {
             uiLocale,
           ),
         );
+      if (directOwner.retired) return;
       beginLocalDispatch();
+      turnSubmitted = true;
       await api.orchestration.dispatchCommand({
         type: "thread.turn.start",
         commandId: newCommandId(),
@@ -6980,115 +7303,65 @@ export default function ChatView(props: ChatViewProps) {
       }
       turnStartSucceeded = true;
     })().catch((err: unknown) => {
-      // The unsent row is the single place this failure is reported: no
-      // toast, and no restored draft duplicating the row's text. A dropped
-      // connection is unknown delivery, not failure, so that row asks the user
-      // to check for a reply rather than inviting a silent duplicate.
-      const uncertain = isIndeterminateTransportError(err);
-      const failureIsCurrent =
-        chatViewMountedRef.current &&
-        currentRouteThreadKeyRef.current === sendAttemptThreadKey &&
-        optimisticUserMessagesOwnerThreadKeyRef.current === sendAttemptThreadKey;
-      // The route's optimistic rows are discarded on navigation. Only then is
-      // the content returned to that chat's composer, so it is never lost.
-      const retryComposerImages =
-        !failureIsCurrent && !resend && !turnStartSucceeded
-          ? composerImagesSnapshot.map(cloneComposerImageForRetry)
-          : [];
-      const draftRestored =
-        !failureIsCurrent &&
-        !resend &&
-        !turnStartSucceeded &&
-        restoreComposerDraftContentIfEmpty(sendAttemptComposerDraftTarget, {
-          ...(snapshot.axiomCommand !== undefined ? { axiomCommand: snapshot.axiomCommand } : {}),
-          ...(snapshot.axiomWebEnabled !== undefined
-            ? {
-                axiomWebEnabled: snapshot.axiomWebEnabled,
-                ...(snapshot.axiomMcpRevision !== undefined
-                  ? { axiomMcpRevision: snapshot.axiomMcpRevision }
-                  : {}),
-                axiomWebInstanceId: snapshot.modelSelection.instanceId,
-              }
-            : {}),
-          prompt: promptForSend,
-          images: retryComposerImages,
-          files: snapshot.files.map((file) =>
-            composerFileFromAttachment(sendAttemptThreadRef.environmentId, threadIdForSend, file),
-          ),
-        });
-      if (!draftRestored) {
-        for (const image of retryComposerImages) revokeBlobPreviewUrl(image.previewUrl);
+      // A failure while preparing settings or files precedes turn submission.
+      // Only a lost turn-start response makes delivery itself uncertain.
+      const uncertain = turnSubmitted && isIndeterminateTransportError(err);
+      const canonical = selectThreadByRef(useStore.getState(), sendAttemptThreadRef);
+      if (
+        canonical?.messages.some(
+          (message) => message.role === "user" && message.id === messageIdForSend,
+        )
+      ) {
+        // The original message already reached the journal. The normal
+        // optimistic-preview handoff owns cleanup, with no local retry row.
+        return;
       }
-
-      // Row previews get their own copies: the originals belonged to the
-      // composer, which was cleared at admission.
-      const rowImages = failureIsCurrent
-        ? composerImagesSnapshot.map(cloneComposerImageForRetry)
-        : [];
+      setOptimisticUserMessages((existing) =>
+        existing.filter((message) => message.id !== messageIdForSend),
+      );
+      // Never consult the currently visible composer or use an optimistic
+      // React render as a receipt. Even a synchronous rejection, or one that
+      // arrives after this pane unmounts, belongs to the exact attempt owner.
+      const current = outboxRef.current;
+      if (directOwner.retired) return;
+      const retained = {
+        ...snapshot,
+        images: composerImagesSnapshot.map(cloneComposerImageForRetry),
+      };
       const reason =
         !uncertain && err instanceof LocalChatActionError && err.message.trim().length > 0
           ? err.message.trim()
           : undefined;
-      const attempts = (resend?.previousAttempts ?? 0) + 1;
-      // Updaters may run after this handler returns, so decide from the
-      // latest rendered rows rather than from a flag set inside the updater.
-      const rowKept =
-        failureIsCurrent &&
-        optimisticUserMessagesRef.current.some((message) => message.id === messageIdForSend);
-      setOptimisticUserMessages((existing) => {
-        const index = existing.findIndex((message) => message.id === messageIdForSend);
-        if (index === -1) {
-          // Revoking twice is harmless if React replays this updater.
-          for (const image of rowImages) revokeBlobPreviewUrl(image.previewUrl);
-          return existing;
-        }
-        const { sendRetrying: _retrying, ...previous } = existing[index]!;
-        for (const previewUrl of collectUserMessageBlobPreviewUrls(previous)) {
-          revokeBlobPreviewUrl(previewUrl);
-        }
-        if (!failureIsCurrent) return existing.filter((message) => message.id !== messageIdForSend);
-        const next = [...existing];
-        next[index] = {
-          ...previous,
-          ...(uncertain ? { sendUncertain: true } : { sendFailed: true }),
-          ...(reason !== undefined ? { sendFailureReason: reason } : {}),
-          sendAttempts: attempts,
-          attachments: optimisticAttachmentsForSnapshot({ ...snapshot, images: rowImages }),
-        };
-        return next;
+      const message: ChatMessage = {
+        id: messageIdForSend,
+        role: "user",
+        text: outgoingMessageText,
+        createdAt: messageCreatedAt,
+        streaming: false,
+        ...(uncertain ? { sendUncertain: true } : { sendFailed: true }),
+        ...(reason !== undefined ? { sendFailureReason: reason } : {}),
+        sendAttempts: (resend?.previousAttempts ?? 0) + 1,
+        attachments: optimisticAttachmentsForSnapshot(retained),
+      };
+      reservation.settled();
+      setOutbox({
+        rows: [...current.rows, { reservation, message, snapshot: retained }],
       });
-      // A saved copy with this id may already have replaced the row (delivery
-      // succeeded, only the acknowledgement was lost); the updater above then
-      // discards the unused copies.
-      if (rowKept && !uncertain) {
-        failedSendSnapshotByMessageIdRef.current.set(messageIdForSend, {
-          ...snapshot,
-          images: composerImagesSnapshot,
-        });
-      }
+      // In-flight previews are separate from the outbox copies, and may
+      // already have been released on navigation.
+      for (const image of composerImagesSnapshot) revokeBlobPreviewUrl(image.previewUrl);
 
-      const sendAttemptIsStillVisible =
-        chatViewMountedRef.current && currentRouteThreadKeyRef.current === sendAttemptThreadKey;
-      if (draftRestored && sendAttemptIsStillVisible) {
-        promptRef.current = promptForSend;
-        composerImagesRef.current = retryComposerImages;
-        composerRef.current?.resetCursorState({
-          cursor: collapseExpandedComposerCursor(promptForSend, promptForSend.length),
-          prompt: promptForSend,
-          detectTrigger: true,
-        });
-        scheduleComposerFocus();
-      }
-      // The chat banner keeps only failures with their own recovery control,
-      // or a failure whose row is gone because the user navigated away.
+      // Ordinary errors live on the row. Only dedicated recovery actions need
+      // a banner as well, even if a different tab is currently visible.
       const sendFailureMessage = uiPresentation.describeSendFailureMessage(
         err,
         uiText("Failed to send message.", undefined, undefined, uiLocale),
       );
-      if (!failureIsCurrent || sendFailureHasDedicatedControl(sendFailureMessage)) {
+      if (sendFailureHasDedicatedControl(sendFailureMessage)) {
         setThreadError(threadIdForSend, sendFailureMessage, sendAttemptThreadRef);
       }
     });
+    if (reservation.pending) reservation.release();
     setSendInFlight(false);
     if (!turnStartSucceeded) {
       resetLocalDispatch();
@@ -7099,6 +7372,7 @@ export default function ChatView(props: ChatViewProps) {
     const prior = resendInFlightRef.current;
     if (
       prior?.threadKey === routeThreadKey ||
+      resentMessageIdsRef.current.has(messageId) ||
       !activeThread ||
       isWorking ||
       isSendBusy ||
@@ -7130,11 +7404,11 @@ export default function ChatView(props: ChatViewProps) {
     const readSource = () => {
       const thread = readThread();
       if (!thread) return null;
-      const message =
-        thread.messages.find((candidate) => candidate.id === messageId) ??
-        (optimisticUserMessagesOwnerThreadKeyRef.current === attempt.threadKey
-          ? optimisticUserMessages.find((candidate) => candidate.id === messageId)
-          : undefined);
+      const saved = thread.messages.find((candidate) => candidate.id === messageId);
+      const local = saved
+        ? undefined
+        : outboxRef.current.rows.find((row) => row.message.id === messageId);
+      const message = saved ?? local?.message;
       if (
         !message ||
         (message.originatingTurn?.state !== "error" &&
@@ -7143,14 +7417,14 @@ export default function ChatView(props: ChatViewProps) {
           ))
       )
         return null;
-      return { thread, message };
+      return { thread, message, local };
     };
     const source = readSource();
     const controls = readComposerSnapshotForDispatch();
     if (!source || !controls) return;
     // Local unsent rows are replaced in place; saved rows remain in history.
-    const sourceIsLocalRow =
-      source.message.sendFailed === true || source.message.sendUncertain === true;
+    const sourceIsLocalRow = source.local !== undefined;
+    let transferred = false;
     const stopGeneration = manualStopGenerationByThreadIdRef.current[source.thread.id] ?? 0;
     const isCurrent = () => {
       const thread = readThread();
@@ -7163,11 +7437,13 @@ export default function ChatView(props: ChatViewProps) {
         thread.session?.providerInstanceId !== source.thread.session?.providerInstanceId
       )
         return false;
-      // This send retires a local unsent row itself, and the row cannot be
-      // edited or deleted while its retry is in flight, so the captured
-      // content stays authoritative. A saved message must still match.
-      if (sourceIsLocalRow) return true;
+      // Require the exact original until this attempt itself claims it. A
+      // canonical arrival wins even if it races asynchronous preparation.
       const current = thread.messages.find((candidate) => candidate.id === messageId);
+      if (source.local) {
+        return !current && (transferred || outboxRef.current.rows.includes(source.local));
+      }
+      if (!transferred && resentMessageIdsRef.current.has(messageId)) return false;
       return (
         current !== undefined &&
         current.text === source.message.text &&
@@ -7180,9 +7456,16 @@ export default function ChatView(props: ChatViewProps) {
     resendInFlightRef.current = attempt;
     setResendingMessageId(messageId);
     let images: ComposerImageAttachment[] = [];
-    let transferred = false;
     try {
-      const restored = await restoreCanonicalRetryImages(source.message.attachments);
+      // The outbox owns immutable Files. Reuse their bytes directly instead
+      // of fetching a preview URL that the originating tab may have revoked.
+      const restored = source.local
+        ? {
+            images: source.local.snapshot.images,
+            files: source.local.snapshot.files,
+            unavailableCount: 0,
+          }
+        : await restoreCanonicalRetryImages(source.message.attachments);
       if (!isCurrent() || sendInFlightRef.current || queueDispatchInFlightRef.current) return;
       if (restored.unavailableCount > 0)
         throw new LocalChatActionError(
@@ -7223,11 +7506,13 @@ export default function ChatView(props: ChatViewProps) {
       );
       if (sourceIsLocalRow && !sendFailureHasDedicatedControl(failure)) {
         // Keep the explanation on the row that is still unsent.
-        setOptimisticUserMessages((existing) =>
-          existing.map((message) =>
-            message.id === messageId ? { ...message, sendFailureReason: failure } : message,
+        setOutbox((existing) => ({
+          rows: existing.rows.map((row) =>
+            row === source.local
+              ? { ...row, message: { ...row.message, sendFailureReason: failure } }
+              : row,
           ),
-        );
+        }));
       } else {
         setThreadError(source.thread.id, failure, routeThreadRef);
       }
@@ -7265,8 +7550,9 @@ export default function ChatView(props: ChatViewProps) {
       await onSend(e);
       return;
     }
+    const unconfirmedAtSubmit = unconfirmedEnqueueRef.current;
     const snapshot = await prepareSnapshotCafeSecrets(composerSnapshot);
-    if (!snapshot) return;
+    if (!snapshot || unconfirmedEnqueueRef.current !== unconfirmedAtSubmit) return;
     const { hasSendableContent } = deriveComposerSendState({
       prompt: snapshot.promptText,
       imageCount: snapshot.images.length,
@@ -7279,6 +7565,10 @@ export default function ChatView(props: ChatViewProps) {
       requestedSteer: true,
       liveSteerSupported: snapshot.axiomCommand === undefined && activeProviderLiveSteerAvailable,
     });
+    if (unconfirmedEnqueueRef.current?.command.promptText === snapshot.promptText) {
+      await enqueueFollowUpSnapshot(snapshot);
+      return;
+    }
     if (delivery === "send") {
       await onSend(e);
       return;
@@ -7680,7 +7970,6 @@ export default function ChatView(props: ChatViewProps) {
         environmentId: activeThread.environmentId,
         threadId: activeThread.id,
         itemId: serverItem.id,
-        revision: serverItem.revision,
       };
       setSendInFlight(true);
       setQueueDispatchInFlight(true);
@@ -7724,6 +8013,7 @@ export default function ChatView(props: ChatViewProps) {
         }
         if (
           !store.beginQueueEdit(composerDraftTarget, serverItem.id, {
+            queueEditingRevision: serverItem.revision,
             prompt: serverItem.promptText,
             ...(serverItem.axiomCommand !== undefined
               ? { axiomCommand: serverItem.axiomCommand }
@@ -8129,7 +8419,7 @@ export default function ChatView(props: ChatViewProps) {
     void (async () => {
       let transferredRevertedImages = false;
       try {
-        if (optimisticUserMessagesOwnerThreadKeyRef.current === settled.routeThreadKey) {
+        if (optimisticOwnerRef.current === settled.routeThreadKey) {
           setOptimisticUserMessages((existing) => {
             for (const message of existing) {
               revokeUserMessagePreviewUrls(message);
@@ -8440,13 +8730,7 @@ export default function ChatView(props: ChatViewProps) {
     updateManualStopBarrier,
   ]);
 
-  const finishQueueEditing = (retainImages: boolean) => {
-    if (sendInFlightRef.current || queueDispatchInFlightRef.current) return;
-    const held = editingServerFollowUpRef.current;
-    editingServerFollowUpRef.current = null;
-    releaseServerEditHold(held);
-    const store = useComposerDraftStore.getState();
-    store.finishQueueEdit(composerDraftTarget, retainImages);
+  const persistQueueEditor = () => {
     if (!flushComposerDraftPersistence())
       toastManager.add({
         type: "error",
@@ -8458,7 +8742,26 @@ export default function ChatView(props: ChatViewProps) {
           uiLocale,
         ),
       });
-    if (currentRouteThreadKeyRef.current !== routeThreadKey) return;
+  };
+
+  const finishQueueEditing = (retainImages: boolean, acknowledged = false) => {
+    if (!acknowledged && (sendInFlightRef.current || queueDispatchInFlightRef.current)) return;
+    const store = useComposerDraftStore.getState();
+    const edit = store.getComposerDraft(composerDraftTarget);
+    if (!edit?.queueEditingItemId || edit.queueEditingItemId !== queueEditingItemId) return;
+    const held = editingServerFollowUpRef.current;
+    if (
+      held &&
+      held.environmentId === environmentId &&
+      held.threadId === threadId &&
+      held.itemId === edit.queueEditingItemId
+    ) {
+      editingServerFollowUpRef.current = null;
+      releaseServerEditHold(held);
+    }
+    store.finishQueueEdit(composerDraftTarget, retainImages);
+    persistQueueEditor();
+    if (!chatViewMountedRef.current || currentRouteThreadKeyRef.current !== routeThreadKey) return;
     const restored = store.getComposerDraft(composerDraftTarget);
     promptRef.current = restored?.prompt ?? "";
     composerImagesRef.current = restored?.images ?? [];
@@ -8476,6 +8779,10 @@ export default function ChatView(props: ChatViewProps) {
       return;
     const composerSnapshot = readComposerSnapshotForDispatch();
     if (!composerSnapshot) return;
+    const editOwner = useComposerDraftStore
+      .getState()
+      .getComposerDraft(composerDraftTarget)?.queueEditingOwner;
+    if (!editOwner) return;
     // Queue rows are persisted in browser storage: prepare before saving.
     const snapshot = await prepareSnapshotCafeSecrets(composerSnapshot);
     if (
@@ -8495,19 +8802,54 @@ export default function ChatView(props: ChatViewProps) {
       );
       return;
     }
-    const editingServerTarget =
-      isServerFollowUpQueue &&
-      (serverFollowUpItemById.has(queueEditingItemId) ||
-        editingServerFollowUpRef.current?.itemId === queueEditingItemId)
-        ? (serverFollowUpItemById.get(queueEditingItemId) ?? null)
-        : null;
-    if (isServerFollowUpQueue && editingServerTarget) {
+    // Save owns this exact editor, never whichever edit is active when the
+    // server responds. Verify the handle and the store still name the same
+    // payload after asynchronous secret preparation, including attachments.
+    const savedEdit = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+    if (
+      !chatViewMountedRef.current ||
+      currentRouteThreadKeyRef.current !== routeThreadKey ||
+      !savedEdit ||
+      savedEdit.queueEditingOwner !== editOwner ||
+      savedEdit.queueEditingItemId !== queueEditingItemId ||
+      savedEdit.prompt !== snapshot.promptText ||
+      savedEdit.images.length !== snapshot.images.length ||
+      savedEdit.images.some((image, index) => image !== snapshot.images[index]) ||
+      savedEdit.files.length !== snapshot.files.length ||
+      savedEdit.files.some((file, index) => file.attachment !== snapshot.files[index]) ||
+      sendInFlightRef.current ||
+      queueDispatchInFlightRef.current
+    )
+      return;
+    const sameSavedEdit = (current: ComposerThreadDraftState | null) =>
+      current !== null &&
+      sameComposerContent(current, savedEdit) &&
+      current.activeProvider === savedEdit.activeProvider &&
+      current.modelSelectionByProvider === savedEdit.modelSelectionByProvider;
+    const editingServerTarget = isServerFollowUpQueue
+      ? serverFollowUpItemById.get(queueEditingItemId)
+      : undefined;
+    // Reacquiring a hold cannot prove which revision the user actually
+    // opened. Never fall through to a local item when a server row vanishes.
+    const expectedRevision = savedEdit.queueEditingRevision;
+    if (
+      expectedRevision !== editingServerTarget?.revision ||
+      (isServerFollowUpQueue && !editingServerTarget)
+    ) {
+      setThreadError(
+        activeThread.id,
+        uiText(
+          "This queued message may have changed. Copy your edits, cancel, and reopen the message before saving.",
+          undefined,
+          undefined,
+          uiLocale,
+        ),
+      );
+      return;
+    }
+    if (editingServerTarget && expectedRevision !== undefined) {
       const api = readEnvironmentApi(activeThread.environmentId);
       if (!api) return;
-      const expectedRevision =
-        editingServerFollowUpRef.current?.itemId === queueEditingItemId
-          ? editingServerFollowUpRef.current.revision
-          : editingServerTarget.revision;
       setSendInFlight(true);
       let updated = false;
       try {
@@ -8538,9 +8880,13 @@ export default function ChatView(props: ChatViewProps) {
           interactionMode: snapshot.interactionMode,
           updatedAt: new Date().toISOString(),
         });
-        setThreadError(activeThread.id, null);
         updated = true;
       } catch (error) {
+        if (
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)
+            ?.queueEditingOwner !== editOwner
+        )
+          return;
         setThreadError(
           activeThread.id,
           describeSendFailureMessage(
@@ -8552,7 +8898,33 @@ export default function ChatView(props: ChatViewProps) {
         setSendInFlight(false);
       }
       if (updated) {
-        finishQueueEditing(true);
+        const store = useComposerDraftStore.getState();
+        const currentEdit = store.getComposerDraft(composerDraftTarget);
+        if (
+          !currentEdit ||
+          currentEdit.queueEditingOwner !== editOwner ||
+          currentEdit.queueEditingItemId !== queueEditingItemId ||
+          currentEdit.queueEditingRevision !== expectedRevision
+        )
+          return;
+        if (sameSavedEdit(currentEdit)) {
+          setThreadError(activeThread.id, null);
+          // Server attachments now have their own storage. Retire only this
+          // edit's local previews and recover its previously parked draft.
+          finishQueueEditing(false, true);
+        } else {
+          // The server decider advances exactly one revision on an accepted
+          // update. Preserve later keystrokes, attachments and the backup.
+          // A second explicit Save compares against this ACK, never against
+          // an arbitrary newer version advertised by another client.
+          store.advanceQueueEditingRevision(
+            composerDraftTarget,
+            queueEditingItemId,
+            expectedRevision,
+            expectedRevision + 1,
+          );
+          persistQueueEditor();
+        }
       }
       return;
     }
@@ -8596,14 +8968,19 @@ export default function ChatView(props: ChatViewProps) {
       setThreadError(activeThread.id, saved.error);
       return;
     }
+    // A local queue keeps object URLs, so give it independent previews even
+    // when the editor has changed or been replaced during persistence.
+    const stored = { ...replacement, images: replacement.images.map(cloneComposerImageForRetry) };
     revokeQueuedFollowUpPreviewUrls(original);
     setFollowUpQueueByThreadId((latest) => ({
       ...latest,
       [activeThread.id]: (latest[activeThread.id] ?? []).map((item) =>
-        item.id === queueEditingItemId && item.dispatchState !== "claimed" ? replacement : item,
+        item.id === queueEditingItemId && item.dispatchState !== "claimed" ? stored : item,
       ),
     }));
-    finishQueueEditing(true);
+    if (sameSavedEdit(useComposerDraftStore.getState().getComposerDraft(composerDraftTarget))) {
+      finishQueueEditing(false, true);
+    }
   };
 
   const onClearFollowUpQueue = () => {
@@ -8715,7 +9092,6 @@ export default function ChatView(props: ChatViewProps) {
           environmentId,
           threadId: activeThreadId,
           itemId,
-          revision: serverItem.revision,
         };
         void api.orchestration
           .setFollowUpEditHold({ threadId: activeThreadId, itemId })
@@ -10225,6 +10601,7 @@ export default function ChatView(props: ChatViewProps) {
   return (
     <div
       ref={paneElementRef}
+      data-visual-running={phase === "running"}
       className="group/chat-view flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background"
     >
       {/* Top bar — hidden while the mobile composer has the on-screen keyboard
@@ -10252,6 +10629,7 @@ export default function ChatView(props: ChatViewProps) {
           }
         }}
       >
+        <VisualLayers target="titleBar" />
         {props.navigationSlot ? props.navigationSlot(headerControls) : headerControls}
       </header>
       {pane.active &&
@@ -10302,6 +10680,7 @@ export default function ChatView(props: ChatViewProps) {
       <div className="flex min-h-0 min-w-0 flex-1">
         {/* Chat column */}
         <div
+          data-chat-column=""
           className="flex min-h-0 min-w-0 flex-1 flex-col"
           {...(shouldUsePlanSidebarSheet && (isMobile || hasOnScreenKeyboard)
             ? rightDrawerSwipeHandlers
@@ -10586,6 +10965,7 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
             {sessionRailVisible ? (
               <SessionRail
+                isTurnRunning={phase === "running"}
                 codexRecovery={codexRecovery}
                 onStopCodexRecovery={() => void onInterrupt()}
                 codexRecoveryStopDisabled={activeEnvironmentUnavailable || stopInFlight}
@@ -10652,6 +11032,7 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
             <SessionRail
               active={isMobileRightDrawerOpen}
+              isTurnRunning={phase === "running"}
               codexRecovery={codexRecovery}
               onStopCodexRecovery={() => void onInterrupt()}
               codexRecoveryStopDisabled={activeEnvironmentUnavailable || stopInFlight}

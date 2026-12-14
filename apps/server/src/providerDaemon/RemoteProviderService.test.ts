@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as http from "node:http";
 import * as path from "node:path";
@@ -438,6 +439,63 @@ describe("RemoteProviderService", () => {
         );
       }
     }
+  });
+
+  it("preserves startupFailureCategory only from an own decoded sendTurn or startSession RPC error", () => {
+    const validResponse = new ProviderDaemonRpcResponseError(
+      "ProviderAdapterValidationError",
+      "Validation failed.",
+      undefined,
+      undefined,
+      "image-attachment-too-large",
+    );
+    assert.equal(
+      toRemoteRequestError("sendTurn", validResponse).startupFailureCategory,
+      "image-attachment-too-large",
+    );
+    assert.equal(
+      toRemoteRequestError("startSession", validResponse).startupFailureCategory,
+      "image-attachment-too-large",
+    );
+    assert.equal(
+      toRemoteRequestError("steerTurn", validResponse).startupFailureCategory,
+      undefined,
+    );
+
+    const foreignTag = new ProviderDaemonRpcResponseError(
+      "ProviderValidationError",
+      "Validation failed.",
+      undefined,
+      undefined,
+      "image-attachment-too-large",
+    );
+    assert.equal(toRemoteRequestError("sendTurn", foreignTag).startupFailureCategory, undefined);
+
+    let getterReads = 0;
+    const accessor = new ProviderDaemonRpcResponseError(
+      "ProviderAdapterValidationError",
+      "Validation failed.",
+    );
+    Object.defineProperty(accessor, "startupFailureCategory", {
+      get: () => {
+        getterReads += 1;
+        return "image-attachment-too-large";
+      },
+    });
+    assert.equal(toRemoteRequestError("sendTurn", accessor).startupFailureCategory, undefined);
+
+    const inherited = new ProviderDaemonRpcResponseError(
+      "ProviderAdapterValidationError",
+      "Validation failed.",
+    );
+    Object.setPrototypeOf(
+      inherited,
+      Object.create(Object.getPrototypeOf(inherited), {
+        startupFailureCategory: { value: "image-attachment-too-large" },
+      }),
+    );
+    assert.equal(toRemoteRequestError("sendTurn", inherited).startupFailureCategory, undefined);
+    assert.equal(getterReads, 0);
   });
 
   it.effect(
@@ -1481,10 +1539,16 @@ describe("RemoteProviderService", () => {
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const outerScope = yield* Effect.scope;
-        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
-          directory: "/tmp",
-          prefix: "cafe-rps-",
-        });
+        // The explicit Stop case exercises real IPC on every host. Windows
+        // listeners use per-test named pipes, whose names retire on close.
+        // Only the POSIX cases below observe a socket file or native PID.
+        const endpointPrefix =
+          process.platform === "win32"
+            ? "\\\\.\\pipe\\cafe-rps-" + randomUUID()
+            : yield* fileSystem.makeTempDirectoryScoped({
+                directory: "/tmp",
+                prefix: "cafe-rps-",
+              });
         const primaryId = "aaaaaaaaaaaaaaaa";
         const drainingId = "bbbbbbbbbbbbbbbb";
         const drainingPid = 1_234_567;
@@ -1515,8 +1579,12 @@ describe("RemoteProviderService", () => {
             });
           });
         }
-        const primarySocket = path.join(baseDir, `d-${primaryId}.sock`);
-        const drainingSocket = path.join(baseDir, `d-${drainingId}.sock`);
+        const ipcEndpoint = (id: string) =>
+          process.platform === "win32"
+            ? endpointPrefix + "-" + id
+            : path.join(endpointPrefix, "d-" + id + ".sock");
+        const primarySocket = ipcEndpoint(primaryId);
+        const drainingSocket = ipcEndpoint(drainingId);
         const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
         const threadPrimary = ThreadId.make("thread-rps-primary");

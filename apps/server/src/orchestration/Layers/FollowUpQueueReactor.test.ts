@@ -7,6 +7,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderRuntimeEvent,
+  ScheduledFollowupId,
   ThreadId,
   TurnId,
 } from "@cafecode/contracts";
@@ -28,8 +29,12 @@ import { readThreadFollowUpState } from "../../persistence/threadFollowUpQueue.t
 import { RepositoryIdentityResolverLive } from "../../project/Layers/RepositoryIdentityResolver.ts";
 import type { ProviderInstance } from "../../provider/ProviderDriver.ts";
 import { ProviderInstanceRegistry } from "../../provider/Services/ProviderInstanceRegistry.ts";
+import { ProviderRegistry } from "../../provider/Services/ProviderRegistry.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { verifyScheduledFollowUpDispatch } from "../../scheduledFollowups/authorization.ts";
+import { makeScheduledFollowups } from "../../scheduledFollowups/service.ts";
 import { getThreadSecretsStore } from "../../secrets/store.ts";
+import { seedScheduledFollowUp } from "../scheduledFollowUp.testSupport.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { FollowUpQueueReactor } from "../Services/FollowUpQueueReactor.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
@@ -348,6 +353,100 @@ describe("FollowUpQueueReactor", () => {
           ),
         );
         assert.isUndefined(afterFu2.queuedFollowUps);
+      }).pipe(Effect.scoped, Effect.provide(makeReactorTestLayer())),
+  );
+
+  it.live(
+    "wakes a queued prompt when SQL settles a scheduled turn after the last native event",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* OrchestrationEngineService;
+        const reactor = yield* FollowUpQueueReactor;
+        const sql = yield* SqlClient.SqlClient;
+        const scheduler = yield* makeScheduledFollowups.pipe(
+          Effect.provide(Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) })),
+        );
+        const threadId = ThreadId.make("reactor-scheduled");
+        const modelSelection = { instanceId: INSTANCE_ID, model: "gpt-5-codex" };
+        yield* seedProjectAndThread({ threadId });
+        const scheduled = yield* seedScheduledFollowUp(sql, {
+          threadId,
+          modelSelection,
+          createdAt: "2026-11-10T00:00:01.000Z",
+        });
+        const { sequence } = yield* engine.dispatch(scheduled);
+        const [intent] = yield* engine.readEvents(sequence - 1, 1).pipe(Stream.runCollect);
+        if (intent?.type !== "thread.turn-start-requested")
+          return assert.fail("Missing scheduled intent");
+        assert.isTrue(yield* verifyScheduledFollowUpDispatch(intent));
+        const turnId = TurnId.make("native-scheduled");
+        yield* engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("server:scheduled-running"),
+          threadId,
+          session: {
+            threadId,
+            status: "running",
+            providerName: "codex",
+            providerInstanceId: INSTANCE_ID,
+            runtimeMode: "full-access",
+            activeTurnId: turnId,
+            lastError: null,
+            updatedAt: "2026-11-10T00:00:02.000Z",
+          },
+          pendingMessageId: scheduled.message.messageId,
+          createdAt: "2026-11-10T00:00:02.000Z",
+        });
+        // Pausing future occurrences cannot cancel or bypass the accepted one.
+        const guard = scheduled.scheduledFollowUp!;
+        yield* scheduler.setStatus({
+          threadId,
+          id: ScheduledFollowupId.make(guard.scheduleId),
+          expectedRevision: guard.revision,
+          state: "paused",
+        });
+        const itemId = FollowUpQueueItemId.make("after-scheduled-turn");
+        yield* engine.dispatch({
+          type: "thread.follow-up.enqueue",
+          commandId: CommandId.make("enqueue-after-scheduled"),
+          threadId,
+          itemId,
+          promptText: "After the scheduled run",
+          attachments: [],
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: "2026-11-10T00:00:03.000Z",
+        });
+        yield* finishTurn({
+          threadId,
+          turnId,
+          completedAt: "2026-11-10T00:00:04.000Z",
+          commandSuffix: "scheduled",
+        });
+
+        // Subscribe only after completion. The startup pass must observe the
+        // SQL barrier, with no provider or domain events left to wake it.
+        yield* reactor.start();
+        yield* reactor.drain;
+        assert.deepEqual(
+          (yield* readThreadFollowUpState(sql, threadId)).items.map((item) => item.id),
+          [itemId],
+        );
+        yield* scheduler.tick;
+        yield* reactor.drain;
+        yield* scheduler.tick;
+        yield* reactor.drain;
+        assert.deepEqual((yield* readThreadFollowUpState(sql, threadId)).items, []);
+        const events = yield* engine.readEvents(sequence).pipe(Stream.runCollect);
+        const starts = events.flatMap((event) =>
+          event.type === "thread.turn-start-requested" ? [event.payload.messageId] : [],
+        );
+        assert.deepEqual(starts, [MessageId.make(itemId)]);
+        const [run] = yield* sql<{
+          state: string;
+        }>`SELECT state FROM scheduled_followup_runs WHERE id = ${guard.runId}`;
+        assert.strictEqual(run?.state, "completed");
       }).pipe(Effect.scoped, Effect.provide(makeReactorTestLayer())),
   );
 

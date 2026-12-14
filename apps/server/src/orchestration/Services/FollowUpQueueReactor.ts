@@ -25,6 +25,12 @@ export interface FollowUpQueueReactorShape {
   readonly drain: Effect.Effect<void>;
 
   /**
+   * Recheck a thread after a SQL-only barrier clears. This only schedules an
+   * ordinary coalesced evaluation. It carries no item or permission to send.
+   */
+  readonly requestEvaluation: (threadId: ThreadId) => Effect.Effect<void>;
+
+  /**
    * Acquire or release a volatile edit hold for one WebSocket connection on a
    * thread's follow-up queue item. Releasing or switching a hold wakes the
    * thread so dispatch resumes automatically if idle.

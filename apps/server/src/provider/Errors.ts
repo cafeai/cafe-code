@@ -15,6 +15,8 @@ export class ProviderAdapterValidationError extends Schema.TaggedErrorClass<Prov
     provider: Schema.String,
     operation: Schema.String,
     issue: Schema.String,
+    /** Closed server-authored startup failure category for fixed UI guidance. */
+    startupFailureCategory: Schema.optional(ProviderDaemonStartupFailureCategory),
     cause: Schema.optional(Schema.Defect),
   },
 ) {

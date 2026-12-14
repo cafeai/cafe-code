@@ -1,0 +1,12 @@
+{
+  "format": 2,
+  "id": "harbor",
+  "name": "Harbor",
+  "version": "1.0.0",
+  "visualApi": 1,
+  "description": "Deep sea glass at night and sunlit paper by day. Follow Cafe’s appearance setting.",
+  "preview": "preview.json",
+  "contributes": {
+    "visuals": "visuals.json"
+  }
+}

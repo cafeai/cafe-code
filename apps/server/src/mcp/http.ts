@@ -2,10 +2,13 @@ import { boundedWebRequest, respondToHttpBodyError } from "../httpBody.ts";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
+import * as Scope from "effect/Scope";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 
 import { respondToAuthError } from "../auth/http.ts";
 import { AuthError, ServerAuth } from "../auth/Services/ServerAuth.ts";
+import { DesktopPlugins } from "../desktopPlugins.ts";
+import { DesktopRestart } from "../desktopRestart.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
@@ -85,6 +88,9 @@ export const cafeMcpRouteLayer = HttpRouter.add(
     const scheduledFollowups = yield* ScheduledFollowups;
     const operations = yield* makeMcpOperations;
     const webRequest = yield* boundedWebRequest(request);
+    const { schedule } = yield* DesktopRestart;
+    const { manage } = yield* DesktopPlugins;
+    const requestScope = yield* Scope.Scope;
 
     const webResponse = yield* Effect.tryPromise({
       try: async () => {
@@ -109,6 +115,10 @@ export const cafeMcpRouteLayer = HttpRouter.add(
             ...(managementLaunchContext ? { managementLaunchContext } : {}),
             operations,
             ...(operationOwner ? { operationOwner } : {}),
+            ...(manage ? { managePlugins: manage } : {}),
+            ...(schedule
+              ? { scheduleDesktopRestart: (onFailure) => schedule(requestScope, onFailure) }
+              : {}),
             requestSignal: webRequest.signal,
           },
         );

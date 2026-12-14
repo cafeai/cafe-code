@@ -306,7 +306,8 @@ export function toRemoteRequestError(
     (method === "startSession" || method === "sendTurn") &&
     cause instanceof ProviderDaemonRpcResponseError &&
     (remoteErrorTag === "ProviderAdapterProcessError" ||
-      remoteErrorTag === "ProviderAdapterRequestError") &&
+      remoteErrorTag === "ProviderAdapterRequestError" ||
+      remoteErrorTag === "ProviderAdapterValidationError") &&
     startupCategoryDescriptor !== undefined &&
     "value" in startupCategoryDescriptor
       ? readProviderStartupFailureCategory(startupCategoryDescriptor.value)

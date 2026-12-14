@@ -1,7 +1,7 @@
 import * as NetService from "@cafecode/shared/Net";
 import { cafeCodeConfigWithDefault, cafeCodeOptionalValueConfig } from "@cafecode/shared/compatEnv";
 import { parsePersistedServerObservabilitySettings } from "@cafecode/shared/serverSettings";
-import { DesktopBackendBootstrap, PortSchema } from "@cafecode/contracts";
+import { DESKTOP_RESTART_FD, DesktopBackendBootstrap, PortSchema } from "@cafecode/contracts";
 import {
   preferredDataProfileHttpPort,
   resolveBootstrappedDataProfile,
@@ -515,6 +515,12 @@ export const resolveServerConfig = (
         : {}),
       ...(mode === "desktop" && bootstrap?.desktopPowerStateFd === 5
         ? { desktopPowerStateFd: 5 as const }
+        : {}),
+      ...(mode === "desktop" && bootstrap?.desktopPluginFds
+        ? { desktopPluginFds: bootstrap.desktopPluginFds }
+        : {}),
+      ...(mode === "desktop" && bootstrap?.desktopRestartFd === DESKTOP_RESTART_FD
+        ? { desktopRestartFd: DESKTOP_RESTART_FD }
         : {}),
       autoBootstrapProjectFromCwd,
       logWebSocketEvents,

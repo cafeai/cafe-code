@@ -83,6 +83,28 @@ describe("workflow security and runtime policy", () => {
           }
         }
   });
+  it("prepares the selected macOS toolchain before parallel bridge compilation", () => {
+    // A signing environment belongs to the artifact builder only. Resolve
+    // the shared Rust component separately, without upgrading the compiler.
+    for (const [workflow, job] of [
+      ["ci.yml", "native-artifacts"],
+      ["release.yml", "artifacts"],
+    ] as const) {
+      const steps = readWorkflow(workflow).jobs[job]!.steps!;
+      const build = steps.findIndex(
+        (step) =>
+          step.run?.includes("corepack yarn ${{ matrix.command }}") &&
+          step.if !== "runner.os != 'macOS'",
+      );
+      expect(build, workflow).toBeGreaterThan(0);
+      const prepares = steps
+        .slice(0, build)
+        .filter((step) => step.run === "rustup component add rust-src");
+      expect(prepares, workflow).toHaveLength(1);
+      expect(prepares[0]?.if).toBe("runner.os == 'macOS'");
+      expect(prepares[0]?.env).toBeUndefined();
+    }
+  });
   it("keeps privileged PR labeling on the trusted base checkout", () => {
     const workflow = readWorkflow("pr-size.yml");
     for (const job of Object.values(workflow.jobs))

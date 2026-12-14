@@ -202,8 +202,12 @@ describe("desktop sidebar header", () => {
         expect(positions[1]! - positions[0]!).toBe(120);
         const badge = [...host.querySelectorAll<HTMLElement>("span")].find(
           (element) => element.textContent?.trim() === APP_STAGE_LABEL,
-        )!;
-        expect(getComputedStyle(badge).display).toBe("none");
+        );
+        if (APP_STAGE_LABEL === "Dev") {
+          expect(badge).toBeUndefined();
+        } else {
+          expect(getComputedStyle(badge!).display).toBe("none");
+        }
         await screen.getByRole("button", { name: "Toggle Sidebar", exact: true }).click();
         expect(host.querySelector('[data-slot="sidebar"]')?.getAttribute("data-state")).toBe(
           "collapsed",

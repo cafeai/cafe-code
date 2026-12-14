@@ -56,7 +56,11 @@ import { makeDrainableWorker, type DrainableWorker } from "@cafecode/shared/Drai
 
 import { resolveThreadWorkspaceCwd, resolveThreadWorkspaceDirectories } from "../workspaceCwd.ts";
 import { increment, orchestrationEventsProcessedTotal } from "../../observability/Metrics.ts";
-import { ProviderAdapterProcessError, ProviderAdapterRequestError } from "../../provider/Errors.ts";
+import {
+  ProviderAdapterProcessError,
+  ProviderAdapterRequestError,
+  ProviderAdapterValidationError,
+} from "../../provider/Errors.ts";
 import type { ProviderServiceError } from "../../provider/Errors.ts";
 import { hasLiveProviderRuntimeOwner } from "../../provider/providerRuntimeOwnerEvidence.ts";
 import { sessionLifecycleSnapshot, isSupersededSessionLifecycle } from "../sessionLifecycle.ts";
@@ -153,6 +157,7 @@ class ManualCompactionUnavailableError extends Data.TaggedError(
 
 const isProviderAdapterRequestError = Schema.is(ProviderAdapterRequestError);
 const isProviderAdapterProcessError = Schema.is(ProviderAdapterProcessError);
+const isProviderAdapterValidationError = Schema.is(ProviderAdapterValidationError);
 const isProviderDriverKind = Schema.is(ProviderDriverKind);
 
 /**
@@ -486,6 +491,13 @@ function findProviderAdapterProcessError(
     }
   }
   return undefined;
+}
+
+function findProviderAdapterValidationError(
+  cause: Cause.Cause<unknown>,
+): ProviderAdapterValidationError | undefined {
+  const failReason = cause.reasons.find(Cause.isFailReason);
+  return isProviderAdapterValidationError(failReason?.error) ? failReason.error : undefined;
 }
 
 function sanitizeProviderFailureDetail(detail: string, processFailure = false): string {
@@ -3637,13 +3649,16 @@ const make = Effect.gen(function* () {
         // an arbitrary defect into the persisted work log or session banner.
         const requestError = findProviderAdapterRequestError(cause);
         const processError = findProviderAdapterProcessError(cause);
+        const validationError = findProviderAdapterValidationError(cause);
         const startupFailureCategory = readProviderStartupFailureCategory(
-          processError?.startupFailureCategory ?? requestError?.startupFailureCategory,
+          processError?.startupFailureCategory ??
+            requestError?.startupFailureCategory ??
+            validationError?.startupFailureCategory,
         );
         const detail =
           startupFailureCategory !== undefined
             ? providerStartupFailureDetail(startupFailureCategory)
-            : requestError || processError
+            : requestError || processError || validationError
               ? formatFailureDetail(cause)
               : "Cafe Code could not start this turn. Check the provider connection before trying again.";
         return setThreadSessionErrorOnTurnStartFailure({
@@ -7726,6 +7741,7 @@ const make = Effect.gen(function* () {
       WHERE id = ${scheduled.runId} AND thread_id = ${threadId}
         AND schedule_id = ${scheduled.scheduleId} AND revision = ${scheduled.revision}
         AND intent_sequence = ${event.sequence} AND state IN ('dispatching', 'unknown')
+        AND message_id = ${event.payload.messageId} AND command_id = ${event.commandId}
         AND (turn_id IS NULL OR turn_id = ${accepted.turnId})
         AND attempt_at IS NOT NULL
     `;
@@ -7734,6 +7750,10 @@ const make = Effect.gen(function* () {
       turnId: accepted.turnId,
       createdAt: event.payload.createdAt,
       expectedTurnStartIntentSequence: event.sequence,
+      // Startup reconciliation may have retired the provisional NULL-turn
+      // row. Bind the actual ACK to the original immutable occurrence even
+      // when a native running event already materialized this same turn.
+      pendingMessageId: event.payload.messageId,
     }).pipe(Effect.catchIf(isSupersededSessionLifecycle, () => Effect.void));
     yield* recordAcceptedTurnConfiguration(prepared, accepted);
   });

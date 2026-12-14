@@ -1,5 +1,22 @@
 import { ProviderMcpInput, ProviderMcpResult } from "./providerMcp.ts";
 import {
+  GlobalMcpCompleteOAuthInput,
+  GlobalMcpDeleteInput,
+  GlobalMcpDeleteResult,
+  GlobalMcpDisconnectOAuthInput,
+  GlobalMcpError,
+  GlobalMcpListResult,
+  GlobalMcpProbeInput,
+  GlobalMcpProbeResult,
+  GlobalMcpSaveInput,
+  GlobalMcpServerSummary,
+  GlobalMcpSetEnabledInput,
+  GlobalMcpStartOAuthInput,
+  GlobalMcpStartOAuthResult,
+  GlobalMcpTestInput,
+  GlobalMcpTestResult,
+} from "./globalMcp.ts";
+import {
   ThreadSecretsCapabilitiesInput,
   ThreadSecretsCapabilitiesResult,
   ThreadSecretsInput,
@@ -212,6 +229,15 @@ export const WS_METHODS = {
   // Server meta
   serverGetConfig: "server.getConfig",
   serverGetMcpStatus: "server.getMcpStatus",
+  globalMcpList: "globalMcp.list",
+  globalMcpSave: "globalMcp.save",
+  globalMcpDelete: "globalMcp.delete",
+  globalMcpSetEnabled: "globalMcp.setEnabled",
+  globalMcpTest: "globalMcp.test",
+  globalMcpProbe: "globalMcp.probe",
+  globalMcpStartOAuth: "globalMcp.startOAuth",
+  globalMcpCompleteOAuth: "globalMcp.completeOAuth",
+  globalMcpDisconnectOAuth: "globalMcp.disconnectOAuth",
   serverRefreshProviders: "server.refreshProviders",
   serverListProviderSkills: "server.listProviderSkills",
   serverSubscribeProviderCommands: "server.subscribeProviderCommands",
@@ -306,6 +332,60 @@ export const WsServerGetMcpStatusRpc = Rpc.make(WS_METHODS.serverGetMcpStatus, {
   payload: Schema.Struct({}),
   success: CafeMcpStatus,
   error: CafeMcpError,
+});
+
+export const WsGlobalMcpListRpc = Rpc.make(WS_METHODS.globalMcpList, {
+  payload: Schema.Struct({}),
+  success: GlobalMcpListResult,
+  error: GlobalMcpError,
+});
+
+export const WsGlobalMcpSaveRpc = Rpc.make(WS_METHODS.globalMcpSave, {
+  payload: GlobalMcpSaveInput,
+  success: GlobalMcpServerSummary,
+  error: GlobalMcpError,
+});
+
+export const WsGlobalMcpDeleteRpc = Rpc.make(WS_METHODS.globalMcpDelete, {
+  payload: GlobalMcpDeleteInput,
+  success: GlobalMcpDeleteResult,
+  error: GlobalMcpError,
+});
+
+export const WsGlobalMcpSetEnabledRpc = Rpc.make(WS_METHODS.globalMcpSetEnabled, {
+  payload: GlobalMcpSetEnabledInput,
+  success: GlobalMcpServerSummary,
+  error: GlobalMcpError,
+});
+
+export const WsGlobalMcpTestRpc = Rpc.make(WS_METHODS.globalMcpTest, {
+  payload: GlobalMcpTestInput,
+  success: GlobalMcpTestResult,
+  error: GlobalMcpError,
+});
+
+export const WsGlobalMcpProbeRpc = Rpc.make(WS_METHODS.globalMcpProbe, {
+  payload: GlobalMcpProbeInput,
+  success: GlobalMcpProbeResult,
+  error: GlobalMcpError,
+});
+
+export const WsGlobalMcpStartOAuthRpc = Rpc.make(WS_METHODS.globalMcpStartOAuth, {
+  payload: GlobalMcpStartOAuthInput,
+  success: GlobalMcpStartOAuthResult,
+  error: GlobalMcpError,
+});
+
+export const WsGlobalMcpCompleteOAuthRpc = Rpc.make(WS_METHODS.globalMcpCompleteOAuth, {
+  payload: GlobalMcpCompleteOAuthInput,
+  success: GlobalMcpServerSummary,
+  error: GlobalMcpError,
+});
+
+export const WsGlobalMcpDisconnectOAuthRpc = Rpc.make(WS_METHODS.globalMcpDisconnectOAuth, {
+  payload: GlobalMcpDisconnectOAuthInput,
+  success: GlobalMcpServerSummary,
+  error: GlobalMcpError,
 });
 
 export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProviders, {
@@ -959,6 +1039,15 @@ export const WsRpcGroup = RpcGroup.make(
   }),
   WsServerGetConfigRpc,
   WsServerGetMcpStatusRpc,
+  WsGlobalMcpListRpc,
+  WsGlobalMcpSaveRpc,
+  WsGlobalMcpDeleteRpc,
+  WsGlobalMcpSetEnabledRpc,
+  WsGlobalMcpTestRpc,
+  WsGlobalMcpProbeRpc,
+  WsGlobalMcpStartOAuthRpc,
+  WsGlobalMcpCompleteOAuthRpc,
+  WsGlobalMcpDisconnectOAuthRpc,
   WsServerRefreshProvidersRpc,
   WsServerListProviderSkillsRpc,
   WsServerSubscribeProviderCommandsRpc,

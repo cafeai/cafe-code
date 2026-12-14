@@ -71,18 +71,20 @@ export function getSettingsPageReset(
       ? general
       : pathname === "/settings/appearance"
         ? appearance
-        : pathname === "/settings/chat-threads"
-          ? chats
-          : pathname === "/settings/providers"
-            ? {
-                textGenerationModelSelection: uiText(
-                  "Chat & branch names",
-                  undefined,
-                  undefined,
-                  locale,
-                ),
-              }
-            : {};
+        : pathname === "/settings/plugins"
+          ? { enabledRenderPlugins: uiText("Enabled plugins", undefined, undefined, locale) }
+          : pathname === "/settings/chat-threads"
+            ? chats
+            : pathname === "/settings/providers"
+              ? {
+                  textGenerationModelSelection: uiText(
+                    "Chat & branch names",
+                    undefined,
+                    undefined,
+                    locale,
+                  ),
+                }
+              : {};
   const patch: Partial<UnifiedSettings> = {};
   const labels = new Set<string>();
   for (const key of Object.keys(entries) as Array<keyof UnifiedSettings>) {

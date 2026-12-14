@@ -3,6 +3,10 @@ import {
   toMcpAttachmentProcessError,
   type ManagementMcpBinding,
 } from "../../mcp/sessionConnection.ts";
+import {
+  makeGlobalMcpSessionBindings,
+  type GlobalMcpSessionBindings,
+} from "../../mcp/remoteMcpProxy.ts";
 /**
  * ClaudeAdapterLive - Scoped live implementation for the Claude Agent provider adapter.
  *
@@ -960,6 +964,7 @@ interface ClaudeSessionContext {
   /** Exact query-owned scheduling authority; never shared with a resumed query. */
   readonly schedulingBinding: SchedulingSessionBinding | undefined;
   readonly managementBinding: ManagementMcpBinding | undefined;
+  readonly globalMcpBindings: GlobalMcpSessionBindings | undefined;
   readonly secretRunner?: SecretRunnerSession;
   readonly secretHooks?: ReturnType<typeof makeClaudeSecretHooks>;
   readonly visualizationBinding: VisualizationSessionBinding | undefined;
@@ -4690,6 +4695,7 @@ const buildUserMessageEffect = Effect.fn("buildUserMessageEffect")(function* (
         provider: PROVIDER,
         method: dependencies.method,
         detail: `Unsupported Claude image attachment type '${attachment.mimeType}'.`,
+        startupFailureCategory: "image-attachment-unsupported-format",
       });
     }
 
@@ -10563,6 +10569,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     // Revoke before any asynchronous provider teardown. Even an uncertain
     // native close must not leave a stopped query able to schedule new work.
     yield* context.managementBinding?.dispose ?? Effect.void;
+    yield* context.globalMcpBindings?.dispose ?? Effect.void;
     yield* Effect.promise(() => context.secretRunner?.dispose() ?? Promise.resolve()).pipe(
       Effect.catchCause(() =>
         Effect.logWarning("Private Cafe Secrets runner cleanup remains incomplete."),
@@ -10737,6 +10744,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const startSession: ClaudeAdapterShape["startSession"] = Effect.fn("startSession")((input) => {
     let schedulingBinding: SchedulingSessionBinding | undefined;
     let managementBinding: ManagementMcpBinding | undefined;
+    let globalMcpBindings: GlobalMcpSessionBindings | undefined;
     let visualizationBinding: VisualizationSessionBinding | undefined;
     let startedQuery: ClaudeQueryRuntime | undefined;
     let startedContext: ClaudeSessionContext | undefined;
@@ -11553,6 +11561,57 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         schedulingBinding,
         visualizationBinding,
       ].filter((binding) => binding !== undefined);
+      yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          globalMcpBindings = yield* makeGlobalMcpSessionBindings({
+            provider: "claudeAgent",
+          }).pipe(Effect.provideService(ServerConfig, serverConfig));
+        }),
+      );
+      const mcpServersDelivery = resolveClaudeMcpServersDelivery(nativeVersion);
+      const claudeMcpServers: NonNullable<ClaudeQueryOptions["mcpServers"]> = Object.fromEntries(
+        providerMcpBindings.map((binding) => [
+          binding.name,
+          {
+            type: "stdio" as const,
+            command: binding.launch.command,
+            args: [...binding.launch.args],
+            env: { ...binding.launch.env },
+            alwaysLoad: true,
+          },
+        ]),
+      );
+      for (const entry of globalMcpBindings?.servers ?? []) {
+        if (entry.name in claudeMcpServers) continue;
+        if (entry.transport === "stdio") {
+          if (mcpServersDelivery === "argv" && entry.hasSensitiveEnv) {
+            yield* Effect.logWarning(
+              "Skipping global MCP server with sensitive env on older Claude CLI argv delivery.",
+              { serverName: entry.name },
+            );
+            continue;
+          }
+          claudeMcpServers[entry.name] = {
+            type: "stdio",
+            command: entry.command,
+            args: [...entry.args],
+            ...(Object.keys(entry.env).length > 0 ? { env: { ...entry.env } } : {}),
+          };
+        } else {
+          if (mcpServersDelivery === "argv" && entry.hasSensitiveHeaders) {
+            yield* Effect.logWarning(
+              "Skipping authenticated remote global MCP server on older Claude CLI argv delivery.",
+              { serverName: entry.name },
+            );
+            continue;
+          }
+          claudeMcpServers[entry.name] = {
+            type: "http",
+            url: entry.url,
+            ...(Object.keys(entry.headers).length > 0 ? { headers: { ...entry.headers } } : {}),
+          };
+        }
+      }
       secretRunner = yield* Effect.tryPromise({
         try: () => makeSecretRunnerSession({ threadId, secretsDir: serverConfig.secretsDir }),
         catch: () =>
@@ -11604,25 +11663,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // alwaysLoad makes this small built-in catalog discoverable on the
         // first turn without granting permission to invoke any of its tools.
         // https://code.claude.com/docs/en/agent-sdk/mcp
-        ...(providerMcpBindings.length
+        ...(Object.keys(claudeMcpServers).length > 0
           ? {
               // Keep private Cafe connection configuration off argv only when
               // this exact selected runtime understands initialize delivery.
               // Explicit argv preserves older/unknown executable compatibility
               // when the SDK changes its own default in a later release.
-              mcpServersDelivery: resolveClaudeMcpServersDelivery(nativeVersion),
-              mcpServers: Object.fromEntries(
-                providerMcpBindings.map((binding) => [
-                  binding.name,
-                  {
-                    type: "stdio" as const,
-                    command: binding.launch.command,
-                    args: [...binding.launch.args],
-                    env: { ...binding.launch.env },
-                    alwaysLoad: true,
-                  },
-                ]),
-              ),
+              mcpServersDelivery,
+              mcpServers: claudeMcpServers,
             }
           : {}),
         // The pinned public SDK includes every native effort, including Max.
@@ -11826,6 +11874,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         pendingCommandCatalog: undefined,
         schedulingBinding,
         managementBinding,
+        globalMcpBindings,
         secretRunner,
         secretHooks,
         visualizationBinding,
@@ -12001,6 +12050,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ),
           );
           yield* managementBinding?.dispose ?? Effect.void;
+          yield* globalMcpBindings?.dispose ?? Effect.void;
           yield* Effect.promise(() => schedulingBinding?.dispose() ?? Promise.resolve()).pipe(
             Effect.catchCause(() =>
               Effect.logWarning("Claude scheduling cleanup remains pending."),

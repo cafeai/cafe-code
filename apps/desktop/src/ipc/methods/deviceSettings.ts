@@ -1,5 +1,8 @@
 import {
   DevicePreferencesSchema,
+  GitPluginRequest,
+  GitPluginResult,
+  RenderPluginPreferences,
   MachineSettingsPatch,
   MachineSettingsSchema,
   ResolvedKeybindingsConfig,
@@ -12,6 +15,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as Electron from "electron";
 
@@ -19,6 +23,7 @@ import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopDevicePreferences from "../../settings/DesktopDevicePreferences.ts";
 import * as DesktopKeybindings from "../../settings/DesktopKeybindings.ts";
+import { reviewGitPlugin as readGitPlugin } from "../../settings/gitPlugin.ts";
 import * as IpcChannels from "../channels.ts";
 import { makeIpcMethod } from "../DesktopIpc.ts";
 
@@ -75,13 +80,33 @@ export const getDevicePreferences = makeIpcMethod({
   }),
 });
 
+// Limit archive expansion to one per desktop across all windows. Never hold
+// the preferences writer during network access or preview.
+const archiveReader = Semaphore.makeUnsafe(1);
+export const reviewGitPlugin = makeIpcMethod({
+  channel: IpcChannels.REVIEW_GIT_PLUGIN_CHANNEL,
+  payload: GitPluginRequest,
+  result: GitPluginResult,
+  handler: Effect.fn("desktop.ipc.plugins.reviewGit")(function* (input) {
+    return yield* Effect.promise((signal) => readGitPlugin(input, signal)).pipe(
+      archiveReader.withPermits(1),
+    );
+  }),
+});
+
 export const setDevicePreferences = makeIpcMethod({
   channel: IpcChannels.SET_DEVICE_PREFERENCES_CHANNEL,
-  payload: DevicePreferencesSchema,
+  payload: Schema.Struct({
+    ...DevicePreferencesSchema.fields,
+    expectedPlugins: Schema.optionalKey(RenderPluginPreferences),
+  }),
   result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.devicePreferences.set")(function* (preferences) {
+  handler: Effect.fn("desktop.ipc.devicePreferences.set")(function* ({
+    expectedPlugins,
+    ...preferences
+  }) {
     const devicePreferences = yield* DesktopDevicePreferences.DesktopDevicePreferences;
-    yield* devicePreferences.set(preferences);
+    yield* devicePreferences.set(preferences, expectedPlugins);
   }),
 });
 
@@ -123,9 +148,13 @@ export const removeDeviceKeybinding = makeIpcMethod({
   }),
 });
 
-export const installDeviceKeybindingsSubscription = Effect.gen(function* () {
+export const installDeviceSettingsSubscriptions = Effect.gen(function* () {
+  const preferences = yield* DesktopDevicePreferences.DesktopDevicePreferences;
   const keybindings = yield* DesktopKeybindings.DesktopKeybindings;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
+  yield* Stream.runForEach(preferences.pluginChanges, (payload) =>
+    electronWindow.sendAll(IpcChannels.RENDER_PLUGINS_CHANGED_CHANNEL, payload),
+  ).pipe(Effect.forkScoped);
   yield* Stream.runForEach(keybindings.streamChanges, (payload) =>
     electronWindow.sendAll(IpcChannels.DEVICE_KEYBINDINGS_CHANGED_CHANNEL, payload),
   ).pipe(Effect.forkScoped);

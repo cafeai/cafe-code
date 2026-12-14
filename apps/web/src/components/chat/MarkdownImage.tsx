@@ -9,7 +9,7 @@ import {
   type EnvironmentId,
 } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { admitImageTransfer } from "../../attachments/imageTransfer";
 import { fileRequest, readBounded } from "../../attachments/fileAttachments";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -29,16 +29,19 @@ interface ManifestTransfer {
   promise: Promise<readonly ChatImageMetadata[]>;
   controller: AbortController;
   subscribers: number;
+  startedStreaming: boolean;
 }
 const manifests = new Map<string, ManifestTransfer>();
 const decodeManifest = Schema.decodeUnknownSync(ChatImageManifest);
 function manifest(
-  context: Pick<MarkdownImageContext, "environmentId" | "threadId" | "messageId">,
+  context: Pick<MarkdownImageContext, "environmentId" | "threadId" | "messageId" | "isStreaming">,
   signal: AbortSignal,
-) {
+  source?: string,
+): Promise<readonly ChatImageMetadata[]> {
   const key = JSON.stringify([context.environmentId, context.threadId, context.messageId]);
   if (signal.aborted) return Promise.reject(new Error("cancelled"));
   let transfer = manifests.get(key);
+  const joinedStreaming = transfer?.startedStreaming;
   if (!transfer) {
     const controller = new AbortController();
     const promise = (async () => {
@@ -57,7 +60,7 @@ function manifest(
       if (entries.length > CHAT_IMAGE_MAX_PER_MESSAGE) throw new Error("invalid manifest");
       return entries;
     })();
-    transfer = { promise, controller, subscribers: 0 };
+    transfer = { promise, controller, subscribers: 0, startedStreaming: context.isStreaming };
     manifests.set(key, transfer);
   }
   const shared = transfer;
@@ -84,6 +87,13 @@ function manifest(
     void shared.promise.then(
       (entries) => {
         detach();
+        // Another image may have started this request before our node was
+        // appended. Refresh a missing entry once, never poll on text deltas.
+        if (joinedStreaming && source && !entries.some((entry) => entry.source === source)) {
+          if (manifests.get(key) === shared) manifests.delete(key);
+          resolve(manifest(context, signal));
+          return;
+        }
         resolve(entries);
       },
       (error) => {
@@ -106,14 +116,14 @@ export function MarkdownImage({
   const uiLocale = useUiLocale();
   const { environmentId, threadId, messageId, isStreaming, onImageExpand } = context;
   const [revision, setRevision] = useState(0);
-  const identity = JSON.stringify([
-    environmentId,
-    threadId,
-    messageId,
-    source,
-    isStreaming,
-    revision,
-  ]);
+  // Finishing the reply doesn't change image ownership. Keep the transfer,
+  // its object URL and reserved geometry across both appends and completion.
+  const identity = JSON.stringify([environmentId, threadId, messageId, source, revision]);
+  const readStreaming = useEffectEvent(() => isStreaming);
+  // A miss can race the projection or the file being written. Only a failed
+  // streaming request needs a new attempt when the reply finishes.
+  const [streamMiss, setStreamMiss] = useState<string>();
+  const retryAtCompletion = streamMiss === identity && !isStreaming;
   const [value, setValue] = useState<{
     identity: string;
     src?: string;
@@ -127,12 +137,16 @@ export function MarkdownImage({
     const controller = new AbortController();
     if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
     objectUrl.current = null;
-    if (isStreaming) return () => controller.abort();
+    const startedStreaming = !retryAtCompletion && readStreaming();
     void (async () => {
       let release: (() => void) | undefined;
       try {
         release = await admitImageTransfer(controller.signal);
-        const entries = await manifest({ environmentId, threadId, messageId }, controller.signal);
+        const entries = await manifest(
+          { environmentId, threadId, messageId, isStreaming: startedStreaming },
+          controller.signal,
+          source,
+        );
         if (controller.signal.aborted) return;
         const metadata = entries.find((entry) => entry.source === source);
         if (!metadata || metadata.width * metadata.height > 40_000_000)
@@ -159,7 +173,9 @@ export function MarkdownImage({
         objectUrl.current = src;
         setValue({ identity, metadata, src });
       } catch {
-        if (!controller.signal.aborted) setValue({ identity, failed: true });
+        if (controller.signal.aborted) return;
+        if (startedStreaming) setStreamMiss(identity);
+        else setValue({ identity, failed: true });
       } finally {
         release?.();
       }
@@ -169,7 +185,7 @@ export function MarkdownImage({
       if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
       objectUrl.current = null;
     };
-  }, [environmentId, threadId, messageId, source, isStreaming, identity]);
+  }, [environmentId, threadId, messageId, source, identity, retryAtCompletion]);
   if (current.failed)
     return (
       <span className="my-2 flex items-center gap-2 text-xs text-muted-foreground">

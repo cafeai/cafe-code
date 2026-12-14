@@ -1173,10 +1173,22 @@ export class ServerSettingsError extends Schema.TaggedErrorClass<ServerSettingsE
 
 // ── Unified type ─────────────────────────────────────────────────────
 
-export type UnifiedSettings = ServerSettings & ClientSettings;
+// New device-only preferences have no legacy server-side settings to migrate.
+// Keep the IDs opaque here so an older client can read a newer device file.
+export const RenderPluginId = Schema.String.check(
+  Schema.isMaxLength(64),
+  Schema.isPattern(/^[a-z][a-z0-9-]*$/),
+);
+export const EnabledRenderPlugins = Schema.Array(RenderPluginId).check(Schema.isMaxLength(64));
+
+export type UnifiedSettings = ServerSettings &
+  ClientSettings & {
+    readonly enabledRenderPlugins: typeof EnabledRenderPlugins.Type;
+  };
 export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   ...DEFAULT_SERVER_SETTINGS,
   ...DEFAULT_CLIENT_SETTINGS,
+  enabledRenderPlugins: [],
 };
 
 // ── Server Settings Patch (replace with a Schema.deepPartial if available) ──────────────────────────────────────────

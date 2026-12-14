@@ -17,10 +17,12 @@ import {
 const NAV_ITEMS: readonly SettingsSearchNavItem[] = [
   { to: "/settings/general", activePaths: ["/settings/files", "/settings/system"] },
   { to: "/settings/appearance", activePaths: ["/settings/ambiance"] },
+  { to: "/settings/plugins" },
   { to: "/settings/chat-threads" },
   { to: "/settings/notifications" },
   { to: "/settings/keybindings" },
-  { to: "/settings/providers", activePaths: ["/settings/mcp"] },
+  { to: "/settings/providers" },
+  { to: "/settings/mcp" },
   { to: "/settings/dictation" },
   { to: "/settings/source-control" },
   { to: "/settings/connections" },
@@ -71,6 +73,14 @@ describe("settings search text folding", () => {
 });
 
 describe("settings search ranking", () => {
+  it("takes plugin imports to the Plugins page in every locale", () => {
+    for (const locale of ["en", "ja", "ko"] as const) {
+      const [group] = search("visual plugins", locale);
+      expect(group?.navPath).toBe("/settings/plugins");
+      expect(group?.results[0]?.entry.id).toBe("plugins.import");
+    }
+  });
+
   it("returns nothing for an empty or blank query", () => {
     expect(search("")).toEqual([]);
     expect(search("   ")).toEqual([]);

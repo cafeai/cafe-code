@@ -1,0 +1,40 @@
+/* The existing sidebar layer owns timing, fading and motion preferences. */
+:root.dark :is(.cafe-thread-sidebar [data-slot="sidebar-inner"], .cafe-sidebar-surface)::before {
+  --cafe-sidebar-star-opacity: 0.86;
+  background: var(--theme-stars) center / var(--theme-star-size) repeat;
+}
+
+/* Keep the same heading, just below the speed of the smaller rail glints.
+   Extend the centered tile by its full travel even in short windows. */
+:root.dark .cafe-thread-sidebar [data-slot="sidebar-inner"]::before {
+  --cafe-sidebar-star-x: -7rem;
+  --cafe-sidebar-star-y: -16rem;
+  inset: var(--cafe-sidebar-star-y) var(--cafe-sidebar-star-x);
+}
+
+:root.dark :is(.cafe-thread-sidebar [data-slot="sidebar-inner"], .cafe-sidebar-surface)::after {
+  opacity: 0.06;
+}
+
+/* Keep moving points of light behind the labels, including in the drawer. */
+:root.dark:not([data-cafe-sidebar-stars="off"]) .cafe-thread-sidebar [data-thread-item] {
+  --label-shade: color-mix(in srgb, var(--cafe-sidebar-surface) 58%, transparent);
+  background-image: linear-gradient(transparent, var(--label-shade) 32% 68%, transparent);
+}
+
+:root.dark .cafe-thread-sidebar :is(button, [role="button"]) {
+  text-shadow:
+    0 0 1px var(--cafe-sidebar-surface),
+    0 0 3px var(--cafe-sidebar-surface);
+}
+
+/* The phone drawer has no desktop drift layer. Use a stationary tile here. */
+:root.dark .cafe-thread-sidebar[data-mobile="true"] {
+  background-color: var(--cafe-sidebar-surface);
+}
+
+:root.dark:not([data-cafe-sidebar-stars="off"]) .cafe-thread-sidebar[data-mobile="true"] {
+  background-image: var(--theme-stars);
+  background-position: center;
+  background-size: var(--theme-star-size);
+}

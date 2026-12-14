@@ -667,6 +667,11 @@ export const ProviderDaemonStartupFailureCategory = Schema.Literals([
   "glide-attach",
   "glide-activate",
   "glide-capacity",
+  "image-attachment-too-large",
+  "image-attachments-total-too-large",
+  "image-attachment-unsupported-format",
+  "image-attachments-unsupported",
+  "attachments-exceed-limit",
 ]);
 export type ProviderDaemonStartupFailureCategory = typeof ProviderDaemonStartupFailureCategory.Type;
 

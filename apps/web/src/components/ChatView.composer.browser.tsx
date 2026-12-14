@@ -96,6 +96,7 @@ import {
   __setEnvironmentApiOverrideForTests,
   readEnvironmentApi,
 } from "../environmentApi";
+import { updateDevicePreferences } from "../hooks/devicePreferencesState";
 import { selectThreadByRef, useStore } from "../store";
 import { useUiStateStore } from "../uiStateStore";
 import { useTaskAtriumStore } from "./atrium/taskAtriumStore";
@@ -182,6 +183,93 @@ vi.mock("../attachments/fileAttachments", async (importOriginal) => {
 
 describe("ChatView full app (composer)", () => {
   registerChatViewBrowserHooks();
+
+  it("keeps text and files entered after a pending /goal command", async (context) => {
+    let release!: () => void;
+    const held = new Promise<{ sequence: number }>((resolve) => {
+      release = () => resolve({ sequence: 2 });
+    });
+    let restore: (() => void) | undefined;
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "composer-single-workflow",
+      beforeDrain: release,
+      afterUnmount: () => {
+        restore?.();
+        __resetEnvironmentApiOverridesForTests();
+      },
+    });
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: createSnapshotForTargetUser({
+          targetMessageId: MessageId.make("goal-ack-source"),
+          targetText: "Current chat",
+          history: "essential",
+        }),
+        configureFixture: (fixture) => {
+          fixture.serverConfig = {
+            ...fixture.serverConfig,
+            providers: fixture.serverConfig.providers.map((entry) => ({
+              ...entry,
+              runtimeCapabilities: { liveSteer: "unsupported", threadGoals: "supported" },
+            })),
+          };
+        },
+        resolveRpc: (body) => (body.type === "thread.goal.set" ? held : undefined),
+      });
+      const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
+      const dispatch = api.orchestration.dispatchCommand;
+      let receipt: ReturnType<typeof dispatch> | undefined;
+      const spy = vi.spyOn(api.orchestration, "dispatchCommand").mockImplementation((command) => {
+        const result = owner.own("ack", () => dispatch(command));
+        if (command.type === "thread.goal.set") receipt = result;
+        return result;
+      });
+      restore = () => spy.mockRestore();
+      __setEnvironmentApiOverrideForTests(LOCAL_ENVIRONMENT_ID, api);
+      const editor = page.getByTestId("composer-editor");
+      await owner.own("editor", () => waitForComposerEditor());
+      await owner.own("draft", () => editor.fill("/goal Finish the report"));
+      await owner.own("send", () =>
+        page.getByRole("button", { name: "Send message", exact: true }).click(),
+      );
+      await owner.own("request", () =>
+        vi.waitFor(() =>
+          expect(wsRequests.find((body) => body.type === "thread.goal.set")).toMatchObject({
+            threadId: THREAD_ID,
+            objective: "Finish the report",
+          }),
+        ),
+      );
+      const newer = "Next instruction";
+      owner.assertActive();
+      const store = useComposerDraftStore.getState();
+      store.setPrompt(THREAD_REF, newer);
+      store.setFiles(THREAD_REF, [
+        {
+          id: "goal-later-file",
+          name: "report.txt",
+          mimeType: "text/plain",
+          sizeBytes: 4,
+          environmentId: LOCAL_ENVIRONMENT_ID,
+          targetThreadId: THREAD_ID,
+          status: "uploading",
+        },
+      ]);
+      await owner.own("draft", () => expect.element(editor).toHaveTextContent(newer));
+      // Observe the actual WebSocket round trip, not the server-side release.
+      release();
+      expect(receipt).toBeDefined();
+      await owner.own("receipt", () => receipt!);
+      await owner.own("layout", () => waitForLayout());
+      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)).toMatchObject({
+        prompt: newer,
+        files: [{ id: "goal-later-file" }],
+      });
+      expect(editor.element().textContent).toBe(newer);
+      expect(wsRequests.some((body) => body.type === "thread.turn.start")).toBe(false);
+    });
+  });
 
   for (const busy of [false, true]) {
     it(`keeps a failed response's work log anchored and resends exact content only on request (busy=${busy})`, async (context) => {
@@ -1479,7 +1567,7 @@ describe("ChatView full app (composer)", () => {
     });
   }
 
-  const readResponseLimitCaretText = (editor: HTMLElement) => {
+  const readComposerCaretText = (editor: HTMLElement) => {
     const selection = editor.ownerDocument.getSelection();
     expect(editor.isConnected).toBe(true);
     expect(editor.ownerDocument.activeElement).toBe(editor);
@@ -1510,7 +1598,7 @@ describe("ChatView full app (composer)", () => {
       CLAUDE_SHORTER_CONTINUATION_PROMPT,
     );
     expect(
-      readResponseLimitCaretText(editor),
+      readComposerCaretText(editor),
       "Response-limit composer caret has not committed at the prepared prompt's end.",
     ).toEqual({ beforeCaret: CLAUDE_SHORTER_CONTINUATION_PROMPT, afterCaret: "" });
   };
@@ -1537,7 +1625,7 @@ describe("ChatView full app (composer)", () => {
       // that state rather than treating activeElement as selection evidence.
       await userEvent.keyboard("{ArrowLeft}");
       await vi.waitFor(() =>
-        expect(readResponseLimitCaretText(editor)).toEqual({
+        expect(readComposerCaretText(editor)).toEqual({
           beforeCaret: CLAUDE_SHORTER_CONTINUATION_PROMPT.slice(0, -1),
           afterCaret: CLAUDE_SHORTER_CONTINUATION_PROMPT.slice(-1),
         }),
@@ -2735,6 +2823,85 @@ describe("ChatView full app (composer)", () => {
     } finally {
       await mounted.cleanup();
     }
+  });
+
+  it("binds an opted-in companion to the selected chat's running turn even without a checklist", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "composer-rail-docking",
+    });
+    await owner.run(async () => {
+      const other = ThreadId.make("idle-rail-chat");
+      const snapshot = addThreadToSnapshot(
+        createSnapshotWithRuntimeTaskProgress({ steps: [] }),
+        other,
+      );
+      useUiStateStore.setState({ sessionRailDocked: true });
+      updateDevicePreferences({
+        installedRenderPlugins: [
+          JSON.stringify({
+            format: 1,
+            id: "companion",
+            name: "Companion",
+            slots: {
+              darkTheme: {
+                colors: {
+                  canvas: "#101010",
+                  panel: "#101010",
+                  card: "#101010",
+                  text: "#ffffff",
+                  muted: "#aaaaaa",
+                  accent: "#bbaaff",
+                  highlight: "#ffaabb",
+                },
+                symbols: [[["#ffffff", "M0 0H1V1H0Z"]]],
+                wallpaper: "grid",
+                spinner: 0,
+                toolCorners: [0, 0, 0, 0],
+                composerCorners: [0, 0, 0, 0],
+                railCompanion: { body: 0, foreground: 0, dream: 0, badge: 0, running: 0 },
+              },
+            },
+          }),
+        ],
+        enabledRenderPlugins: ["companion"],
+      });
+      const mounted = await owner.mount({ viewport: WIDE_FOOTER_VIEWPORT, snapshot });
+      const select = (threadId: ThreadId) =>
+        owner.own("route", () =>
+          mounted.router.navigate({
+            to: "/$environmentId/$threadId",
+            params: { environmentId: LOCAL_ENVIRONMENT_ID, threadId },
+          }),
+        );
+      const expectPose = (pose: "resting" | "running") =>
+        owner.own("rail", () =>
+          vi.waitFor(() => {
+            expect(
+              findSessionRail()?.querySelector("[data-rail-pose]")?.getAttribute("data-rail-pose"),
+            ).toBe(pose);
+          }),
+        );
+      await expectPose("running");
+      await select(other);
+      await expectPose("resting");
+      await select(THREAD_ID);
+      await expectPose("running");
+      owner.assertActive();
+      const thread = createSnapshotWithRuntimeTaskProgress({ terminal: true, steps: [] })
+        .threads[0]!;
+      rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+        kind: "snapshot",
+        snapshot: { snapshotSequence: snapshot.snapshotSequence + 1, thread },
+      });
+      await expectPose("resting");
+      owner.assertActive();
+      updateDevicePreferences({ enabledRenderPlugins: [] });
+      await owner.own("rail", () =>
+        vi.waitFor(() => {
+          expect(findSessionRail()?.querySelector("[data-rail-companion]")).toBeNull();
+        }),
+      );
+    });
   });
 
   it("keeps an older-turn active child in the task popover and docked rail until its canonical terminal event", async () => {
@@ -4566,71 +4733,126 @@ describe("ChatView full app (composer)", () => {
     }
   });
 
-  it("edits or deletes an unsent direct message without sending it", async () => {
+  it("edits or deletes an unsent direct message without sending it", async (context) => {
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "failed-message-resend",
+    });
     const messageText = "Unsent direct message to edit";
     let turnStartAttempts = 0;
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: "msg-user-direct-send-edit" as MessageId,
-        targetText: "direct send edit target",
-      }),
-      resolveRpc: (body) => {
-        if (
-          body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
-          body.type === "thread.turn.start"
-        ) {
-          turnStartAttempts += 1;
-          return failBrowserWsRpc(
-            new OrchestrationDispatchCommandError({ message: "Synthetic rejection" }),
-          );
-        }
-        return undefined;
-      },
-    });
-    const failedRows = () => document.querySelectorAll('[data-message-send-failed="true"]');
-    const composerText = () =>
-      document.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.textContent ?? "";
-    try {
-      useComposerDraftStore.getState().setPrompt(THREAD_REF, messageText);
-      await waitForLayout();
-      (await waitForSendButton()).click();
-      await vi.waitFor(() => expect(failedRows()).toHaveLength(1), {
-        timeout: 8_000,
-        interval: 16,
-      });
-
-      // Edit waits for an empty composer so it never overwrites a new draft.
-      await page.getByTestId("composer-editor").fill("Another draft");
-      const edit = page.getByRole("button", { name: "Edit", exact: true });
-      await expect.element(edit).toBeDisabled();
-      await page.getByTestId("composer-editor").fill("");
-      await expect.element(edit).toBeEnabled();
-      await edit.click();
-      await vi.waitFor(
-        () => {
-          expect(failedRows()).toHaveLength(0);
-          expect(composerText()).toBe(messageText);
+    await owner.run(async () => {
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: createSnapshotForTargetUser({
+          targetMessageId: "msg-user-direct-send-edit" as MessageId,
+          targetText: "direct send edit target",
+          // This journey exercises the local outbox. Keep the real target and
+          // tail in view without unrelated history moving the action buttons.
+          history: "essential",
+        }),
+        resolveRpc: (body) => {
+          if (
+            body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand &&
+            body.type === "thread.turn.start"
+          ) {
+            turnStartAttempts += 1;
+            return failBrowserWsRpc(
+              new OrchestrationDispatchCommandError({ message: "Synthetic rejection" }),
+            );
+          }
+          return undefined;
         },
-        { timeout: 8_000, interval: 16 },
+      });
+      const editor = page.getByTestId("composer-editor");
+      const failedRows = () => document.querySelectorAll('[data-message-send-failed="true"]');
+      const checkDraft = (text: string) => {
+        expect(editor.element().getAttribute("contenteditable")).toBe("true");
+        expect(editor.element().textContent).toBe(text);
+        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe(
+          text,
+        );
+      };
+
+      // A failed bubble can mount before the send lock clears. Qualify the
+      // actual editor and the controls belonging to this rejection together.
+      const sendAndReject = async (attempt: number) => {
+        await owner.own("send", () =>
+          page.getByRole("button", { name: "Send message", exact: true }).click(),
+        );
+        return owner.own(attempt === 1 ? "first-row" : "second-row", () =>
+          vi.waitFor(
+            () => {
+              expect(turnStartAttempts).toBe(attempt);
+              expect(failedRows()).toHaveLength(1);
+              const bubble = failedRows()[0]!;
+              expect(bubble.textContent).toContain(messageText);
+              checkDraft("");
+              const status = bubble
+                .closest("[data-message-id]")
+                ?.querySelector<HTMLElement>('[data-message-delivery-status="error"]');
+              expect(status).toBeTruthy();
+              return page.elementLocator(status!);
+            },
+            { timeout: 8_000, interval: 16 },
+          ),
+        );
+      };
+
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, messageText);
+      const first = await sendAndReject(1);
+      // Edit waits for an empty composer so it never overwrites a new draft.
+      const edit = first.getByRole("button", { name: "Edit", exact: true });
+      // Empty fill selects and deletes in separate native steps. Lexical can
+      // reconcile the selection in between. Use one real key at an observed
+      // caret so both eligibility transitions exercise the ordinary editor.
+      await owner.own("draft", () => editor.fill("x"));
+      await owner.own("controls", () =>
+        vi.waitFor(
+          () => {
+            checkDraft("x");
+            expect(edit.element().matches(":disabled")).toBe(true);
+            expect(readComposerCaretText(editor.element() as HTMLElement)).toEqual({
+              beforeCaret: "x",
+              afterCaret: "",
+            });
+          },
+          { timeout: 8_000, interval: 16 },
+        ),
+      );
+      await owner.own("draft-cleared", () => userEvent.keyboard("{Backspace}"));
+      await owner.own("controls", () =>
+        vi.waitFor(
+          () => {
+            checkDraft("");
+            expect(edit.element().matches(":enabled")).toBe(true);
+          },
+          { timeout: 8_000, interval: 16 },
+        ),
+      );
+      await owner.own("input", () => edit.click());
+      await owner.own("value", () =>
+        vi.waitFor(
+          () => {
+            expect(failedRows()).toHaveLength(0);
+            checkDraft(messageText);
+          },
+          { timeout: 8_000, interval: 16 },
+        ),
       );
       expect(turnStartAttempts).toBe(1);
 
-      (await waitForSendButton()).click();
-      await vi.waitFor(() => expect(failedRows()).toHaveLength(1), {
-        timeout: 8_000,
-        interval: 16,
-      });
-      await page.getByRole("button", { name: "Delete", exact: true }).click();
-      await vi.waitFor(() => expect(failedRows()).toHaveLength(0), {
-        timeout: 8_000,
-        interval: 16,
-      });
-      expect(composerText()).toBe("");
+      const second = await sendAndReject(2);
+      await owner.own("input", () =>
+        second.getByRole("button", { name: "Delete", exact: true }).click(),
+      );
+      await owner.own("closed", () =>
+        vi.waitFor(() => expect(failedRows()).toHaveLength(0), {
+          timeout: 8_000,
+          interval: 16,
+        }),
+      );
+      checkDraft("");
       expect(turnStartAttempts).toBe(2);
-    } finally {
-      await mounted.cleanup();
-    }
+    });
   });
 
   it("restores composer focus after a send completes", async () => {
@@ -5399,7 +5621,7 @@ describe("ChatView full app (composer)", () => {
     }
   });
 
-  it("keeps pending and failed document uploads visible and blocks sending until retry succeeds", async (context) => {
+  it("blocks pending and failed uploads, then sends the retried document without text", async (context) => {
     let releaseFailure: (() => void) | undefined;
     const failureGate = new Promise<void>((resolve) => {
       releaseFailure = resolve;
@@ -5580,6 +5802,8 @@ describe("ChatView full app (composer)", () => {
       await owner.own("layout", () => waitForLayout());
       expect(turnRequests()).toHaveLength(0);
       owner.assertActive();
+      // Keep the typed prompt for both blocked submissions, then send only the file.
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, "");
       buttonWithText("Retry upload")!.click();
       const retry = await owner.own("request", () => retryAdmission);
       // The original short state poll is meaningful after the exact existing
@@ -5605,7 +5829,16 @@ describe("ChatView full app (composer)", () => {
       await owner.own("receipt", () =>
         vi.waitFor(() => {
           expect(turnRequests()).toHaveLength(1);
-          expect(turnRequests()[0]).toMatchObject({ message: { attachments: [attachment] } });
+          expect(turnRequests()[0]).toMatchObject({
+            message: { text: "", attachments: [attachment] },
+          });
+          const pill = document.querySelector(
+            '[data-message-role="user"] [data-file-attachment="true"]',
+          );
+          expect(pill?.textContent).toContain(attachment.name);
+          expect(
+            pill?.closest("[data-message-id]")?.querySelector("[data-user-message-body]"),
+          ).toBeNull();
         }),
       );
     });

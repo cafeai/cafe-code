@@ -161,6 +161,7 @@ export const Route = createFileRoute("/settings")({
 
 const SETTINGS_RESTORE_DEFAULTS_PATHS = new Set([
   "/settings/appearance",
+  "/settings/plugins",
   "/settings/chat-threads",
   "/settings/source-control",
   "/settings/general",

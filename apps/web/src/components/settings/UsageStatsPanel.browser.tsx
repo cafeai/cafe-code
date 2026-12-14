@@ -612,8 +612,13 @@ function infoTipTrigger(name: string): HTMLElement {
 /** Hover an info/tooltip trigger and return the text of the popup it opens. */
 async function tooltipTextFor(trigger: HTMLElement): Promise<string> {
   await page.elementLocator(trigger).hover();
-  await vi.waitFor(() => expect(requiredElement('[data-slot="tooltip-popup"]')).toBeVisible());
-  return requiredElement('[data-slot="tooltip-popup"]').textContent ?? "";
+  let popup: HTMLElement | null = null;
+  await vi.waitFor(() => {
+    const popupId = trigger.getAttribute("aria-describedby");
+    popup = popupId ? document.getElementById(popupId) : null;
+    expect(popup).toBeVisible();
+  });
+  return popup!.textContent ?? "";
 }
 
 function unattributedTokens(): string | null {
@@ -2046,8 +2051,75 @@ describe("UsageStatsPanel", () => {
       .element(page.getByText("Cache writes cost more than reads have saved"))
       .toBeVisible();
     await expect.element(page.getByText("Net cache savings", { exact: true })).toBeVisible();
-    expect(requiredElement("[data-usage-unknown-cache-ttl]").textContent).toContain(
-      "Cache-write duration is unknown for 1,000,000 tokens",
+    expect(document.body.textContent).not.toContain("Cache-write duration is unknown");
+    const expectedDisclosure =
+      "Cache-write duration is unknown for 1,000,000 tokens, so they use the regular rate.";
+    expect(await tooltipTextFor(infoTipTrigger("About estimated cost"))).toContain(
+      expectedDisclosure,
+    );
+    expect(await tooltipTextFor(infoTipTrigger("About cost estimates"))).toContain(
+      expectedDisclosure,
+    );
+  });
+
+  it("keeps unknown cache-write duration disclosure inside info tooltips in Settings usage", async () => {
+    const base = createUsageDetail();
+    const withUnknownWrites: UsageStatsGetResult = {
+      ...base,
+      tokenBreakdown: [
+        {
+          provider: ProviderDriverKind.make("claudeAgent"),
+          model: "claude-opus-5-5",
+          inputTokens: 1_000_000,
+          cachedInputTokens: 0,
+          cacheWriteInputTokens: 500_000,
+          outputTokens: 0,
+          reasoningOutputTokens: 0,
+        },
+      ],
+      tokenBreakdownDays: [
+        {
+          day: base.today.day,
+          provider: ProviderDriverKind.make("claudeAgent"),
+          model: "claude-opus-5-5",
+          inputTokens: 1_000_000,
+          cachedInputTokens: 0,
+          cacheWriteInputTokens: 500_000,
+          outputTokens: 0,
+          reasoningOutputTokens: 0,
+        },
+      ],
+    };
+    usageHarness.reset(withUnknownWrites, withUnknownWrites);
+    mounted = await render(<UsageStatsPanel />);
+    await vi.waitFor(() =>
+      expect(requiredElement('[data-usage-cost-hero-value="true"]').textContent).toMatch(/^\$/),
+    );
+    expect(document.body.textContent).not.toContain("Cache-write duration is unknown");
+    const expectedDisclosure =
+      "Cache-write duration is unknown for 500,000 tokens, so they use the regular rate.";
+    expect(await tooltipTextFor(infoTipTrigger("About estimated cost"))).toContain(
+      expectedDisclosure,
+    );
+    expect(await tooltipTextFor(infoTipTrigger("About cost estimates"))).toContain(
+      expectedDisclosure,
+    );
+
+    const withoutUnknownWrites: UsageStatsGetResult = {
+      ...base,
+      tokenBreakdown: base.tokenBreakdown.filter((entry) => entry.provider !== "claudeAgent"),
+      tokenBreakdownDays: (base.tokenBreakdownDays ?? []).filter(
+        (entry) => entry.provider !== "claudeAgent",
+      ),
+    };
+    usageHarness.refreshDetail(withoutUnknownWrites);
+    await vi.waitFor(async () => {
+      expect(await tooltipTextFor(infoTipTrigger("About cost estimates"))).not.toContain(
+        "Cache-write duration is unknown",
+      );
+    });
+    expect(await tooltipTextFor(infoTipTrigger("About estimated cost"))).not.toContain(
+      "Cache-write duration is unknown",
     );
   });
 

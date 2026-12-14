@@ -211,7 +211,7 @@ describe("Debug storage admission", () => {
       }),
   );
 
-  it.for(["keybindings.json", "system-prompt.md", "tls/server-cert.pem"])(
+  it.for(["keybindings.json", "system-prompt.md", "tls/server-cert.pem", "global-mcp.json"])(
     "refuses linked configuration before its consumer can read production bytes: %s",
     (name, context) =>
       runOwned(context, async (root, step) => {
@@ -279,6 +279,45 @@ describe("Debug storage admission", () => {
       expect(await step(() => fs.readFile(original, "utf8"))).toBe("synthetic-private-sentinel");
       expect(await step(() => fs.lstat(vault))).toBeDefined();
     }),
+  );
+
+  it("admits an in-progress Global MCP write and refuses a linked OAuth lock", (context) =>
+    runOwned(context, async (root, step) => {
+      await step(() => prepareDebugDataProfile(root));
+      const vault = path.join(root, ".debug", "userdata", "secrets", "global-mcp");
+      await step(() => fs.mkdir(vault, { mode: 0o700 }));
+      const temporary = path.join(vault, ".global-mcp-00000000-0000-4000-8000-000000000000.tmp");
+      await step(() => fs.writeFile(temporary, "fixture", { mode: 0o600 }));
+      await step(() => prepareDebugDataProfile(root));
+      const original = path.join(root, "private-sentinel");
+      await step(() => fs.writeFile(original, "fixture", { mode: 0o600 }));
+      await step(() => fs.link(original, path.join(vault, `${"a".repeat(64)}.oauth.lock`)));
+      await expect(step(() => prepareDebugDataProfile(root))).rejects.toBeInstanceOf(
+        DebugDataProfileError,
+      );
+      expect((await step(() => fs.stat(original))).nlink).toBe(2);
+    }));
+
+  it.for([
+    ["global-mcp", `${"a".repeat(64)}.bin`, 524_289],
+    ["global-mcp", `${"a".repeat(64)}.oauth.lock`, 65],
+    ["global-mcp", ".global-mcp-unexpected.tmp", 1],
+    ["cafe-secrets", `${"a".repeat(64)}.oauth.lock`, 1],
+  ] as const)(
+    "enforces vault-specific names and bounds in %s for %s",
+    ([vault, name, size], context) =>
+      runOwned(context, async (root, step) => {
+        await step(() => prepareDebugDataProfile(root));
+        const directory = path.join(root, ".debug", "userdata", "secrets", vault);
+        await step(() => fs.mkdir(directory, { mode: 0o700 }));
+        const file = path.join(directory, name);
+        await step(() => fs.writeFile(file, "", { mode: 0o600 }));
+        await step(() => fs.truncate(file, size));
+        await expect(step(() => prepareDebugDataProfile(root))).rejects.toBeInstanceOf(
+          DebugDataProfileError,
+        );
+        expect((await step(() => fs.stat(file))).size).toBe(size);
+      }),
   );
 
   it("continues to refuse other nested secret directories", (context) =>

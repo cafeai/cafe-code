@@ -11,6 +11,7 @@ import {
   SubagentRuntimeId,
   ThreadId,
   TurnId,
+  type ChatAttachment,
   type ProviderRuntimeEvent,
   type UsageAccountingSnapshot,
 } from "@cafecode/contracts";
@@ -25,6 +26,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
+import { createAttachmentId, resolveAttachmentPath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
 import { fileAttachmentStoragePaths, storeFileAttachment } from "../../fileAttachmentStore.ts";
 import * as ManagementMcp from "../../mcp/sessionConnection.ts";
@@ -1149,5 +1151,143 @@ it.live(
       yield* adapter.respondToRequest(threadId, yield* Deferred.await(movedApproval), "accept");
       yield* Deferred.await(movedCompleted);
       yield* adapter.stopSession(threadId);
+    }).pipe(Effect.provide(configLayer)),
+);
+
+it.live(
+  "accepts chat-owned images up to 10 MiB over ACP and classifies oversized or unsupported images",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const writeChatImage = async (
+        threadId: ThreadId,
+        name: string,
+        mimeType: string,
+        bytes: Buffer,
+      ): Promise<ChatAttachment> => {
+        const attachment: ChatAttachment = {
+          type: "image",
+          id: createAttachmentId(threadId)!,
+          name,
+          mimeType,
+          sizeBytes: bytes.byteLength,
+        };
+        const filePath = resolveAttachmentPath({
+          attachmentsDir: config.attachmentsDir,
+          attachment,
+        })!;
+        await mkdir(path.dirname(filePath), { recursive: true });
+        await writeFile(filePath, bytes);
+        return attachment;
+      };
+
+      // 1. Session without image promptCapabilities refuses images with typed category.
+      const textOnly = yield* makeFixtureAdapter({
+        CAFE_GEMINI_FIXTURE_ECHO_PROMPT: "true",
+      });
+      const smallPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+      const smallAttachment = yield* Effect.promise(() =>
+        writeChatImage(textOnly.threadId, "small.png", "image/png", smallPng),
+      );
+      yield* textOnly.adapter.startSession(textOnly.start);
+      const unsupportedSession = yield* textOnly.adapter
+        .sendTurn({ threadId: textOnly.threadId, attachments: [smallAttachment] })
+        .pipe(Effect.flip);
+      assert.equal(unsupportedSession._tag, "ProviderAdapterValidationError");
+      if (unsupportedSession._tag === "ProviderAdapterValidationError") {
+        assert.equal(unsupportedSession.startupFailureCategory, "image-attachments-unsupported");
+      }
+      yield* textOnly.adapter.stopSession(textOnly.threadId);
+
+      // 2. Session advertising image support accepts >5 MiB images up to 10 MiB over real stdio.
+      const multimodal = yield* makeFixtureAdapter({
+        CAFE_GEMINI_FIXTURE_ECHO_PROMPT: "true",
+        CAFE_GEMINI_FIXTURE_SUPPORTS_IMAGES: "true",
+      });
+      const sixMibBytes = Buffer.alloc(6 * 1024 * 1024, 0x41);
+      sixMibBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      const sixMibAttachment = yield* Effect.promise(() =>
+        writeChatImage(multimodal.threadId, "retina.png", "image/png", sixMibBytes),
+      );
+      const completed = yield* Deferred.make<void>();
+      const replies: string[] = [];
+      yield* Stream.runForEach(multimodal.adapter.streamEvents, (event) =>
+        Effect.gen(function* () {
+          if (event.type === "content.delta") replies.push(event.payload.delta);
+          if (event.type === "turn.completed" && event.payload.state === "completed") {
+            yield* Deferred.succeed(completed, undefined);
+          }
+        }),
+      ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+      yield* multimodal.adapter.startSession(multimodal.start);
+      yield* multimodal.adapter.sendTurn({
+        threadId: multimodal.threadId,
+        input: "Analyze screenshot",
+        attachments: [sixMibAttachment],
+      });
+      yield* Deferred.await(completed);
+      const echoed = decodeJsonText(replies.join("")) as Array<{
+        type: string;
+        mimeType?: string;
+        data?: string;
+      }>;
+      assert.lengthOf(echoed, 2);
+      assert.equal(echoed[1]?.type, "image");
+      assert.equal(echoed[1]?.mimeType, "image/png");
+      assert.isTrue(Buffer.from(echoed[1]?.data ?? "", "base64").equals(sixMibBytes));
+
+      // 3. Reject unsupported GIF format.
+      const gifAttachment: ChatAttachment = {
+        type: "image",
+        id: createAttachmentId(multimodal.threadId)!,
+        name: "anim.gif",
+        mimeType: "image/gif",
+        sizeBytes: 128,
+      };
+      const badFormat = yield* multimodal.adapter
+        .sendTurn({ threadId: multimodal.threadId, attachments: [gifAttachment] })
+        .pipe(Effect.flip);
+      assert.equal(badFormat._tag, "ProviderAdapterValidationError");
+      if (badFormat._tag === "ProviderAdapterValidationError") {
+        assert.equal(badFormat.startupFailureCategory, "image-attachment-unsupported-format");
+      }
+
+      // 4. Reject >10 MiB single image.
+      const overSingleLimit: ChatAttachment = {
+        type: "image",
+        id: createAttachmentId(multimodal.threadId)!,
+        name: "huge.png",
+        mimeType: "image/png",
+        sizeBytes: 10 * 1024 * 1024 + 1,
+      };
+      const tooLarge = yield* multimodal.adapter
+        .sendTurn({ threadId: multimodal.threadId, attachments: [overSingleLimit] })
+        .pipe(Effect.flip);
+      assert.equal(tooLarge._tag, "ProviderAdapterValidationError");
+      if (tooLarge._tag === "ProviderAdapterValidationError") {
+        assert.equal(tooLarge.startupFailureCategory, "image-attachment-too-large");
+      }
+
+      // 5. Reject >20 MiB combined images.
+      const sevenMib = (name: string): ChatAttachment => ({
+        type: "image",
+        id: createAttachmentId(multimodal.threadId)!,
+        name,
+        mimeType: "image/png",
+        sizeBytes: 7 * 1024 * 1024,
+      });
+      const totalTooLarge = yield* multimodal.adapter
+        .sendTurn({
+          threadId: multimodal.threadId,
+          attachments: [sevenMib("a.png"), sevenMib("b.png"), sevenMib("c.png")],
+        })
+        .pipe(Effect.flip);
+      assert.equal(totalTooLarge._tag, "ProviderAdapterValidationError");
+      if (totalTooLarge._tag === "ProviderAdapterValidationError") {
+        assert.equal(totalTooLarge.startupFailureCategory, "image-attachments-total-too-large");
+      }
+
+      yield* multimodal.adapter.stopSession(multimodal.threadId);
     }).pipe(Effect.provide(configLayer)),
 );

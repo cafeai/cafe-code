@@ -52,6 +52,7 @@ import { UsageAccountingSnapshot as UsageAccountingSnapshotSchema } from "@cafec
 
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { grokUsageProperty, readGrokUsageBaseline } from "../../provider/grokUsageBaseline.ts";
 import { UsageStatsRepository } from "../../persistence/Services/UsageStats.ts";
 import { isSqliteLockTimeoutError } from "../../persistence/sqliteLockRetry.ts";
 import { settleDurableWrite, singleDurableWriteError } from "../../persistence/durableWrite.ts";
@@ -125,6 +126,8 @@ interface ThreadTracking {
    * is never recounted.
    */
   witnessedSessionStart: boolean;
+  /** Cafe event identity only. A replay cannot rewind a live Grok watermark. */
+  grokStartEventId: string | undefined;
   sawTokenUsageThisTurn: boolean;
   /** Set while the thread is generating; advanced on every accrual. */
   accrueFromMs: number | undefined;
@@ -214,6 +217,14 @@ function normalizeUsageModel(value: unknown): string | undefined {
 }
 
 function resetAttribution(tracking: ThreadTracking, provider: ProviderDriverKind): void {
+  // Model reroutes share the native counters, but a different driver on
+  // the same Cafe chat has its own history and its own session start.
+  if (tracking.provider !== provider) {
+    tracking.watermarks.clear();
+    tracking.witnessedSessionStart = false;
+    tracking.grokStartEventId = undefined;
+    tracking.sawTokenUsageThisTurn = false;
+  }
   tracking.provider = provider;
   tracking.model = undefined;
   tracking.modelResolutionAttempted = false;
@@ -712,6 +723,7 @@ const makeUsageStatsService = Effect.gen(function* () {
       tracking = {
         watermarks: new Map(),
         witnessedSessionStart: false,
+        grokStartEventId: undefined,
         sawTokenUsageThisTurn: false,
         accrueFromMs: undefined,
         provider: undefined,
@@ -819,13 +831,41 @@ const makeUsageStatsService = Effect.gen(function* () {
         return Effect.map(Clock.currentTimeMillis, (now) => {
           const tracking = track(event.threadId);
           accrue(tracking, now);
-          tracking.witnessedSessionStart = true;
           // Same-driver start notifications can be replayed after a turn or
           // reroute has already established its effective model. They carry no
           // replacement model, so do not erase active known attribution. A
           // different driver or an idle/new turn still receives a clean reset.
           if (tracking.accrueFromMs === undefined || tracking.provider !== event.provider) {
             resetAttribution(tracking, event.provider);
+          }
+          if (event.provider !== "grok") {
+            tracking.witnessedSessionStart = true;
+            return;
+          }
+          // Grok emits session.started, then thread.started for both new
+          // and resumed children. The latter proves neither a zero offset
+          // nor a new counter owner. Replaying the start cannot reseed it.
+          if (event.type !== "session.started" || tracking.grokStartEventId === event.eventId)
+            return;
+          tracking.grokStartEventId = event.eventId;
+          const resumed = grokUsageProperty(event.payload.resume, "resumed");
+          const baseline =
+            resumed === true
+              ? readGrokUsageBaseline(grokUsageProperty(event.payload.resume, "usageBaseline"))
+              : undefined;
+          tracking.witnessedSessionStart = resumed === false;
+          // A known offset is subtract-only. A legacy or malformed resume
+          // seeds its first cumulative observation instead of charging the
+          // previous child's history, including after backend reattachment.
+          if (!baseline) {
+            tracking.watermarks.clear();
+            return;
+          }
+          for (const field of USAGE_TOKEN_FIELDS) {
+            tracking.watermarks.set(
+              field,
+              Math.max(tracking.watermarks.get(field) ?? 0, baseline[field]),
+            );
           }
         });
       }
@@ -875,13 +915,22 @@ const makeUsageStatsService = Effect.gen(function* () {
             if (counter === undefined) {
               continue;
             }
+            const previous = tracking.watermarks.get(field);
+            if (event.provider === "grok") {
+              // The current adapter emits monotone, offset-adjusted totals.
+              // A stale observation cannot start another billable interval,
+              // and a last-call category cannot replace its session total.
+              if (counter.kind === "per-message" && tracking.grokStartEventId !== undefined)
+                continue;
+              if (
+                counter.kind === "session-cumulative" &&
+                (!Number.isSafeInteger(counter.value) || counter.value < (previous ?? 0))
+              )
+                continue;
+            }
             const countFirstObservation =
               counter.kind === "per-message" || tracking.witnessedSessionStart;
-            const result = tokenDelta(
-              tracking.watermarks.get(field),
-              counter.value,
-              countFirstObservation,
-            );
+            const result = tokenDelta(previous, counter.value, countFirstObservation);
             tracking.watermarks.set(field, result.watermark);
             deltas[field] = result.delta;
           }

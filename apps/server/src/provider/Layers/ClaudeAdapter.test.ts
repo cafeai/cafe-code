@@ -1,3 +1,6 @@
+import { GlobalMcpServerName } from "@cafecode/contracts";
+import { GlobalMcpStore } from "../../mcp/globalMcpStore.ts";
+import { installGlobalMcpProxyRuntime, startRemoteMcpProxy } from "../../mcp/remoteMcpProxy.ts";
 import { VisualizationGenerationId } from "@cafecode/contracts/visualizations";
 import * as ManagementMcp from "../../mcp/sessionConnection.ts";
 import { GENERATED_VISUALIZATION_INSTRUCTIONS } from "../../visualizations/mcp.ts";
@@ -23144,5 +23147,169 @@ describe("ClaudeAdapterLive", () => {
         Effect.provide(harness.layer),
       );
     },
+  );
+
+  it.effect(
+    "attaches global stdio and proxied HTTP MCP servers via initialize delivery without alwaysLoad and revokes proxy grants on stop",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "claude-global-mcp-init-",
+        });
+        const harness = makeHarness({
+          cwd: directory,
+          baseDir: directory,
+          nativeVersion: "2.1.346",
+          claudeConfig: { homePath: directory },
+        });
+        yield* Effect.gen(function* () {
+          const config = yield* ServerConfig;
+          const store = new GlobalMcpStore({
+            stateDir: config.stateDir,
+            secretsDir: config.secretsDir,
+          });
+          yield* Effect.promise(() =>
+            store.save({
+              name: GlobalMcpServerName.make("local_cli"),
+              enabled: true,
+              transport: "stdio",
+              command: "node",
+              args: ["tool.js"],
+              env: [{ name: "API_SECRET", value: "sec-value", sensitive: true }],
+            }),
+          );
+          yield* Effect.promise(() =>
+            store.save({
+              name: GlobalMcpServerName.make("linear"),
+              enabled: true,
+              transport: "http",
+              url: "https://mcp.linear.app/mcp",
+              authMode: "oauth",
+              headers: [],
+            }),
+          );
+          const proxy = yield* Effect.promise(() => startRemoteMcpProxy({ store }));
+          const uninstall = installGlobalMcpProxyRuntime({ store, proxy });
+          yield* Effect.addFinalizer(() =>
+            Effect.gen(function* () {
+              uninstall();
+              yield* Effect.promise(() => proxy.close());
+            }),
+          );
+
+          const adapter = yield* ClaudeAdapter;
+          yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+          const createInput = harness.getLastCreateQueryInput();
+          assert.equal(createInput?.options.mcpServersDelivery, "initialize");
+          const mcpServers = createInput?.options.mcpServers ?? {};
+          assert.deepEqual(mcpServers.local_cli, {
+            type: "stdio",
+            command: "node",
+            args: ["tool.js"],
+            env: { API_SECRET: "sec-value" },
+          });
+          const linearConfig = mcpServers.linear as
+            | {
+                type?: string;
+                url?: string;
+                headers?: Record<string, string>;
+                alwaysLoad?: boolean;
+              }
+            | undefined;
+          assert.equal(linearConfig?.type, "http");
+          assert.equal(linearConfig?.alwaysLoad, undefined);
+          assert.include(linearConfig?.url ?? "", `http://127.0.0.1:${proxy.port}/mcp/remote/`);
+          const authHeader = linearConfig?.headers?.Authorization ?? "";
+          assert.isTrue(authHeader.startsWith("Bearer cafe-global-mcp:"));
+
+          yield* adapter.stopSession(THREAD_ID);
+          const afterStop = yield* Effect.promise(() =>
+            fetch(linearConfig!.url!, {
+              method: "POST",
+              headers: { Authorization: authHeader },
+              body: "{}",
+            }),
+          );
+          assert.equal(afterStop.status, 401);
+        }).pipe(
+          Effect.provideService(Random.Random, makeDeterministicRandomService()),
+          Effect.provide(harness.layer),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "skips secret-bearing global MCP servers on older Claude CLI argv delivery while keeping secret-free stdio",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "claude-global-mcp-argv-",
+        });
+        const harness = makeHarness({
+          cwd: directory,
+          baseDir: directory,
+          nativeVersion: "2.1.200",
+          claudeConfig: { homePath: directory },
+        });
+        yield* Effect.gen(function* () {
+          const config = yield* ServerConfig;
+          const store = new GlobalMcpStore({
+            stateDir: config.stateDir,
+            secretsDir: config.secretsDir,
+          });
+          yield* Effect.promise(() =>
+            store.save({
+              name: GlobalMcpServerName.make("public_cli"),
+              enabled: true,
+              transport: "stdio",
+              command: "node",
+              args: ["public.js"],
+              env: [{ name: "LOG_LEVEL", value: "info", sensitive: false }],
+            }),
+          );
+          yield* Effect.promise(() =>
+            store.save({
+              name: GlobalMcpServerName.make("secret_cli"),
+              enabled: true,
+              transport: "stdio",
+              command: "node",
+              args: ["secret.js"],
+              env: [{ name: "API_TOKEN", value: "do-not-put-on-argv", sensitive: true }],
+            }),
+          );
+          yield* Effect.promise(() =>
+            store.save({
+              name: GlobalMcpServerName.make("linear"),
+              enabled: true,
+              transport: "http",
+              url: "https://mcp.linear.app/mcp",
+              authMode: "oauth",
+              headers: [],
+            }),
+          );
+          const proxy = yield* Effect.promise(() => startRemoteMcpProxy({ store }));
+          const uninstall = installGlobalMcpProxyRuntime({ store, proxy });
+          yield* Effect.addFinalizer(() =>
+            Effect.gen(function* () {
+              uninstall();
+              yield* Effect.promise(() => proxy.close());
+            }),
+          );
+
+          const adapter = yield* ClaudeAdapter;
+          yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+          const createInput = harness.getLastCreateQueryInput();
+          assert.equal(createInput?.options.mcpServersDelivery, "argv");
+          const mcpServers = createInput?.options.mcpServers ?? {};
+          assert.isDefined(mcpServers.public_cli);
+          assert.isUndefined(mcpServers.secret_cli);
+          assert.isUndefined(mcpServers.linear);
+        }).pipe(
+          Effect.provideService(Random.Random, makeDeterministicRandomService()),
+          Effect.provide(harness.layer),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

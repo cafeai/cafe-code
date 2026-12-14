@@ -12,6 +12,7 @@ import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   EventId,
+  FollowUpQueueItemId,
   MessageId,
   ProjectId,
   ProviderDriverKind,
@@ -40,6 +41,7 @@ import { ServerConfig } from "../../config.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { SqlitePersistenceTest } from "../../persistence/Sqlite.test.fixture.ts";
+import { isThreadBusyForFollowUpDispatch } from "../../persistence/threadFollowUpQueue.ts";
 import { RepositoryIdentityResolver } from "../../project/Services/RepositoryIdentityResolver.ts";
 import {
   ProviderAdapterRequestError,
@@ -942,6 +944,79 @@ describe("CheckpointReactor", () => {
     },
   );
 
+  it.each([false, true])(
+    "settles the queue barrier after definite rollback refusal and keeps it busy on unknown outcomes (uncertain=%s)",
+    async (uncertain) => {
+      const harness = await createRewindHarness(ProviderDriverKind.make("codex"), [1, 2]);
+      const threadId = ThreadId.make("thread-1");
+      const createdAt = "2026-01-01T00:00:00.000Z";
+      const error = uncertain
+        ? new ProviderAdapterRewindOutcomeUnknownError({})
+        : new ProviderAdapterRequestError({
+            provider: "codex",
+            method: "rollbackThread",
+            detail: "Codex rollback rejected.",
+          });
+      harness.provider.rollbackConversation.mockReturnValue(Effect.fail(error));
+
+      const dispatch = vi.spyOn(harness.engine, "dispatch");
+      const request = await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.checkpoint.revert",
+          commandId: CommandId.make("cmd-rewind-failure-request"),
+          threadId,
+          turnCount: 1,
+          createdAt,
+        }),
+      );
+      await harness.drain();
+
+      const thread = (await harness.readModel()).threads[0];
+      const failure = thread?.activities.find(
+        (activity) => activity.kind === "checkpoint.revert.failed",
+      );
+      expect(failure?.payload).toEqual({
+        turnCount: 1,
+        detail: error.message,
+        ...(uncertain ? {} : { requestSequence: request.sequence, outcome: "unchanged" }),
+      });
+      expect(await Effect.runPromise(isThreadBusyForFollowUpDispatch(harness.sql, threadId))).toBe(
+        uncertain,
+      );
+      expect(
+        dispatch.mock.calls.some(([command]) => command.type === "thread.revert.complete"),
+      ).toBe(false);
+      expect(thread?.checkpoints).toHaveLength(2);
+
+      if (uncertain) {
+        // A subsequent request definitively refused before mutation must not
+        // clear the earlier unresolved request, even on the very same chat.
+        const refused = await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.checkpoint.revert",
+            commandId: CommandId.make("cmd-rewind-refused-out-of-range"),
+            threadId,
+            turnCount: 3,
+            createdAt,
+          }),
+        );
+        await harness.drain();
+        expect((await harness.readModel()).threads[0]?.activities).toContainEqual(
+          expect.objectContaining({
+            kind: "checkpoint.revert.failed",
+            payload: expect.objectContaining({
+              requestSequence: refused.sequence,
+              outcome: "unchanged",
+            }),
+          }),
+        );
+        expect(
+          await Effect.runPromise(isThreadBusyForFollowUpDispatch(harness.sql, threadId)),
+        ).toBe(true);
+      }
+    },
+  );
+
   it("resolves a cold/stopped provider from provider_session_runtime and reverts cleanly", async () => {
     const harness = await createRewindHarness(ProviderDriverKind.make("codex"), [1, 2], undefined, {
       hasSession: false,
@@ -977,10 +1052,11 @@ describe("CheckpointReactor", () => {
       expect(thread.activities).toContainEqual(
         expect.objectContaining({
           kind: "checkpoint.revert.failed",
-          payload: {
+          payload: expect.objectContaining({
             turnCount: 1,
             detail: "This provider does not support reverting messages.",
-          },
+            outcome: "unchanged",
+          }),
         }),
       );
     },
@@ -1198,6 +1274,30 @@ describe("CheckpointReactor", () => {
     expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "settles the queue barrier when Claude preparation refuses (unknown=%s)",
+    async (unknown) => {
+      const harness = await createRewindHarness();
+      const failure = unknown
+        ? new ProviderAdapterRewindOutcomeUnknownError({})
+        : new ProviderAdapterRequestError({
+            provider: "claudeAgent",
+            method: "prepareConversationRollback",
+            detail: "Native tree is not idle.",
+          });
+      harness.provider.prepareConversationRollback.mockReturnValue(Effect.fail(failure));
+      await harness.request();
+      await harness.drain();
+      expect(harness.provider.commitConversationRollback).not.toHaveBeenCalled();
+      expect(harness.provider.finishConversationRollback).not.toHaveBeenCalled();
+      expect(
+        await Effect.runPromise(
+          isThreadBusyForFollowUpDispatch(harness.sql, ThreadId.make("thread-1")),
+        ),
+      ).toBe(unknown);
+    },
+  );
+
   it.each([
     "native commit refused",
     "native commit unknown",
@@ -1239,6 +1339,18 @@ describe("CheckpointReactor", () => {
 
     await harness.request();
     await harness.drain();
+    const retained = [
+      "native commit unknown",
+      "projection failed",
+      "finish acknowledgement unknown",
+    ].includes(scenario);
+    if (scenario !== "finish acknowledgement unknown") {
+      expect(
+        await Effect.runPromise(
+          isThreadBusyForFollowUpDispatch(harness.sql, ThreadId.make("thread-1")),
+        ),
+      ).toBe(retained);
+    }
 
     if (scenario === "native commit refused") {
       expect(harness.provider.finishConversationRollback).toHaveBeenCalledExactlyOnceWith(
@@ -1277,18 +1389,19 @@ describe("CheckpointReactor", () => {
     });
   });
 
-  it("appends an error activity when revert is requested without an active or bound provider", async () => {
+  it("appends an error activity and releases the queue when revert is requested without an active or bound provider", async () => {
     const harness = await createHarness({ hasSession: false });
     const createdAt = "2026-01-01T00:00:00.000Z";
-
+    const threadId = ThreadId.make("thread-1");
+    const itemId = FollowUpQueueItemId.make("queued-after-refusal");
     await Effect.runPromise(
       harness.engine.dispatch({
         type: "thread.turn.diff.complete",
         commandId: CommandId.make("cmd-diff-no-provider"),
-        threadId: ThreadId.make("thread-1"),
+        threadId,
         turnId: asTurnId("turn-1"),
         checkpointTurnCount: 1,
-        checkpointRef: turnBoundaryCheckpointRef(ThreadId.make("thread-1"), 1),
+        checkpointRef: turnBoundaryCheckpointRef(threadId, 1),
         status: "ready",
         files: [],
         createdAt,
@@ -1298,9 +1411,23 @@ describe("CheckpointReactor", () => {
 
     await Effect.runPromise(
       harness.engine.dispatch({
+        type: "thread.follow-up.enqueue",
+        commandId: CommandId.make("cmd-revert-enqueue"),
+        threadId,
+        itemId,
+        promptText: "Send after a definite refusal",
+        attachments: [],
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" },
+        runtimeMode: "full-access",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        createdAt,
+      }),
+    );
+    const request = await Effect.runPromise(
+      harness.engine.dispatch({
         type: "thread.checkpoint.revert",
         commandId: CommandId.make("cmd-revert-no-session"),
-        threadId: ThreadId.make("thread-1"),
+        threadId,
         turnCount: 0,
         createdAt,
       }),
@@ -1312,9 +1439,30 @@ describe("CheckpointReactor", () => {
     expect(thread.activities).toContainEqual(
       expect.objectContaining({
         kind: "checkpoint.revert.failed",
-        payload: { turnCount: 0, detail: "No provider session is bound to this thread." },
+        payload: {
+          turnCount: 0,
+          detail: "No provider session is bound to this thread.",
+          requestSequence: request.sequence,
+          outcome: "unchanged",
+        },
       }),
     );
     expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
+    // Exercise the same writer-locked dispatch as the reactor. The original
+    // control remains the head and no synthetic thread.reverted is required.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.follow-up.dispatch",
+        commandId: CommandId.make("server:test-dispatch-after-refusal"),
+        threadId,
+        itemId,
+        expectedRevision: 1,
+        expectedControlSequence: request.sequence,
+        createdAt,
+      }),
+    );
+    expect((await harness.readModel()).threads[0]?.messages).toContainEqual(
+      expect.objectContaining({ id: itemId, role: "user" }),
+    );
   });
 });

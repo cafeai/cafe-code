@@ -305,6 +305,34 @@ const relaunchDesktop = Effect.fn("desktop.lifecycle.relaunch")(function* (reaso
   );
 });
 
+/** Bind just the existing leave-running relaunch to the source desktop.
+ * Backend requests cannot choose a profile, launcher, or daemon quit action. */
+export class DesktopDebugRestart extends Context.Service<
+  DesktopDebugRestart,
+  { readonly request?: Effect.Effect<void> }
+>()("cafecode/desktop/DebugRestart") {}
+
+export const layerDebugRestart = Layer.effect(
+  DesktopDebugRestart,
+  Effect.gen(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    // Only the POSIX source host can drain active daemons across a rebuild.
+    if (
+      environment.isPackaged ||
+      environment.dataProfile !== "debug" ||
+      environment.platform === "win32"
+    )
+      return {};
+    const context = yield* Effect.context<
+      | ElectronApp.ElectronApp
+      | DesktopEnvironment.DesktopEnvironment
+      | DesktopState.DesktopState
+      | DesktopShutdown
+    >();
+    return { request: relaunchDesktop("mcp-debug-restart").pipe(Effect.provide(context)) };
+  }),
+);
+
 export const layer = Layer.succeed(
   DesktopLifecycle,
   DesktopLifecycle.of({

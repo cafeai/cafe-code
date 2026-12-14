@@ -108,14 +108,17 @@ Sidebar rows share a latest-menu owner, retired synchronously on row/sidebar
 unmount; a pending choice cannot revive after closing and reopening the same tab.
 
 The shared chat delete action separately captures its mounted action owner and
-immutable router location before its worktree-confirmation or session-stop await. After the delete
+immutable router location before waiting for session stop or deletion. After the delete
 acknowledgement, fallback navigation requires that same owner, location and exact
 chat/environment. Navigating away and back is new intent, not renewed authority.
-This fences only post-delete navigation: accepted deletion and draft cleanup
-still target the original chat, and existing confirmations remain mandatory.
+Archive, Trash and shell removal leave unsent drafts and parked queue edits
+available for Undo. Local cleanup requires an acknowledged permanent deletion
+of that exact chat in that environment.
 After the delete acknowledgement, a rejected or synchronously refused fallback
-navigation is a presentation failure: it must not prevent the existing owned
-worktree cleanup or a caller's separately confirmed permanent purge. Mutation
+navigation is a presentation failure and cannot prevent a caller's separately
+confirmed permanent purge. Chat actions leave Git worktrees intact. An archived
+fork may still share the directory, a selected sibling may fail to move to
+Trash, and Undo must be able to restore a chat with its original files. Mutation
 failures still propagate without automatic replay. The shared recycle,
 confirmation and permanent-delete entries reject an unavailable exact
 environment API; another selected server is never a fallback, and missing
@@ -230,9 +233,9 @@ ComposerTaskProgress and SidebarFooterNavigation.
 `components/ThreadActions.browser.tsx` exercises the real shared action hook
 with synthetic transport/router boundaries, including late acknowledgements,
 unmount, cross-environment navigation, session-stop waits and normal fallback.
-It also holds synthetic worktree completion to verify that both rejected and
-synchronously refused navigation preserve cleanup-before-purge ordering, and
-checks missing-connection refusals through each public deletion entry point.
+It also verifies that both rejected and synchronously refused navigation leave
+worktrees untouched and allow a separately confirmed permanent purge. It checks
+missing-connection refusals through each public deletion entry point.
 Archive cases additionally hold the actual dispatch acknowledgement, refuse
 missing exact targets and verify post-acknowledgement draft failure and
 route/workspace/unmount retirement.

@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import * as Schema from "effect/Schema";
 
 import {
+  DevicePreferencesPatch,
+  DevicePreferencesSchema,
+  MAX_INLINE_RENDER_PLUGIN_BYTES,
+} from "./devicePreferences.ts";
+import {
   ClientSettingsPatch,
   ClientSettingsSchema,
   CLAUDE_MAX_CONCURRENT_SUBAGENTS,
@@ -94,6 +99,35 @@ const decodeGrokSettings = Schema.decodeSync(GrokSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 
 describe("client settings", () => {
+  it("keeps plugin files and selection device-only and bounded", () => {
+    const read = Schema.decodeUnknownSync(DevicePreferencesSchema);
+    const patch = Schema.decodeUnknownSync(DevicePreferencesPatch);
+    expect(read({ interfaceScalePercent: 115 })).toMatchObject({
+      enabledRenderPlugins: [],
+      installedRenderPlugins: [],
+    });
+    const selection = {
+      enabledRenderPlugins: ["slime", "future-effect"],
+      installedRenderPlugins: ['{"format":2}'],
+    };
+    expect(read(selection)).toMatchObject(selection);
+    expect(patch(selection)).toEqual(selection);
+    expect(decodeClientSettingsPatch(selection)).toEqual({});
+    const atLimit = "é".repeat(MAX_INLINE_RENDER_PLUGIN_BYTES / 2);
+    expect(patch({ installedRenderPlugins: [atLimit] }).installedRenderPlugins).toEqual([atLimit]);
+    for (const invalid of [[{}], [atLimit + "a"], Array<string>(17).fill("{}")]) {
+      expect(() => patch({ installedRenderPlugins: invalid })).toThrow();
+    }
+    for (const invalid of [
+      ["../module"],
+      ["https://example.org"],
+      ["a".repeat(65)],
+      Array<string>(65).fill("slime"),
+    ]) {
+      expect(() => patch({ enabledRenderPlugins: invalid })).toThrow();
+    }
+  });
+
   it("preserves explicit language choices and defaults legacy documents to system", () => {
     expect(DEFAULT_CLIENT_SETTINGS.languagePreference).toBe("system");
     expect(decodeClientSettings({}).languagePreference).toBe("system");

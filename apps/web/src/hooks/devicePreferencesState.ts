@@ -2,6 +2,7 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_DEVICE_PREFERENCES,
   DevicePreferencesSchema,
+  RenderPluginPreferences,
   extractDevicePreferences,
   type DevicePreferences,
   type DevicePreferencesPatch,
@@ -27,6 +28,9 @@ let hasPersistedRecord = false;
 let hydrationPromise: Promise<void> | null = null;
 let storageListenerInstalled = false;
 let writeGeneration = 0;
+let pluginGeneration = 0;
+let unsubscribePlugins: (() => void) | undefined;
+const decodePlugins = Schema.decodeUnknownOption(RenderPluginPreferences);
 
 function emit(): void {
   for (const listener of listeners) {
@@ -51,7 +55,7 @@ export function readBrowserDevicePreferences(): DevicePreferences | null {
   }
 }
 
-function writeBrowserDevicePreferences(next: DevicePreferences): void {
+function writeBrowserDevicePreferences(next: DevicePreferences, onFailure?: () => void): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(
@@ -59,7 +63,7 @@ function writeBrowserDevicePreferences(next: DevicePreferences): void {
       JSON.stringify(encodeDevicePreferences(next)),
     );
   } catch {
-    // Ignore storage quota or privacy-mode failures.
+    onFailure?.();
   }
 }
 
@@ -87,9 +91,26 @@ export async function hydrateDevicePreferences(): Promise<void> {
         typeof window !== "undefined" &&
         typeof window.desktopBridge?.getDevicePreferences === "function"
       ) {
+        const startPlugins = pluginGeneration;
+        unsubscribePlugins = window.desktopBridge.onRenderPluginsChanged?.((update) => {
+          const plugins = decodePlugins(update);
+          if (plugins._tag === "None") return;
+          pluginGeneration += 1;
+          snapshot = { ...snapshot, ...plugins.value };
+          hasPersistedRecord = true;
+          emit();
+        });
         const persisted = await window.desktopBridge.getDevicePreferences();
         if (persisted && writeGeneration === startGeneration) {
-          snapshot = decodeDevicePreferences(persisted);
+          const initial = decodeDevicePreferences(persisted);
+          snapshot =
+            pluginGeneration === startPlugins
+              ? initial
+              : {
+                  ...initial,
+                  installedRenderPlugins: snapshot.installedRenderPlugins,
+                  enabledRenderPlugins: snapshot.enabledRenderPlugins,
+                };
           hasPersistedRecord = true;
           emit();
         }
@@ -188,7 +209,10 @@ export function useDevicePreferencesHydrated(): boolean {
   );
 }
 
-export function updateDevicePreferences(patch: DevicePreferencesPatch): DevicePreferences {
+export function updateDevicePreferences(
+  patch: DevicePreferencesPatch,
+  onFailure?: () => void,
+): DevicePreferences {
   writeGeneration += 1;
   // On first write before this device has its own Tier-2 record, seed
   // non-notification preferences from the primary local server snapshot (if
@@ -215,13 +239,38 @@ export function updateDevicePreferences(patch: DevicePreferencesPatch): DevicePr
     typeof window !== "undefined" &&
     typeof window.desktopBridge?.setDevicePreferences === "function"
   ) {
-    void window.desktopBridge.setDevicePreferences(next).catch((error) => {
+    const payload =
+      patch.installedRenderPlugins !== undefined || patch.enabledRenderPlugins !== undefined
+        ? {
+            ...next,
+            expectedPlugins: {
+              installedRenderPlugins: base.installedRenderPlugins,
+              enabledRenderPlugins: base.enabledRenderPlugins,
+            },
+          }
+        : next;
+    void window.desktopBridge.setDevicePreferences(payload).catch((error) => {
+      // A rejected plugin write must not leave an unsaved release active.
+      // Respect a newer local edit or an authoritative desktop notification.
+      if (
+        "expectedPlugins" in payload &&
+        snapshot.installedRenderPlugins === next.installedRenderPlugins &&
+        snapshot.enabledRenderPlugins === next.enabledRenderPlugins
+      ) {
+        snapshot = {
+          ...snapshot,
+          installedRenderPlugins: base.installedRenderPlugins,
+          enabledRenderPlugins: base.enabledRenderPlugins,
+        };
+        emit();
+      }
+      onFailure?.();
       console.error("[DEVICE_PREFERENCES] desktop persist failed", error);
     });
     return next;
   }
 
-  writeBrowserDevicePreferences(next);
+  writeBrowserDevicePreferences(next, onFailure);
   // Keep browser pre-pairing boot locale readable on cold reloads.
   if (
     patch.languagePreference !== undefined &&
@@ -245,6 +294,9 @@ export function __resetDevicePreferencesForTests(): void {
   hasPersistedRecord = false;
   hydrationPromise = null;
   writeGeneration = 0;
+  unsubscribePlugins?.();
+  unsubscribePlugins = undefined;
+  pluginGeneration = 0;
   listeners.clear();
   hydrationListeners.clear();
 }

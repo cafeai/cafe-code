@@ -36,6 +36,38 @@ interface RegistrationConfig {
 }
 type Register = (name: string, config: RegistrationConfig, handler: Handler) => RegisteredTool;
 
+const object = (schema: z.ZodRawShape | z.ZodObject | undefined) =>
+  schema instanceof z.ZodObject ? schema : z.object(schema ?? {});
+const pluginMutations = new Set(["install_plugin", "set_plugin_enabled", "remove_plugin"]);
+
+function mutationOutput(name: string, schema: z.ZodObject) {
+  const receipt = schema.extend({
+    phase: z.enum(["recorded", "scheduled", "completed"]),
+    operation: operationReferenceSchema.optional(),
+  });
+  if (name !== "restart_cafe_code" && !pluginMutations.has(name)) return receipt;
+  return withToolErrors(receipt);
+}
+
+export function withToolErrors(receipt: z.ZodObject) {
+  // The SDK validates structured errors too once a client has listed tools.
+  // Keep a conflict readable by clients with cached validators, while
+  // preserving full validation for every successful response.
+  return receipt
+    .partial()
+    .extend({
+      error: z
+        .object({
+          code: z.string(),
+          message: z.string(),
+          nextAction: z.string(),
+          mayHaveApplied: z.boolean(),
+        })
+        .optional(),
+    })
+    .refine((value) => value.error !== undefined || receipt.safeParse(value).success);
+}
+
 /** Adapt this repository's Zod-object registrations once, at the SDK generic
  * boundary. Individual registration sites retain the SDK's inferred argument
  * types. Narrow scheduling keeps its separate revision/approval protocol. */
@@ -47,8 +79,6 @@ export function installManagementToolResults(
   const wrapped: Register = (name, config, handler) => {
     const mutation =
       config.annotations?.readOnlyHint === false && !name.endsWith("scheduled_followup");
-    const object = (schema: z.ZodRawShape | z.ZodObject | undefined) =>
-      schema instanceof z.ZodObject ? schema : z.object(schema ?? {});
     return register(
       name,
       {
@@ -58,10 +88,7 @@ export function installManagementToolResults(
               inputSchema: object(config.inputSchema).extend({
                 requestId: requestIdSchema.optional(),
               }),
-              outputSchema: object(config.outputSchema).extend({
-                phase: z.enum(["recorded", "scheduled", "completed"]),
-                operation: operationReferenceSchema.optional(),
-              }),
+              outputSchema: mutationOutput(name, object(config.outputSchema)),
             }
           : {}),
       },
@@ -106,11 +133,12 @@ export function installManagementToolResults(
               await Effect.runPromise(operations.settle(owner, requestId, "failed"));
             return normalizeToolResult(result);
           }
-          const state: OperationState = name.startsWith("restart_provider")
-            ? "scheduled"
-            : name === "set_provider_settings"
-              ? "completed"
-              : "recorded";
+          const state: OperationState =
+            name === "restart_cafe_code" || name.startsWith("restart_provider")
+              ? "scheduled"
+              : name === "set_provider_settings" || pluginMutations.has(name)
+                ? "completed"
+                : "recorded";
           const value = {
             ...result.structuredContent,
             phase: state,

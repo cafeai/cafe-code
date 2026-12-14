@@ -1,0 +1,7 @@
+/* Themes without a motion preset rotate the complete image in the existing
+   status wrapper. Scheduled clocks retain their own hands. */
+:root.dark :is([data-composer-activity-status], [data-task-status="current"]) [data-slot="spinner"],
+:root.dark [data-slot="thread-status-dot"][data-spinning="true"]:not([data-clock]) {
+  background: var(--theme-spinner) center / contain no-repeat;
+  color: transparent;
+}

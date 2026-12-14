@@ -1026,7 +1026,9 @@ function toRpcError(
   // Only the exact local adapter error classes may emit a closed startup failure category.
   // @effect-diagnostics-next-line instanceOfSchema:off
   const startupFailureDescriptor =
-    error instanceof ProviderAdapterProcessError || error instanceof ProviderAdapterRequestError
+    error instanceof ProviderAdapterProcessError ||
+    error instanceof ProviderAdapterRequestError ||
+    error instanceof ProviderAdapterValidationError
       ? Object.getOwnPropertyDescriptor(error, "startupFailureCategory")
       : undefined;
   const startupFailureCategory =

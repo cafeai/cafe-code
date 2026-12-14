@@ -351,7 +351,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       result(id, {
         protocolVersion: 1,
         agentInfo: { name: "antigravity-acp", version },
-        agentCapabilities: { sessionCapabilities: { resume: {} } },
+        agentCapabilities: {
+          sessionCapabilities: { resume: {} },
+          ...(process.env.CAFE_GEMINI_FIXTURE_SUPPORTS_IMAGES === "true"
+            ? { promptCapabilities: { image: true } }
+            : {}),
+        },
         authMethods: [],
       });
       break;

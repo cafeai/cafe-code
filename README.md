@@ -14,7 +14,6 @@ depend on the selected provider and CLI version._
 
 ## Why Cafe Code
 
-Cafe Code started as a fork of [T3 Code](https://github.com/pingdotgg/t3code).
 Most coding-agent apps lock you into one vendor or bolt an entire IDE onto a
 chat box. Cafe refuses both.
 
@@ -248,6 +247,28 @@ Read [source development](docs/source-development.md),
 <p align="center">
   <img src="./assets/app-icon/cafe-code-app-icon-1024.png" alt="Cafe Code pixel-art mascot" width="160" />
 </p>
+
+## History
+
+Cafe Code started in May 2026 as a fork of
+[T3 Code](https://github.com/pingdotgg/t3code) (`v0.0.24`), and has grown into a
+very different application in both scope and architecture since then:
+
+- **Stripped-back workflow.** Removed the in-app terminal drawer, Build/Plan
+  toggles, and Cafe-side permission wrappers in favor of one Full-access
+  workflow backed by each provider's native rules and live approvals.
+- **Expanded native runtimes and isolation.** Added native Gemini, Grok Build,
+  and Axiom support alongside reworked Codex, Claude, and OpenCode runtimes,
+  private multi-account provider homes, live quotas, Atrium, and separate
+  Debug/Production data profiles.
+- **Resilient execution and remote access.** Built blue/green draining provider
+  daemons, durable follow-up queues, backend scheduling, macOS closed-lid work,
+  the Noise XX encrypted relay with WebRTC P2P upgrades, HTTPS and TOTP 2FA,
+  cross-device notifications, and the Android remote pilot.
+- **Orchestration, security, and workspace.** Added the built-in management MCP
+  server and collapsible agent thread groups, Cafe Secrets, live interactive
+  HTML visualizations and MCP Apps, Desk tabs and split panes, standalone chats,
+  global dictation, and English, Japanese, and Korean UI support.
 
 ## License
 

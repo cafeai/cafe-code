@@ -36,6 +36,7 @@ import {
   DEFAULT_TIMESTAMP_FORMAT,
   DEFAULT_UI_LANGUAGE_PREFERENCE,
   DefaultEditorSelection,
+  EnabledRenderPlugins,
   InterfaceScalePercent,
   PowerSaveBlockerMode,
   SidebarStarMotion,
@@ -85,7 +86,89 @@ export function isMachineSettingsKey(value: string): value is MachineSettingsKey
 
 // ── Tier 2: Device-local preferences (this client/device only) ──────────────
 
+// File imports can be much larger than the validated drawing. Keep snapshots,
+// preference writes and inline desktop management commands independently bounded.
+export const MAX_INSTALLED_RENDER_PLUGINS = 16;
+export const MAX_RENDER_PLUGIN_BYTES = 128 * 1024 * 1024;
+export const MAX_INLINE_RENDER_PLUGIN_BYTES = 1024 * 1024;
+export const InlineRenderPluginSource = Schema.String.check(
+  Schema.isMaxLength(MAX_INLINE_RENDER_PLUGIN_BYTES),
+  Schema.makeFilter(
+    (text) =>
+      text.length * 3 <= MAX_INLINE_RENDER_PLUGIN_BYTES ||
+      new TextEncoder().encode(text).byteLength <= MAX_INLINE_RENDER_PLUGIN_BYTES,
+  ),
+);
+
+// The desktop fetches only public repository archives. Accept browser and
+// clone URLs, but never pass a user-supplied URL directly to a transport.
+export function pluginRepositoryUrl(input: string): string | null {
+  if (input.length > 300) return null;
+  const match = /^https:\/\/(github\.com|gitlab\.com|codeberg\.org)\/([a-z0-9._/-]+)$/iu.exec(
+    input.trim(),
+  );
+  if (!match) return null;
+  const host = match[1]!.toLowerCase();
+  const path = match[2]!.replace(/\/$/u, "").replace(/\.git$/iu, "");
+  const names = path.split("/");
+  if (
+    names.length < 2 ||
+    names.length > (host === "gitlab.com" ? 6 : 2) ||
+    !names.every((name) => /^[a-z0-9][a-z0-9._-]{0,99}$/iu.test(name)) ||
+    /\.git$/iu.test(path)
+  )
+    return null;
+  return `https://${host}/${path}`;
+}
+
+export const RenderPluginVersion = Schema.String.check(
+  Schema.isPattern(/^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/u),
+);
+const gitObjectId = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u));
+export const GitPluginRevision = Schema.Struct({
+  url: Schema.String.check(Schema.makeFilter((url) => pluginRepositoryUrl(url) === url)),
+  // Annotated tags have their own object ID as well as the peeled commit.
+  tagVersion: Schema.NullOr(RenderPluginVersion),
+  objectId: gitObjectId,
+  commit: gitObjectId,
+});
+export type GitPluginRevision = typeof GitPluginRevision.Type;
+export const GitPluginRequest = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("import"),
+    url: Schema.String.check(Schema.isMaxLength(300)),
+  }),
+  Schema.Struct({ kind: Schema.Literal("check"), revision: GitPluginRevision }),
+]);
+export type GitPluginRequest = typeof GitPluginRequest.Type;
+export const GitPluginResult = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("review"),
+    revision: GitPluginRevision,
+    source: InlineRenderPluginSource,
+  }),
+  Schema.Struct({
+    kind: Schema.Literals(["current", "address", "unavailable", "oversize", "invalid", "moved"]),
+  }),
+]);
+export type GitPluginResult = typeof GitPluginResult.Type;
+
+// An unsupported version must remain removable without invalidating its neighbors.
+const InstalledRenderPlugins = Schema.Array(InlineRenderPluginSource).check(
+  Schema.isMaxLength(MAX_INSTALLED_RENDER_PLUGINS),
+);
+
+export const RenderPluginPreferences = Schema.Struct({
+  installedRenderPlugins: InstalledRenderPlugins,
+  enabledRenderPlugins: EnabledRenderPlugins,
+});
+export type RenderPluginPreferences = typeof RenderPluginPreferences.Type;
+
 export const DevicePreferencesSchema = Schema.Struct({
+  installedRenderPlugins: InstalledRenderPlugins.pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  enabledRenderPlugins: EnabledRenderPlugins.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   languagePreference: UiLanguagePreference.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_UI_LANGUAGE_PREFERENCE)),
   ),
@@ -167,6 +250,8 @@ export const DevicePreferencesSchema = Schema.Struct({
 export type DevicePreferences = typeof DevicePreferencesSchema.Type;
 
 export const DevicePreferencesPatch = Schema.Struct({
+  installedRenderPlugins: Schema.optionalKey(InstalledRenderPlugins),
+  enabledRenderPlugins: Schema.optionalKey(EnabledRenderPlugins),
   languagePreference: Schema.optionalKey(UiLanguagePreference),
   chatClickBehavior: Schema.optionalKey(ChatClickBehavior),
   showDeskTabs: Schema.optionalKey(Schema.Boolean),
@@ -216,11 +301,18 @@ export function isDevicePreferencesKey(value: string): value is DevicePreference
 }
 
 export function extractDevicePreferences(
-  source: Pick<ClientSettings, DevicePreferencesKey>,
+  source: Pick<
+    ClientSettings,
+    Exclude<DevicePreferencesKey, "enabledRenderPlugins" | "installedRenderPlugins">
+  >,
   options?: { readonly includeNotifications?: boolean },
 ): DevicePreferences {
   const includeNotifications = options?.includeNotifications ?? true;
   return {
+    // A legacy snapshot (including the server seed on first write) can never
+    // opt this device into a renderer plugin.
+    installedRenderPlugins: [],
+    enabledRenderPlugins: [],
     languagePreference: source.languagePreference,
     chatClickBehavior: source.chatClickBehavior,
     showDeskTabs: source.showDeskTabs,

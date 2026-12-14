@@ -299,7 +299,7 @@ function assertOwnerRequests(owner: ImageOwner, offset: number) {
     expect(url.searchParams.get("threadId")).toBe(owner.threadId);
     expect(url.searchParams.get("messageId")).toBe(owner.messageId);
     expect(url.searchParams.get("source")).toBe(source);
-    expect([...url.searchParams.keys()].sort()).toEqual(
+    expect([...url.searchParams.keys()].toSorted()).toEqual(
       source === null ? ["messageId", "threadId"] : ["messageId", "source", "threadId"],
     );
     expect(call[1]?.signal).toBeInstanceOf(AbortSignal);
@@ -482,11 +482,21 @@ it.each(["primary", "remote"])(
   },
 );
 
-it("waits for complete replies and never imports image examples in code or ordinary links", async () => {
-  const screen = await render(fixture("primary", true));
+it("loads a complete image during streaming and keeps the same bytes through completion", async () => {
+  const markdown = "![Chart](</repo/chart one.png>)";
+  const screen = await render(fixture("primary", true, markdown.slice(0, -1)));
   expect(fetcher).not.toHaveBeenCalled();
-  await screen.rerender(fixture("primary"));
+  await screen.rerender(fixture("primary", true, markdown));
   await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
+  const node = page.getByRole("img", { name: "Chart" }).element() as HTMLImageElement;
+  await node.decode();
+  const src = node.src;
+  for (const streaming of [true, false]) {
+    await screen.rerender(fixture("primary", streaming, markdown + "\n\nMore text"));
+    expect(page.getByRole("img", { name: "Chart" }).element()).toBe(node);
+    expect(node.src).toBe(src);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  }
   await screen.rerender(
     fixture(
       "primary",
@@ -496,6 +506,59 @@ it("waits for complete replies and never imports image examples in code or ordin
   );
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(page.getByRole("img").elements()).toHaveLength(0);
+});
+
+function holdFirstManifest() {
+  let deliver!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    deliver = resolve;
+  });
+  fetcher.mockReturnValueOnce(pending);
+  return deliver;
+}
+
+it.each([true, false])(
+  "refreshes stale shared metadata for an appended image (still streaming %s)",
+  async (streaming) => {
+    const deliver = holdFirstManifest();
+    const first = `![First](${originalOwner.source})`;
+    const screen = await render(fixture("remote", true, first));
+    await expect.poll(() => fetcher.mock.calls.length).toBe(1);
+    await screen.rerender(
+      fixture("remote", streaming, first + "\n\n![Chart](</repo/chart one.png>)"),
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    deliver(manifestResponse(originalOwner, image, 320, 160));
+    await expect.element(page.getByRole("img", { name: "First" })).toBeVisible();
+    await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  },
+);
+
+it.each([true, false])(
+  "keeps a pending image through completion and retries only a miss (found %s)",
+  async (found) => {
+    const deliver = holdFirstManifest();
+    const screen = await render(fixture("remote", true, `![First](${originalOwner.source})`));
+    await expect.poll(() => fetcher.mock.calls.length).toBe(1);
+    await screen.rerender(fixture("remote", false, `![First](${originalOwner.source})`));
+    expect(fetcher.mock.calls[0]![1]?.signal?.aborted).toBe(false);
+    const response = manifestResponse(originalOwner, image, 320, 160);
+    if (!found) fetcher.mockResolvedValueOnce(response);
+    deliver(found ? response : new Response("[]"));
+    await expect.element(page.getByRole("img", { name: "First" })).toBeVisible();
+    expect(fetcher).toHaveBeenCalledTimes(found ? 2 : 3);
+  },
+);
+
+it("gives a missing streaming image one fresh attempt at completion", async () => {
+  fetcher.mockResolvedValueOnce(new Response("[]"));
+  const screen = await render(fixture("primary", true));
+  await expect.element(page.getByText("Preparing image…")).toBeVisible();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await screen.rerender(fixture("primary"));
+  await expect.element(page.getByRole("img", { name: "Chart" })).toBeVisible();
+  expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
 it("shows a compact retry state and recovers without exposing transport errors", async () => {

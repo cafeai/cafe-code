@@ -14,7 +14,6 @@ import { PlusIcon } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useUiLocale } from "~/i18n";
-import { APP_STAGE_LABEL } from "../../branding";
 import { prepareSidebarBrandImage, uploadSidebarBrandImage } from "../../brandingImages";
 import { useWorkspaceEnvironmentId } from "../../environments/workspace";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
@@ -34,7 +33,7 @@ import {
   SIDEBAR_IMAGE_COLORS,
   type SidebarImageColorId,
 } from "../../sidebarImages";
-import { CafeCodeWordmark, SIDEBAR_STAGE_BADGE_CLASS_NAME } from "../CafeCodeWordmark";
+import { CafeCodeWordmark, SidebarReleaseBadge } from "../CafeCodeWordmark";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { SegmentedControl } from "../ui/segmented-control";
@@ -319,7 +318,7 @@ export function SidebarSettingsSection() {
         description={
           <span aria-hidden="true" className="inline-flex min-w-0 items-center gap-1">
             <CafeCodeWordmark className="min-w-0 truncate" prefix={previewPrefix} />
-            <span className={SIDEBAR_STAGE_BADGE_CLASS_NAME}>{APP_STAGE_LABEL}</span>
+            <SidebarReleaseBadge />
           </span>
         }
         resetAction={

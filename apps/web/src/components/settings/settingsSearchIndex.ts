@@ -347,6 +347,43 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       uiText("background animation, pause, battery", undefined, "settings search keywords", locale),
   },
 
+  {
+    id: "page:plugins",
+    path: "/settings/plugins",
+    kind: "page",
+    title: (locale) => uiText("Plugins", undefined, undefined, locale),
+  },
+  {
+    id: "plugins.import",
+    path: "/settings/plugins",
+    kind: "setting",
+    title: (locale) => uiText("Import plugin ZIP", undefined, undefined, locale),
+    section: (locale) => uiText("Visual plugins", undefined, undefined, locale),
+    keywords: (locale) =>
+      uiText(
+        "install, themes, wallpaper, effects, progress bars, sliders, animation, ZIP",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+
+  {
+    id: "plugins.git",
+    path: "/settings/plugins",
+    kind: "setting",
+    available: (availability) => availability.desktop,
+    title: (locale) => uiText("Import from Git", undefined, undefined, locale),
+    section: (locale) => uiText("Visual plugins", undefined, undefined, locale),
+    keywords: (locale) =>
+      uiText(
+        "repository, URL, GitHub, GitLab, Codeberg, auto-update, check for updates",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+
   // Chats & tabs
   {
     id: "page:chats",
@@ -521,6 +558,34 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     keywords: (locale) =>
       uiText(
         "new account, add account, add provider instance",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+
+  // Global MCP servers
+  {
+    id: "page:mcp",
+    path: "/settings/mcp",
+    kind: "page",
+    title: (locale) => uiText("MCP servers", undefined, undefined, locale),
+    keywords: (locale) =>
+      uiText(
+        "MCP, model context protocol, remote, stdio, OAuth, tools",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+  {
+    id: "mcp.globalServers",
+    path: "/settings/mcp",
+    kind: "setting",
+    title: (locale) => uiText("Configured servers", undefined, undefined, locale),
+    keywords: (locale) =>
+      uiText(
+        "global MCP, add server, OAuth, remote HTTP, local stdio",
         undefined,
         "settings search keywords",
         locale,

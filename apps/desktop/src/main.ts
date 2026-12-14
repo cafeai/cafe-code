@@ -220,6 +220,7 @@ const desktopProviderDaemonLayer = DesktopProviderDaemonManager.layer.pipe(
 );
 
 const desktopBackendLayer = DesktopBackendManager.layer.pipe(
+  Layer.provide(DesktopLifecycle.layerDebugRestart),
   Layer.provideMerge(DesktopAppIdentity.layer),
   Layer.provideMerge(desktopProviderDaemonLayer),
   Layer.provideMerge(DesktopBackendConfiguration.layer),

@@ -187,7 +187,7 @@ export function getClientSettings(): ClientSettings {
           notificationsEnabled: devicePrefs.notificationsEnabled,
           userInputNotificationsEnabled: devicePrefs.userInputNotificationsEnabled,
         }
-      : devicePrefs;
+      : Struct.omit(devicePrefs, ["installedRenderPlugins", "enabledRenderPlugins"]);
   return {
     ...baseClientSettings,
     ...machine,
@@ -263,10 +263,11 @@ export function useSettings<T = UnifiedSettings>(
     const effectiveDevicePrefs =
       !remote && serverConfig !== null && !hasPersistedDevicePreferences()
         ? {
+            enabledRenderPlugins: devicePreferences.enabledRenderPlugins,
             notificationsEnabled: devicePreferences.notificationsEnabled,
             userInputNotificationsEnabled: devicePreferences.userInputNotificationsEnabled,
           }
-        : devicePreferences;
+        : Struct.omit(devicePreferences, ["installedRenderPlugins"]);
     return {
       ...serverSettings,
       ...serverClientBase,

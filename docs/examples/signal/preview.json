@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "accent": "#ff965c",
+  "cards": [
+    {
+      "id": "composer",
+      "surface": "chat",
+      "title": "Signal",
+      "simulate": "prompt",
+      "blocks": [
+        {
+          "type": "activity",
+          "idle": "Ready for a prompt",
+          "running": "Working on your prompt"
+        },
+        {
+          "type": "frame",
+          "style": "composer",
+          "title": "Composer",
+          "text": "Plan a trip to the coast."
+        }
+      ]
+    }
+  ]
+}

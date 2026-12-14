@@ -1,16 +1,17 @@
 # Settings layout
 
-The Settings sidebar groups pages by what they control. Route paths are
-unchanged from earlier releases; only titles and grouping moved.
+The Settings sidebar groups pages by what they control.
 
 | Group  | Page (route)                            | Controls                                                                                                |
 | ------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | App    | General (`/settings/general`)           | Language & region, new-chat defaults (start in, project folder, file links), This computer, About       |
-| App    | Appearance (`/settings/appearance`)     | Theme, accent, interface size, sidebar (image, name, search, app icon), effects and sidebar stars       |
+| App    | Appearance (`/settings/appearance`)     | Theme, accent, interface size, sidebar (image, name, search, app icon), effects, stars                  |
+| App    | Plugins (`/settings/plugins`)           | Import, preview, enable, replace and remove device-local visual plugins                                 |
 | App    | Chats & tabs (`/settings/chat-threads`) | Desk, tab bar, clicking a chat, Atrium button, reply streaming, plan panel, selection copy              |
 | App    | Chat history (`/settings/archived`)     | Archive and Trash tabs; Trash keeps its own `/settings/recently-deleted` route                          |
 | App    | Notifications, Keyboard                 | Unchanged pages; Keyboard is the former Keybindings page                                                |
 | Agents | Agents (`/settings/providers`)          | Defaults (custom instructions, chat & branch names), accounts, Agent access (Let agents manage Cafe)    |
+| Agents | MCP servers (`/settings/mcp`)           | Global local (`stdio`) and remote (`http` / OAuth 2.1) MCP servers shared across supported providers    |
 | Agents | Voice (`/settings/dictation`)           | Former Dictation page                                                                                   |
 | Agents | Git (`/settings/source-control`)        | Former Source control page                                                                              |
 | Access | Remote access (`/settings/connections`) | Servers you connect to (first), This computer (network, relay, HTTPS), sign-in security, paired devices |
@@ -19,7 +20,7 @@ Usage (`/settings/stats`) sits below the groups and keeps its own page,
 including the Activity heatmap. About & diagnostics is in the Settings sidebar
 footer. Archive and Trash are two tabs of the Chat history page; their routes
 (`/settings/archived`, `/settings/recently-deleted`) are unchanged.
-`/settings/mcp`, `/settings/ambiance`, `/settings/files` and `/settings/system`
+`/settings/ambiance`, `/settings/files` and `/settings/system`
 redirect to their current owning page.
 
 Archiving a chat or moving it to Trash acts immediately on desktop and mobile.
@@ -55,6 +56,10 @@ default strength the layer also fades). Effect colors follow the accent color;
 the separate weather and Atrium color pickers and the star speed control were
 removed. Saved legacy values still decode, and an older saved star speed still
 applies until Sidebar stars is reset.
+
+[Plugins](render-plugins.md) accepts local ZIP archives for themes and visual effects. Installation
+and replacement start with the plugin off. Resetting this page disables all
+plugins and keeps their files. Appearance reset leaves plugins alone.
 
 Source-owned labels remain translated in English, Japanese and Korean. The
 existing Settings browser suite covers the shared layout and capability gates on

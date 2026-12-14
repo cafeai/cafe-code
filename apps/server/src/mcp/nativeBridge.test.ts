@@ -555,11 +555,19 @@ describe.skipIf(!isPosix)("native Rust loopback MCP bridge", () => {
     const dir = await makeTempDir();
     const token = randomBytes(32).toString("hex");
     let httpHits = 0;
-    const server = await startLoopbackServer((_req, res) => {
+    const server = await startLoopbackServer((req, res) => {
       httpHits += 1;
-      // Reject immediately before draining the 2 MiB request body, matching Cafe MCP auth gates.
-      res.writeHead(403, { Connection: "close" });
-      res.end("forbidden");
+      // Send the complete refusal before consuming any of the 2 MiB upload.
+      // Ending a Connection: close response here can reset a socket with
+      // unread input, erasing the status before the client can observe it.
+      // Keep the read side paused so this still requires concurrent response
+      // handling. A zero-length body makes the flushed headers a complete 403.
+      // The bridge closes after reading them, and fixture cleanup also closes
+      // any connection left open on failure. The separate drop case above
+      // still requires the unknown outcome when no status reaches the client.
+      req.pause();
+      res.writeHead(403, { Connection: "close", "Content-Length": 0 });
+      res.flushHeaders();
     });
 
     const connectionPath = path.join(dir, "connection.json");

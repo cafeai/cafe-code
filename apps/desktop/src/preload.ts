@@ -81,8 +81,18 @@ if (process.isMainFrame === true) {
       ipcRenderer.invoke(IpcChannels.SET_MACHINE_SETTINGS_CHANNEL, patch),
     getSystemIdleSeconds: () => ipcRenderer.invoke(IpcChannels.GET_SYSTEM_IDLE_SECONDS_CHANNEL),
     getDevicePreferences: () => ipcRenderer.invoke(IpcChannels.GET_DEVICE_PREFERENCES_CHANNEL),
+    reviewGitPlugin: (request) =>
+      ipcRenderer.invoke(IpcChannels.REVIEW_GIT_PLUGIN_CHANNEL, request),
     setDevicePreferences: (preferences) =>
       ipcRenderer.invoke(IpcChannels.SET_DEVICE_PREFERENCES_CHANNEL, preferences),
+    onRenderPluginsChanged: (listener) => {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        plugins: Parameters<typeof listener>[0],
+      ) => listener(plugins);
+      ipcRenderer.on(IpcChannels.RENDER_PLUGINS_CHANGED_CHANNEL, wrapped);
+      return () => ipcRenderer.removeListener(IpcChannels.RENDER_PLUGINS_CHANGED_CHANNEL, wrapped);
+    },
     getDeviceKeybindings: () => ipcRenderer.invoke(IpcChannels.GET_DEVICE_KEYBINDINGS_CHANNEL),
     upsertDeviceKeybinding: (rule) =>
       ipcRenderer.invoke(IpcChannels.UPSERT_DEVICE_KEYBINDING_CHANNEL, rule),

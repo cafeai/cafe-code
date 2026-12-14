@@ -21,6 +21,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { makeDrainableWorker } from "@cafecode/shared/DrainableWorker";
 
 import { makeConversationRewindStore } from "../../persistence/Layers/ConversationRewinds.ts";
+import { CHECKPOINT_REVERT_SETTLED_PREFIX } from "../../persistence/threadFollowUpQueue.ts";
 import {
   isProviderRewindOutcomeUnknown,
   ProviderAdapterRewindOutcomeUnknownError,
@@ -33,6 +34,13 @@ import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import { ProviderRuntimeIngestionService } from "../Services/ProviderRuntimeIngestion.ts";
 import { RuntimeReceiptBus } from "../Services/RuntimeReceiptBus.ts";
+
+// Each request owns its own evidence. An unconfirmed mutation must never
+// inherit an earlier or later revert's ability to release queued prompts.
+interface RevertAttempt {
+  readonly request: Extract<OrchestrationEvent, { type: "thread.checkpoint-revert-requested" }>;
+  safeFailure: "unchanged" | "compensated" | undefined;
+}
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const PROVIDER_TURN_INGESTION_QUIESCENCE_TIMEOUT = "30 seconds";
@@ -96,29 +104,36 @@ const make = Effect.gen(function* () {
   const conversationRewinds = makeConversationRewindStore(sql);
   const receiptBus = yield* RuntimeReceiptBus;
 
-  const appendRevertFailureActivity = (input: {
-    readonly threadId: ThreadId;
-    readonly turnCount: number;
-    readonly detail: string;
-    readonly createdAt: string;
-  }) =>
+  const appendRevertFailureActivity = (
+    { request, safeFailure }: RevertAttempt,
+    detail: string,
+    createdAt: string,
+  ) =>
     orchestrationEngine.dispatch({
       type: "thread.activity.append",
-      commandId: serverCommandId("checkpoint-revert-failure"),
-      threadId: input.threadId,
+      // One journal commit both records the outcome and wakes the queue. A
+      // server-only activity for this exact request is the receipt. Legacy
+      // failures, retained recovery refs and unknown ACKs carry no release.
+      commandId: safeFailure
+        ? CommandId.make(
+            `${CHECKPOINT_REVERT_SETTLED_PREFIX}${request.sequence}:${request.eventId}`,
+          )
+        : serverCommandId("checkpoint-revert-failure"),
+      threadId: request.payload.threadId,
       activity: {
         id: EventId.make(crypto.randomUUID()),
         tone: "error",
         kind: "checkpoint.revert.failed",
         summary: "Checkpoint revert failed",
         payload: {
-          turnCount: input.turnCount,
-          detail: input.detail,
+          turnCount: request.payload.turnCount,
+          detail,
+          ...(safeFailure ? { requestSequence: request.sequence, outcome: safeFailure } : {}),
         },
         turnId: null,
-        createdAt: input.createdAt,
+        createdAt,
       },
-      createdAt: input.createdAt,
+      createdAt,
     });
 
   const appendCaptureFailureActivity = (input: {
@@ -330,32 +345,23 @@ const make = Effect.gen(function* () {
   );
 
   const handleRevertRequested = Effect.fn("handleRevertRequested")(function* (
-    event: Extract<OrchestrationEvent, { type: "thread.checkpoint-revert-requested" }>,
+    attempt: RevertAttempt,
   ) {
+    const event = attempt.request;
     const now = DateTime.formatIso(yield* DateTime.now);
+    const refuse = (detail: string) =>
+      appendRevertFailureActivity(attempt, detail, now).pipe(Effect.ignore);
 
     const thread = yield* resolveThreadDetail(event.payload.threadId);
     if (!thread) {
-      yield* appendRevertFailureActivity({
-        threadId: event.payload.threadId,
-        turnCount: event.payload.turnCount,
-        detail: "Thread was not found in read model.",
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse("Thread was not found in read model.");
     }
 
     if (
       thread.session?.status === "running" ||
       (thread.session?.activeTurnId !== null && thread.session?.activeTurnId !== undefined)
     ) {
-      yield* appendRevertFailureActivity({
-        threadId: thread.id,
-        turnCount: event.payload.turnCount,
-        detail: "Interrupt the current turn before reverting messages.",
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse("Interrupt the current turn before reverting messages.");
     }
 
     const currentTurnCount = thread.checkpoints.reduce(
@@ -363,13 +369,9 @@ const make = Effect.gen(function* () {
       0,
     );
     if (event.payload.turnCount > currentTurnCount) {
-      yield* appendRevertFailureActivity({
-        threadId: event.payload.threadId,
-        turnCount: event.payload.turnCount,
-        detail: `Checkpoint turn count ${event.payload.turnCount} exceeds current turn count ${currentTurnCount}.`,
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse(
+        `Checkpoint turn count ${event.payload.turnCount} exceeds current turn count ${currentTurnCount}.`,
+      );
     }
 
     const fallbackProvider =
@@ -378,34 +380,16 @@ const make = Effect.gen(function* () {
         : undefined;
     const provider = yield* resolveThreadProviderForRevert(thread.id, fallbackProvider);
     if (!provider) {
-      yield* appendRevertFailureActivity({
-        threadId: event.payload.threadId,
-        turnCount: event.payload.turnCount,
-        detail: "No provider session is bound to this thread.",
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse("No provider session is bound to this thread.");
     }
 
     if (!providerSupportsConversationRollback(provider)) {
-      yield* appendRevertFailureActivity({
-        threadId: event.payload.threadId,
-        turnCount: event.payload.turnCount,
-        detail: "This provider does not support reverting messages.",
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse("This provider does not support reverting messages.");
     }
 
     const rolledBackTurns = Math.max(0, currentTurnCount - event.payload.turnCount);
     if (rolledBackTurns === 0) {
-      yield* appendRevertFailureActivity({
-        threadId: event.payload.threadId,
-        turnCount: event.payload.turnCount,
-        detail: "There is no conversation history to remove.",
-        createdAt: now,
-      }).pipe(Effect.catch(() => Effect.void));
-      return;
+      return yield* refuse("There is no conversation history to remove.");
     }
 
     if (provider === "claudeAgent") {
@@ -454,6 +438,8 @@ const make = Effect.gen(function* () {
           ),
         );
         prepared = true;
+        // Prepared reservations own durable state until explicitly aborted.
+        attempt.safeFailure = undefined;
 
         yield* providerRuntimeIngestion.drain.pipe(
           Effect.timeoutOrElse({
@@ -476,7 +462,8 @@ const make = Effect.gen(function* () {
             if (isProviderRewindOutcomeUnknown(error) || !prepared || committed) {
               return;
             }
-            yield* finishRollback({ ...operation, outcome: "aborted" }).pipe(Effect.ignore);
+            yield* finishRollback({ ...operation, outcome: "aborted" });
+            attempt.safeFailure = "unchanged";
           }),
         ),
         Effect.mapError((error) =>
@@ -505,10 +492,21 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    yield* providerService.rollbackConversation({
-      threadId: thread.id,
-      numTurns: rolledBackTurns,
-    });
+    attempt.safeFailure = undefined;
+    yield* providerService
+      .rollbackConversation({
+        threadId: thread.id,
+        numTurns: rolledBackTurns,
+      })
+      .pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (!isProviderRewindOutcomeUnknown(error)) {
+              attempt.safeFailure = "unchanged";
+            }
+          }),
+        ),
+      );
     yield* orchestrationEngine.dispatch({
       type: "thread.revert.complete",
       commandId: serverCommandId("checkpoint-revert-complete"),
@@ -520,17 +518,16 @@ const make = Effect.gen(function* () {
 
   const processDomainEvent = Effect.fn("processDomainEvent")(function* (event: OrchestrationEvent) {
     if (event.type === "thread.checkpoint-revert-requested") {
-      yield* handleRevertRequested(event).pipe(
-        Effect.catch((error) =>
-          Effect.flatMap(nowIso, (createdAt) =>
-            appendRevertFailureActivity({
-              threadId: event.payload.threadId,
-              turnCount: event.payload.turnCount,
-              detail: error.message,
-              createdAt,
-            }),
-          ),
-        ),
+      const attempt: RevertAttempt = { request: event, safeFailure: "unchanged" };
+      yield* handleRevertRequested(attempt).pipe(
+        Effect.catch((error) => {
+          // An ambiguous preparation may already have reserved the provider,
+          // even though Cafe has not begun restoring the workspace.
+          if (isProviderRewindOutcomeUnknown(error)) attempt.safeFailure = undefined;
+          return Effect.flatMap(nowIso, (createdAt) =>
+            appendRevertFailureActivity(attempt, error.message, createdAt),
+          );
+        }),
       );
     }
   });

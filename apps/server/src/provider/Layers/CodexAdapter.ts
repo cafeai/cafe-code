@@ -3,6 +3,7 @@ import {
   toMcpAttachmentProcessError,
   type ManagementMcpBinding,
 } from "../../mcp/sessionConnection.ts";
+import { makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
 import { redactCodexDesktopToolPayload } from "../archivedToolPrivacy.ts";
 import { redactCodexImageGenerationMetadata } from "../codexImageGenerationPrivacy.ts";
 import { readCodexAutoCompactTokenLimit } from "../codexContextWindowPolicy.ts";
@@ -5865,6 +5866,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           ),
           (binding) => binding?.dispose ?? Effect.void,
         ).pipe(Effect.provideService(Scope.Scope, sessionScope));
+        const globalMcpBindings = yield* Effect.acquireRelease(
+          makeGlobalMcpSessionBindings({
+            provider: "codex",
+          }).pipe(Effect.provideService(ServerConfig, serverConfig)),
+          (bindings) => bindings.dispose,
+        ).pipe(Effect.provideService(Scope.Scope, sessionScope));
         yield* assertPreparation();
         const schedulingBroker = readSchedulingSessionBroker();
         // acquireRelease registers revocation atomically with successful bind.
@@ -6008,6 +6015,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   ),
           },
           ...(managementBinding ? { managementMcp: managementBinding } : {}),
+          ...(globalMcpBindings.servers.length > 0
+            ? { globalMcpServers: globalMcpBindings.servers }
+            : {}),
           ...(schedulingBinding
             ? { schedulingMcp: { name: schedulingBinding.name, launch: schedulingBinding.launch } }
             : {}),

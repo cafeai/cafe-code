@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, it } from "vitest";
+import { afterAll, beforeAll, describe, it } from "vitest";
 
 import {
   ensureMacNotificationsAddon,
@@ -36,11 +37,31 @@ describe("macOS notifications addon build", () => {
     );
   });
 
-  it.skipIf(process.platform !== "darwin")(
-    "compiles and loads cleanly in Node without crashing when no app bundle exists",
-    async () => {
-      const builtPath = ensureMacNotificationsAddon({ platform: "darwin" });
-      assert.ok(builtPath && existsSync(builtPath));
+  describe.skipIf(process.platform !== "darwin")("native addon", () => {
+    let fixtureRoot;
+    let builtPath;
+
+    afterAll(() => {
+      if (fixtureRoot) rmSync(fixtureRoot, { recursive: true, force: true });
+    });
+
+    // A cold Apple SDK build can take longer than the five-second test.
+    // Compile a fresh private copy under the compiler's own bounded budget.
+    // Loading it and querying diagnostics retain the normal test deadline.
+    beforeAll(
+      () => {
+        fixtureRoot = mkdtempSync(join(tmpdir(), "cafe-notifications-test-"));
+        builtPath = ensureMacNotificationsAddon({
+          platform: "darwin",
+          outputPath: join(fixtureRoot, "mac-notifications.node"),
+          force: true,
+        });
+        assert.ok(builtPath && existsSync(builtPath));
+      },
+      5 * 60_000 + 10_000,
+    );
+
+    it("loads cleanly in Node without crashing when no app bundle exists", async () => {
       const mod = { exports: {} };
       process.dlopen(mod, builtPath);
       assert.equal(typeof mod.exports.getDiagnostics, "function");
@@ -49,6 +70,6 @@ describe("macOS notifications addon build", () => {
       assert.equal(diagnostics.centerAvailable, false);
       assert.equal(diagnostics.authorizationStatus, "unknown");
       assert.equal(diagnostics.deliveredCount, null);
-    },
-  );
+    });
+  });
 });

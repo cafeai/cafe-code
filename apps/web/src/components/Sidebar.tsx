@@ -73,8 +73,8 @@ import { useWorkspaceProjects, useWorkspaceSidebarThreads } from "../environment
 import { WorkspaceEnvironmentSelector } from "./WorkspaceEnvironmentSelector";
 import { isElectron } from "../env";
 import { getLocalShellCapabilities } from "../localCapabilities";
-import { APP_STAGE_LABEL, APP_VERSION } from "../branding";
-import { CafeCodeWordmark, SIDEBAR_STAGE_BADGE_CLASS_NAME } from "./CafeCodeWordmark";
+import { APP_VERSION } from "../branding";
+import { CafeCodeWordmark, SidebarReleaseBadge } from "./CafeCodeWordmark";
 import { useSidebarImage } from "../hooks/useSidebarImage";
 import { useSidebarGlow } from "../sidebarGlow";
 import { cn, isMacPlatform, newCommandId, newThreadId } from "../lib/utils";
@@ -130,6 +130,7 @@ import {
 } from "./desktopUpdate.logic";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "./ui/alert";
 import { Button } from "./ui/button";
+import { ProgressBar } from "./ui/progress";
 import {
   Dialog,
   DialogDescription,
@@ -545,13 +546,11 @@ function ThreadRepairProgressDialog({
         <DialogPanel className="space-y-4">
           {running ? (
             <div className="space-y-3">
-              <div
-                role="progressbar"
+              <ProgressBar
+                percent={null}
                 aria-label={uiText("Repair progress", undefined, undefined, uiLocale)}
-                className="h-2 overflow-hidden rounded-full bg-muted"
-              >
-                <div className="h-full w-1/2 animate-pulse rounded-full bg-primary" />
-              </div>
+                className="h-2"
+              />
               <p className="text-sm text-muted-foreground">
                 {uiText("Checking saved and provider history…", undefined, undefined, uiLocale)}
               </p>
@@ -3754,9 +3753,6 @@ function SortableProjectItem({
   );
 }
 
-/** The release-stage chip beside the wordmark. Sentence case at the 11px
- * minimum keeps it readable instead of an 8px letter-spaced caption. */
-
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
 }: {
@@ -3790,14 +3786,9 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
                 )}
               >
                 <CafeCodeWordmark className={cn(isMacDesktop && "min-w-0 shrink truncate")} />
-                <span
-                  className={cn(
-                    SIDEBAR_STAGE_BADGE_CLASS_NAME,
-                    isMacDesktop && "shrink-0 @max-[150px]/sidebar-header:hidden",
-                  )}
-                >
-                  {APP_STAGE_LABEL}
-                </span>
+                <SidebarReleaseBadge
+                  className={cn(isMacDesktop && "shrink-0 @max-[150px]/sidebar-header:hidden")}
+                />
               </span>
             ) : (
               <Link
@@ -3806,7 +3797,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
                 to="/"
               >
                 <CafeCodeWordmark />
-                <span className={SIDEBAR_STAGE_BADGE_CLASS_NAME}>{APP_STAGE_LABEL}</span>
+                <SidebarReleaseBadge />
               </Link>
             )
           }

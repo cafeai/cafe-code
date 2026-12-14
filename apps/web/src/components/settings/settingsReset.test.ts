@@ -12,6 +12,19 @@ const changed = {
   mcpEnabled: false,
 };
 describe("page-owned settings reset", () => {
+  it("turns off visual plugins only on Plugins reset", () => {
+    const settings = { ...DEFAULT_UNIFIED_SETTINGS, enabledRenderPlugins: ["slime"] };
+    expect(getSettingsPageReset("/settings/plugins", settings, { desktop: false })).toEqual({
+      patch: { enabledRenderPlugins: [] },
+      labels: ["Enabled plugins"],
+    });
+    expect(getSettingsPageReset("/settings/appearance", settings, { desktop: true }).patch).toEqual(
+      {},
+    );
+    expect(getSettingsPageReset("/settings/general", settings, { desktop: true }).patch).toEqual(
+      {},
+    );
+  });
   it("resets closed-lid work only when the native macOS capability is present", () => {
     const settings = { ...DEFAULT_UNIFIED_SETTINGS, keepAwakeWithLidClosed: true };
     expect(getSettingsPageReset("/settings/general", settings, { desktop: true }).patch).toEqual(

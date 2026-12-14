@@ -471,6 +471,139 @@ describe("ChatView full app (desk)", () => {
     }
   });
 
+  it.for(["before switching", "while away"] as const)(
+    "keeps one failed direct send with its own attachments when rejected %s",
+    async (timing, context) => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let restore: (() => void) | undefined;
+      const owner = createChatViewCallerOwner(context, mountChatView, {
+        label: "failed-message-resend",
+        beforeDrain: () => release(),
+        afterUnmount: () => {
+          restore?.();
+          __resetEnvironmentApiOverridesForTests();
+        },
+      });
+      await owner.run(async () => {
+        await owner.mount({
+          viewport: DEFAULT_VIEWPORT,
+          snapshot: withSecondThread(
+            createSnapshotForTargetUser({
+              targetMessageId: MessageId.make("failed-desk-source"),
+              targetText: "Existing conversation",
+              history: "essential",
+            }),
+          ),
+          resolveRpc: (body) =>
+            body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 2 } : undefined,
+        });
+        const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
+        const dispatch = api.orchestration.dispatchCommand;
+        let first = true;
+        const spy = vi
+          .spyOn(api.orchestration, "dispatchCommand")
+          .mockImplementation(async (command) => {
+            if (first && command.type === "thread.turn.start") {
+              first = false;
+              if (timing === "while away") await owner.own("ack", () => held);
+              throw new Error("Synthetic rejection before admission");
+            }
+            return owner.own("ack", () => dispatch(command));
+          });
+        restore = () => spy.mockRestore();
+        __setEnvironmentApiOverrideForTests(LOCAL_ENVIRONMENT_ID, api);
+        const sends = () =>
+          spy.mock.calls
+            .map(([command]) => command)
+            .filter((command) => command.type === "thread.turn.start");
+        const text = "Recover my rejected input";
+        const nextText = "Keep my later draft";
+        const base64 =
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6dAAAAABJRU5ErkJggg==";
+        const image = new File(
+          [Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))],
+          "unsent.png",
+          { type: "image/png" },
+        );
+        const file = {
+          type: "file" as const,
+          id: "unsent-doc",
+          name: "notes.txt",
+          mimeType: "text/plain",
+          sizeBytes: 13,
+        };
+        const editor = page.getByTestId("composer-editor");
+        const retry = page.getByRole("button", { name: "Retry", exact: true });
+        const sourceEditor = await owner.own("editor", () => waitForComposerEditor());
+        owner.assertActive();
+        const store = useComposerDraftStore.getState();
+        store.addImage(THREAD_REF, {
+          type: "image",
+          id: "unsent-image",
+          name: image.name,
+          mimeType: image.type,
+          sizeBytes: image.size,
+          previewUrl: URL.createObjectURL(image),
+          file: image,
+        });
+        store.setFiles(THREAD_REF, [
+          {
+            id: file.id,
+            name: file.name,
+            mimeType: file.mimeType,
+            sizeBytes: file.sizeBytes,
+            environmentId: LOCAL_ENVIRONMENT_ID,
+            targetThreadId: THREAD_ID,
+            status: "ready",
+            attachment: file,
+          },
+        ]);
+        store.setPrompt(THREAD_REF, text);
+        await owner.own("draft", () => expect.element(editor).toHaveTextContent(text));
+        await owner.own("send", () =>
+          page.getByRole("button", { name: "Send message", exact: true }).click(),
+        );
+        await owner.own("request", () => vi.waitFor(() => expect(sends()).toHaveLength(1)));
+        if (timing === "before switching") {
+          await owner.own("controls", () => expect.element(retry).toBeEnabled());
+        }
+        await owner.own("second-row", () => page.getByTestId(`thread-row-${secondId}`).click());
+        await owner.own("closed", () =>
+          vi.waitFor(() => expect(sourceEditor.isConnected).toBe(false)),
+        );
+        expect(retry.query()).toBeNull();
+        expect(document.body.textContent).not.toContain(text);
+        // The older component's catch handler must not overwrite new input,
+        // including the case where rejection happens entirely off-screen.
+        owner.assertActive();
+        useComposerDraftStore.getState().setPrompt(THREAD_REF, nextText);
+        release();
+        await owner.own("first-row", () => page.getByTestId(`thread-row-${THREAD_ID}`).click());
+        await owner.own("reopen", () => expect.element(retry).toBeEnabled());
+        await owner.own("draft", () => expect.element(editor).toHaveTextContent(nextText));
+        expect(sends()).toHaveLength(1);
+        expect(document.querySelectorAll('[data-message-send-failed="true"]')).toHaveLength(1);
+        await owner.own("send", () => retry.click());
+        await owner.own("ack", () => vi.waitFor(() => expect(sends()).toHaveLength(2)));
+        expect(sends()[1]?.message).toMatchObject({
+          text,
+          attachments: [
+            { type: "image", name: image.name, dataUrl: `data:image/png;base64,${base64}` },
+            file,
+          ],
+        });
+        expect(sends()[1]?.message.messageId).not.toBe(sends()[0]?.message.messageId);
+        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
+          nextText,
+        );
+        expect(useComposerDraftStore.getState().getComposerDraft(secondRef)?.prompt ?? "").toBe("");
+        await owner.own("controls", () => expect.element(retry).not.toBeInTheDocument());
+      });
+    },
+  );
   it.for(["project", "standalone"] as const)(
     "previews %s chat rows, keeps them on double-click and retains input when dismissed",
     async (kind, context) => {

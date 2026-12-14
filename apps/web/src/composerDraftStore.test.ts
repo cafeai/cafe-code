@@ -448,6 +448,26 @@ describe("composer file and queue edit durability", () => {
     expect(store.getComposerDraft(ref)).toEqual(original);
   });
 
+  it("keeps a server edit's original revision across reload and advances only its own save", () => {
+    const store = useComposerDraftStore.getState();
+    store.beginQueueEdit(ref, "queue-item", { ...edit, queueEditingRevision: 4 });
+    const original = store.getComposerDraft(ref)?.queueEditingOwner;
+    const options = useComposerDraftStore.persist.getOptions();
+    const serialized = JSON.stringify(options.partialize!(useComposerDraftStore.getState()));
+    expect(serialized).not.toContain("queueEditingOwner");
+    useComposerDraftStore.setState(
+      options.merge!(JSON.parse(serialized), useComposerDraftStore.getState()),
+    );
+    expect(store.getComposerDraft(ref)?.queueEditingRevision).toBe(4);
+    expect(store.getComposerDraft(ref)?.queueEditingOwner).not.toBe(original);
+    store.advanceQueueEditingRevision(ref, "other", 4, 5);
+    store.advanceQueueEditingRevision(ref, "queue-item", 3, 4);
+    store.advanceQueueEditingRevision(ref, "queue-item", 4, 7);
+    expect(store.getComposerDraft(ref)?.queueEditingRevision).toBe(4);
+    store.advanceQueueEditingRevision(ref, "queue-item", 4, 5);
+    expect(store.getComposerDraft(ref)?.queueEditingRevision).toBe(5);
+  });
+
   it("round-trips the editable queue and previous file draft without serializing file bytes", () => {
     const store = useComposerDraftStore.getState();
     store.setPrompt(ref, "Prior draft");

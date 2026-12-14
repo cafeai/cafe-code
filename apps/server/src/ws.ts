@@ -433,6 +433,7 @@ const makeWsRpcLayer = (
   orchestrationSubscriptionHub: OrchestrationSubscriptionHubShape,
   providerMaintenanceRunner: ProviderMaintenanceRunner.ProviderMaintenanceRunnerShape,
   mcpManagement: McpManagementShape,
+  globalMcp: GlobalMcpServiceShape,
   sameMachineVisualizationTransport = false,
   connectionId: string = crypto.randomUUID(),
   followUpQueueReactor?: FollowUpQueueReactorShape,
@@ -2706,6 +2707,181 @@ const makeWsRpcLayer = (
             { "rpc.aggregate": "server" },
           ),
         [WS_METHODS.serverGetMcpStatus]: () => mcpManagement.status(mcpAccess),
+        [WS_METHODS.globalMcpList]: () =>
+          observeRpcEffect(
+            WS_METHODS.globalMcpList,
+            Effect.gen(function* () {
+              yield* requireActiveSession(
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              return yield* globalMcp.list(mcpAccess);
+            }),
+            { "rpc.aggregate": "server" },
+          ),
+        [WS_METHODS.globalMcpSave]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.globalMcpSave,
+            Effect.gen(function* () {
+              yield* requireActiveOwnerSession(
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "Only an owner connection can manage global MCP servers.",
+                  }),
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              return yield* globalMcp.save(mcpAccess, input);
+            }),
+            { "rpc.aggregate": "server" },
+          ),
+        [WS_METHODS.globalMcpDelete]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.globalMcpDelete,
+            Effect.gen(function* () {
+              yield* requireActiveOwnerSession(
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "Only an owner connection can manage global MCP servers.",
+                  }),
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              return yield* globalMcp.delete(mcpAccess, input);
+            }),
+            { "rpc.aggregate": "server" },
+          ),
+        [WS_METHODS.globalMcpSetEnabled]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.globalMcpSetEnabled,
+            Effect.gen(function* () {
+              yield* requireActiveOwnerSession(
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "Only an owner connection can manage global MCP servers.",
+                  }),
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              return yield* globalMcp.setEnabled(mcpAccess, input);
+            }),
+            { "rpc.aggregate": "server" },
+          ),
+        [WS_METHODS.globalMcpTest]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.globalMcpTest,
+            Effect.gen(function* () {
+              yield* requireActiveOwnerSession(
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "Only an owner connection can test global MCP servers.",
+                  }),
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              return yield* globalMcp.test(mcpAccess, input);
+            }),
+            { "rpc.aggregate": "server" },
+          ),
+        [WS_METHODS.globalMcpProbe]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.globalMcpProbe,
+            Effect.gen(function* () {
+              yield* requireActiveOwnerSession(
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "Only an owner connection can inspect global MCP servers.",
+                  }),
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              return yield* globalMcp.probe(mcpAccess, input);
+            }),
+            { "rpc.aggregate": "server" },
+          ),
+        [WS_METHODS.globalMcpStartOAuth]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.globalMcpStartOAuth,
+            Effect.gen(function* () {
+              yield* requireActiveOwnerSession(
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "Only an owner connection can sign in to global MCP servers.",
+                  }),
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              return yield* globalMcp.startOAuth(mcpAccess, input);
+            }),
+            { "rpc.aggregate": "server" },
+          ),
+        [WS_METHODS.globalMcpCompleteOAuth]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.globalMcpCompleteOAuth,
+            Effect.gen(function* () {
+              yield* requireActiveOwnerSession(
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "Only an owner connection can sign in to global MCP servers.",
+                  }),
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              return yield* globalMcp.completeOAuth(mcpAccess, input);
+            }),
+            { "rpc.aggregate": "server" },
+          ),
+        [WS_METHODS.globalMcpDisconnectOAuth]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.globalMcpDisconnectOAuth,
+            Effect.gen(function* () {
+              yield* requireActiveOwnerSession(
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "Only an owner connection can disconnect global MCP servers.",
+                  }),
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              return yield* globalMcp.disconnectOAuth(mcpAccess, input);
+            }),
+            { "rpc.aggregate": "server" },
+          ),
         [WS_METHODS.serverGetSettings]: (_input) =>
           observeRpcEffect(
             WS_METHODS.serverGetSettings,
@@ -3309,6 +3485,7 @@ export const websocketRpcRouteLayer = Layer.unwrap(
     const dictation = yield* OpenAiRealtimeDictation;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const mcpManagement = yield* McpManagement;
+    const globalMcp = yield* GlobalMcpService;
     const followUpQueueReactor = Option.getOrUndefined(
       yield* Effect.serviceOption(FollowUpQueueReactor),
     );
@@ -3352,6 +3529,7 @@ export const websocketRpcRouteLayer = Layer.unwrap(
           orchestrationSubscriptionHub,
           providerMaintenanceRunner,
           mcpManagement,
+          globalMcp,
           !isRelay && !viaHttpsProxy && secureSecretTransport,
           connectionId,
           followUpQueueReactor,
@@ -3420,5 +3598,6 @@ export const websocketRpcRouteLayer = Layer.unwrap(
     );
   }),
 ).pipe(Layer.provide(ProviderMaintenanceRunner.layer), Layer.provide(McpManagementLive));
-import { CafeMcpError, ServerSettingsError } from "@cafecode/contracts";
+import { CafeMcpError, GlobalMcpError, ServerSettingsError } from "@cafecode/contracts";
 import { McpManagement, McpManagementLive, type McpManagementShape } from "./mcp/McpManagement.ts";
+import { GlobalMcpService, type GlobalMcpServiceShape } from "./mcp/GlobalMcpService.ts";

@@ -1,0 +1,64 @@
+/* Half a second in, half a second out, seven seconds unlit. Each fade
+   takes twelve whole steps on the shared 24 Hz status beat. */
+@keyframes cafe-corner-sparkle {
+  0%,
+  12.5%,
+  100% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  6.25% {
+    opacity: 0.94;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root.dark [data-corner-sparkles] {
+    display: block;
+    position: absolute;
+    inset: var(--pin-inset);
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  :root.dark [data-corner-sparkles] > span {
+    position: absolute;
+    width: var(--pin-size);
+    height: var(--pin-size);
+    background: var(--theme-sparkle) center / contain no-repeat;
+    animation: cafe-corner-sparkle 8s steps(12, end) var(--sparkle-offset) infinite;
+  }
+
+  :root.dark [data-corner-sparkles] > :first-child {
+    top: 0;
+    left: 0;
+  }
+
+  :root.dark [data-corner-sparkles] > :nth-child(2) {
+    top: 0;
+    right: 0;
+    animation-delay: calc(var(--sparkle-offset) - 4s);
+  }
+
+  :root.dark [data-corner-sparkles] > :nth-child(3) {
+    bottom: 0;
+    left: 0;
+    animation-delay: calc(var(--sparkle-offset) - 2s);
+  }
+
+  :root.dark [data-corner-sparkles] > :last-child {
+    bottom: 0;
+    right: 0;
+    animation-delay: calc(var(--sparkle-offset) - 6s);
+  }
+
+  :root.dark[data-cafe-background-animations="paused"]:is(
+      [data-cafe-visibility="hidden"],
+      [data-cafe-window-focus="blurred"]
+    )
+    [data-corner-sparkles]
+    > span {
+    animation-play-state: paused;
+  }
+}

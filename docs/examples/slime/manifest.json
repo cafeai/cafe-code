@@ -1,0 +1,11 @@
+{
+  "format": 2,
+  "id": "slime",
+  "name": "Slime",
+  "version": "1.0.0",
+  "visualApi": 1,
+  "description": "Glossy green bars with slow, dripping edges.",
+  "contributes": {
+    "progressFill": "progress.json"
+  }
+}

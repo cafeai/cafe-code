@@ -29,6 +29,8 @@ import {
 } from "@cafecode/contracts";
 import type { AuthSessionId } from "@cafecode/contracts/auth";
 import { toMcpAttachmentProcessError } from "../../mcp/sessionConnection.ts";
+import { makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
+import { toAcpGlobalMcpServers } from "../acp/GeminiAcpRuntime.ts";
 import { getModelSelectionStringOptionValue } from "@cafecode/shared/model";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -124,6 +126,7 @@ import {
   XAiSessionUsageResponse,
 } from "../acp/XAiAcpExtension.ts";
 import { readGrokLastCallUsageFromUnifiedLog } from "../grokContextUsageLog.ts";
+import { grokUsageProperty, readGrokUsageBaseline } from "../grokUsageBaseline.ts";
 import { type GrokAdapterShape } from "../Services/GrokAdapter.ts";
 import { type EventNdjsonLogger, makeEventNdjsonLogger } from "./EventNdjsonLogger.ts";
 
@@ -455,17 +458,17 @@ function nonNegativeFinite(value: unknown): number {
 
 function parseGrokUsage(raw: unknown): GrokUsageTotals {
   if (!isRecord(raw)) return EMPTY_GROK_USAGE;
-  const inputTokens = nonNegativeFinite(raw.inputTokens);
-  const outputTokens = nonNegativeFinite(raw.outputTokens);
-  const totalTokens = nonNegativeFinite(raw.totalTokens);
+  const inputTokens = nonNegativeFinite(grokUsageProperty(raw, "inputTokens"));
+  const outputTokens = nonNegativeFinite(grokUsageProperty(raw, "outputTokens"));
+  const totalTokens = nonNegativeFinite(grokUsageProperty(raw, "totalTokens"));
   return {
     totalTokens: totalTokens > 0 ? totalTokens : inputTokens + outputTokens,
     inputTokens,
     outputTokens,
-    cachedInputTokens: nonNegativeFinite(raw.cachedInputTokens),
-    cacheWriteInputTokens: nonNegativeFinite(raw.cacheWriteInputTokens),
-    reasoningOutputTokens: nonNegativeFinite(raw.reasoningOutputTokens),
-    durationMs: nonNegativeFinite(raw.durationMs),
+    cachedInputTokens: nonNegativeFinite(grokUsageProperty(raw, "cachedInputTokens")),
+    cacheWriteInputTokens: nonNegativeFinite(grokUsageProperty(raw, "cacheWriteInputTokens")),
+    reasoningOutputTokens: nonNegativeFinite(grokUsageProperty(raw, "reasoningOutputTokens")),
+    durationMs: nonNegativeFinite(grokUsageProperty(raw, "durationMs")),
   };
 }
 
@@ -473,6 +476,7 @@ function parseGrokResume(raw: unknown): GrokResumeCursor | undefined {
   if (!isRecord(raw)) return undefined;
   if (raw.schemaVersion !== GROK_RESUME_VERSION) return undefined;
   if (typeof raw.sessionId !== "string" || !raw.sessionId.trim()) return undefined;
+  const rawUsage = grokUsageProperty(raw, "usage");
   const sandboxProfile =
     raw.sandboxProfile === "read-only" ||
     raw.sandboxProfile === "workspace" ||
@@ -487,7 +491,7 @@ function parseGrokResume(raw: unknown): GrokResumeCursor | undefined {
       ? { reasoningEffort: raw.reasoningEffort.trim() }
       : {}),
     ...(sandboxProfile ? { sandboxProfile } : {}),
-    ...(isRecord(raw.usage) ? { usage: parseGrokUsage(raw.usage) } : {}),
+    ...(isRecord(rawUsage) ? { usage: parseGrokUsage(rawUsage) } : {}),
     ...(nonNegativeFinite(raw.lastContextTokens) > 0
       ? { lastContextTokens: nonNegativeFinite(raw.lastContextTokens) }
       : {}),
@@ -1110,6 +1114,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             provider: PROVIDER,
             operation: method,
             issue: `A Grok prompt accepts at most ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} attachments.`,
+            startupFailureCategory: "attachments-exceed-limit",
           });
         }
         const fileManifest = yield* Effect.tryPromise({
@@ -1157,10 +1162,18 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 bytes.byteLength,
               );
               if (attachmentIssue) {
+                const startupFailureCategory = !attachment.mimeType
+                  .toLowerCase()
+                  .startsWith("image/")
+                  ? ("image-attachment-unsupported-format" as const)
+                  : bytes.byteLength > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+                    ? ("image-attachment-too-large" as const)
+                    : undefined;
                 return yield* new ProviderAdapterRequestError({
                   provider: PROVIDER,
                   method,
                   detail: attachmentIssue,
+                  ...(startupFailureCategory !== undefined ? { startupFailureCategory } : {}),
                 });
               }
               return {
@@ -1347,7 +1360,14 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               cacheWriteInputTokens: Math.floor(
                 lastCall?.cacheWriteInputTokens ?? current.cacheWriteInputTokens,
               ),
+              // Keep the final call for the context meter, but give every
+              // accounting category the same session horizon. Two successive
+              // calls can report identical reasoning or cached-token counts
+              // even though both contributed to the provider's totals.
+              totalInputTokens: Math.floor(cumulative.inputTokens),
+              totalCachedInputTokens: Math.floor(cumulative.cachedInputTokens),
               totalCacheWriteInputTokens: Math.floor(cumulative.cacheWriteInputTokens),
+              totalReasoningOutputTokens: Math.floor(cumulative.reasoningOutputTokens),
               outputTokens: Math.floor(lastCall?.outputTokens ?? current.outputTokens),
               totalOutputTokens: Math.floor(cumulative.outputTokens),
               reasoningOutputTokens: Math.floor(
@@ -1494,6 +1514,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               interactionMode,
             );
             const resumeCursor = parseGrokResume(input.resumeCursor);
+            // Capture the accounting offset before starting the child. Keep
+            // legacy display parsing, but never treat its synthesized zeros
+            // as evidence that the previous process used no tokens.
+            const usageBaseline = resumeCursor
+              ? readGrokUsageBaseline(grokUsageProperty(input.resumeCursor, "usage"))
+              : undefined;
             const grokModelSelection =
               input.modelSelection?.instanceId === boundInstanceId
                 ? input.modelSelection
@@ -1610,6 +1636,12 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               });
             }
             const schedulingBroker = readSchedulingSessionBroker();
+            const globalMcpBindings = yield* Effect.acquireRelease(
+              makeGlobalMcpSessionBindings({
+                provider: "grok",
+              }).pipe(Effect.provideService(ServerConfig, serverConfig)),
+              (bindings) => bindings.dispose,
+            ).pipe(Effect.provideService(Scope.Scope, sessionScope));
             const schedulingBinding = schedulingBroker
               ? yield* Effect.acquireRelease(
                   Effect.tryPromise({
@@ -1635,6 +1667,40 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     ),
                 ).pipe(Effect.provideService(Scope.Scope, sessionScope))
               : undefined;
+            const baseMcpServers: ReadonlyArray<EffectAcpSchema.McpServer> = [
+              {
+                type: "http" as const,
+                name: "cafe-code",
+                // Desktop adapters live in the detached provider daemon. Its
+                // own transport is not the Cafe MCP listener, so desktop
+                // bootstrap supplies the main backend port explicitly.
+                url: resolveGrokCafeMcpUrl(serverConfig),
+                headers: [
+                  {
+                    name: "Authorization",
+                    value: `Bearer ${mcpToken}`,
+                  },
+                ],
+              },
+              // ACP 0.11.3 supplies stdio servers on both session/new and
+              // session/load. Append the independent scheduling catalog while
+              // preserving the existing management MCP and native permissions.
+              // A staged replacement can discover tools but cannot invoke
+              // them until activation transfers the exact generation below.
+              ...(schedulingBinding
+                ? [
+                    {
+                      name: schedulingBinding.name,
+                      command: schedulingBinding.launch.command,
+                      args: [...schedulingBinding.launch.args],
+                      env: Object.entries(schedulingBinding.launch.env).map(([name, value]) => ({
+                        name,
+                        value,
+                      })),
+                    },
+                  ]
+                : []),
+            ];
             const acp = yield* (options?.makeRuntime ?? makeGrokAcpRuntime)({
               grokSettings,
               ...(options?.environment ? { environment: options.environment } : {}),
@@ -1646,40 +1712,13 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
               ...(resumeSessionId ? { resumeSessionId } : {}),
               clientInfo: { name: "cafe-code", version: "0.0.0" },
-              mcpServers: [
-                {
-                  type: "http" as const,
-                  name: "cafe-code",
-                  // Desktop adapters live in the detached provider daemon. Its
-                  // own transport is not the Cafe MCP listener, so desktop
-                  // bootstrap supplies the main backend port explicitly.
-                  url: resolveGrokCafeMcpUrl(serverConfig),
-                  headers: [
-                    {
-                      name: "Authorization",
-                      value: `Bearer ${mcpToken}`,
-                    },
-                  ],
-                },
-                // ACP 0.11.3 supplies stdio servers on both session/new and
-                // session/load. Append the independent scheduling catalog while
-                // preserving the existing management MCP and native permissions.
-                // A staged replacement can discover tools but cannot invoke
-                // them until activation transfers the exact generation below.
-                ...(schedulingBinding
-                  ? [
-                      {
-                        name: schedulingBinding.name,
-                        command: schedulingBinding.launch.command,
-                        args: [...schedulingBinding.launch.args],
-                        env: Object.entries(schedulingBinding.launch.env).map(([name, value]) => ({
-                          name,
-                          value,
-                        })),
-                      },
+              mcpServers:
+                globalMcpBindings.servers.length > 0
+                  ? (initializeResult) => [
+                      ...baseMcpServers,
+                      ...toAcpGlobalMcpServers(globalMcpBindings.servers, initializeResult),
                     ]
-                  : []),
-              ],
+                  : baseMcpServers,
               ...acpNativeLoggers,
             }).pipe(
               Effect.provideService(Scope.Scope, sessionScope),
@@ -2242,6 +2281,9 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 resume: {
                   protocolVersion: started.initializeResult.protocolVersion,
                   resumed: resumeSessionId !== undefined,
+                  ...(usageBaseline && resumeSessionId === started.sessionId
+                    ? { usageBaseline }
+                    : {}),
                 },
               },
             });

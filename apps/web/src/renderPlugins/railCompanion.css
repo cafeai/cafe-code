@@ -1,0 +1,504 @@
+:root.dark :is([data-session-rail], [data-visual-sample="rail"]) {
+  position: relative;
+  isolation: isolate;
+}
+
+:root.dark [data-session-rail] {
+  --rail-ground: color-mix(in srgb, var(--cafe-sidebar-surface) 70%, var(--theme-panel));
+  --rail-tint: color-mix(in srgb, var(--theme-accent) 5%, transparent);
+  --rail-line: color-mix(in srgb, var(--theme-accent) 41%, transparent);
+  --rail-usage: color-mix(in srgb, var(--rail-ground), var(--theme-panel));
+  --rail-ledge: color-mix(in srgb, var(--theme-accent) 5%, var(--rail-usage));
+  background: linear-gradient(var(--rail-tint), transparent 10rem), var(--rail-ground);
+}
+
+/* Keep a long progress summary clear of the undock button, including
+   when both the completed and active counts are present. */
+:root.dark [data-session-rail-summary] {
+  align-items: center;
+}
+
+:root.dark [data-session-rail-summary] > span {
+  flex-shrink: 1;
+  margin-inline-end: 0.375rem;
+  text-wrap: balance;
+}
+
+:root.dark [data-session-rail-summary] > h2 {
+  display: flex;
+  align-items: center;
+}
+
+:root.dark [data-session-rail-summary] > h2::before {
+  --glint-travel: 0.0625rem;
+  --glint-delay: -1.75s;
+  content: "";
+  width: 1.5rem;
+  height: 1.25rem;
+  margin-inline-start: -0.2rem;
+  background: var(--theme-rail-badge) left center / contain no-repeat;
+}
+
+:root.dark [data-session-rail-usage] {
+  background: linear-gradient(var(--rail-ledge), var(--rail-usage) 55%) border-box;
+  border-color: transparent;
+  /* Keep tasks reachable when the rail shares a short panel with a plan. */
+  max-height: clamp(40%, 100% - 14rem, 70%);
+}
+
+/* Only the tasks scroll. The sky fills the entire rail behind them. */
+:root.dark [data-session-rail-scroll] {
+  height: auto;
+  flex: 0 1 auto;
+}
+
+:root.dark [data-rail-companion] {
+  display: block;
+  flex: 1 0 0;
+  container: cafe-rail-space / size;
+  position: relative;
+  overflow: clip;
+  pointer-events: none;
+}
+
+:root.dark [data-session-rail] > [data-rail-companion] {
+  min-height: min(5.625rem, 22%);
+}
+
+/* Keep part of the lower inset outside the scroller. Even a partially visible
+   line of text stays clear of the compact pose as the list moves. */
+:root.dark [data-session-rail]:has([data-rail-pressed]) {
+  & [data-session-rail-tasks] {
+    padding-block-end: 0.25rem;
+  }
+
+  & > [data-rail-companion] {
+    --pressed-space: calc(var(--theme-rail-pressed-height) * 0.09375rem);
+    min-height: min(var(--pressed-space) + 0.25rem, 22%);
+  }
+}
+
+:root.dark [data-rail-scene] {
+  position: absolute;
+  inset: 0;
+  /* Lift the divider slightly so the foreground curls over it without
+     painting over the usage panel. */
+  background:
+    linear-gradient(
+        90deg,
+        var(--border),
+        var(--rail-line) 60%,
+        var(--theme-accent) 82%,
+        var(--border)
+      )
+      center bottom 0.25rem / 100% 1px no-repeat,
+    linear-gradient(var(--rail-ledge) 0 0) bottom / 100% 0.25rem no-repeat;
+}
+
+/* A single non-interactive layer behind the header, task cards and mascot.
+   Its size and animation phase are independent of the task list. */
+:root.dark [data-rail-sky] {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  container-type: inline-size;
+  overflow: clip;
+  opacity: 0.6;
+}
+
+:root.dark [data-rail-sky]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--theme-stars, none) center bottom / min(100%, 20rem) auto repeat;
+  opacity: 0.84;
+}
+
+:root.dark[data-cafe-sidebar-stars="off"] [data-rail-sky] {
+  display: none;
+}
+
+:root.dark:not([data-cafe-sidebar-stars="off"]) [data-rail-scene]::before,
+:root.dark:not([data-cafe-sidebar-stars="off"]) [data-rail-scene]::after {
+  content: "";
+  position: absolute;
+  --glint-travel: 0.2rem;
+  right: 6.45rem;
+  bottom: 0.35rem;
+  width: 1.5rem;
+  height: 1.5rem;
+  background: var(--theme-rail-badge) center / contain no-repeat;
+  opacity: 0.82;
+}
+
+:root.dark:not([data-cafe-sidebar-stars="off"]) [data-rail-scene]::after {
+  --glint-delay: -2.25s;
+  --glint-travel: 0.15rem;
+  right: 0.45rem;
+  width: 1.125rem;
+}
+
+:root.dark [data-rail-sleeper] {
+  position: absolute;
+  right: 2.25rem;
+  bottom: 0;
+  height: min(2.8125rem, 50cqh);
+  aspect-ratio: 44 / 30;
+}
+
+:root.dark [data-rail-sleeper]::before,
+:root.dark [data-rail-sleeper]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--theme-rail-body) center / contain no-repeat;
+}
+
+:root.dark [data-rail-sleeper]::after {
+  background-image: var(--theme-rail-foreground);
+}
+
+/* Keep the foreground pinned. An optional strip replaces just the body.
+   The extra four units on either side and 22 above fit in the existing scene. */
+:root.dark [data-rail-sleeper]:has(> [data-rail-pose])::before {
+  content: none;
+}
+
+:root.dark [data-rail-pose],
+:root.dark [data-rail-pressed] {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  translate: -50% 0;
+  width: calc(100% * 52 / 44);
+  aspect-ratio: 1;
+  overflow: clip;
+}
+
+:root.dark [data-rail-pressed] {
+  display: none;
+  aspect-ratio: 52 / var(--theme-rail-pressed-height);
+  background: var(--theme-rail-pressed) left bottom / 300% 100% no-repeat;
+}
+
+/* The viewport gives up its last bit of spare height as tasks arrive.
+   A compact pose replaces the body at contact. Paws stay on the ledge. */
+@container cafe-rail-space (height < 4.5rem) {
+  :root.dark [data-rail-scene]:has([data-rail-pressed]) {
+    & [data-rail-sleeper] {
+      height: min(2.8125rem, calc(100cqh * 30 / var(--theme-rail-pressed-height)));
+    }
+
+    & [data-rail-sleeper]::before,
+    & [data-rail-pose],
+    & [data-rail-dream] {
+      display: none;
+    }
+
+    & [data-rail-pressed] {
+      display: block;
+    }
+  }
+}
+
+@keyframes cafe-rail-pressed {
+  0%,
+  42%,
+  57%,
+  83%,
+  100% {
+    background-position-x: 0%;
+  }
+  25%,
+  78% {
+    background-position-x: 50%;
+  }
+  54%,
+  80% {
+    background-position-x: 100%;
+  }
+}
+
+@keyframes cafe-rail-flinch {
+  0%,
+  50% {
+    translate: calc(-50% - 0.09375rem) 0;
+  }
+  25%,
+  75% {
+    translate: calc(-50% + 0.09375rem) 0;
+  }
+}
+
+/* Transition a whole frame number so even a reversal halfway through a
+   short turn stays on a complete pose. No timers or completion callbacks. */
+@property --cafe-rail-frame {
+  syntax: "<integer>";
+  inherits: false;
+  initial-value: 0;
+}
+
+:root.dark [data-rail-pose]::before {
+  --rail-step: calc(-100% / 21);
+  --rail-cell: var(--cafe-rail-frame);
+  content: "";
+  display: block;
+  width: 2100%;
+  height: 100%;
+  background: var(--theme-rail-poses) center / 100% 100% no-repeat;
+  transform: translateX(calc(var(--rail-step) * var(--rail-cell)));
+}
+
+:root.dark [data-rail-pose="running"]::before {
+  --cafe-rail-frame: 12;
+}
+
+/* On the way down, substitute cells 17–20 for the wide-eyed cells 5–8.
+   Keep the same underlying frame so a new turn can reverse in place. */
+:root.dark [data-rail-pose="resting"]::before {
+  --rail-return: clamp(0, min(var(--cafe-rail-frame) - 4, 9 - var(--cafe-rail-frame)), 1);
+  --rail-cell: calc(var(--cafe-rail-frame) + 12 * var(--rail-return));
+}
+
+:root.dark [data-rail-pose] + [data-rail-dream] {
+  position: absolute;
+  inset: 0;
+}
+
+:root.dark [data-rail-pose="running"] + [data-rail-dream] {
+  opacity: 0;
+}
+
+/* Poses 13–16 add a glance, a two-stage blink and a twitch. Each hold
+   lasts a whole number of 24 Hz beats. The turn transition owns transform. */
+@keyframes cafe-rail-watch {
+  0%,
+  37.5%,
+  62.5%,
+  81.25%,
+  100% {
+    translate: 0;
+  }
+  12.5% {
+    translate: var(--rail-step);
+  }
+  50%,
+  59.375% {
+    translate: calc(2 * var(--rail-step));
+  }
+  53.125% {
+    translate: calc(3 * var(--rail-step));
+  }
+  78.125% {
+    translate: calc(4 * var(--rail-step));
+  }
+}
+
+:root.dark [data-rail-dream]::before,
+:root.dark [data-rail-dream]::after {
+  content: "";
+  position: absolute;
+  width: 0.75rem;
+  height: 0.75rem;
+  top: -0.3rem;
+  right: -0.55rem;
+  background: var(--theme-rail-dream) center / contain no-repeat;
+  transform: translate(-0.45rem, 0.28rem) scale(0.65);
+}
+
+:root.dark [data-rail-dream]::after {
+  transform: translate(0.3rem, -0.4rem);
+}
+
+/* Half-second segments for the breath and one-second segments for the
+   rising symbols. Both step on Cafe's shared 24 Hz beat. */
+@keyframes cafe-rail-breathe {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  12.5%,
+  87.5% {
+    transform: translateY(-0.014rem);
+  }
+  25%,
+  75% {
+    transform: translateY(-0.065rem);
+  }
+  37.5%,
+  62.5% {
+    transform: translateY(-0.116rem);
+  }
+  50% {
+    transform: translateY(-0.13rem);
+  }
+}
+
+@keyframes cafe-rail-dream {
+  0% {
+    opacity: 0;
+    transform: translate(-0.54rem, 0.52rem) scale(0.42);
+  }
+  25% {
+    opacity: 0.95;
+    transform: translate(-0.32rem, 0.18rem) scale(0.67);
+  }
+  50% {
+    opacity: 1;
+    transform: translate(0.09rem, -0.17rem) scale(0.85);
+  }
+  75% {
+    opacity: 0.8;
+    transform: translate(0.38rem, -0.59rem) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(0.55rem, -1.1rem) scale(1.08);
+  }
+}
+
+/* Stagger the glints. Vary the travel, direction and phase, keeping
+   all eight segments on the shared beat even for the slower sky glints. */
+@keyframes cafe-rail-twinkle {
+  0%,
+  100% {
+    opacity: 0.56;
+    transform: translate(0, 0) scale(0.84);
+  }
+  12.5% {
+    opacity: 0.65;
+    transform: translate(0, calc(-0.7 * var(--glint-travel))) scale(0.91);
+  }
+  25% {
+    opacity: 1;
+    transform: translate(calc(0.4 * var(--glint-travel)), calc(-1 * var(--glint-travel))) scale(1.2);
+  }
+  37.5% {
+    opacity: 0.7;
+    transform: translate(var(--glint-travel), calc(-0.7 * var(--glint-travel))) scale(0.96);
+  }
+  50% {
+    opacity: 0.62;
+    transform: translate(var(--glint-travel), 0) scale(0.9);
+  }
+  62.5% {
+    opacity: 0.76;
+    transform: translate(calc(0.7 * var(--glint-travel)), calc(0.7 * var(--glint-travel))) scale(1);
+  }
+  75% {
+    opacity: 0.48;
+    transform: translate(0, var(--glint-travel)) scale(0.8);
+  }
+  87.5% {
+    opacity: 0.39;
+    transform: translate(calc(-0.25 * var(--glint-travel)), calc(0.7 * var(--glint-travel)))
+      scale(0.72);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root.dark [data-rail-pressed] {
+    animation:
+      cafe-rail-flinch 0.25s steps(1, end),
+      cafe-rail-pressed 5s steps(1, end) infinite;
+    animation-play-state: var(--rail-motion, running);
+  }
+
+  :root.dark:not(
+      [data-cafe-sidebar-stars="off"],
+      [data-cafe-sidebar-stars="still"],
+      [data-cafe-sidebar-stars="plugged-in"][data-cafe-power-source="battery"]
+    ) {
+    /* Overscan the shared 42 by 96px drift. Alternate its direction so
+       the field can stay lit across the end of the cycle. */
+    & [data-rail-sky]::before {
+      inset: 0 -48px -100px;
+      background-position: center bottom 100px;
+      background-size: min(100cqw, 20rem) auto;
+      background-repeat: repeat;
+      animation: cafe-sidebar-star-drift var(--cafe-sidebar-star-drift-duration)
+        steps(var(--cafe-sidebar-star-drift-steps), end) infinite alternate;
+      animation-play-state: var(--rail-motion, running);
+    }
+
+    & [data-session-rail-summary] > h2::before,
+    & [data-rail-scene]::before,
+    & [data-rail-scene]::after,
+    & [data-rail-sky] > span {
+      animation: cafe-rail-twinkle 4s steps(12, end) var(--glint-delay, 0s) infinite;
+      animation-play-state: var(--rail-motion, running);
+    }
+
+    & [data-rail-sky] > span {
+      --glint-travel: 0.5rem;
+      --glint-delay: -3.5s;
+      position: absolute;
+      left: 14%;
+      bottom: 35%;
+      width: 1.35rem;
+      height: 1.35rem;
+      background: var(--theme-rail-badge) center / contain no-repeat;
+      animation-duration: 8s;
+      animation-timing-function: steps(24, end);
+
+      &:nth-child(2) {
+        --glint-travel: 0.75rem;
+        --glint-delay: -1s;
+        left: 53%;
+        bottom: 54%;
+        animation-direction: reverse;
+      }
+
+      &:last-child {
+        --glint-delay: -6.5s;
+        left: 78%;
+        bottom: 78%;
+      }
+    }
+  }
+
+  :root.dark [data-rail-sleeper]::before,
+  :root.dark [data-rail-pose] {
+    animation: cafe-rail-breathe 4s steps(12, end) infinite;
+    animation-play-state: var(--rail-motion, running);
+  }
+
+  :root.dark [data-rail-pose]::before {
+    transition: --cafe-rail-frame var(--rail-transition, 1s) ease-in-out;
+  }
+
+  :root.dark [data-rail-pose="running"]::before {
+    transition-timing-function: linear;
+    animation: cafe-rail-watch 4s steps(1, end) 1s infinite;
+    animation-play-state: var(--rail-motion, running);
+  }
+
+  :root.dark [data-rail-pose] + [data-rail-dream] {
+    transition: opacity 0.25s 0.75s;
+  }
+
+  :root.dark [data-rail-pose="running"] + [data-rail-dream] {
+    transition-delay: 0s;
+  }
+
+  :root.dark [data-rail-dream]::before,
+  :root.dark [data-rail-dream]::after {
+    animation: cafe-rail-dream 4s steps(24, end) infinite;
+    animation-play-state: var(--rail-motion, running);
+  }
+
+  :root.dark [data-rail-dream]::after {
+    animation-delay: -2s;
+  }
+
+  :root.dark[data-cafe-background-animations="paused"]:is(
+      [data-cafe-visibility="hidden"],
+      [data-cafe-window-focus="blurred"]
+    )
+    [data-session-rail] {
+    --rail-motion: paused;
+    --rail-transition: 0s;
+  }
+}

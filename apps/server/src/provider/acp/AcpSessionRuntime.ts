@@ -119,7 +119,11 @@ export interface AcpSessionRuntimeOptions {
   readonly resolveSessionCwd?: () => Effect.Effect<string, EffectAcpErrors.AcpError>;
   /** Providers with a native completion fence keep the prompt RPC until cancellation settles. */
   readonly cancelPromptLocally?: boolean;
-  readonly mcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
+  readonly mcpServers?:
+    | ReadonlyArray<EffectAcpSchema.McpServer>
+    | ((
+        initializeResult: EffectAcpSchema.InitializeResponse,
+      ) => ReadonlyArray<EffectAcpSchema.McpServer>);
   /** Optional provider-specific `_meta` attached to `session/new`, `session/resume`, and `session/load`. */
   readonly sessionMeta?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
@@ -733,6 +737,10 @@ export const make = (
         ? yield* options.resolveSessionCwd()
         : options.cwd;
       const sessionMeta = options.sessionMeta?.(initializeResult);
+      const resolvedMcpServers =
+        typeof options.mcpServers === "function"
+          ? options.mcpServers(initializeResult)
+          : (options.mcpServers ?? []);
 
       let sessionId: string;
       let sessionSetupResult:
@@ -745,7 +753,7 @@ export const make = (
         const payload = {
           sessionId,
           cwd: sessionCwd,
-          mcpServers: options.mcpServers ?? [],
+          mcpServers: resolvedMcpServers,
           ...(sessionMeta ? { _meta: sessionMeta } : {}),
         } satisfies EffectAcpSchema.ResumeSessionRequest;
         // Resume avoids history replay. When only load is supported, updates
@@ -777,7 +785,7 @@ export const make = (
         const resumePayload = {
           sessionId,
           cwd: sessionCwd,
-          mcpServers: options.mcpServers ?? [],
+          mcpServers: resolvedMcpServers,
           ...(sessionMeta ? { _meta: sessionMeta } : {}),
         } satisfies EffectAcpSchema.ResumeSessionRequest;
         sessionSetupResult = yield* runLoggedRequest(
@@ -789,7 +797,7 @@ export const make = (
         const loadPayload = {
           sessionId: options.resumeSessionId,
           cwd: sessionCwd,
-          mcpServers: options.mcpServers ?? [],
+          mcpServers: resolvedMcpServers,
           ...(sessionMeta ? { _meta: sessionMeta } : {}),
         } satisfies EffectAcpSchema.LoadSessionRequest;
         const sessionLoadTimeout = Duration.fromInputUnsafe(
@@ -863,7 +871,7 @@ export const make = (
       } else {
         const createPayload = {
           cwd: sessionCwd,
-          mcpServers: options.mcpServers ?? [],
+          mcpServers: resolvedMcpServers,
           ...(sessionMeta ? { _meta: sessionMeta } : {}),
         } satisfies EffectAcpSchema.NewSessionRequest;
         const created = yield* runLoggedRequest(

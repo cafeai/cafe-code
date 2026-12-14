@@ -9452,7 +9452,7 @@ describe("openCodexThread", () => {
             assert.partialDeepStrictEqual(calls[0], {
               method,
               params: {
-                config: { mcp_servers: { cua_repl: registration } },
+                config: { "mcp_servers.cua_repl": registration },
                 approvalPolicy: "never",
               },
             });

@@ -1,5 +1,7 @@
 import {
   ClientSettingsSchema,
+  DEFAULT_DEVICE_PREFERENCES,
+  RenderPluginPreferences,
   DevicePreferencesSchema,
   extractDevicePreferences,
   type DevicePreferences,
@@ -13,9 +15,14 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
+import type { DesktopPluginHandler } from "@cafecode/shared/desktopPlugins";
+import { preparePluginCommand } from "./desktopPluginLibrary.ts";
 import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 
@@ -25,10 +32,13 @@ const decodeDevicePreferencesJson = Schema.decodeEffect(DevicePreferencesJson);
 const encodeDevicePreferencesJson = Schema.encodeEffect(DevicePreferencesJson);
 const decodeLegacyClientSettingsJson = Schema.decodeEffect(LegacyClientSettingsJson);
 
+class StalePluginEdit extends Data.TaggedError("StalePluginEdit")<{}> {}
+const samePlugins = Schema.toEquivalence(RenderPluginPreferences);
+
 export class DesktopDevicePreferencesWriteError extends Data.TaggedError(
   "DesktopDevicePreferencesWriteError",
 )<{
-  readonly cause: PlatformError.PlatformError | Schema.SchemaError;
+  readonly cause: StorageError | StalePluginEdit;
 }> {
   override get message() {
     return `Failed to write desktop device preferences: ${this.cause.message}`;
@@ -39,7 +49,10 @@ export interface DesktopDevicePreferencesShape {
   readonly get: Effect.Effect<Option.Option<DevicePreferences>>;
   readonly set: (
     preferences: DevicePreferences,
+    expectedPlugins?: RenderPluginPreferences,
   ) => Effect.Effect<void, DesktopDevicePreferencesWriteError>;
+  readonly managePlugins: DesktopPluginHandler;
+  readonly pluginChanges: Stream.Stream<RenderPluginPreferences>;
 }
 
 export class DesktopDevicePreferences extends Context.Service<
@@ -47,31 +60,27 @@ export class DesktopDevicePreferences extends Context.Service<
   DesktopDevicePreferencesShape
 >()("cafecode/desktop/DevicePreferences") {}
 
+const readIfPresent = (fileSystem: FileSystem.FileSystem, file: string) =>
+  fileSystem.readFileString(file).pipe(
+    Effect.map(Option.some),
+    Effect.catch((error) =>
+      error.reason._tag === "NotFound" ? Effect.succeed(Option.none<string>()) : Effect.fail(error),
+    ),
+  );
+
 const readDevicePreferences = (
   fileSystem: FileSystem.FileSystem,
   preferencesPath: string,
   legacyClientSettingsPath: string,
-): Effect.Effect<Option.Option<DevicePreferences>> =>
+) =>
   Effect.gen(function* () {
-    const rawOption = yield* fileSystem.readFileString(preferencesPath).pipe(Effect.option);
-    if (Option.isSome(rawOption)) {
-      return yield* decodeDevicePreferencesJson(rawOption.value).pipe(
-        Effect.map((preferences) => Option.some(preferences)),
-        Effect.catch(() => Effect.succeed(Option.none<DevicePreferences>())),
-      );
-    }
-    // One-time read-only seed from legacy `client-settings.json` on upgrades so
-    // existing desktop users retain their language, notifications, scale, and
-    // ambiance until their first write persists `device-preferences.json`.
-    const legacyRaw = yield* fileSystem
-      .readFileString(legacyClientSettingsPath)
-      .pipe(Effect.option);
-    if (Option.isNone(legacyRaw)) {
-      return Option.none<DevicePreferences>();
-    }
-    return yield* decodeLegacyClientSettingsJson(legacyRaw.value).pipe(
-      Effect.map((legacy) => Option.some(extractDevicePreferences(legacy))),
-      Effect.catch(() => Effect.succeed(Option.none<DevicePreferences>())),
+    const raw = yield* readIfPresent(fileSystem, preferencesPath);
+    if (Option.isSome(raw)) return Option.some(yield* decodeDevicePreferencesJson(raw.value));
+    // Only a genuinely missing file permits seeding from legacy settings.
+    const legacy = yield* readIfPresent(fileSystem, legacyClientSettingsPath);
+    if (Option.isNone(legacy)) return Option.none<DevicePreferences>();
+    return Option.some(
+      extractDevicePreferences(yield* decodeLegacyClientSettingsJson(legacy.value)),
     );
   });
 
@@ -90,30 +99,73 @@ const writeDevicePreferences = Effect.fnUntraced(function* (input: {
   yield* input.fileSystem.rename(tempPath, input.preferencesPath);
 });
 
+type StorageError = PlatformError.PlatformError | Schema.SchemaError;
+
+function pluginsOf({
+  installedRenderPlugins,
+  enabledRenderPlugins,
+}: RenderPluginPreferences): RenderPluginPreferences {
+  return { installedRenderPlugins, enabledRenderPlugins };
+}
+
+const make = Effect.fnUntraced(function* (
+  read: Effect.Effect<Option.Option<DevicePreferences>, StorageError>,
+  write: (value: DevicePreferences) => Effect.Effect<void, StorageError>,
+) {
+  const writer = (yield* Semaphore.make(1)).withPermits(1);
+  const changes = yield* PubSub.sliding<RenderPluginPreferences>(1);
+  const latest = read.pipe(Effect.map(Option.getOrElse(() => DEFAULT_DEVICE_PREFERENCES)));
+  return DesktopDevicePreferences.of({
+    get: read.pipe(
+      Effect.orElseSucceed(() => Option.none<DevicePreferences>()),
+      Effect.withSpan("desktop.devicePreferences.get"),
+    ),
+    pluginChanges: Stream.fromPubSub(changes),
+    set: (preferences, expectedPlugins) =>
+      Effect.gen(function* () {
+        const current = pluginsOf(yield* latest);
+        // Ordinary UI writes carry a whole optimistic snapshot. Only an
+        // explicit edit based on this exact library may replace its fields.
+        if (!expectedPlugins) return yield* write({ ...preferences, ...current });
+        if (!samePlugins(current, expectedPlugins)) {
+          yield* PubSub.publish(changes, current);
+          return yield* new StalePluginEdit();
+        }
+        yield* write(preferences);
+      }).pipe(
+        writer,
+        Effect.mapError((cause) => new DesktopDevicePreferencesWriteError({ cause })),
+        Effect.withSpan("desktop.devicePreferences.set"),
+      ),
+    managePlugins: (command) =>
+      Effect.gen(function* () {
+        const current = yield* latest;
+        const { patch, result } = yield* Effect.promise(() =>
+          preparePluginCommand(current, command),
+        );
+        if (patch) {
+          yield* write({ ...current, ...patch });
+          yield* PubSub.publish(changes, patch);
+        }
+        return result;
+      }).pipe(
+        writer,
+        Effect.orElseSucceed(() => ({ kind: "error", reason: "unavailable" }) as const),
+      ),
+  });
+});
+
 export const layer = Layer.effect(
   DesktopDevicePreferences,
   Effect.gen(function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-
-    return DesktopDevicePreferences.of({
-      get: readDevicePreferences(
-        fileSystem,
-        environment.devicePreferencesPath,
-        environment.clientSettingsPath,
-      ).pipe(Effect.withSpan("desktop.devicePreferences.get")),
-      set: (preferences) =>
-        writeDevicePreferences({
-          fileSystem,
-          path,
-          preferencesPath: environment.devicePreferencesPath,
-          preferences,
-        }).pipe(
-          Effect.mapError((cause) => new DesktopDevicePreferencesWriteError({ cause })),
-          Effect.withSpan("desktop.devicePreferences.set"),
-        ),
-    });
+    const preferencesPath = environment.devicePreferencesPath;
+    return yield* make(
+      readDevicePreferences(fileSystem, preferencesPath, environment.clientSettingsPath),
+      (preferences) => writeDevicePreferences({ fileSystem, path, preferencesPath, preferences }),
+    );
   }),
 );
 
@@ -122,9 +174,6 @@ export const layerTest = (initialPreferences: Option.Option<DevicePreferences> =
     DesktopDevicePreferences,
     Effect.gen(function* () {
       const ref = yield* Ref.make(initialPreferences);
-      return DesktopDevicePreferences.of({
-        get: Ref.get(ref),
-        set: (preferences) => Ref.set(ref, Option.some(preferences)),
-      });
+      return yield* make(Ref.get(ref), (preferences) => Ref.set(ref, Option.some(preferences)));
     }),
   );

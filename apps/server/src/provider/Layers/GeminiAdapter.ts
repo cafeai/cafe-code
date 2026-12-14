@@ -2,6 +2,7 @@ import {
   ApprovalRequestId,
   EventId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -15,6 +16,7 @@ import {
   type MessageId,
   type ModelSelection,
   type ProviderApprovalDecision,
+  type ProviderDaemonStartupFailureCategory,
   type ProviderInteractionMode,
   type ProviderRuntimeEvent,
   type ProviderSession,
@@ -54,6 +56,7 @@ import {
   makeManagementMcpSession,
   toMcpAttachmentProcessError,
 } from "../../mcp/sessionConnection.ts";
+import { makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
 import { buildCafeInstructions } from "../CafeInstructions.ts";
 import {
   ProviderAdapterProcessError,
@@ -118,8 +121,8 @@ import {
 } from "../publicReasoningSummary.ts";
 
 const PROVIDER = ProviderDriverKind.make("gemini");
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const MAX_TURN_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_IMAGE_BYTES = PROVIDER_SEND_TURN_MAX_IMAGE_BYTES;
+const MAX_TURN_IMAGE_BYTES = 20 * 1024 * 1024;
 const START_REQUEST_TIMEOUT = "20 seconds";
 const CONFIGURATION_TIMEOUT = "8 seconds";
 const MAX_GEMINI_FOLLOW_UPS_PER_TURN = 64;
@@ -243,8 +246,17 @@ export interface GeminiAdapterOptions {
   readonly nativeHome?: string | undefined;
 }
 
-function invalid(operation: string, issue: string) {
-  return new ProviderAdapterValidationError({ provider: PROVIDER, operation, issue });
+function invalid(
+  operation: string,
+  issue: string,
+  startupFailureCategory?: ProviderDaemonStartupFailureCategory,
+) {
+  return new ProviderAdapterValidationError({
+    provider: PROVIDER,
+    operation,
+    issue,
+    ...(startupFailureCategory !== undefined ? { startupFailureCategory } : {}),
+  });
 }
 
 function exactPermissionOption(
@@ -1171,26 +1183,40 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       }
     });
 
-  const imageBlock = (threadId: ThreadId, attachment: ChatAttachment) =>
+  const imageBlock = (
+    threadId: ThreadId,
+    attachment: ChatAttachment,
+    operation: "sendTurn" | "steerTurn",
+  ) =>
     Effect.gen(function* () {
       if (
         attachment.type !== "image" ||
-        !IMAGE_MIME_TYPES.has(attachment.mimeType) ||
         !Number.isSafeInteger(attachment.sizeBytes) ||
         attachment.sizeBytes <= 0 ||
-        attachment.sizeBytes > MAX_IMAGE_BYTES ||
         parseThreadSegmentFromAttachmentId(attachment.id) !==
           toSafeThreadAttachmentSegment(threadId)
       )
         return yield* invalid(
-          "sendTurn",
-          "Gemini accepts chat-owned PNG, JPEG and WebP images up to 5 MiB.",
+          operation,
+          "Gemini accepts chat-owned PNG, JPEG and WebP images up to 10 MiB.",
+        );
+      if (!IMAGE_MIME_TYPES.has(attachment.mimeType))
+        return yield* invalid(
+          operation,
+          "Gemini accepts PNG, JPEG and WebP images.",
+          "image-attachment-unsupported-format",
+        );
+      if (attachment.sizeBytes > MAX_IMAGE_BYTES)
+        return yield* invalid(
+          operation,
+          "Gemini accepts chat-owned PNG, JPEG and WebP images up to 10 MiB.",
+          "image-attachment-too-large",
         );
       const path = resolveAttachmentPath({ attachmentsDir: config.attachmentsDir, attachment });
-      if (!path) return yield* invalid("sendTurn", "The image attachment is unavailable.");
+      if (!path) return yield* invalid(operation, "The image attachment is unavailable.");
       const data = yield* Effect.tryPromise({
         try: () => readExactImage(path, attachment.sizeBytes),
-        catch: () => invalid("sendTurn", "The image attachment is unavailable."),
+        catch: () => invalid(operation, "The image attachment is unavailable."),
       });
       return {
         type: "image",
@@ -1349,6 +1375,12 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           ),
           (binding) => binding?.dispose ?? Effect.void,
         ).pipe(Effect.provideService(Scope.Scope, scope));
+        const globalMcpBindings = yield* Effect.acquireRelease(
+          makeGlobalMcpSessionBindings({
+            provider: "gemini",
+          }).pipe(Effect.provideService(ServerConfig, config)),
+          (bindings) => bindings.dispose,
+        ).pipe(Effect.provideService(Scope.Scope, scope));
         const runtime = yield* native(
           input.threadId,
           "process/spawn",
@@ -1384,6 +1416,9 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
               };
             },
             ...(managementMcp ? { managementMcp } : {}),
+            ...(globalMcpBindings.servers.length > 0
+              ? { globalMcpServers: globalMcpBindings.servers }
+              : {}),
             ...(resume
               ? { resumeSessionId: resume.sessionId, resumeSessionPolicy: "acknowledged" }
               : {}),
@@ -1929,18 +1964,31 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       attachments.reduce((size, attachment) => size + attachment.sizeBytes, 0) >
         PROVIDER_SEND_TURN_MAX_TOTAL_ATTACHMENT_BYTES
     )
-      return yield* invalid(operation, "The Gemini prompt exceeds the attachment limits.");
+      return yield* invalid(
+        operation,
+        "The Gemini prompt exceeds the attachment limits.",
+        "attachments-exceed-limit",
+      );
     if (!text && attachments.length === 0)
       return yield* invalid(operation, "A Gemini prompt or attachment is required.");
 
     // Image capability and inline byte limits apply only to native image blocks.
     const imageAttachments = attachments.filter((attachment) => attachment.type === "image");
+    if (imageAttachments.length > 0 && !ctx.supportsImages)
+      return yield* invalid(
+        operation,
+        "This Gemini session does not accept image attachments.",
+        "image-attachments-unsupported",
+      );
     if (
-      (imageAttachments.length > 0 && !ctx.supportsImages) ||
       imageAttachments.reduce((size, attachment) => size + attachment.sizeBytes, 0) >
-        MAX_TURN_IMAGE_BYTES
+      MAX_TURN_IMAGE_BYTES
     )
-      return yield* invalid(operation, "The Gemini session cannot accept these image attachments.");
+      return yield* invalid(
+        operation,
+        "The attached images exceed Gemini's 20 MiB per-message image limit.",
+        "image-attachments-total-too-large",
+      );
 
     // Reuse the chat-owned file inventory so Gemini reads validated local snapshots
     // with its current tool permissions. The prompt contains metadata and paths only.
@@ -1954,7 +2002,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       catch: () => invalid(operation, "A Gemini file attachment could not be prepared."),
     });
     const images = yield* Effect.forEach(imageAttachments, (attachment) =>
-      imageBlock(ctx.session.threadId, attachment),
+      imageBlock(ctx.session.threadId, attachment, operation),
     );
     return [
       ...(text ? [{ type: "text" as const, text }] : []),

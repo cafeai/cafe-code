@@ -1,8 +1,7 @@
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 
-// Cafe tools now live on the Agents page ("Agent access").
+import { GlobalMcpSettings } from "../components/settings/GlobalMcpSettings";
+
 export const Route = createFileRoute("/settings/mcp")({
-  beforeLoad: () => {
-    throw redirect({ to: "/settings/providers", replace: true });
-  },
+  component: GlobalMcpSettings,
 });

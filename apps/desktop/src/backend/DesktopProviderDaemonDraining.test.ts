@@ -234,7 +234,12 @@ describe("DesktopProviderDaemonDraining", () => {
     );
   });
 
-  it.effect(
+  // Only the POSIX manager drains over Unix sockets and checks the current
+  // UID and mode bits. Keep the scoped socket name short enough for macOS.
+  // The path and protocol checks above are independent of native support.
+  const posixDrain = it.effect.skipIf(process.platform === "win32");
+
+  posixDrain(
     "drains primary daemon into private 0700/0600 files, reuses leases, and preserves primary files on failure",
     () =>
       Effect.gen(function* () {
@@ -497,13 +502,10 @@ describe("DesktopProviderDaemonDraining", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("cleans exited draining pairs and enforces bounds/permissions fail-closed", () =>
+  posixDrain("cleans exited draining pairs and enforces bounds", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
-      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
-        directory: "/tmp",
-        prefix: "cafe-drain-clean-",
-      });
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cafe-drain-clean-" });
       const ipcDir = `${baseDir}/ipc`;
       const drainingDir = `${baseDir}/draining`;
       yield* Effect.promise(() => fs.mkdir(drainingDir, { recursive: true, mode: 0o700 }));
@@ -540,9 +542,20 @@ describe("DesktopProviderDaemonDraining", () => {
       );
       assert.equal(discovered.length, 0);
       assert.deepEqual(yield* Effect.promise(() => fs.readdir(drainingDir)), []);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 
-      // Group-readable drainingDir must fail closed.
-      yield* Effect.promise(() => fs.chmod(drainingDir, 0o750));
+  it.effect("rejects a draining directory without verified private POSIX ownership", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cafe-drain-mode-" });
+      const ipcDir = path.join(baseDir, "ipc");
+      const drainingDir = path.join(baseDir, "draining");
+      yield* fileSystem.makeDirectory(drainingDir);
+      // A group-readable directory fails on POSIX. On Windows, the real
+      // directory exists but no POSIX UID is available to verify ownership.
+      // Both must fail before an empty directory can be treated as safe.
+      if (process.platform !== "win32") yield* fileSystem.chmod(drainingDir, 0o750);
       const badDirResult = yield* Effect.tryPromise({
         try: () =>
           discoverDrainingProviderDaemons({

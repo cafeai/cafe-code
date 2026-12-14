@@ -22,6 +22,8 @@ import {
   MessagesSquareIcon,
   MicIcon,
   PaletteIcon,
+  PlugIcon,
+  PuzzleIcon,
   Settings2Icon,
 } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -45,6 +47,7 @@ import {
 
 export type SettingsSectionPath =
   | "/settings/appearance"
+  | "/settings/plugins"
   | "/settings/ambiance"
   | "/settings/chat-threads"
   | "/settings/files"
@@ -106,6 +109,13 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       },
       {
         get label() {
+          return uiText("Plugins");
+        },
+        to: "/settings/plugins",
+        icon: PuzzleIcon,
+      },
+      {
+        get label() {
           return uiText("Chats & tabs");
         },
         to: "/settings/chat-threads",
@@ -148,8 +158,14 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
         },
         to: "/settings/providers",
         icon: BotIcon,
-        activePaths: ["/settings/mcp"],
         activePrefixes: ["/settings/providers/"],
+      },
+      {
+        get label() {
+          return uiText("MCP servers");
+        },
+        to: "/settings/mcp",
+        icon: PlugIcon,
       },
       {
         get label() {

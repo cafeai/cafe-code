@@ -13,6 +13,7 @@ import {
   resolveComputerUse,
 } from "../codexComputerUse.ts";
 import type { SchedulingSessionBinding } from "../../scheduledFollowups/sessionRuntime.ts";
+import type { GlobalMcpSessionServerBinding } from "../../mcp/remoteMcpProxy.ts";
 import {
   ApprovalRequestId,
   CODEX_MAX_CONCURRENT_SUBAGENTS,
@@ -514,6 +515,7 @@ export interface CodexSessionRuntimeOptions {
   readonly historySafety?: CodexHistorySafetyCallbacks<CodexSessionRuntimeError>;
   readonly schedulingMcp?: Pick<SchedulingSessionBinding, "name" | "launch"> | undefined;
   readonly managementMcp?: Pick<SchedulingSessionBinding, "name" | "launch"> | undefined;
+  readonly globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding> | undefined;
   readonly threadId: ThreadId;
   readonly providerInstanceId?: ProviderInstanceId;
   readonly binaryPath: string;
@@ -1684,6 +1686,7 @@ function buildLocalCodexTurnEnvironments(input: {
 
 function buildThreadStartParams(input: {
   readonly computerUse?: ComputerUseRegistration | undefined;
+  readonly globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding> | undefined;
   readonly customInstructions?: string | undefined;
   readonly cwd: string;
   readonly runtimeMode: RuntimeMode;
@@ -1712,9 +1715,34 @@ function buildThreadStartParams(input: {
   // upstream's recorded truncation budgets. Accounting scope stays omitted too.
   const threadConfig: Record<string, unknown> = {};
   // The native thread config is ephemeral and applies to start and resume.
-  // Resolve conflicts against this app-server before supplying the override.
+  // Use individual dotted `mcp_servers.<name>` keys rather than a nested
+  // `mcp_servers` table: Codex's config layer merge replaces CLI `-c`
+  // `mcp_servers.*` entries (Cafe management/scheduling/visualization) when a
+  // nested `mcp_servers` table is sent on `thread/start` or `thread/resume`.
   if (input.computerUse && input.runtimeMode === "full-access") {
-    threadConfig.mcp_servers = { cua_repl: input.computerUse };
+    threadConfig["mcp_servers.cua_repl"] = input.computerUse;
+  }
+  for (const server of input.globalMcpServers ?? []) {
+    if (server.transport === "stdio") {
+      threadConfig[`mcp_servers.${server.name}`] = {
+        command: server.command,
+        args: [...server.args],
+        ...(Object.keys(server.env).length > 0 ? { env: { ...server.env } } : {}),
+        enabled: true,
+        required: false,
+        startup_timeout_sec: 15,
+        tool_timeout_sec: 60,
+      };
+    } else {
+      threadConfig[`mcp_servers.${server.name}`] = {
+        url: server.url,
+        ...(Object.keys(server.headers).length > 0 ? { http_headers: { ...server.headers } } : {}),
+        enabled: true,
+        required: false,
+        startup_timeout_sec: 15,
+        tool_timeout_sec: 60,
+      };
+    }
   }
   if (input.codexContextWindowOverride !== undefined) {
     // 0.162.1 config_manager.rs loads baseline config plus these overrides.
@@ -2963,6 +2991,7 @@ const requestCodexThreadOpen = <M extends CodexThreadOpenMethod>(
 
 export const openCodexThread = (input: {
   readonly computerUse?: ComputerUseRegistration | undefined;
+  readonly globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding> | undefined;
   readonly customInstructions?: string | undefined;
   readonly client: CodexThreadOpenClient;
   readonly threadId: ThreadId;
@@ -2992,6 +3021,7 @@ export const openCodexThread = (input: {
     );
   const startParams = buildThreadStartParams({
     computerUse: input.computerUse,
+    globalMcpServers: input.globalMcpServers,
     cwd: input.cwd,
     runtimeMode: input.runtimeMode,
     model: input.requestedModel,
@@ -5338,7 +5368,15 @@ export function sanitizeCodexProtocolDiagnosticPayload(input: {
     method === "config/read" ||
     method === "configRequirements/read" ||
     ((method === "thread/start" || method === "thread/resume") &&
-      readRecord(readRecord(payload?.params)?.config)?.mcp_servers !== undefined) ||
+      (() => {
+        const threadConfigRecord = readRecord(readRecord(payload?.params)?.config);
+        return (
+          threadConfigRecord !== undefined &&
+          Object.keys(threadConfigRecord).some(
+            (key) => key === "mcp_servers" || key.startsWith("mcp_servers."),
+          )
+        );
+      })()) ||
     (!method && payload && ("result" in payload || "error" in payload))
   ) {
     // Methodless responses cannot safely be attributed without the private
@@ -9542,8 +9580,26 @@ export const makeCodexSessionRuntime = (
           client.request("mcpServer/tool/call", params),
         );
       }
+      const admittedGlobalMcpServers =
+        options.globalMcpServers && options.globalMcpServers.length > 0
+          ? yield* client.request("config/read", { cwd: options.cwd }).pipe(
+              Effect.timeout("3 seconds"),
+              Effect.map(({ config }) => {
+                const nativeServers = readRecord(config.mcp_servers);
+                return options.globalMcpServers!.filter(
+                  (entry) => !nativeServers || !Object.hasOwn(nativeServers, entry.name),
+                );
+              }),
+              Effect.catch(() =>
+                Effect.logWarning("codex.global-mcp.config-preflight-failed").pipe(
+                  Effect.as(options.globalMcpServers!),
+                ),
+              ),
+            )
+          : undefined;
       const opened = yield* openCodexThread({
         computerUse,
+        globalMcpServers: admittedGlobalMcpServers,
         client,
         threadId: options.threadId,
         runtimeMode: options.runtimeMode,

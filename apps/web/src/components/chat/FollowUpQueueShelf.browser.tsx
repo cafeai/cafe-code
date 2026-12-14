@@ -7,6 +7,8 @@ import { render } from "vitest-browser-react";
 import { FollowUpQueueShelf } from "./ChatComposer";
 import { getUiLocale, setUiLocale } from "@cafecode/shared/i18n";
 import { useUiLocale } from "~/i18n";
+import { applyAppAccentColor, applySidebarAccentColor } from "../../themeAccent";
+import { createScopedBrowserRender } from "../scopedRender.browser.fixture";
 import {
   createQueuedFollowUpFeedback,
   formatQueuedFollowUpFeedback,
@@ -596,4 +598,118 @@ describe("FollowUpQueueShelf", () => {
       host.remove();
     }
   });
+
+  it.for(["light", "dark"] as const)(
+    "derives queue shelf, star dots, and steer button colors from theme accent in %s mode",
+    async (theme, context) => {
+      const scoped = createScopedBrowserRender(context);
+      const root = document.documentElement;
+      const wasDark = root.classList.contains("dark");
+      const hadNoTransitions = root.classList.contains("no-transitions");
+      const previousPrimary = root.style.getPropertyValue("--primary");
+      const previousRing = root.style.getPropertyValue("--ring");
+      const previousSidebarAccent = root.style.getPropertyValue("--cafe-sidebar-accent");
+
+      root.classList.toggle("dark", theme === "dark");
+      root.classList.add("no-transitions");
+
+      try {
+        await scoped.render(
+          <FollowUpQueueShelf
+            items={[
+              {
+                id: "queued-accent-1",
+                preview: "Respect the active color scheme",
+                promptText: "Respect the active color scheme",
+                images: [],
+                queuedAt: "2026-05-22T00:00:00.000Z",
+                expanded: false,
+                canExpand: false,
+                blockedReason: null,
+              },
+            ]}
+            actionLabel="Send"
+            actionTitle="Send message"
+            onToggleExpanded={vi.fn()}
+            onAction={vi.fn()}
+            onRemove={vi.fn()}
+            onClear={vi.fn()}
+            onExpandImage={vi.fn()}
+          />,
+        );
+
+        const shelf = document.querySelector<HTMLElement>('[data-cafe-followup-queue="true"]')!;
+        const sendButton = page.getByRole("button", { name: "Send", exact: true });
+        const clearButton = page.getByRole("button", { name: "Clear", exact: true });
+        const sendElement = sendButton.element() as HTMLButtonElement;
+
+        const readShelfAndHover = async (accent: string) => {
+          applySidebarAccentColor(accent);
+          applyAppAccentColor(accent, theme);
+
+          await scoped.run(() => clearButton.hover());
+          const unhoveredStyle = getComputedStyle(sendElement);
+          const unhoveredColor = unhoveredStyle.color;
+          const unhoveredBackgroundColor = unhoveredStyle.backgroundColor;
+
+          const shelfBackground = getComputedStyle(shelf).backgroundImage;
+          const starsBackground = getComputedStyle(shelf, "::before").backgroundImage;
+          const sheenBackground = getComputedStyle(shelf, "::after").backgroundImage;
+
+          await scoped.run(() => sendButton.hover());
+          const hoveredStyle = getComputedStyle(sendElement);
+          const hoverColor = hoveredStyle.color;
+          const hoverBackgroundColor = hoveredStyle.backgroundColor;
+
+          return {
+            shelfBackground,
+            starsBackground,
+            sheenBackground,
+            unhoveredColor,
+            unhoveredBackgroundColor,
+            hoverColor,
+            hoverBackgroundColor,
+          };
+        };
+
+        const red = await readShelfAndHover("#e66e6c");
+        const green = await readShelfAndHover("#24b373");
+
+        expect(red.shelfBackground).not.toBe("none");
+        expect(red.starsBackground).not.toBe("none");
+        expect(red.sheenBackground).not.toBe("none");
+        expect(green.shelfBackground).not.toBe("none");
+        expect(green.starsBackground).not.toBe("none");
+        expect(green.sheenBackground).not.toBe("none");
+
+        expect(red.shelfBackground).not.toBe(green.shelfBackground);
+        expect(red.starsBackground).not.toBe(green.starsBackground);
+        expect(red.sheenBackground).not.toBe(green.sheenBackground);
+
+        expect(red.hoverColor).not.toBe(red.unhoveredColor);
+        expect(red.hoverBackgroundColor).not.toBe(red.unhoveredBackgroundColor);
+        expect(red.hoverBackgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+
+        expect(green.hoverColor).not.toBe(green.unhoveredColor);
+        expect(green.hoverBackgroundColor).not.toBe(green.unhoveredBackgroundColor);
+        expect(green.hoverBackgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+
+        expect(red.hoverColor).not.toBe(green.hoverColor);
+        expect(red.hoverBackgroundColor).not.toBe(green.hoverBackgroundColor);
+      } finally {
+        await scoped.cleanup();
+        root.classList.toggle("dark", wasDark);
+        root.classList.toggle("no-transitions", hadNoTransitions);
+        if (previousPrimary) root.style.setProperty("--primary", previousPrimary);
+        else root.style.removeProperty("--primary");
+        if (previousRing) root.style.setProperty("--ring", previousRing);
+        else root.style.removeProperty("--ring");
+        if (previousSidebarAccent) {
+          root.style.setProperty("--cafe-sidebar-accent", previousSidebarAccent);
+        } else {
+          root.style.removeProperty("--cafe-sidebar-accent");
+        }
+      }
+    },
+  );
 });

@@ -214,7 +214,10 @@ describe("DirectCircuit", () => {
       const response = await fetchRelayed(viewerSession, "/api/large");
       expect(response.status).toBe(200);
       const body = new Uint8Array(await response.arrayBuffer());
-      expect(body).toEqual(new Uint8Array(largePayload));
+      // Compare every byte and the length in native code. Walking tens of
+      // thousands of indexed properties through a generic deep matcher can
+      // consume most of this test's deadline on a busy runner, before RPC.
+      expect(largePayload.equals(body)).toBe(true);
 
       // Verify outgoing messages never exceeded 16 KiB SCTP chunk size even for >70 KiB responses.
       expect(channels.sentToViewer.length).toBeGreaterThan(4);
@@ -231,7 +234,8 @@ describe("DirectCircuit", () => {
       );
       await rpc.write(rpcMessage);
       const echoed = await rpc.read();
-      expect(echoed).toEqual(rpcMessage);
+      expect(echoed).toBeDefined();
+      expect(Buffer.from(rpcMessage).equals(echoed!)).toBe(true);
       await rpc.finish();
       expect(await rpc.read()).toBeUndefined();
       await rpc.close();

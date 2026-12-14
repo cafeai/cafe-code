@@ -17,6 +17,7 @@ import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { TaskAtriumOverlay } from "../components/atrium/TaskAtriumOverlay";
 import { ThreadSecretsDialogHost } from "../components/ThreadSecretsDialog";
 import { APP_DISPLAY_NAME } from "../branding";
+import { ComposerOutboxProvider } from "../composerOutbox";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { usePrimaryEnvironmentId } from "../environments/primary";
 import {
@@ -47,6 +48,7 @@ import { resolveAndPersistPreferredEditor } from "../editorPreferences";
 import { readLocalApi } from "../localApi";
 import { getLocalShellCapabilities } from "../localCapabilities";
 import { useSettings, useClientSettingsHydrated } from "../hooks/useSettings";
+import { RenderPlugins } from "../renderPlugins/RenderPlugins";
 import {
   hasNonDefaultWorkspaceDeskStructure,
   resolveDeskOpenPolicy,
@@ -222,18 +224,22 @@ function RootRouteView() {
       <WebAppBrandingSync />
       <DeskOpenPolicySync />
       <DeskServerSync />
-      <TaskAtriumOverlay />
-      <ThreadSecretsDialogHost />
-      <AmbianceLayer />
-      <PowerSaveBlockerSync />
-      {primaryEnvironmentAuthenticated ? <ProviderUpdateLaunchNotification /> : null}
-      {primaryEnvironmentAuthenticated ? <ClientPresenceReporter /> : null}
-      {primaryEnvironmentAuthenticated ? <DesktopNotificationWatcher /> : null}
-      <CommandPalette>
-        <AppSidebarLayout>
-          <Outlet />
-        </AppSidebarLayout>
-      </CommandPalette>
+      <RenderPlugins>
+        <TaskAtriumOverlay />
+        <ThreadSecretsDialogHost />
+        <AmbianceLayer />
+        <PowerSaveBlockerSync />
+        {primaryEnvironmentAuthenticated ? <ProviderUpdateLaunchNotification /> : null}
+        {primaryEnvironmentAuthenticated ? <ClientPresenceReporter /> : null}
+        {primaryEnvironmentAuthenticated ? <DesktopNotificationWatcher /> : null}
+        <CommandPalette>
+          <AppSidebarLayout>
+            <ComposerOutboxProvider>
+              <Outlet />
+            </ComposerOutboxProvider>
+          </AppSidebarLayout>
+        </CommandPalette>
+      </RenderPlugins>
     </WorkspaceEnvironmentProvider>
   );
 

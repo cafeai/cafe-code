@@ -1,4 +1,6 @@
 import {
+  DESKTOP_RESTART_BYTE,
+  DESKTOP_RESTART_FD,
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
 } from "@cafecode/contracts";
@@ -29,7 +31,9 @@ import * as DesktopBackendManager from "./DesktopBackendManager.ts";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
+import { DesktopDebugRestart } from "../app/DesktopLifecycle.ts";
 import { DesktopMacKeepAwake } from "../app/DesktopMacKeepAwake.ts";
+import * as DesktopDevicePreferences from "../settings/DesktopDevicePreferences.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 // Native fixture boundary: exercise actual filesystem and host-path identity semantics.
@@ -81,6 +85,7 @@ function makeProcess(options?: {
   readonly isRunning?: Effect.Effect<boolean>;
   readonly progress?: Stream.Stream<Uint8Array>;
   readonly power?: Stream.Stream<Uint8Array>;
+  readonly restart?: Stream.Stream<Uint8Array>;
 }): ChildProcessSpawner.ChildProcessHandle {
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(123),
@@ -92,12 +97,12 @@ function makeProcess(options?: {
     kill: options?.kill ?? (() => Effect.void),
     stdin: Sink.drain,
     getInputFd: () => Sink.drain,
-    getOutputFd: (fd) =>
-      fd === 4
-        ? (options?.progress ?? Stream.empty)
-        : fd === 5
-          ? (options?.power ?? Stream.empty)
-          : Stream.empty,
+    getOutputFd: (fd) => {
+      if (fd === 4) return options?.progress ?? Stream.empty;
+      if (fd === 5) return options?.power ?? Stream.empty;
+      if (fd === DESKTOP_RESTART_FD) return options?.restart ?? Stream.empty;
+      return Stream.empty;
+    },
     unref: Effect.succeed(Effect.void),
   });
 }
@@ -140,6 +145,7 @@ function makeManagerLayer(input: {
   readonly readinessProof?: (token: string, challenge: string) => string | undefined;
   readonly onBootstrap?: (bootstrap: DesktopBackendBootstrapValue) => void;
   readonly macPower?: Context.Service.Shape<typeof DesktopMacKeepAwake>;
+  readonly desktopRestart?: Context.Service.Shape<typeof DesktopDebugRestart>;
 }) {
   // Each layer owns the exact private fd3 opening token of its synthetic child.
   // No module-global secret or mock-only manager input can qualify readiness.
@@ -210,6 +216,8 @@ function makeManagerLayer(input: {
       return DesktopBackendManager.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            DesktopDevicePreferences.layerTest(),
+            Layer.succeed(DesktopDebugRestart, input.desktopRestart ?? {}),
             input.macPower ? Layer.succeed(DesktopMacKeepAwake, input.macPower) : Layer.empty,
             FileSystem.layerNoop({
               exists: () => Effect.succeed(true),
@@ -335,6 +343,135 @@ describe("DesktopBackendManager", () => {
       },
     };
   };
+
+  const daemon = {
+    daemonId: "0123456789abcdef",
+    httpBaseUrl: "http://provider-daemon.local",
+    transport: "ipc",
+    socketPath: "/synthetic/daemon.sock",
+    token: "private-daemon-fixture-token-000000000000",
+  } as const;
+
+  it.effect("grants a restart pipe only to Debug children with a separate provider daemon", () =>
+    Effect.gen(function* () {
+      for (const [profile, separate, enabled] of [
+        ["production", true, true],
+        ["debug", false, true],
+        ["debug", true, false],
+      ] as const) {
+        const ready = yield* Deferred.make<void>();
+        const exit = yield* Deferred.make<void>();
+        const config = profiledConfig(profile);
+        const layer = makeManagerLayer({
+          config: {
+            ...config,
+            bootstrap: {
+              ...config.bootstrap,
+              ...(separate ? { providerDaemon: daemon } : {}),
+              desktopRestartFd: DESKTOP_RESTART_FD,
+            },
+          },
+          desktopRestart: enabled ? { request: Effect.die("unexpected restart") } : {},
+          onBootstrap: (bootstrap) => assert.isUndefined(bootstrap.desktopRestartFd),
+          desktopWindow: {
+            handleBackendReady: Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
+          },
+          spawnerLayer: Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) =>
+              Effect.sync(() => {
+                assert.equal(command._tag, "StandardCommand");
+                if (command._tag === "StandardCommand")
+                  assert.isUndefined(command.options.additionalFds?.fd6);
+                return makeProcess({
+                  exitCode: Deferred.await(exit).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+                  kill: () => Deferred.succeed(exit, undefined).pipe(Effect.asVoid),
+                });
+              }),
+            ),
+          ),
+        });
+        yield* Effect.gen(function* () {
+          const manager = yield* DesktopBackendManager.DesktopBackendManager;
+          yield* manager.start;
+          yield* Deferred.await(ready);
+          yield* manager.stop();
+        }).pipe(Effect.ensuring(Deferred.succeed(exit, undefined)), Effect.provide(layer));
+      }
+    }),
+  );
+
+  it.effect(
+    "accepts exactly one valid restart from the current ready child and fences retirement",
+    () =>
+      Effect.gen(function* () {
+        for (const scenario of ["ready", "malformed", "retiring", "early"] as const) {
+          const ready = yield* Deferred.make<void>();
+          const exit = yield* Deferred.make<void>();
+          const consumed = yield* Deferred.make<void>();
+          const input = yield* Queue.unbounded<Uint8Array>();
+          const config = profiledConfig("debug");
+          const request = Uint8Array.of(DESKTOP_RESTART_BYTE);
+          let calls = 0;
+          const layer = makeManagerLayer({
+            config: { ...config, bootstrap: { ...config.bootstrap, providerDaemon: daemon } },
+            onBootstrap: (bootstrap) =>
+              assert.equal(bootstrap.desktopRestartFd, DESKTOP_RESTART_FD),
+            desktopRestart: {
+              request: Effect.sync(() => {
+                calls++;
+              }),
+            },
+            desktopWindow: {
+              handleBackendReady: Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
+            },
+            httpClientLayer: httpClientLayer((probe) =>
+              Effect.gen(function* () {
+                if (scenario === "early") yield* Deferred.await(consumed);
+                return responseForRequest(probe, 200);
+              }),
+            ),
+            spawnerLayer: Layer.succeed(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make((command) =>
+                Effect.sync(() => {
+                  assert.equal(command._tag, "StandardCommand");
+                  if (command._tag === "StandardCommand")
+                    assert.deepEqual(command.options.additionalFds?.fd6, { type: "output" });
+                  return makeProcess({
+                    restart: Stream.fromQueue(input).pipe(
+                      Stream.ensuring(Deferred.succeed(consumed, undefined)),
+                    ),
+                    exitCode: Deferred.await(exit).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+                    kill: () =>
+                      Effect.gen(function* () {
+                        if (scenario === "retiring") {
+                          yield* Queue.offer(input, request);
+                          yield* Deferred.await(consumed);
+                        }
+                        yield* Deferred.succeed(exit, undefined);
+                      }),
+                  });
+                }),
+              ),
+            ),
+          });
+          yield* Effect.gen(function* () {
+            const manager = yield* DesktopBackendManager.DesktopBackendManager;
+            yield* manager.start;
+            if (scenario === "early") yield* Queue.offer(input, request);
+            yield* Deferred.await(ready);
+            if (scenario === "ready" || scenario === "malformed") {
+              yield* Queue.offer(input, scenario === "ready" ? request : Uint8Array.of(1, 2));
+              yield* Queue.offer(input, request);
+              yield* Deferred.await(consumed);
+            }
+            yield* manager.stop();
+            assert.equal(calls, scenario === "ready" ? 1 : 0);
+          }).pipe(Effect.ensuring(Deferred.succeed(exit, undefined)), Effect.provide(layer));
+        }
+      }),
+  );
 
   it("keeps stale exits and incomplete profile proof inert in the actual exit policy", () => {
     const bootstrap = profiledConfig("debug").bootstrap;
@@ -1051,6 +1188,7 @@ describe("DesktopBackendManager", () => {
         assert.isTrue(isBackendReadinessValue(receivedBootstrap.desktopReadinessToken));
         assert.deepEqual(receivedBootstrap, {
           ...configWithObservability,
+          desktopPluginFds: [7, 8],
           desktopReadinessToken: receivedBootstrap.desktopReadinessToken,
           startupProgressFd: 4,
         });

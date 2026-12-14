@@ -17,6 +17,8 @@ import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
 import { page, userEvent } from "vitest/browser";
 import { ChatPaneContext } from "../../chatPaneContext";
+import { optimizeComposerImageFile } from "../../attachments/imageOptimization";
+import { IMAGE_OPTIMIZE_TARGET_BYTES } from "../../attachments/providerImagePolicy";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import "../../index.css";
 import { applyInterfaceScalePercent } from "../../interfaceScale";
@@ -1695,5 +1697,218 @@ describe("provider-specific composer menu actions", () => {
         throw failure;
       }
     });
+  });
+
+  it("reports provider attachment validation errors and auto-optimizes oversized PNG screenshots", async (context) => {
+    const owner = createComposerOwner(context, "composer-controls");
+    await owner.run(async () => {
+      const geminiInstance = ProviderInstanceId.make("gemini");
+      const axiomInstance = ProviderInstanceId.make("axiom");
+      const geminiProvider = provider("gemini", geminiInstance, "Gemini");
+      const axiomProvider = provider("axiom", axiomInstance, "Axiom");
+      const geminiThread = {
+        ...thread("composer-attachment-chat"),
+        modelSelection: createModelSelection(geminiInstance, "gemini-4-neon"),
+        session: {
+          provider: ProviderDriverKind.make("gemini"),
+          providerInstanceId: geminiInstance,
+          status: "ready" as const,
+          orchestrationStatus: "ready" as const,
+          createdAt,
+          updatedAt: createdAt,
+          subagentRuntimeId: "fixture-runtime",
+        },
+      };
+      const geminiRef = { environmentId, threadId: geminiThread.id };
+      const setThreadError = vi.fn();
+
+      await using fixture = await mountComposer(
+        1100,
+        {
+          activeThread: geminiThread,
+          activeThreadId: geminiThread.id,
+          routeThreadRef: geminiRef,
+          composerDraftTarget: geminiRef,
+          activeThreadModelSelection: geminiThread.modelSelection,
+          lockedProvider: ProviderDriverKind.make("gemini"),
+          providerStatuses: [...providers, geminiProvider, axiomProvider],
+          setThreadError,
+        },
+        owner,
+      );
+
+      const fileInput = fixture.host.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const attachFiles = (files: File[]) => {
+        const transfer = new DataTransfer();
+        for (const file of files) transfer.items.add(file);
+        fileInput.files = transfer.files;
+        fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+
+      // 1. GIFs are rejected on Gemini with actionable format feedback.
+      attachFiles([new File([new Uint8Array(64)], "clip.gif", { type: "image/gif" })]);
+      await owner.observe("assertion", () =>
+        vi.waitFor(() => {
+          expect(setThreadError).toHaveBeenLastCalledWith(
+            geminiThread.id,
+            "'clip.gif' uses an image format not supported by this provider. Use PNG, JPEG, or WebP.",
+          );
+        }),
+      );
+
+      // 2. Oversized Retina PNG (>3.5 MiB) is optimized to WebP and attached cleanly.
+      const canvas = document.createElement("canvas");
+      canvas.width = 1400;
+      canvas.height = 1400;
+      let largePng: File;
+      try {
+        const ctx = canvas.getContext("2d")!;
+        const imageData = ctx.createImageData(1400, 1400);
+        for (let offset = 0; offset < imageData.data.byteLength; offset += 65_536) {
+          crypto.getRandomValues(
+            imageData.data.subarray(offset, Math.min(offset + 65_536, imageData.data.byteLength)),
+          );
+        }
+        for (let i = 3; i < imageData.data.byteLength; i += 4) {
+          imageData.data[i] = 255;
+        }
+        ctx.putImageData(imageData, 0, 0);
+        const blob = await new Promise<Blob>((resolve, reject) =>
+          canvas.toBlob(
+            (encoded) => (encoded ? resolve(encoded) : reject(new Error("no png"))),
+            "image/png",
+          ),
+        );
+        largePng = new File([blob], "retina-shot.png", { type: "image/png" });
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      expect(largePng.size).toBeGreaterThan(3.5 * 1024 * 1024);
+
+      setThreadError.mockClear();
+      attachFiles([largePng]);
+      await owner.observe("assertion", () =>
+        vi.waitFor(() => {
+          const images = useComposerDraftStore.getState().getComposerDraft(geminiRef)?.images ?? [];
+          expect(images).toHaveLength(1);
+          expect(images[0]?.mimeType).toBe("image/webp");
+          expect(images[0]?.name).toBe("retina-shot.webp");
+          expect(images[0]?.sizeBytes).toBeLessThanOrEqual(3.5 * 1024 * 1024);
+          expect(setThreadError).toHaveBeenLastCalledWith(geminiThread.id, null);
+        }),
+      );
+
+      // 3. Unoptimizable >5 MiB image on Axiom reports Axiom's 5MB limit.
+      const axiomThread = {
+        ...thread("composer-axiom-chat"),
+        modelSelection: createModelSelection(axiomInstance, "grok-code-fast-1"),
+        session: {
+          provider: ProviderDriverKind.make("axiom"),
+          providerInstanceId: axiomInstance,
+          status: "ready" as const,
+          orchestrationStatus: "ready" as const,
+          createdAt,
+          updatedAt: createdAt,
+          subagentRuntimeId: "fixture-runtime",
+        },
+      };
+      const axiomRef = { environmentId, threadId: axiomThread.id };
+      await owner.observe("render", () =>
+        fixture.update({
+          activeThread: axiomThread,
+          activeThreadId: axiomThread.id,
+          routeThreadRef: axiomRef,
+          composerDraftTarget: axiomRef,
+          activeThreadModelSelection: axiomThread.modelSelection,
+          lockedProvider: ProviderDriverKind.make("axiom"),
+        }),
+      );
+      attachFiles([
+        new File([new Uint8Array(5 * 1024 * 1024 + 1)], "huge.gif", { type: "image/gif" }),
+      ]);
+      await owner.observe("assertion", () =>
+        vi.waitFor(() => {
+          expect(setThreadError).toHaveBeenLastCalledWith(
+            axiomThread.id,
+            "'huge.gif' exceeds the 5MB attachment limit.",
+          );
+        }),
+      );
+    });
+  });
+
+  it("optimizes oversized static PNGs directly to decodable WebP while leaving GIFs and small PNGs untouched", async () => {
+    const makePng = async (width: number, height: number, name: string) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      try {
+        const ctx = canvas.getContext("2d")!;
+        const imageData = ctx.createImageData(width, height);
+        for (let offset = 0; offset < imageData.data.byteLength; offset += 65_536) {
+          crypto.getRandomValues(
+            imageData.data.subarray(offset, Math.min(offset + 65_536, imageData.data.byteLength)),
+          );
+        }
+        for (let i = 3; i < imageData.data.byteLength; i += 4) {
+          imageData.data[i] = 255;
+        }
+        ctx.putImageData(imageData, 0, 0);
+        const blob = await new Promise<Blob>((resolve, reject) =>
+          canvas.toBlob(
+            (encoded) => (encoded ? resolve(encoded) : reject(new Error("no png"))),
+            "image/png",
+          ),
+        );
+        return new File([blob], name, { type: "image/png" });
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+
+    const largePng = await makePng(1400, 1400, "retina-screen.png");
+    expect(largePng.size).toBeGreaterThan(IMAGE_OPTIMIZE_TARGET_BYTES);
+    const optimized = await optimizeComposerImageFile(largePng, {
+      targetMaxBytes: IMAGE_OPTIMIZE_TARGET_BYTES,
+      hardMaxBytes: 5 * 1024 * 1024,
+      allowedMimeTypes: new Set(["image/png", "image/jpeg", "image/webp"]),
+    });
+    expect(optimized.optimized).toBe(true);
+    expect(optimized.file.type).toBe("image/webp");
+    expect(optimized.file.name).toBe("retina-screen.webp");
+    expect(optimized.file.size).toBeGreaterThan(0);
+    expect(optimized.file.size).toBeLessThanOrEqual(IMAGE_OPTIMIZE_TARGET_BYTES);
+    const decoded = await createImageBitmap(optimized.file);
+    try {
+      expect(decoded.width).toBeGreaterThan(0);
+      expect(decoded.height).toBeGreaterThan(0);
+    } finally {
+      decoded.close();
+    }
+
+    const smallPng = await makePng(64, 64, "small.png");
+    expect(smallPng.size).toBeLessThanOrEqual(IMAGE_OPTIMIZE_TARGET_BYTES);
+    const smallResult = await optimizeComposerImageFile(smallPng, {
+      targetMaxBytes: IMAGE_OPTIMIZE_TARGET_BYTES,
+      hardMaxBytes: 5 * 1024 * 1024,
+      allowedMimeTypes: new Set(["image/png", "image/jpeg", "image/webp"]),
+    });
+    expect(smallResult.optimized).toBe(false);
+    expect(smallResult.file).toBe(smallPng);
+
+    const largeGif = new File(
+      [new Uint8Array(IMAGE_OPTIMIZE_TARGET_BYTES + 4096)],
+      "animated.gif",
+      { type: "image/gif" },
+    );
+    const gifResult = await optimizeComposerImageFile(largeGif, {
+      targetMaxBytes: IMAGE_OPTIMIZE_TARGET_BYTES,
+      hardMaxBytes: 10 * 1024 * 1024,
+      allowedMimeTypes: new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]),
+    });
+    expect(gifResult.optimized).toBe(false);
+    expect(gifResult.file).toBe(largeGif);
   });
 });

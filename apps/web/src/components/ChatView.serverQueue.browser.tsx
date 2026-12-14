@@ -10,6 +10,7 @@ import {
   type OrchestrationReadModel,
   ProviderDriverKind,
   ProviderInstanceId,
+  ThreadId,
   TurnId,
 } from "@cafecode/contracts";
 import { createModelCapabilities, createModelSelection } from "@cafecode/shared/model";
@@ -17,6 +18,12 @@ import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 
+import { useComposerDraftStore } from "../composerDraftStore";
+import {
+  __resetEnvironmentApiOverridesForTests,
+  __setEnvironmentApiOverrideForTests,
+  readEnvironmentApi,
+} from "../environmentApi";
 import { createFollowUpQueuePersistence } from "./chat/followUpQueuePersistence";
 import { createChatViewCallerOwner } from "./chatViewCallerOwner.test.fixture";
 import {
@@ -32,6 +39,7 @@ import {
   rpcHarness,
   type TestFixture,
   THREAD_ID,
+  THREAD_REF,
   waitForComposerEditor,
   waitForElement,
   worker,
@@ -109,6 +117,295 @@ function makeServerQueuedItem(
 
 describe("ChatView server-side follow-up queue", () => {
   registerChatViewBrowserHooks();
+
+  it.for(["manual retry", "matching projection"] as const)(
+    "keeps one queue identity after reconnect exhaustion and a tab switch (%s)",
+    async (recovery, context) => {
+      let restore: (() => void) | undefined;
+      const owner = createChatViewCallerOwner(context, mountChatView, {
+        label: "reconnect-exhaustion",
+        afterUnmount: () => {
+          restore?.();
+          __resetEnvironmentApiOverridesForTests();
+        },
+      });
+      await owner.run(async () => {
+        const base = createSnapshotForTargetUser({
+          targetMessageId: MessageId.make("unconfirmed-queue-source"),
+          targetText: "Active work",
+          sessionStatus: "running",
+          history: "essential",
+        });
+        const turnId = TurnId.make("unconfirmed-queue-turn");
+        const first = {
+          ...base.threads[0]!,
+          latestTurn: {
+            turnId,
+            state: "running" as const,
+            requestedAt: isoAt(0),
+            startedAt: isoAt(0),
+            completedAt: null,
+            assistantMessageId: null,
+          },
+          session: { ...base.threads[0]!.session!, activeTurnId: turnId },
+        };
+        const otherId = ThreadId.make("unconfirmed-queue-other");
+        await owner.mount({
+          viewport: DEFAULT_VIEWPORT,
+          snapshot: { ...base, threads: [first, { ...first, id: otherId, title: "Other chat" }] },
+          configureFixture: (fixture) => enableServerFollowUpQueueCapability(fixture),
+          resolveRpc: (body) =>
+            body._tag === ORCHESTRATION_WS_METHODS.dispatchCommand ? { sequence: 3 } : undefined,
+        });
+
+        // Simulate only exhaustion of the existing exact-command transport
+        // retries. The subsequent user gesture still runs the actual RPC.
+        const api = readEnvironmentApi(LOCAL_ENVIRONMENT_ID)!;
+        const dispatch = api.orchestration.dispatchCommand;
+        let firstAttempt = true;
+        const spy = vi
+          .spyOn(api.orchestration, "dispatchCommand")
+          .mockImplementation(async (command) => {
+            if (command.type === "thread.follow-up.enqueue" && firstAttempt) {
+              firstAttempt = false;
+              throw new Error("SocketCloseError: 1006");
+            }
+            return dispatch(command);
+          });
+        restore = () => spy.mockRestore();
+        __setEnvironmentApiOverrideForTests(LOCAL_ENVIRONMENT_ID, api);
+        const attempts = () =>
+          spy.mock.calls
+            .map(([command]) => command)
+            .filter((command) => command.type === "thread.follow-up.enqueue");
+        const text = "Only queue this once";
+        const editor = page.getByTestId("composer-editor");
+        const submit = page.getByRole("button", { name: "Queue message", exact: true });
+        const warning = page.getByText("Queue delivery is unconfirmed.", { exact: true });
+        await owner.own("editor", () => waitForComposerEditor());
+        await owner.own("draft", () => editor.fill(text));
+        await owner.own("send", () => submit.click());
+        await owner.own("exhaustion", () => expect.element(warning).toBeVisible());
+        const original = attempts()[0]!;
+        expect(original).toMatchObject({ promptText: text, threadId: THREAD_ID });
+        await owner.own("second-row", () => page.getByTestId(`thread-row-${otherId}`).click());
+        await owner.own("closed", () => expect.element(warning).not.toBeInTheDocument());
+        await owner.own("first-row", () => page.getByTestId(`thread-row-${THREAD_ID}`).click());
+        await owner.own("reopen", () => expect.element(warning).toBeVisible());
+        await owner.own("draft", () => expect.element(editor).toHaveTextContent(text));
+        expect(attempts()).toHaveLength(1);
+        if (recovery === "manual retry") {
+          await owner.own("send", () => submit.click());
+          await owner.own("ack", () => expect.element(warning).not.toBeInTheDocument());
+          expect(attempts()).toHaveLength(2);
+          expect(attempts()[1]).toBe(original);
+          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt ?? "").toBe(
+            "",
+          );
+          return;
+        }
+
+        // Identical text from a different item cannot settle the held request.
+        const publish = (sequence: number, id: string) => {
+          owner.assertActive();
+          rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+            kind: "snapshot",
+            snapshot: {
+              snapshotSequence: sequence,
+              thread: {
+                ...first,
+                queuedFollowUps: [makeServerQueuedItem(id, 0, { promptText: text })],
+              },
+            },
+          });
+        };
+        publish(2, "unrelated-item");
+        await owner.own("canonical", () =>
+          expect.element(page.getByText("1 message queued", { exact: true })).toBeVisible(),
+        );
+        expect(warning.query()).not.toBeNull();
+        const newerDraft = "Keep this later instruction";
+        owner.assertActive();
+        useComposerDraftStore.getState().setPrompt(THREAD_REF, newerDraft);
+        await owner.own("draft", () => expect.element(editor).toHaveTextContent(newerDraft));
+        publish(3, original.itemId);
+        await owner.own("canonical", () => expect.element(warning).not.toBeInTheDocument());
+        expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(
+          newerDraft,
+        );
+        expect(attempts()).toHaveLength(1);
+      });
+    },
+  );
+
+  it.for(["older", "unknown"] as const)(
+    "keeps a restored edit with an %s revision from replacing a newer server message",
+    async (version, context) => {
+      const owner = createChatViewCallerOwner(context, mountChatView, {
+        label: "live-account-queue",
+      });
+      await owner.run(async () => {
+        const base = createSnapshotForTargetUser({
+          targetMessageId: MessageId.make("stale-edit"),
+          targetText: "Existing chat",
+          sessionStatus: "running",
+          history: "essential",
+        });
+        const item = makeServerQueuedItem("restored", 0, {
+          revision: 2,
+          promptText: "Remote update",
+        });
+        const store = useComposerDraftStore.getState();
+        store.setPrompt(THREAD_REF, "Parked draft");
+        store.beginQueueEdit(THREAD_REF, item.id, {
+          prompt: "My older edit",
+          images: [],
+          files: [],
+          modelSelection: item.modelSelection,
+          ...(version === "older" ? { queueEditingRevision: 1 } : {}),
+        });
+        await owner.mount({
+          viewport: DEFAULT_VIEWPORT,
+          snapshot: { ...base, threads: [{ ...base.threads[0]!, queuedFollowUps: [item] }] },
+          configureFixture: (fixture) => enableServerFollowUpQueueCapability(fixture),
+          resolveRpc: (body) =>
+            body._tag === ORCHESTRATION_WS_METHODS.setFollowUpEditHold ? null : undefined,
+        });
+        await owner.own("editor", () => waitForComposerEditor());
+        await owner.own("save", () => page.getByRole("button", { name: "Save to queue" }).click());
+        await owner.own("ack", () =>
+          expect.element(page.getByText(/This queued message may have changed/)).toBeVisible(),
+        );
+        expect(wsRequests.some((body) => body.type === "thread.follow-up.update")).toBe(false);
+        expect(store.getComposerDraft(THREAD_REF)?.prompt).toBe("My older edit");
+      });
+    },
+  );
+
+  it("saves only the submitted queue edit and keeps later input for an explicit second save", async (context) => {
+    let release!: () => void;
+    const held = new Promise<{ sequence: number }>((resolve) => {
+      release = () => resolve({ sequence: 2 });
+    });
+    const owner = createChatViewCallerOwner(context, mountChatView, {
+      label: "live-account-queue",
+      beforeDrain: release,
+    });
+    await owner.run(async () => {
+      const base = createSnapshotForTargetUser({
+        targetMessageId: MessageId.make("late-save-source"),
+        targetText: "Existing chat",
+        sessionStatus: "running",
+        history: "essential",
+      });
+      const item = makeServerQueuedItem("late-save-item", 0);
+      const turnId = TurnId.make("late-save-turn");
+      const thread = {
+        ...base.threads[0]!,
+        latestTurn: {
+          turnId,
+          state: "running" as const,
+          requestedAt: isoAt(0),
+          startedAt: isoAt(0),
+          completedAt: null,
+          assistantMessageId: null,
+        },
+        session: { ...base.threads[0]!.session!, activeTurnId: turnId },
+        queuedFollowUps: [item],
+      };
+      await owner.mount({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: { ...base, threads: [thread] },
+        configureFixture: (fixture) => enableServerFollowUpQueueCapability(fixture),
+        resolveRpc: (body) => {
+          if (body._tag === ORCHESTRATION_WS_METHODS.setFollowUpEditHold) return null;
+          if (body.type === "thread.follow-up.update") {
+            return body.expectedRevision === 1 ? held : { sequence: 3 };
+          }
+          return undefined;
+        },
+      });
+      const editor = page.getByTestId("composer-editor");
+      const save = page.getByRole("button", { name: "Save to queue" });
+      const updates = () =>
+        wsRequests.filter(
+          (body) => body.type === "thread.follow-up.update" && body.itemId === item.id,
+        );
+      const parked = "My parked draft";
+      const earlier = "Earlier change";
+      const later = "Later change";
+      await owner.own("editor", () => waitForComposerEditor());
+      await owner.own("draft", () => editor.fill(parked));
+      await owner.own("controls", () =>
+        page.getByRole("button", { name: "Edit queued message" }).click(),
+      );
+      await owner.own("editor", () => expect.element(editor).toHaveTextContent(item.promptText));
+      owner.assertActive();
+      useComposerDraftStore.getState().setPrompt(THREAD_REF, earlier);
+      await owner.own("editor", () => expect.element(editor).toHaveTextContent(earlier));
+      await owner.own("save", () => save.click());
+      await owner.own("request", () =>
+        vi.waitFor(() =>
+          expect(updates()).toMatchObject([
+            { itemId: item.id, expectedRevision: 1, promptText: earlier },
+          ]),
+        ),
+      );
+      const attachment = {
+        type: "file" as const,
+        id: "late-save-doc",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 4,
+      };
+      owner.assertActive();
+      const store = useComposerDraftStore.getState();
+      store.setPrompt(THREAD_REF, later);
+      store.setFiles(THREAD_REF, [
+        {
+          id: attachment.id,
+          name: attachment.name,
+          mimeType: attachment.mimeType,
+          sizeBytes: attachment.sizeBytes,
+          environmentId: LOCAL_ENVIRONMENT_ID,
+          targetThreadId: THREAD_ID,
+          status: "ready",
+          attachment,
+        },
+      ]);
+      await owner.own("draft", () => expect.element(editor).toHaveTextContent(later));
+      owner.assertActive();
+      rpcHarness.emitStreamValue(ORCHESTRATION_WS_METHODS.subscribeThread, {
+        kind: "snapshot",
+        snapshot: {
+          snapshotSequence: 2,
+          thread: { ...thread, queuedFollowUps: [{ ...item, promptText: earlier, revision: 2 }] },
+        },
+      });
+      release();
+      await owner.own("ack", () =>
+        vi.waitFor(() =>
+          expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)).toMatchObject({
+            queueEditingItemId: item.id,
+            queueEditingRevision: 2,
+            prompt: later,
+            files: [{ attachment }],
+          }),
+        ),
+      );
+      expect(updates()).toHaveLength(1);
+      await owner.own("save", () => save.click());
+      await owner.own("ack", () => expect.element(save).not.toBeInTheDocument());
+      expect(updates()).toHaveLength(2);
+      expect(updates()[1]).toMatchObject({
+        itemId: item.id,
+        expectedRevision: 2,
+        promptText: later,
+        attachments: [attachment],
+      });
+      expect(useComposerDraftStore.getState().getComposerDraft(THREAD_REF)?.prompt).toBe(parked);
+    });
+  });
 
   it("enqueues onto the server when running without client-side auto-dispatch on settle", async (context) => {
     const turnId = TurnId.make("turn-server-queue-running");

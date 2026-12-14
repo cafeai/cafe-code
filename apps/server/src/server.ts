@@ -1,5 +1,8 @@
 import { httpSecurityLayer } from "./httpSecurity.ts";
 import { ManagementSessionRuntimeLive } from "./mcp/sessionRuntime.ts";
+import { GlobalMcpProxyRuntimeLive } from "./mcp/remoteMcpProxy.ts";
+import { GlobalMcpServiceLive } from "./mcp/GlobalMcpService.ts";
+import { globalMcpOAuthCallbackRouteLayer } from "./mcp/globalMcpOAuthHttp.ts";
 import { SchedulingSessionRuntimeLive } from "./scheduledFollowups/sessionRuntime.ts";
 import { VisualizationSessionRuntimeLive } from "./visualizations/sessionRuntime.ts";
 import { VisualizationArtifactsLive } from "./visualizations/service.ts";
@@ -32,6 +35,8 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerConfig } from "./config.ts";
 import { startDesktopPowerState } from "./desktopPowerState.ts";
+import { DesktopPluginsLive } from "./desktopPlugins.ts";
+import { DesktopRestartLive } from "./desktopRestart.ts";
 import { fileAttachmentRouteLayer } from "./fileAttachmentHttp.ts";
 import { ChatImagesLive } from "./chatImages/service.ts";
 import { ChatImagePublicationLive } from "./chatImages/reactor.ts";
@@ -180,7 +185,6 @@ const ReactorLayerLive = Layer.empty.pipe(
   Layer.provideMerge(ProviderRuntimeIngestionLive),
   Layer.provideMerge(ProviderCommandReactorLive),
   Layer.provideMerge(ThreadDeletionReactorLive),
-  Layer.provideMerge(FollowUpQueueReactorLive),
   Layer.provideMerge(NotificationCoordinatorLive),
   Layer.provideMerge(NativePushRegistryLive),
   Layer.provideMerge(FcmPushTransportLive),
@@ -188,6 +192,8 @@ const ReactorLayerLive = Layer.empty.pipe(
   Layer.provideMerge(ThreadReadStateLive),
   Layer.provideMerge(WebPushNotificationsLive),
   Layer.provideMerge(ScheduledFollowupsLive),
+  // The scheduler and orchestration share the same queue worker and holds.
+  Layer.provideMerge(FollowUpQueueReactorLive),
   Layer.provideMerge(RuntimeReceiptBusLive),
   // Self-starting daemon: forks a consumer of ProviderService.streamEvents that merges
   // Claude's `rate_limit_event`-sourced usage windows into the provider snapshot.
@@ -295,6 +301,7 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
       ManagementSessionRuntimeLive,
+      GlobalMcpProxyRuntimeLive,
       SchedulingSessionRuntimeLive,
       VisualizationSessionRuntimeLive,
     ),
@@ -383,6 +390,7 @@ export const makeRoutesLayer = Layer.mergeAll(
   brandingSidebarImageUploadRouteLayer,
   clientDebugLogRouteLayer,
   cafeMcpRouteLayer,
+  globalMcpOAuthCallbackRouteLayer,
   schedulingMcpRouteLayer,
   visualizationMcpRouteLayer,
   orchestrationDispatchRouteLayer,
@@ -400,7 +408,11 @@ export const makeRoutesLayer = Layer.mergeAll(
   nativePushRegisterRouteLayer,
   nativePushUnregisterRouteLayer,
   websocketRpcRouteLayer.pipe(Layer.provide(DictationLayerLive)),
-).pipe(Layer.provide(httpSecurityLayer), Layer.provide(browserApiCorsLayer));
+).pipe(
+  Layer.provide(GlobalMcpServiceLive),
+  Layer.provide(httpSecurityLayer),
+  Layer.provide(browserApiCorsLayer),
+);
 
 export const makeServerLayer = Layer.unwrap(
   Effect.gen(function* () {
@@ -458,6 +470,7 @@ export const makeServerLayer = Layer.unwrap(
     );
 
     return serverApplicationLayer.pipe(
+      Layer.provide(Layer.merge(DesktopPluginsLive, DesktopRestartLive)),
       Layer.provideMerge(RelayRuntimeLive),
       Layer.provideMerge(RuntimeServicesLive),
       Layer.provideMerge(BrandingImageStoreLive),

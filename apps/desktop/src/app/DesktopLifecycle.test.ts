@@ -433,6 +433,44 @@ describe("DesktopLifecycle", () => {
     }),
   );
 
+  it.effect("binds the MCP relaunch to Debug and leaves active provider sessions running", () =>
+    Effect.gen(function* () {
+      for (const [dataProfile, platform] of [
+        ["production", "darwin"],
+        ["debug", "win32"],
+        ["debug", "darwin"],
+      ] as const) {
+        const harness = yield* makeLifecycleHarness({
+          dataProfile,
+          platform,
+          activeProviderSessionCount: 2,
+        });
+        yield* Effect.gen(function* () {
+          const { request } = yield* DesktopLifecycle.DesktopDebugRestart;
+          if (dataProfile === "production" || platform === "win32") {
+            assert.isUndefined(request);
+            return;
+          }
+          if (!request) throw new Error("Missing Debug relaunch");
+          const shutdown = yield* DesktopLifecycle.DesktopShutdown;
+          yield* request;
+          yield* request;
+          yield* shutdown.awaitRequest;
+          assert.equal(harness.getRelaunchCount(), 0);
+          yield* shutdown.markComplete;
+          assert.equal(yield* Deferred.await(harness.exited), 0);
+          assert.equal(harness.getRelaunchCount(), 1);
+          assert.equal(harness.getProviderDaemonDialogCount(), 0);
+          assert.equal(harness.getProviderDaemonStopCount(), 0);
+        }).pipe(
+          Effect.provide(
+            DesktopLifecycle.layerDebugRestart.pipe(Layer.provideMerge(harness.layer)),
+          ),
+        );
+      }
+    }),
+  );
+
   it.effect("lets only the exact native profile owner perform one graceful relaunch", () =>
     Effect.gen(function* () {
       const harness = yield* makeLifecycleHarness();

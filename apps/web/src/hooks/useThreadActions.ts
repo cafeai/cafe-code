@@ -18,6 +18,7 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 
 import { getFallbackThreadIdAfterDelete } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
+import { retireComposerOutbox } from "../composerOutbox";
 import { useDeskStore } from "../deskStore";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { ensureEnvironmentApi, readEnvironmentApi } from "../environmentApi";
@@ -60,9 +61,6 @@ export function useThreadActions() {
 
   const sidebarThreadSortOrder = useSettings((settings) => settings.sidebarThreadSortOrder);
   const clearComposerDraftForThread = useComposerDraftStore((store) => store.clearDraftThread);
-  const clearProjectDraftThreadById = useComposerDraftStore(
-    (store) => store.clearProjectDraftThreadById,
-  );
   const router = useRouter();
   // A completed destructive command owns its captured chat, not later route
   // intent or a replacement mounted action surface. Retire navigation authority
@@ -503,7 +501,14 @@ export function useThreadActions() {
         }
       }
 
-      await api.orchestration.hardDeleteThread({ threadId: target.threadId });
+      // Only confirmed permanent deletion invalidates an unsent composer.
+      const result = await api.orchestration.hardDeleteThread({ threadId: target.threadId });
+      if (!result.deleted) {
+        throw new Error(
+          uiText("Permanent deletion was not confirmed.", undefined, undefined, uiLocale),
+        );
+      }
+      retireComposerOutbox(target.environmentId, target.threadId);
       clearComposerDraftForThread(target);
       if (opts.refresh !== false) {
         refreshDeletedThreadsForEnvironment(target.environmentId);
@@ -512,6 +517,13 @@ export function useThreadActions() {
     [clearComposerDraftForThread, uiLocale],
   );
 
+  /**
+   * Deleting a chat gives no authority to remove Git files. The active list omits archived
+   * forks, and a sibling selected for Trash can still fail to move. Even the
+   * last visible chat may be restored with its original worktree path. Never
+   * infer filesystem ownership from these rows or remove the checkout as a
+   * side effect of a chat action, including a later permanent purge.
+   */
   const deleteThread = useCallback(
     async (target: ScopedThreadRef, opts: { deletedThreadKeys?: ReadonlySet<string> } = {}) => {
       const api = readEnvironmentApi(target.environmentId);
@@ -540,9 +552,9 @@ export function useThreadActions() {
         return;
       }
       const { thread, threadRef } = resolved;
-      // Capture before any session-stop await. A newer navigation, including
-      // away-and-back to this same URL, must win over this action's eventual
-      // delete ACK. Router locations are immutable snapshots.
+      // Capture before waiting for session stop or deletion. Later navigation,
+      // including away-and-back to this same URL, must win over this
+      // action's eventual delete ACK. Router locations are immutable snapshots.
       const originalNavigationOwner = navigationOwner.current;
       const originalLocation = router.state.location;
       const originalRouteThreadRef = getCurrentRouteThreadRef();
@@ -586,13 +598,8 @@ export function useThreadActions() {
       });
       refreshArchivedThreadsForEnvironment(threadRef.environmentId);
       refreshDeletedThreadsForEnvironment(threadRef.environmentId);
-      clearComposerDraftForThread(threadRef);
-      if (thread.projectId !== null)
-        clearProjectDraftThreadById(
-          scopeProjectRef(threadRef.environmentId, thread.projectId),
-          threadRef,
-        );
-
+      // Moving to Trash is reversible. Keep the draft and any parked queue
+      // edit available for Undo just as for an archived conversation.
       const currentRouteThreadRef = getCurrentRouteThreadRef();
       if (
         wasCurrentChat &&
@@ -603,7 +610,7 @@ export function useThreadActions() {
         currentRouteThreadRef.environmentId === threadRef.environmentId
       ) {
         // The server has acknowledged deletion. Presentation failure must not
-        // strand owned cleanup or the caller's separately confirmed hard purge.
+        // prevent the caller's separately confirmed hard purge.
         // Catch only navigation: mutation failures still reject and are never
         // replayed. Keep the owner checks and navigation invocation synchronous
         // with respect to each other, including a synchronous router refusal.
@@ -633,14 +640,7 @@ export function useThreadActions() {
         } catch {}
       }
     },
-    [
-      clearComposerDraftForThread,
-      clearProjectDraftThreadById,
-      getCurrentRouteThreadRef,
-      router,
-      resolveThreadTarget,
-      sidebarThreadSortOrder,
-    ],
+    [getCurrentRouteThreadRef, router, resolveThreadTarget, sidebarThreadSortOrder, uiLocale],
   );
 
   /**
@@ -762,10 +762,10 @@ export function useThreadActions() {
 
   /**
    * Move chats to Trash (soft delete) immediately, then offer one Undo for
-   * every chat that was moved. The existing worktree-cleanup question, exact
-   * session stop and navigation stay inside `deleteThread`. A missing exact
-   * environment refuses the whole gesture before anything is mutated; a later
-   * failure still offers Undo for the chats already moved, then rejects.
+   * every chat that was moved. The exact session stop and navigation stay
+   * inside `deleteThread`. A missing environment refuses the whole gesture
+   * before anything is mutated. A later failure still offers Undo for the
+   * chats already moved, then rejects.
    */
   const moveThreadsToTrash = useCallback(
     async (targets: readonly ScopedThreadRef[]) => {
@@ -782,8 +782,8 @@ export function useThreadActions() {
           );
         }
       }
-      // A batch tells each deletion about its siblings so fallback navigation
-      // and orphaned-worktree detection never pick another chat being removed.
+      // Exclude batch siblings from fallback navigation only. Until the server
+      // acknowledges each operation, a selected chat can still survive.
       const batch =
         targets.length > 1
           ? { deletedThreadKeys: new Set(targets.map((target) => scopedThreadKey(target))) }

@@ -97,6 +97,8 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
             cafeCodeHome: baseDir,
             desktopReadinessToken,
             desktopPowerStateFd: 5,
+            desktopRestartFd: 6,
+            desktopPluginFds: [7, 8],
           }),
         );
         const resolved = yield* resolveServerConfig(
@@ -122,6 +124,8 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         );
         expect(resolved.desktopBootstrapToken).toBe("desktop-bootstrap-token");
         expect(resolved.desktopPowerStateFd).toBe(mode === "desktop" ? 5 : undefined);
+        expect(resolved.desktopRestartFd).toBe(mode === "desktop" ? 6 : undefined);
+        expect(resolved.desktopPluginFds).toEqual(mode === "desktop" ? [7, 8] : undefined);
       }
     }),
   );
@@ -141,6 +145,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
                 env: {
                   CAFE_CODE_DESKTOP_READINESS_TOKEN: "ab".repeat(32),
                   CAFE_CODE_DESKTOP_POWER_STATE_FD: "5",
+                  CAFE_CODE_DESKTOP_RESTART_FD: "6",
                 },
               }),
             ),
@@ -150,6 +155,8 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       );
       expect(resolved.desktopReadinessToken).toBeUndefined();
       expect(resolved.desktopPowerStateFd).toBeUndefined();
+      expect(resolved.desktopRestartFd).toBeUndefined();
+      expect(resolved.desktopPluginFds).toBeUndefined();
     }),
   );
 

@@ -74,6 +74,7 @@ describe("OrchestrationReactor", () => {
               return Effect.void;
             },
             drain: Effect.void,
+            requestEvaluation: () => Effect.void,
             setEditHold: () => Effect.void,
             releaseConnectionEditHolds: () => Effect.void,
             clearThreadEditHolds: () => Effect.void,

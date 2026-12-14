@@ -34,6 +34,11 @@ const ACTIONS = {
   send_message: "message",
   interrupt_thread: "interrupt",
   set_provider_settings: "updateSettings",
+  list_plugins: "plugins",
+  install_plugin: "installPlugin",
+  set_plugin_enabled: "togglePlugin",
+  remove_plugin: "removePlugin",
+  restart_cafe_code: "restartDesktop",
   restart_provider: "restart",
   restart_provider_and_resume: "restartResume",
   answer_thread_question: "answer",
@@ -256,6 +261,31 @@ export function cafeMcpHistoryTitle({ tool, state }: CafeMcpHistoryAction): stri
     case "updateSettings":
       return uiText(
         "{state, select, running {Updating Cafe Code provider settings} completed {Updated Cafe Code provider settings} other {Could not update Cafe Code provider settings}}",
+        { state },
+      );
+    case "plugins":
+      return uiText(
+        "{state, select, running {Viewing Cafe Code plugins} completed {Viewed Cafe Code plugins} other {Could not view Cafe Code plugins}}",
+        { state },
+      );
+    case "installPlugin":
+      return uiText(
+        "{state, select, running {Installing a Cafe Code plugin} completed {Installed a Cafe Code plugin} other {Could not install a Cafe Code plugin}}",
+        { state },
+      );
+    case "togglePlugin":
+      return uiText(
+        "{state, select, running {Updating a Cafe Code plugin’s enabled state} completed {Updated a Cafe Code plugin’s enabled state} other {Could not update a Cafe Code plugin’s enabled state}}",
+        { state },
+      );
+    case "removePlugin":
+      return uiText(
+        "{state, select, running {Removing a Cafe Code plugin} completed {Removed a Cafe Code plugin} other {Could not remove a Cafe Code plugin}}",
+        { state },
+      );
+    case "restartDesktop":
+      return uiText(
+        "{state, select, running {Requesting Cafe Code desktop restart} completed {Requested Cafe Code desktop restart} other {Could not request Cafe Code desktop restart}}",
         { state },
       );
     case "restart":

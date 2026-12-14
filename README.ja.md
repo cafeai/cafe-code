@@ -12,7 +12,6 @@ _現在のソース版 UI に架空のプロジェクトと会話を表示して
 
 ## Cafe Code を作った理由
 
-Cafe Code は [T3 Code](https://github.com/pingdotgg/t3code) の fork から始まりました。
 多くのエージェントツールは単一ベンダーのアプリに閉じ込めるか、チャット欄にエディター丸ごとをくっつけます。Cafe はどちらも採りません。
 
 - **ネイティブランタイムをそのまま使う。** Codex、Claude Code、Gemini、Grok Build、OpenCode、Axiom と、それぞれのネイティブプロトコル・自分のアカウント・CLI で接続します。各プロバイダー本来のスキル、スラッシュコマンド、サブエージェント、承認フローがそのまま残ります。
@@ -160,6 +159,15 @@ PR を出す前に[ソース開発ガイド](docs/source-development.md)、[ロ�
 <p align="center">
   <img src="./assets/app-icon/cafe-code-app-icon-1024.png" alt="Cafe Code ドット絵マスコット" width="160" />
 </p>
+
+## 経緯
+
+Cafe Code は 2026 年 5 月に [T3 Code](https://github.com/pingdotgg/t3code) (`v0.0.24`) の fork として始まり、その後は構造も機能範囲も大きく異なるアプリへ発展しました。
+
+- **削ぎ落としたワークフロー。** 内蔵ターミナルドロワー、Build/Plan の切替、Cafe 独自の権限ラッパーを廃止し、各プロバイダー本来のルールとライブ承認を正とする Full access の単一ワークフローへ移行しました。
+- **ネイティブランタイムと分離の拡張。** Codex・Claude・OpenCode の実装を大きく見直したうえで、ネイティブの Gemini・Grok Build・Axiom 対応、アカウント別プライベートホーム、クォータ表示、Atrium、Debug/Production データ分離を追加しました。
+- **途切れない実行とリモート接続。** Blue/green デーモンドレイン、永続フォローアップキュー、バックエンドスケジュール実行、macOS クラムシェル作業、WebRTC P2P 自動昇格付きの Noise XX 暗号化リレー、HTTPS と TOTP 二要素認証、端末間通知、Android リモートクライアント試験版を構築しました。
+- **オーケストレーション・セキュリティ・作業環境。** 内蔵の管理 MCP サーバーと折りたたみ可能なエージェントスレッドグループ、Cafe Secrets、インラインのインタラクティブな HTML 可視化と MCP Apps、Desk のタブと分割ペイン、単独チャット、グローバル音声入力、英語・日本語・韓国語 UI を備えています。
 
 ## ライセンス
 

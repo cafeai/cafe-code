@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 // Native fixture paths retain host drive, separator and namespace semantics.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -17,6 +17,7 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { makeChatImages, ChatImages } from "./service.ts";
 import { handleChatImageRequest } from "./http.ts";
+import * as imageSource from "./source.ts";
 
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII=",
@@ -70,9 +71,11 @@ it.each(["codex", "claudeAgent", "gemini"] as const)(
             "file-uri",
             `![Chart](file://${imagePath.startsWith("/") ? "" : "/"}${imagePath.replaceAll("\\", "/").replaceAll(" ", "%20")})`,
           );
-          yield* addMessage("chat", "streaming", `![Chart](<${imagePath}>)`, 1);
+          const imageMarkdown = `![Chart](<${imagePath}>)`;
+          yield* addMessage("chat", "streaming", imageMarkdown.slice(0, -1), 1);
           yield* addMessage("chat", "user", `![Chart](<${imagePath}>)`, 0, "user");
-          yield* addMessage("grok", "grok-a", `![Chart](<${imagePath}>)`);
+          yield* addMessage("grok", "grok-a", imageMarkdown);
+          yield* addMessage("grok", "grok-stream", imageMarkdown, 1);
           const images = yield* makeChatImages;
           yield* images.publish("chat", "a");
           expect(yield* images.manifest("chat", "a")).toMatchObject([
@@ -91,14 +94,53 @@ it.each(["codex", "claudeAgent", "gemini"] as const)(
             ["chat", "streaming"],
             ["chat", "user"],
             ["grok", "grok-a"],
+            ["grok", "grok-stream"],
           ]) {
             yield* images.publish(thread!, message!);
             expect(yield* images.manifest(thread!, message!)).toEqual([]);
           }
+          // Append a delta after a real file read but before publication. A
+          // closing backtick turns the previous image into an inline example.
+          const read = imageSource.readWorkspaceImage;
+          const runSql = Effect.runPromiseWith(yield* Effect.context<SqlClient.SqlClient>());
+          const appendDuringRead = (delta: string) =>
+            Effect.acquireUseRelease(
+              Effect.sync(() =>
+                vi
+                  .spyOn(imageSource, "readWorkspaceImage")
+                  .mockImplementationOnce(async (...args) => {
+                    const result = await read(...args);
+                    await runSql(sql`UPDATE projection_thread_messages
+                    SET text = text || ${delta} WHERE message_id = 'streaming'`);
+                    return result;
+                  }),
+              ),
+              () => images.publish("chat", "streaming"),
+              (spy) => Effect.sync(() => spy.mockRestore()),
+            );
+          yield* sql`UPDATE projection_thread_messages SET text = ${"`" + imageMarkdown} WHERE message_id = 'streaming'`;
+          yield* appendDuringRead("`");
+          expect(yield* images.manifest("chat", "streaming")).toEqual([]);
+          expect(
+            yield* sql`SELECT text FROM projection_thread_messages WHERE message_id = 'streaming'`,
+          ).toEqual([{ text: "`" + imageMarkdown + "`" }]);
+          // Ordinary appends retain the node and must not starve publication.
+          yield* sql`UPDATE projection_thread_messages SET text = ${imageMarkdown} WHERE message_id = 'streaming'`;
+          yield* appendDuringRead(" continued");
+          expect(yield* images.manifest("chat", "streaming")).toMatchObject([{ source }]);
+          expect((yield* images.read("chat", "streaming", source))?.bytes).toEqual(
+            new Uint8Array(png),
+          );
           expect(yield* images.read("fork", "a", source)).toBeNull();
           expect(yield* images.read("chat", "a", join(directory, "unmentioned.png"))).toBeNull();
           const changed = Buffer.concat([png, Buffer.from([1])]);
           yield* Effect.promise(() => writeFile(imagePath, changed));
+          yield* sql`UPDATE projection_thread_messages SET text = text || ' More text', is_streaming = 0 WHERE message_id = 'streaming'`;
+          yield* images.publish("chat", "streaming");
+          expect((yield* images.read("chat", "streaming", source))?.bytes).toEqual(
+            new Uint8Array(png),
+          );
+          yield* sql`DELETE FROM projection_thread_messages WHERE message_id = 'streaming'`;
           yield* addMessage("chat", "b", `![Chart](<${imagePath}>)`);
           yield* images.publish("chat", "b");
           expect((yield* images.read("chat", "a", source))?.bytes).toEqual(new Uint8Array(png));

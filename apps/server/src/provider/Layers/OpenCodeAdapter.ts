@@ -2,6 +2,7 @@ import {
   makeManagementMcpSession,
   toMcpAttachmentProcessError,
 } from "../../mcp/sessionConnection.ts";
+import { makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
 import {
   EventId,
   type OpenCodeSettings,
@@ -1594,8 +1595,19 @@ export function makeOpenCodeAdapter(
                     (binding) => binding?.dispose ?? Effect.void,
                   )
                 : undefined;
+              const globalMcpBindings = !serverUrl
+                ? yield* Effect.acquireRelease(
+                    makeGlobalMcpSessionBindings({
+                      provider: "opencode",
+                    }).pipe(Effect.provideService(ServerConfig, serverConfig)),
+                    (bindings) => bindings.dispose,
+                  )
+                : undefined;
               const server = yield* openCodeRuntime.connectToOpenCodeServer({
                 ...(management ? { managementMcp: management } : {}),
+                ...(globalMcpBindings && globalMcpBindings.servers.length > 0
+                  ? { globalMcpServers: globalMcpBindings.servers }
+                  : {}),
                 binaryPath,
                 serverUrl,
                 ...(options?.environment ? { environment: options.environment } : {}),
@@ -1875,6 +1887,7 @@ export function makeOpenCodeAdapter(
           operation: "sendTurn",
           issue:
             "Image attachments require a locally managed OpenCode runtime. The configured server cannot read this backend's private image files.",
+          startupFailureCategory: "image-attachments-unsupported",
         });
       }
       const fileManifest = yield* Effect.tryPromise({
