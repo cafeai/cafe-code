@@ -49,13 +49,22 @@ function Harness(props: { environmentId: EnvironmentId; model: string; onSettled
     }),
   });
   return (
-    <button
-      onClick={() => {
-        void save(700_000).then(props.onSettled, props.onSettled);
-      }}
-    >
-      Save fixture policy
-    </button>
+    <>
+      <button
+        onClick={() => {
+          void save(700_000, 50).then(props.onSettled, props.onSettled);
+        }}
+      >
+        Save fixture policy
+      </button>
+      <button
+        onClick={() => {
+          void save(undefined, 0).then(props.onSettled, props.onSettled);
+        }}
+      >
+        Use native compaction
+      </button>
+    </>
   );
 }
 
@@ -67,6 +76,43 @@ describe("Codex context ACK scope across environments and unmount", () => {
     useComposerDraftStore.setState({ draftsByThreadKey: {} });
     transport.dispatch.mockReset();
   });
+  it("sends a single paired command and does not resurrect a superseded percentage on late ACK", async () => {
+    let release!: (ack: { sequence: number }) => void;
+    transport.dispatch
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ sequence: number }>((resolve) => {
+            release = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ sequence: 3 });
+    const onSettled = vi.fn();
+    mounted = await render(<Harness environmentId={local} model="gpt-5" onSettled={onSettled} />);
+    await page.getByRole("button", { name: "Save fixture policy", exact: true }).click();
+    await page.getByRole("button", { name: "Use native compaction", exact: true }).click();
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledTimes(1));
+    expect(transport.dispatch).toHaveBeenCalledTimes(2);
+    expect(transport.dispatch.mock.calls[1]?.[1]).toMatchObject({
+      type: "thread.meta.update",
+      threadId,
+      codexPostTurnPercent: 0,
+    });
+    expect(transport.dispatch.mock.calls[1]?.[1]).not.toHaveProperty("codexContextWindowOverride");
+    const draft = () =>
+      useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(local, threadId));
+    expect(draft()?.codexPostTurnPercent).toBe(0);
+    expect(draft()?.codexContextWindowOverride).toBeUndefined();
+    // Window intent still belongs to the first save. Its receipt can bridge
+    // only that missing field until the server projection catches up.
+    release({ sequence: 2 });
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledTimes(2));
+    expect(draft()).toMatchObject({ codexContextWindowOverride: 700_000, codexPostTurnPercent: 0 });
+    await mounted.unmount();
+    mounted = undefined;
+    expect(draft()?.codexContextWindowOverride).toBeUndefined();
+    expect(draft()?.codexPostTurnPercent).toBeUndefined();
+  });
+
   it.each(["environment", "model", "unmount"] as const)(
     "does not install a late ACK overlay after %s retirement",
     async (transition) => {
@@ -86,6 +132,7 @@ describe("Codex context ACK scope across environments and unmount", () => {
           type: "thread.meta.update",
           threadId,
           codexContextWindowOverride: 700_000,
+          codexPostTurnPercent: 50,
         }),
       );
       if (transition === "unmount") {
@@ -110,8 +157,16 @@ describe("Codex context ACK scope across environments and unmount", () => {
           ?.codexContextWindowOverride,
       ).toBeUndefined();
       expect(
+        useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(local, threadId))
+          ?.codexPostTurnPercent,
+      ).toBeUndefined();
+      expect(
         useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(remote, threadId))
           ?.codexContextWindowOverride,
+      ).toBeUndefined();
+      expect(
+        useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(remote, threadId))
+          ?.codexPostTurnPercent,
       ).toBeUndefined();
     },
   );

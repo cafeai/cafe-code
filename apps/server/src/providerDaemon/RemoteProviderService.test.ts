@@ -1906,6 +1906,7 @@ describe("RemoteProviderService", () => {
               codexRuntimeId,
             );
             assert.equal(callOrder.at(-1), "draining:getSession");
+            assert.isTrue(provider.isSessionDraining?.(threadId));
 
             // Only a new start after the child exits may transfer ownership.
             codexChildActive = false;
@@ -1913,6 +1914,7 @@ describe("RemoteProviderService", () => {
             const moved = yield* provider.startSession(threadId, start);
             assert.equal(moved.providerInstanceId, start.providerInstanceId);
             assert.isFalse(drainingSessions.has(threadId));
+            assert.isFalse(provider.isSessionDraining?.(threadId));
             assert.deepEqual(callOrder, [
               "draining:listSessions",
               "draining:reapIdleCodexSession",

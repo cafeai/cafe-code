@@ -6,10 +6,7 @@ import {
 import { makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
 import { redactCodexDesktopToolPayload } from "../archivedToolPrivacy.ts";
 import { redactCodexImageGenerationMetadata } from "../codexImageGenerationPrivacy.ts";
-import {
-  compactPersistentEarlier,
-  persistentCompactionLimit,
-} from "@cafecode/shared/codexCompaction";
+import { persistentPostTurnThreshold } from "@cafecode/shared/codexCompaction";
 import { readCodexAutoCompactTokenLimit } from "../codexContextWindowPolicy.ts";
 
 import {
@@ -580,6 +577,7 @@ export interface CodexAdapterLiveOptions {
   readonly getSubagentConcurrencySupport?: () => boolean;
   /** Version qualification of this exact owning CLI; no probe or model guess. */
   readonly getCodexContextWindowSupport?: () => boolean;
+  readonly getCodexPostTurnCompactionSupport?: () => boolean;
   readonly instanceId?: ProviderInstanceId;
   readonly environment?: NodeJS.ProcessEnv;
   readonly prepareRuntimeHome?: Effect.Effect<void, CodexShadowHomeError>;
@@ -610,6 +608,7 @@ type CodexOpeningPolicy = Pick<
   | "maxConcurrentSubagents"
   | "codexContextWindowOverride"
   | "autoCompactTokenLimit"
+  | "postTurnCompactThresholdPercent"
   | "serviceTier"
 > & {
   // Own undefined pins an observed native omission when this snapshot is
@@ -5361,8 +5360,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   // Capture one admitted own scalar for this immutable adapter owner. An
   // inherited setting or accessor cannot supply opening policy, and later
   // config-object mutation cannot make usage describe a different request.
-  const explicitAutoCompactTokenLimit = readCodexAutoCompactTokenLimit(codexConfig);
-  const earlierPersistent = compactPersistentEarlier(codexConfig);
+  const autoCompactTokenLimit = readCodexAutoCompactTokenLimit(codexConfig);
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -5767,17 +5765,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // Validate and qualify before any close/retirement. A null Reset is a
         // Cafe control value only; native start/resume receives an omitted key.
         const contextWindowOverride = input.codexContextWindowOverride ?? null;
-        // Resolve per opening, never per streamed event. Concurrent chats on
-        // the same account may request different effort and window settings.
-        const autoCompactTokenLimit =
-          explicitAutoCompactTokenLimit ??
-          persistentCompactionLimit(
-            earlierPersistent,
-            contextWindowOverride,
-            input.modelSelection?.instanceId === boundInstanceId
-              ? input.modelSelection.options
-              : undefined,
-          );
+        // Cold recovery may resume through a different installed CLI or a
+        // later model. Preserve the original opening's omission as well as
+        // its number, but never replay a percentage into an unqualified CLI.
+        const { postTurnCompactThresholdPercent: retainedPercent, ...retainedOpening } =
+          retainedPolicy ?? {};
+        const percentage = retainedPolicy ? retainedPercent : input.codexPostTurnPercent;
         if (
           contextWindowOverride !== null &&
           (!validCodexContextWindowOverride(contextWindowOverride) ||
@@ -5973,6 +5966,22 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 fileSystem,
               }).pipe(Effect.provideService(Scope.Scope, sessionScope))
             : undefined;
+        // Check the negotiated capability immediately before constructing
+        // the runtime. In particular, a retained policy cannot override this
+        // decision via a later object spread.
+        const postTurnCompactThresholdPercent =
+          typeof percentage === "number" &&
+          options?.getCodexPostTurnCompactionSupport?.() === true &&
+          input.modelSelection?.instanceId === boundInstanceId
+            ? persistentPostTurnThreshold({
+                chatPercent: percentage,
+                context: retainedPolicy
+                  ? retainedPolicy.codexContextWindowOverride
+                  : contextWindowOverride,
+                model: retainedPolicy ? retainedPolicy.model : input.modelSelection.model,
+                options: input.modelSelection.options,
+              })
+            : undefined;
         const runtimeInput: CodexSessionRuntimeOptions = {
           ...(computerUse ? { computerUse } : {}),
           secretRunnerInstructions: secretRunner.instructions,
@@ -6068,6 +6077,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             : {}),
           runtimeMode: input.runtimeMode,
           ...(autoCompactTokenLimit !== undefined ? { autoCompactTokenLimit } : {}),
+          ...(postTurnCompactThresholdPercent !== undefined
+            ? { postTurnCompactThresholdPercent }
+            : {}),
           ...(input.modelSelection?.instanceId === boundInstanceId
             ? { model: input.modelSelection.model }
             : {}),
@@ -6078,7 +6090,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           // Guarded cold recovery pins the prior actual-opening policy. Own
           // undefined entries preserve native omission rather than resolving
           // an account default a second time. New MCP capabilities stay new.
-          ...(retainedPolicy ?? {}),
+          ...retainedOpening,
           // This private cold-opening restriction is never accepted from a
           // public start request or copied into native protocol parameters.
           ...(requireExactResume === true ? { requireExactResume } : {}),
@@ -6556,6 +6568,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             maxConcurrentSubagents: runtimeInput.maxConcurrentSubagents,
             codexContextWindowOverride: runtimeInput.codexContextWindowOverride,
             autoCompactTokenLimit: runtimeInput.autoCompactTokenLimit,
+            postTurnCompactThresholdPercent: runtimeInput.postTurnCompactThresholdPercent,
             model: runtimeInput.model,
             serviceTier: runtimeInput.serviceTier,
           },
@@ -8121,6 +8134,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       },
       get codexContextWindow() {
         return options?.getCodexContextWindowSupport?.() ?? false;
+      },
+      get codexPostTurnCompaction() {
+        return options?.getCodexPostTurnCompactionSupport?.() ?? false;
       },
       get codexContextCompaction() {
         return options?.getCodexContextWindowSupport?.() ?? false;

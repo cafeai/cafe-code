@@ -1238,6 +1238,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           ...(command.codexContextWindowOverride !== undefined
             ? { codexContextWindowOverride: command.codexContextWindowOverride }
             : {}),
+          ...(command.codexPostTurnPercent !== undefined
+            ? { codexPostTurnPercent: command.codexPostTurnPercent }
+            : {}),
           runtimeMode: DEFAULT_RUNTIME_MODE,
           interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
           branch: command.branch,
@@ -1289,6 +1292,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
               : {}),
             ...(sourceThread.codexContextWindowOverride !== undefined
               ? { codexContextWindowOverride: sourceThread.codexContextWindowOverride }
+              : {}),
+            ...(sourceThread.codexPostTurnPercent !== undefined
+              ? { codexPostTurnPercent: sourceThread.codexPostTurnPercent }
               : {}),
             runtimeMode: DEFAULT_RUNTIME_MODE,
             interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -1419,6 +1425,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
               : {}),
             ...(sourceThread.codexContextWindowOverride !== undefined
               ? { codexContextWindowOverride: sourceThread.codexContextWindowOverride }
+              : {}),
+            ...(sourceThread.codexPostTurnPercent !== undefined
+              ? { codexPostTurnPercent: sourceThread.codexPostTurnPercent }
               : {}),
             interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
             branch: sourceThread.branch,
@@ -1902,6 +1911,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           ...(command.codexContextWindowOverride !== undefined
             ? { codexContextWindowOverride: command.codexContextWindowOverride }
             : {}),
+          ...(command.codexPostTurnPercent !== undefined
+            ? { codexPostTurnPercent: command.codexPostTurnPercent }
+            : {}),
           ...(associationChanged
             ? { branch: null }
             : command.branch !== undefined
@@ -2037,7 +2049,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             !isDeepStrictEqual(command.subagentLimits, targetThread.subagentLimits ?? {})) ||
           (command.codexContextWindowOverride !== undefined &&
             command.codexContextWindowOverride !==
-              (targetThread.codexContextWindowOverride ?? null))
+              (targetThread.codexContextWindowOverride ?? null)) ||
+          (command.codexPostTurnPercent !== undefined &&
+            command.codexPostTurnPercent !== (targetThread.codexPostTurnPercent ?? null))
         ) {
           return yield* new OrchestrationCommandInvariantError({
             commandType: command.type,
@@ -2092,7 +2106,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             !isDeepStrictEqual(command.subagentLimits, targetThread.subagentLimits ?? {})) ||
           (command.codexContextWindowOverride !== undefined &&
             command.codexContextWindowOverride !==
-              (targetThread.codexContextWindowOverride ?? null))
+              (targetThread.codexContextWindowOverride ?? null)) ||
+          (command.codexPostTurnPercent !== undefined &&
+            command.codexPostTurnPercent !== (targetThread.codexPostTurnPercent ?? null))
         ) {
           return yield* new OrchestrationCommandInvariantError({
             commandType: command.type,
@@ -2206,7 +2222,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         // policy as pending metadata, but never turn that edit into authority
         // to replace the process that still owns the active root/children.
         const pendingLimits: ReadonlyArray<PlannedOrchestrationEvent> =
-          command.subagentLimits === undefined && command.codexContextWindowOverride === undefined
+          command.subagentLimits === undefined &&
+          command.codexContextWindowOverride === undefined &&
+          command.codexPostTurnPercent === undefined
             ? []
             : [
                 {
@@ -2224,6 +2242,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
                       : {}),
                     ...(command.codexContextWindowOverride !== undefined
                       ? { codexContextWindowOverride: command.codexContextWindowOverride }
+                      : {}),
+                    ...(command.codexPostTurnPercent !== undefined
+                      ? { codexPostTurnPercent: command.codexPostTurnPercent }
                       : {}),
                     updatedAt: command.createdAt,
                   },
@@ -2328,6 +2349,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             : {}),
           ...(command.codexContextWindowOverride !== undefined
             ? { codexContextWindowOverride: command.codexContextWindowOverride }
+            : {}),
+          ...(command.codexPostTurnPercent !== undefined
+            ? { codexPostTurnPercent: command.codexPostTurnPercent }
             : {}),
           ...(command.titleSeed !== undefined ? { titleSeed: command.titleSeed } : {}),
           runtimeMode: targetThread.runtimeMode,

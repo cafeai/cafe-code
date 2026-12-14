@@ -67,18 +67,28 @@ Resetting a chat still pairs an inherited provider context default; clearing the
 final context choice removes only the derived request, not a separate compaction
 setting. No global Codex config file is changed.
 
-For long Persistent chats, the Codex account's **Advanced** tab offers
-**Compact earlier in Persistent mode**. It is off by default. With an explicit
-Persistent effort and a requested chat or inherited window above 272,000 tokens,
-it requests compaction at 272,000 while keeping the full window. Manual
-**Auto-compact override** values take priority. A smaller window or native
-inheritance without a number keeps its normal behavior. Saving Advanced
-settings can reload the account, so wait for active work to finish.
+### Compact after final replies
 
-The preset can reduce repeated input. Compaction itself consumes tokens and
-can discard details. The request is neither a native capacity measurement nor
-a guarantee of lower quota use. Returning to another effort restores normal
-pairing at the next safe opening.
+For **Astra 6.3** with **Persistent** effort, a chat or account window above
+the model’s normal 272,000 tokens requests compaction after a final reply at
+**50%** of the usable window. Codex computes that percentage and decides
+whether the reply is eligible. The entire in-turn budget remains available
+subject to Codex’s usual limits. Normal, unspecified and smaller windows,
+other models and other efforts keep their usual policy.
+
+In **Settings → Providers → Codex account → Defaults**, choose the 50%
+default, **Native** for Codex’s own timing, or **Custom** for 1–100%.
+In a chat’s **Context window** editor, **Inherit** follows that account.
+**Native** and **Custom** override it for this chat only. A manual token
+limit takes priority over inherited percentages. A custom chat percentage
+can supplement the manual limit without changing it.
+
+Changes apply at a safe opening on a subsequent send. A running turn or
+background task keeps its existing owner. Older or unconfirmed CLIs keep the
+preference saved and omit the extra request. Cafe qualifies the native
+`model_post_turn_compact_threshold_percent` setting starting at stable
+Codex 0.177.4, on start and resume. Compaction can reduce repeated input,
+but summaries also cost tokens and may omit details.
 
 Cafe separately records the nominal automatic-compaction request after an actual
 successful native opening. Missing older evidence stays unknown; it is not

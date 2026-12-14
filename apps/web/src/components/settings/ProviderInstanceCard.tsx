@@ -2,6 +2,7 @@ import { useUiLocale, useUiPresentation } from "~/i18n";
 ("use client");
 
 import { uiText } from "@cafecode/shared/i18n";
+import { DEFAULT_CODEX_POST_TURN_PERCENT } from "@cafecode/shared/codexCompaction";
 import { UiMessage } from "~/i18n";
 import {
   ArrowUpCircleIcon,
@@ -23,6 +24,7 @@ import { Tabs } from "@base-ui/react/tabs";
 import {
   isProviderDriverKind,
   validCodexContextWindowOverride,
+  validCodexPostTurnPercent,
   type ProviderInstanceConfig,
   type ProviderInstanceDefaultOption,
   type ProviderInstanceEnvironmentVariable,
@@ -33,6 +35,8 @@ import {
 } from "@cafecode/contracts";
 
 import { cn } from "../../lib/utils";
+import { codexManualTokenLimit } from "../../codexContextWindow";
+import { CodexPostTurnControl, postTurnMode } from "../chat/CodexPostTurnControl";
 import { ProviderUsageResetButton } from "../ProviderUsageResetButton";
 import { ProviderAccountQuotaDetails } from "../ProviderAccountQuotaDetails";
 import { useProviderQuota, type ProviderQuotaContext } from "../chat/useProviderQuota";
@@ -583,7 +587,10 @@ function ProviderInstanceDefaultsSection(props: {
   readonly driver: ProviderDriverKind | null;
   readonly subagentLimit: AccountSubagentLimitField;
   readonly defaultCodexContextWindowOverride: number | undefined;
+  readonly defaultCodexPostTurnPercent: number | undefined;
+  readonly hasManualTokenLimit: boolean;
   readonly onContextDefaultChange: (value: number | undefined) => void;
+  readonly onPostTurnDefaultChange: (value: number | undefined) => void;
   readonly onConcurrencyDefaultChange: (limit: number | undefined) => void;
   readonly onChange: (next: {
     readonly defaultModel: string | undefined;
@@ -592,6 +599,7 @@ function ProviderInstanceDefaultsSection(props: {
 }) {
   const uiLocale = useUiLocale();
   const [contextDefaultInvalid, setContextDefaultInvalid] = useState(false);
+  const [postTurnInvalid, setPostTurnInvalid] = useState(false);
 
   const selectableModels = props.models.filter(
     (model) => !props.hiddenModels.includes(model.slug) || model.slug === props.defaultModel,
@@ -912,6 +920,63 @@ function ProviderInstanceDefaultsSection(props: {
       })}
       {accountSubagentControl}
       {accountContextControl}
+      {props.driver === "codex" ? (
+        <CodexPostTurnControl
+          scope="account"
+          mode={postTurnMode(props.defaultCodexPostTurnPercent)}
+          onModeChange={(mode) => {
+            setPostTurnInvalid(false);
+            props.onPostTurnDefaultChange(
+              mode === "native"
+                ? 0
+                : mode === "inherit"
+                  ? undefined
+                  : DEFAULT_CODEX_POST_TURN_PERCENT,
+            );
+          }}
+          description={
+            props.hasManualTokenLimit
+              ? uiText(
+                  "Your manual token limit takes priority. A chat can still set a custom percentage.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )
+              : props.defaultCodexPostTurnPercent === 0
+                ? uiText("Codex chooses when to compact.", undefined, undefined, uiLocale)
+                : uiText(
+                    "Request compaction at {percent}% context use for extended Astra 6.3 chats on Persistent. Requires Codex 0.177.4 or later.",
+                    {
+                      percent: props.defaultCodexPostTurnPercent ?? DEFAULT_CODEX_POST_TURN_PERCENT,
+                    },
+                    undefined,
+                    uiLocale,
+                  )
+          }
+        >
+          <DraftInput
+            aria-label={uiText("Context used (%)", undefined, undefined, uiLocale)}
+            type="number"
+            min={1}
+            max={100}
+            step={1}
+            aria-invalid={postTurnInvalid}
+            value={String(props.defaultCodexPostTurnPercent ?? "")}
+            onChangeCapture={() => setPostTurnInvalid(false)}
+            onCommit={(value) => {
+              const next = Number(value);
+              const valid = next > 0 && validCodexPostTurnPercent(next);
+              setPostTurnInvalid(!valid);
+              if (valid) props.onPostTurnDefaultChange(next);
+            }}
+          />
+          {postTurnInvalid ? (
+            <p role="alert" className="text-xs text-destructive-foreground">
+              {uiText("Enter a whole number from 1 to 100.", undefined, undefined, uiLocale)}
+            </p>
+          ) : null}
+        </CodexPostTurnControl>
+      ) : null}
     </div>
   );
 }
@@ -1679,6 +1744,17 @@ export function ProviderInstanceCard({
                   driver={driverKind}
                   subagentLimit={resolveAccountSubagentLimitField(instance)}
                   defaultCodexContextWindowOverride={instance.defaultCodexContextWindowOverride}
+                  defaultCodexPostTurnPercent={instance.defaultCodexPostTurnPercent}
+                  hasManualTokenLimit={codexManualTokenLimit(instance.config) !== undefined}
+                  onPostTurnDefaultChange={(value) => {
+                    // This is live account intent, outside the runtime config.
+                    // Clearing it must retain manual limits and the context pair.
+                    const { defaultCodexPostTurnPercent: _previous, ...rest } = instance;
+                    onUpdate({
+                      ...rest,
+                      ...(value !== undefined ? { defaultCodexPostTurnPercent: value } : {}),
+                    });
+                  }}
                   onContextDefaultChange={(value) => {
                     const { defaultCodexContextWindowOverride: _previous, ...rest } = instance;
                     onUpdate({

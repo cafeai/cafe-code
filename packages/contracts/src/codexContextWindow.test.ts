@@ -38,6 +38,27 @@ describe("Codex context-window override transport", () => {
     );
     expect(() => parse({ ...base, codexContextWindowOverride: 0 })).toThrow();
   });
+  it("distinguishes native, inherited and explicit post-reply intent on the wire", () => {
+    const parse = Schema.decodeUnknownSync(ClientOrchestrationCommand);
+    const account = Schema.decodeUnknownSync(ProviderInstanceConfig);
+    const base = { type: "thread.meta.update", commandId: "timing", threadId: "chat" };
+    expect(parse(base)).not.toHaveProperty("codexPostTurnPercent");
+    for (const value of [null, 0, 1, 50, 100]) {
+      expect(parse({ ...base, codexPostTurnPercent: value })).toHaveProperty(
+        "codexPostTurnPercent",
+        value,
+      );
+      if (value !== null)
+        expect(account({ driver: "codex", defaultCodexPostTurnPercent: value })).toHaveProperty(
+          "defaultCodexPostTurnPercent",
+          value,
+        );
+    }
+    for (const value of [-1, 101, 1.5, "50", true, Infinity]) {
+      expect(() => parse({ ...base, codexPostTurnPercent: value })).toThrow();
+      expect(() => account({ driver: "codex", defaultCodexPostTurnPercent: value })).toThrow();
+    }
+  });
   it("preserves unknown versus known inherited materialization and the internal idle guard", () => {
     const start = Schema.decodeUnknownSync(ProviderSessionStartInput);
     const base = { threadId: "chat", runtimeMode: "approval-required" };

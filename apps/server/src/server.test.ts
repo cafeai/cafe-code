@@ -8958,6 +8958,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                   projectId: defaultProjectId,
                   title: "Bootstrap Thread",
                   codexContextWindowOverride: 500_000,
+                  codexPostTurnPercent: 0,
                   modelSelection: defaultModelSelection,
                   runtimeMode: "full-access",
                   interactionMode: "default",
@@ -9001,6 +9002,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         assertTrue(createdCommand?.type === "thread.create");
         if (createdCommand?.type === "thread.create") {
           assert.equal(createdCommand.codexContextWindowOverride, 500_000);
+          assert.equal(createdCommand.codexPostTurnPercent, 0);
         }
         assertTrue(finalCommand?.type === "thread.turn.start");
         if (finalCommand?.type === "thread.turn.start") {

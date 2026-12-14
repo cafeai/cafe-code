@@ -1,14 +1,20 @@
-import { validCodexContextWindowOverride } from "@cafecode/contracts";
+import { normalizeModelSlug } from "./model.ts";
+import {
+  ProviderDriverKind,
+  validCodexContextWindowOverride,
+  validCodexPostTurnPercent,
+} from "@cafecode/contracts";
 
-// Cafe intentionally does not inject a default threshold or accounting scope.
+// The native engine owns ordinary compaction and the usable-window calculation.
 // Codex app-server resolves both from its current model metadata and config,
 // matching the official CUI. This label is used only by renderer diagnostics.
 export const CODEX_AUTO_COMPACT_POLICY_SOURCE = "codex-app-server";
 
-// The preset is an explicit nominal request. Neither a model slug nor the
-// current usage meter can establish that the user chose Persistent or that
-// Codex will use this exact threshold.
-const PERSISTENT_COMPACTION_PRESET = 272_000;
+// Nominal baseline from the 0.177.4 Astra 6.3 model catalog. This number
+// only qualifies an extended request. Never use it as the denominator for
+// usage or to replace the model's own in-turn safety limit.
+export const CODEX_ASTRA_DEFAULT_WINDOW = 272_000;
+export const DEFAULT_CODEX_POST_TURN_PERCENT = 50;
 
 function ownValue(input: unknown, key: string): unknown {
   if (typeof input !== "object" || input === null) return undefined;
@@ -40,33 +46,34 @@ export function selectedCodexCompactionConfig(settings: unknown, instanceId: str
   }
 }
 
-/** Capture immutable opt-in evidence on the exact selected account. */
-export function compactPersistentEarlier(config: unknown): boolean {
-  try {
-    return !Array.isArray(config) && ownValue(config, "compactPersistentEarlier") === true;
-  } catch {
-    return false;
-  }
-}
-
 /**
- * Resolve only the optional preset. A separate manual limit wins at each
- * caller. Preserve native inheritance and smaller paired windows. Diagnostic
- * snapshots can contain malformed data, so read only own data properties
- * and follow the same first matching option as native turn dispatch.
+ * Resolve the optional native *post-reply* trigger using the actual selected
+ * model and effort. Unknown models/windows and ordinary turns inherit Codex.
+ * Preserve existing manual token thresholds unless a chat explicitly asks
+ * for an additional trigger. Zero is an explicit opt-out, including when the
+ * parent has a custom percentage. Never read accessors in diagnostic data.
  */
-export function persistentCompactionLimit(
-  enabled: boolean,
-  context: number | null | undefined,
-  options: unknown,
-): number | undefined {
+export function persistentPostTurnThreshold(input: {
+  readonly model: unknown;
+  readonly context: number | null | undefined;
+  readonly options: unknown;
+  readonly accountPercent?: number | null | undefined;
+  readonly chatPercent?: number | null | undefined;
+  readonly manualLimit?: number | null | undefined;
+}): number | undefined {
+  const { model, context, options, accountPercent, chatPercent, manualLimit } = input;
   if (
-    !enabled ||
+    typeof model !== "string" ||
+    normalizeModelSlug(model, ProviderDriverKind.make("codex")) !== "gpt-6.3-astra" ||
     typeof context !== "number" ||
     !validCodexContextWindowOverride(context) ||
-    context <= PERSISTENT_COMPACTION_PRESET
+    context <= CODEX_ASTRA_DEFAULT_WINDOW ||
+    (manualLimit != null && chatPercent == null)
   )
     return undefined;
+
+  const selected = chatPercent ?? accountPercent ?? DEFAULT_CODEX_POST_TURN_PERCENT;
+  if (!validCodexPostTurnPercent(selected) || selected === 0) return undefined;
   try {
     if (!Array.isArray(options)) return undefined;
     const length = ownValue(options, "length");
@@ -77,9 +84,7 @@ export function persistentCompactionLimit(
     for (let index = 0; index < length; index++) {
       const option = ownValue(options, String(index));
       if (ownValue(option, "id") === "reasoningEffort") {
-        return ownValue(option, "value") === "persistent"
-          ? PERSISTENT_COMPACTION_PRESET
-          : undefined;
+        return ownValue(option, "value") === "persistent" ? selected : undefined;
       }
     }
   } catch {

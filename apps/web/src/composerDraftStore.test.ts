@@ -1251,10 +1251,14 @@ describe("composerDraftStore project draft thread mapping", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectRef, draftId, { threadId });
     store.setPrompt(draftId, "promote me");
-    store.setCodexContextWindowOverride(draftId, 500_000);
+    store.setCodexContextPolicy(draftId, {
+      codexContextWindowOverride: 500_000,
+      codexPostTurnPercent: 50,
+    });
     markPromotedDraftThread(threadId);
 
     expect(draftByKey(draftId)?.codexContextWindowOverride).toBe(500_000);
+    expect(draftByKey(draftId)?.codexPostTurnPercent).toBe(50);
 
     finalizePromotedDraftThreadByRef(scopeThreadRef(TEST_ENVIRONMENT_ID, threadId));
 
@@ -1879,6 +1883,53 @@ describe("composerDraftStore sticky composer settings", () => {
 });
 
 describe("deriveNewChatComposerDefaults", () => {
+  it("retains post-turn-only drafts across hydration and rejects partial invalid edits", () => {
+    resetComposerDraftStore();
+    const id = ThreadId.make("post-turn-chat");
+    const target = scopeThreadRef(TEST_ENVIRONMENT_ID, id);
+    const peer = scopeThreadRef(OTHER_TEST_ENVIRONMENT_ID, id);
+    const store = useComposerDraftStore.getState();
+    const options = useComposerDraftStore.persist.getOptions();
+    for (const percent of [0, 1, 50, 100, null]) {
+      store.setCodexContextPolicy(target, { codexPostTurnPercent: percent });
+      const persisted = options.partialize!(useComposerDraftStore.getState());
+      // Actually remove the live value so a missing persisted key cannot pass
+      // because merge retained the original in-memory state.
+      useComposerDraftStore.setState({ draftsByThreadKey: {} });
+      useComposerDraftStore.setState(
+        options.merge!(JSON.parse(JSON.stringify(persisted)), useComposerDraftStore.getState()),
+      );
+      expect(store.getComposerDraft(target)?.codexPostTurnPercent).toBe(percent);
+      expect(store.getComposerDraft(target)?.codexContextWindowOverride).toBeUndefined();
+      expect(store.getComposerDraft(peer)?.codexPostTurnPercent).toBeUndefined();
+    }
+    store.setCodexContextWindowOverride(target, 500_000);
+    const saved = store.getComposerDraft(target);
+    expect(saved).toMatchObject({
+      codexContextWindowOverride: 500_000,
+      codexPostTurnPercent: null,
+    });
+    for (const invalid of [-1, 101, 1.5, NaN, Infinity]) {
+      store.setCodexContextPolicy(target, {
+        codexContextWindowOverride: 800_000,
+        codexPostTurnPercent: invalid,
+      });
+      expect(store.getComposerDraft(target)).toBe(saved);
+    }
+    store.setCodexContextPolicy(target, {
+      codexContextWindowOverride: 0,
+      codexPostTurnPercent: 50,
+    });
+    expect(store.getComposerDraft(target)).toBe(saved);
+    store.setCodexContextPolicy(target, { codexPostTurnPercent: 0 });
+    store.setModelSelection(target, createModelSelection(CLAUDE_AGENT_INSTANCE, "claude-test"));
+    expect(store.getComposerDraft(target)).toMatchObject({
+      codexContextWindowOverride: 500_000,
+      codexPostTurnPercent: 0,
+    });
+    resetComposerDraftStore();
+  });
+
   it("round-trips chat-local context overrides and resets without sticky/default leakage", () => {
     resetComposerDraftStore();
     const target = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("context-chat"));

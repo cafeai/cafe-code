@@ -1,7 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { supportsCodexContextWindow } from "./CodexContextWindow.ts";
+import {
+  supportsCodexContextWindow,
+  supportsCodexPostTurnCompaction,
+} from "./CodexContextWindow.ts";
 
 describe("qualified native Codex context-window configuration", () => {
+  it("qualifies post-reply support separately from nominal window overrides", () => {
+    for (const version of [
+      null,
+      undefined,
+      "0.169.0",
+      "0.177.3",
+      "0.177.4-alpha.1",
+      "0.178.0-rc.2",
+    ]) {
+      expect(supportsCodexPostTurnCompaction(version)).toBe(false);
+    }
+    expect(supportsCodexPostTurnCompaction("0.177.4")).toBe(true);
+    expect(supportsCodexPostTurnCompaction("0.178.0")).toBe(true);
+  });
   it("requires the reviewed stable owning CLI version, never a model label", () => {
     for (const version of [
       null,

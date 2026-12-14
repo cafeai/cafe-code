@@ -1,7 +1,6 @@
 import {
-  compactPersistentEarlier,
+  persistentPostTurnThreshold,
   selectedCodexCompactionConfig,
-  persistentCompactionLimit,
 } from "@cafecode/shared/codexCompaction";
 import { uiText, type UiLocale } from "@cafecode/shared/i18n";
 import {
@@ -9,6 +8,16 @@ import {
   type ServerSettings,
   type ProviderInstanceId,
 } from "@cafecode/contracts";
+
+/** The editor and both usage surfaces must preview the options the composer
+ * would send, including any changes made by a refreshed native model list. */
+export interface CodexPostTurnPreference {
+  readonly model: string;
+  readonly options: unknown;
+  readonly accountPercent: number | undefined;
+  readonly chatPercent: number | null | undefined;
+  readonly supported: boolean;
+}
 
 /** Saved chat intent and independently recorded configuration are never capacity evidence. */
 export interface CodexContextWindowPresentation {
@@ -18,6 +27,9 @@ export interface CodexContextWindowPresentation {
   readonly source: "Chat override" | "Account default" | "Codex default";
   /** Exact selected account's saved request, never a resolved native threshold. */
   readonly requestedAutoCompactTokenLimit?: number;
+  /** Separate after-reply intent. Neither the paired token request nor the
+   * current context meter can tell us whether native Codex adopted it. */
+  readonly postTurn?: { readonly percent: number; readonly supported: boolean };
   /** Actual nominal request recorded at native opening, not the resolved threshold.
    * Null positively records omission; absence remains legacy/unknown evidence. */
   readonly configuredAutoCompactTokenLimit?: number | null;
@@ -52,20 +64,35 @@ export function requestedCodexAutoCompactTokenLimit(
   settings: ServerSettings,
   instanceId: ProviderInstanceId,
   provider: string,
-  chatWindow?: number | null,
-  modelOptions?: unknown,
 ): number | undefined {
   if (provider !== "codex") return undefined;
-  const config = selectedCodexCompactionConfig(settings, instanceId);
+  return codexManualTokenLimit(selectedCodexCompactionConfig(settings, instanceId));
+}
+
+export function codexManualTokenLimit(config: unknown): number | undefined {
   if (config === null || typeof config !== "object" || Array.isArray(config)) return undefined;
   const descriptor = Object.getOwnPropertyDescriptor(config, "autoCompactTokenLimit");
   const value: unknown = descriptor && "value" in descriptor ? descriptor.value : undefined;
-  if (typeof value === "number" && validCodexContextWindowOverride(value)) return value;
-  return persistentCompactionLimit(
-    compactPersistentEarlier(config),
-    chatWindow ?? inheritedCodexContextWindowOverride(settings, instanceId, provider),
-    modelOptions,
-  );
+  return typeof value === "number" && validCodexContextWindowOverride(value) ? value : undefined;
+}
+
+/** An unknown/disabled instance must not borrow another account's settings.
+ * As with the token override, only the built-in ID can use the legacy mirror. */
+export function codexPostTurnPreference(
+  settings: ServerSettings,
+  instanceId: ProviderInstanceId,
+  selection: Omit<CodexPostTurnPreference, "accountPercent">,
+): CodexPostTurnPreference | undefined {
+  const instance = settings.providerInstances?.[instanceId];
+  if (instance) {
+    if (instance.driver !== "codex" || instance.enabled === false) return undefined;
+  } else if (
+    instanceId !== "codex" ||
+    selectedCodexCompactionConfig(settings, instanceId) === undefined
+  ) {
+    return undefined;
+  }
+  return { ...selection, accountPercent: instance?.defaultCodexPostTurnPercent };
 }
 
 export function codexContextWindowSourceLabel(source: CodexContextWindowPresentation["source"]) {
@@ -84,6 +111,7 @@ export function deriveCodexContextWindowPresentation(input: {
   readonly configured: number | null | undefined;
   readonly inherited?: number | undefined;
   readonly requestedAutoCompactTokenLimit?: number | undefined;
+  readonly postTurn?: CodexPostTurnPreference | undefined;
   readonly configuredAutoCompactTokenLimit?: number | null | undefined;
   readonly canApplyWhenIdle?: boolean | undefined;
 }): CodexContextWindowPresentation {
@@ -118,6 +146,15 @@ export function deriveCodexContextWindowPresentation(input: {
   // context meter. A legacy 800K context-only session must not look as though its
   // missing companion request had already adopted the saved compaction policy.
   const desiredAutoCompactTokenLimit = requestedAutoCompactTokenLimit ?? requested;
+  // This is a separate native rule evaluated after final replies. It must
+  // never lower the paired token estimate or flag an unchanged pair as stale.
+  const postTurnPercent = input.postTurn
+    ? persistentPostTurnThreshold({
+        ...input.postTurn,
+        context: requested,
+        manualLimit: requestedAutoCompactTokenLimit,
+      })
+    : undefined;
   const pendingCompaction =
     configured !== undefined &&
     (requested !== null || typeof configured === "number") &&
@@ -138,6 +175,9 @@ export function deriveCodexContextWindowPresentation(input: {
     // Preserve legacy absent-key/null/current-to-saved semantics. This separate
     // request exists only when its exact account actually supplied a valid value.
     ...(requestedAutoCompactTokenLimit !== undefined ? { requestedAutoCompactTokenLimit } : {}),
+    ...(postTurnPercent !== undefined && input.postTurn
+      ? { postTurn: { percent: postTurnPercent, supported: input.postTurn.supported } }
+      : {}),
     ...(configuredAutoCompactTokenLimit !== undefined ? { configuredAutoCompactTokenLimit } : {}),
   };
 }

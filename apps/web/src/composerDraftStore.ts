@@ -14,7 +14,9 @@ import {
   RuntimeMode,
   SubagentLimits,
   CodexContextWindowOverride,
+  CodexPostTurnPercent,
   validCodexContextWindowOverride,
+  validCodexPostTurnPercent,
   type ServerProvider,
   type ScopedProjectRef,
   type ScopedThreadRef,
@@ -150,6 +152,7 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   activeProvider: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
   subagentLimits: Schema.optionalKey(SubagentLimits),
   codexContextWindowOverride: Schema.optionalKey(Schema.NullOr(CodexContextWindowOverride)),
+  codexPostTurnPercent: Schema.optionalKey(Schema.NullOr(CodexPostTurnPercent)),
 });
 type PersistedComposerThreadDraftState = typeof PersistedComposerThreadDraftState.Type;
 
@@ -289,6 +292,8 @@ export interface ComposerThreadDraftState {
   subagentLimits?: SubagentLimits;
   /** Chat-local intent; null is a reset, undefined is absent/overlay disposal. Never sticky. */
   codexContextWindowOverride?: number | null;
+  /** A zero percent explicitly requests native behavior. Null restores account inheritance. */
+  codexPostTurnPercent?: number | null;
 }
 
 /**
@@ -522,6 +527,15 @@ interface ComposerDraftStoreState {
     },
   ) => void;
   setSubagentLimits: (threadRef: ComposerThreadTarget, limits: SubagentLimits | undefined) => void;
+  // Omit keys to leave them untouched. Pass an explicit undefined only when
+  // retiring that field's acknowledged bridge to canonical server metadata.
+  setCodexContextPolicy: (
+    threadRef: ComposerThreadTarget,
+    patch: {
+      readonly codexContextWindowOverride?: number | null | undefined;
+      readonly codexPostTurnPercent?: number | null | undefined;
+    },
+  ) => void;
   setCodexContextWindowOverride: (
     threadRef: ComposerThreadTarget,
     value: number | null | undefined,
@@ -801,6 +815,7 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     draft.activeProvider === null &&
     draft.subagentLimits === undefined &&
     draft.codexContextWindowOverride === undefined &&
+    draft.codexPostTurnPercent === undefined &&
     draft.axiomWebEnabled !== true &&
     draft.axiomMcpRevision === undefined &&
     draft.axiomCommand === undefined
@@ -1758,6 +1773,13 @@ function normalizePersistedDraftsByThreadId(
             validCodexContextWindowOverride(draftCandidate.codexContextWindowOverride)
           ? draftCandidate.codexContextWindowOverride
           : undefined;
+    const codexPostTurnPercent =
+      draftCandidate.codexPostTurnPercent === null
+        ? null
+        : typeof draftCandidate.codexPostTurnPercent === "number" &&
+            validCodexPostTurnPercent(draftCandidate.codexPostTurnPercent)
+          ? draftCandidate.codexPostTurnPercent
+          : undefined;
     const prompt = promptCandidate;
     // If the draft already has the v3 shape, use it directly
     const legacyDraftCandidate = draftValue as LegacyPersistedComposerThreadDraftState;
@@ -1814,7 +1836,8 @@ function normalizePersistedDraftsByThreadId(
       files.length === 0 &&
       !hasModelData &&
       subagentLimits === undefined &&
-      codexContextWindowOverride === undefined
+      codexContextWindowOverride === undefined &&
+      codexPostTurnPercent === undefined
     ) {
       continue;
     }
@@ -1866,6 +1889,7 @@ function normalizePersistedDraftsByThreadId(
         : {}),
       ...(subagentLimits !== undefined ? { subagentLimits } : {}),
       ...(codexContextWindowOverride !== undefined ? { codexContextWindowOverride } : {}),
+      ...(codexPostTurnPercent !== undefined ? { codexPostTurnPercent } : {}),
     };
   }
 
@@ -2043,7 +2067,8 @@ function partializeComposerDraftStoreState(
       draft.files.length === 0 &&
       !hasModelData &&
       draft.subagentLimits === undefined &&
-      draft.codexContextWindowOverride === undefined
+      draft.codexContextWindowOverride === undefined &&
+      draft.codexPostTurnPercent === undefined
     ) {
       continue;
     }
@@ -2075,6 +2100,9 @@ function partializeComposerDraftStoreState(
       ...(draft.subagentLimits !== undefined ? { subagentLimits: draft.subagentLimits } : {}),
       ...(draft.codexContextWindowOverride !== undefined
         ? { codexContextWindowOverride: draft.codexContextWindowOverride }
+        : {}),
+      ...(draft.codexPostTurnPercent !== undefined
+        ? { codexPostTurnPercent: draft.codexPostTurnPercent }
         : {}),
     };
     persistedDraftsByThreadKey[threadKey] = persistedDraft;
@@ -2292,6 +2320,9 @@ function toHydratedThreadDraft(
       : {}),
     ...(persistedDraft.codexContextWindowOverride !== undefined
       ? { codexContextWindowOverride: persistedDraft.codexContextWindowOverride }
+      : {}),
+    ...(persistedDraft.codexPostTurnPercent !== undefined
+      ? { codexPostTurnPercent: persistedDraft.codexPostTurnPercent }
       : {}),
   };
 }
@@ -3196,20 +3227,36 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return { draftsByThreadKey };
           });
         },
-        setCodexContextWindowOverride: (threadRef, value) => {
+        setCodexContextWindowOverride: (threadRef, value) =>
+          get().setCodexContextPolicy(threadRef, { codexContextWindowOverride: value }),
+        setCodexContextPolicy: (threadRef, patch) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef);
-          if (
-            !threadKey ||
-            (value !== undefined && value !== null && !validCodexContextWindowOverride(value))
-          )
-            return;
+          if (!threadKey) return;
           set((state) => {
             const base = state.draftsByThreadKey[threadKey] ?? createEmptyThreadDraft();
-            if (base.codexContextWindowOverride === value) return state;
-            const { codexContextWindowOverride: _previous, ...rest } = base;
+            const {
+              codexContextWindowOverride: previous,
+              codexPostTurnPercent: previousPercent,
+              ...rest
+            } = base;
+            const value = Object.hasOwn(patch, "codexContextWindowOverride")
+              ? patch.codexContextWindowOverride
+              : previous;
+            const percent = Object.hasOwn(patch, "codexPostTurnPercent")
+              ? patch.codexPostTurnPercent
+              : previousPercent;
+            // Reject the whole edit on either invalid input. A first send must
+            // never snapshot a half-written pair, even for a policy-only draft.
+            if (
+              (value === previous && percent === previousPercent) ||
+              (value != null && !validCodexContextWindowOverride(value)) ||
+              (percent != null && !validCodexPostTurnPercent(percent))
+            )
+              return state;
             const next = {
               ...rest,
               ...(value !== undefined ? { codexContextWindowOverride: value } : {}),
+              ...(percent !== undefined ? { codexPostTurnPercent: percent } : {}),
             };
             const draftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(next)) delete draftsByThreadKey[threadKey];

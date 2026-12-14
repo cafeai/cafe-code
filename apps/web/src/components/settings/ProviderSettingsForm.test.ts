@@ -49,7 +49,6 @@ describe("ProviderSettingsForm helpers", () => {
       "shadowHomePath",
       "maxConcurrentSubagents",
       "autoCompactTokenLimit",
-      "compactPersistentEarlier",
     ]);
   });
 
@@ -368,19 +367,6 @@ describe("ProviderSettingsForm helpers", () => {
 
   it("reads missing boolean config values from the supplied default", () => {
     expect(readProviderConfigBoolean({}, "experimental", true)).toBe(true);
-  });
-
-  it("opts into earlier Persistent compaction without overwriting a manual threshold", () => {
-    const codex = DRIVER_OPTION_BY_VALUE[ProviderDriverKind.make("codex")]!;
-    const field = deriveProviderSettingsFields(codex).find(
-      (candidate) => candidate.key === "compactPersistentEarlier",
-    )!;
-    expect(field.control).toBe("switch");
-    const original = { autoCompactTokenLimit: 150_000, homePath: "/test" };
-    expect(readProviderConfigBoolean(original, field.key, field.defaultBooleanValue)).toBe(false);
-    const enabled = nextProviderConfigWithFieldValue(original, field, true);
-    expect(enabled).toEqual({ ...original, compactPersistentEarlier: true });
-    expect(nextProviderConfigWithFieldValue(enabled, field, false)).toEqual(original);
   });
 
   it("sources the optional Codex auto-compact override as a labeled numeric field", () => {

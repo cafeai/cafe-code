@@ -80,6 +80,7 @@ import {
   deriveSubagentConcurrencyPresentation,
 } from "../subagentConcurrency";
 import {
+  codexPostTurnPreference,
   deriveCodexContextWindowPresentation,
   inheritedCodexContextWindowOverride,
   requestedCodexAutoCompactTokenLimit,
@@ -613,6 +614,7 @@ interface ComposerSendSnapshot {
   readonly deliveryPriority?: import("@cafecode/contracts").ProviderDeliveryPriority;
   readonly subagentLimits?: SubagentLimits;
   readonly codexContextWindowOverride?: number | null;
+  readonly codexPostTurnPercent?: number | null;
   promptText: string;
   images: ComposerImageAttachment[];
   files: import("@cafecode/contracts").ChatFileAttachment[];
@@ -1222,6 +1224,9 @@ export default function ChatView(props: ChatViewProps) {
   );
   const composerContextOverride = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.codexContextWindowOverride,
+  );
+  const composerPostTurnPercent = useComposerDraftStore(
+    (store) => store.getComposerDraft(composerDraftTarget)?.codexPostTurnPercent,
   );
   const composerActiveProvider = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.activeProvider ?? null,
@@ -5258,6 +5263,9 @@ export default function ChatView(props: ChatViewProps) {
       ...(sendCtx.codexContextWindowOverride !== undefined
         ? { codexContextWindowOverride: sendCtx.codexContextWindowOverride }
         : {}),
+      ...(sendCtx.codexPostTurnPercent !== undefined
+        ? { codexPostTurnPercent: sendCtx.codexPostTurnPercent }
+        : {}),
       runtimeMode,
       interactionMode: chatInteractionModeForServer(environmentId, sendCtx.selectedProvider),
     };
@@ -6753,7 +6761,12 @@ export default function ChatView(props: ChatViewProps) {
           context.selectedModelOptionsForDispatch,
           context.selectedPromptEffort,
           context.subagentLimits,
-          context.codexContextWindowOverride,
+          // Object fields preserve omitted vs explicit reset across JSON
+          // serialization. Array slots alone would collapse both to null.
+          {
+            window: context.codexContextWindowOverride,
+            postTurn: context.codexPostTurnPercent,
+          },
           context.deliveryPriority,
           context.axiomWebEnabled,
           context.axiomCommand,
@@ -6761,7 +6774,16 @@ export default function ChatView(props: ChatViewProps) {
           draft?.activeProvider,
           draft?.modelSelectionByProvider,
           draft?.subagentLimits,
-          draft?.codexContextWindowOverride,
+          {
+            window: draft?.codexContextWindowOverride,
+            postTurn: draft?.codexPostTurnPercent,
+          },
+          "modelSelection" in thread
+            ? {
+                window: thread.codexContextWindowOverride,
+                postTurn: thread.codexPostTurnPercent,
+              }
+            : undefined,
           "modelSelection" in thread ? thread.modelSelection : undefined,
           thread.runtimeMode,
           thread.interactionMode,
@@ -7307,6 +7329,9 @@ export default function ChatView(props: ChatViewProps) {
                       ...(snapshot.codexContextWindowOverride !== undefined
                         ? { codexContextWindowOverride: snapshot.codexContextWindowOverride }
                         : {}),
+                      ...(snapshot.codexPostTurnPercent !== undefined
+                        ? { codexPostTurnPercent: snapshot.codexPostTurnPercent }
+                        : {}),
                       branch: activeThread.projectId === null ? null : activeThreadBranch,
                       worktreePath:
                         activeThread.projectId === null ? null : activeThread.worktreePath,
@@ -7368,6 +7393,9 @@ export default function ChatView(props: ChatViewProps) {
         // replacement must never send this Codex-only policy to another driver.
         ...(snapshot.provider === "codex" && snapshot.codexContextWindowOverride !== undefined
           ? { codexContextWindowOverride: snapshot.codexContextWindowOverride }
+          : {}),
+        ...(snapshot.provider === "codex" && snapshot.codexPostTurnPercent !== undefined
+          ? { codexPostTurnPercent: snapshot.codexPostTurnPercent }
           : {}),
         runtimeMode,
         interactionMode: turnInteractionMode,
@@ -9993,11 +10021,18 @@ export default function ChatView(props: ChatViewProps) {
             settings,
             subagentPolicyInstanceId,
             subagentPolicyDriver,
-            composerContextOverride !== undefined
-              ? composerContextOverride
-              : activeThread.codexContextWindowOverride,
-            railCodexOptions,
           ),
+          postTurn: codexPostTurnPreference(settings, subagentPolicyInstanceId, {
+            model: sessionRailSelectedModel,
+            options: railCodexOptions,
+            chatPercent:
+              composerPostTurnPercent !== undefined
+                ? composerPostTurnPercent
+                : activeThread.codexPostTurnPercent,
+            supported:
+              contextPolicyStatus?.enabled === true &&
+              contextPolicyStatus.runtimeCapabilities?.codexPostTurnCompaction === true,
+          }),
           configured:
             activeThread.session?.providerInstanceId === subagentPolicyInstanceId &&
             activeThread.session.provider === "codex"

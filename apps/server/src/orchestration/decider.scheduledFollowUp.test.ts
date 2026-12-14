@@ -209,6 +209,8 @@ describe("scheduled follow-up idle-only admission", () => {
     ["workspace bootstrap", { bootstrap: { runSetupScript: true } }],
     ["concurrency mutation", { subagentLimits: { codex: 8 } }],
     ["context-window mutation", { codexContextWindowOverride: 500_000 }],
+    ["post-turn configuration", { codexPostTurnPercent: 50 }],
+    ["post-turn native override", { codexPostTurnPercent: 0 }],
     [
       "runtime recovery",
       {

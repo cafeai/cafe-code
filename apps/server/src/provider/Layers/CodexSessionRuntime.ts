@@ -539,6 +539,8 @@ export interface CodexSessionRuntimeOptions {
   // This explicit choice wins over a companion nominal context request; when
   // neither is present, native baseline/model policy remains untouched.
   readonly autoCompactTokenLimit?: number | undefined;
+  /** Opt-in post-turn trigger. This is independent of the token limit above. */
+  readonly postTurnCompactThresholdPercent?: number | undefined;
   /** Resolved numeric Cafe chat/account request; absence keeps native context policy. */
   readonly codexContextWindowOverride?: number | undefined;
 }
@@ -1684,6 +1686,18 @@ function buildLocalCodexTurnEnvironments(input: {
   ];
 }
 
+// Only an explicit own integer can opt in. Inherited settings and getters
+// must never enable compaction on a resumed conversation. Avoid rounding or
+// clamping an invalid request into a different native setting.
+function readPostTurnCompactThresholdPercent(input: object): number | undefined {
+  const descriptor = Object.getOwnPropertyDescriptor(input, "postTurnCompactThresholdPercent");
+  if (!descriptor || !Object.hasOwn(descriptor, "value")) return undefined;
+  const value: unknown = descriptor.value;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100
+    ? value
+    : undefined;
+}
+
 function buildThreadStartParams(input: {
   readonly computerUse?: ComputerUseRegistration | undefined;
   readonly globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding> | undefined;
@@ -1695,6 +1709,7 @@ function buildThreadStartParams(input: {
   readonly additionalDirectories?: ReadonlyArray<string> | undefined;
   readonly autoCompactTokenLimit?: number | undefined;
   readonly codexContextWindowOverride?: number | undefined;
+  readonly postTurnCompactThresholdPercent?: number | undefined;
 }): CodexThreadStartParamsWithRuntimeWorkspaceRoots {
   const config = runtimeModeToThreadConfig(input.runtimeMode);
   const runtimeWorkspaceRoots = buildRuntimeWorkspaceRoots({
@@ -1757,6 +1772,11 @@ function buildThreadStartParams(input: {
     // trigger. Passing the nominal value leaves scope-specific native policy
     // authoritative and does not rewrite the user's provider configuration.
     threadConfig.model_auto_compact_token_limit = autoCompactTokenLimit;
+  }
+  if (input.postTurnCompactThresholdPercent !== undefined) {
+    // Ask Codex to evaluate its post-turn trigger natively. Do not shrink the
+    // in-turn token budget or send a reset value when the opt-in is absent.
+    threadConfig.model_post_turn_compact_threshold_percent = input.postTurnCompactThresholdPercent;
   }
   if (input.runtimeMode === "auto-accept-edits" && input.additionalDirectories?.length) {
     threadConfig.sandbox_workspace_write = {
@@ -3005,6 +3025,7 @@ export const openCodexThread = (input: {
   readonly additionalDirectories?: ReadonlyArray<string> | undefined;
   readonly autoCompactTokenLimit?: number | undefined;
   readonly codexContextWindowOverride?: number | undefined;
+  readonly postTurnCompactThresholdPercent?: number | undefined;
 }): Effect.Effect<CodexThreadOpenResponse, CodexErrors.CodexAppServerError> => {
   const resumeThreadId = input.resumeThreadId;
   // Automatic cold recovery has authority over one stored conversation only.
@@ -3028,6 +3049,7 @@ export const openCodexThread = (input: {
     serviceTier: input.serviceTier,
     additionalDirectories: input.additionalDirectories,
     autoCompactTokenLimit: input.autoCompactTokenLimit,
+    postTurnCompactThresholdPercent: readPostTurnCompactThresholdPercent(input),
     customInstructions: input.customInstructions,
     codexContextWindowOverride: input.codexContextWindowOverride,
   });
@@ -6727,7 +6749,7 @@ export const makeCodexSessionRuntime = (
   ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
 > =>
   Effect.gen(function* () {
-    // One immutable scalar pair owns this native opening and its subsequent
+    // Capture the scalar settings once for this native opening and its subsequent
     // request evidence. Do not evaluate accessors or accept inherited values;
     // do not reread mutable options after the asynchronous native ACK.
     const contextDescriptor = Object.getOwnPropertyDescriptor(
@@ -6742,6 +6764,7 @@ export const makeCodexSessionRuntime = (
         ? contextDescriptor.value
         : undefined;
     const autoCompactTokenLimit = readCodexAutoCompactTokenLimit(options);
+    const postTurnCompactThresholdPercent = readPostTurnCompactThresholdPercent(options);
     const compactionDiagnostics = makeCodexCompactionDiagnosticsTracker();
     yield* Effect.addFinalizer(() => Effect.sync(() => compactionDiagnostics.retire()));
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -9610,6 +9633,7 @@ export const makeCodexSessionRuntime = (
         resumeThreadId,
         requireExactResume: options.requireExactResume,
         autoCompactTokenLimit,
+        postTurnCompactThresholdPercent,
         customInstructions: options.customInstructions,
         codexContextWindowOverride,
       });
@@ -9693,6 +9717,7 @@ export const makeCodexSessionRuntime = (
         // opening succeeds. It attests the nominal structured request, never
         // a native resolved threshold or a saved legacy process's pairing.
         codexAutoCompactTokenLimit: autoCompactTokenLimit ?? codexContextWindowOverride ?? null,
+        codexPostTurnCompactThresholdPercent: postTurnCompactThresholdPercent ?? null,
         status:
           historyBlocked || openedThreadStatusType === "systemError"
             ? "error"

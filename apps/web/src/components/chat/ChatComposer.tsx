@@ -130,6 +130,7 @@ import { CodexContextWindowControl } from "./CodexContextWindowControl";
 import { useCodexContextWindowOverride } from "./useCodexContextWindowOverride";
 import {
   buildCodexContextWindowEditorKey,
+  codexPostTurnPreference,
   deriveCodexContextWindowPresentation,
   inheritedCodexContextWindowOverride,
   requestedCodexAutoCompactTokenLimit,
@@ -420,6 +421,7 @@ export interface ChatComposerHandle {
     selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
     subagentLimits?: SubagentLimits;
     codexContextWindowOverride?: number | null;
+    codexPostTurnPercent?: number | null;
     deliveryPriority?: ProviderDeliveryPriority;
     axiomWebEnabled?: boolean;
     axiomMcpRevision?: number | undefined;
@@ -1704,6 +1706,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerDraft.codexContextWindowOverride !== undefined
       ? composerDraft.codexContextWindowOverride
       : activeThread?.codexContextWindowOverride;
+  const desiredPostTurnPercent =
+    composerDraft.codexPostTurnPercent !== undefined
+      ? composerDraft.codexPostTurnPercent
+      : activeThread?.codexPostTurnPercent;
   const contextSupported =
     selectedProvider === "codex" &&
     selectedProviderStatus?.runtimeCapabilities?.codexContextWindow === true &&
@@ -1720,21 +1726,34 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [prompt, selectedComposerModelOptions, selectedModel, selectedProvider, traitModels],
   );
 
+  const inheritedContext = inheritedCodexContextWindowOverride(
+    settings,
+    selectedInstanceId,
+    selectedProvider,
+  );
+  const postTurn =
+    selectedProvider === "codex"
+      ? codexPostTurnPreference(settings, selectedInstanceId, {
+          model: selectedModel,
+          options: composerProviderState.modelOptionsForDispatch,
+          chatPercent: desiredPostTurnPercent,
+          supported:
+            selectedProviderStatus?.enabled === true &&
+            selectedProviderStatus.driver === "codex" &&
+            selectedProviderStatus.instanceId === selectedInstanceId &&
+            selectedProviderStatus.runtimeCapabilities?.codexPostTurnCompaction === true,
+        })
+      : undefined;
   const contextPresentation =
     selectedProvider === "codex"
       ? deriveCodexContextWindowPresentation({
           requested: desiredContextOverride,
-          inherited: inheritedCodexContextWindowOverride(
-            settings,
-            selectedInstanceId,
-            selectedProvider,
-          ),
+          inherited: inheritedContext,
+          postTurn,
           requestedAutoCompactTokenLimit: requestedCodexAutoCompactTokenLimit(
             settings,
             selectedInstanceId,
             selectedProvider,
-            desiredContextOverride,
-            composerProviderState.modelOptionsForDispatch,
           ),
           configured:
             activeThread?.session?.providerInstanceId === selectedInstanceId &&
@@ -1768,6 +1787,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         disabled={
           !contextSupported &&
           desiredContextOverride == null &&
+          desiredPostTurnPercent == null &&
           contextPresentation?.configured == null &&
           contextPresentation?.requested == null
         }
@@ -3893,6 +3913,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ...(!isServerThread && desiredContextOverride !== undefined
           ? { codexContextWindowOverride: desiredContextOverride }
           : {}),
+        ...(!isServerThread && desiredPostTurnPercent !== undefined
+          ? { codexPostTurnPercent: desiredPostTurnPercent }
+          : {}),
         ...(deliveryPriority !== undefined ? { deliveryPriority } : {}),
       }),
     }),
@@ -3923,6 +3946,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       selectedProviderModels,
       desiredSubagentLimits,
       desiredContextOverride,
+      desiredPostTurnPercent,
       isServerThread,
       deliveryPriority,
       axiomInspectorKey,
@@ -4870,6 +4894,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onOpenChange={setContextEditorOpen}
           supported={contextSupported}
           override={desiredContextOverride}
+          inherited={inheritedContext}
+          postTurn={postTurn}
           presentation={contextPresentation}
           onChange={saveContextOverride}
         />

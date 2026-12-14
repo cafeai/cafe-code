@@ -29,7 +29,7 @@ import {
 import { ProviderInstanceId, ProviderDriverKind } from "./providerInstance.ts";
 import { MaxConcurrentSubagents } from "./subagentLimits.ts";
 import { ProviderUserInputUnanswered, hasDisjointUserInputAnswers } from "./providerUserInput.ts";
-import { CodexContextWindowOverride } from "./codexContextWindow.ts";
+import { CodexContextWindowOverride, CodexPostTurnPercent } from "./codexContextWindow.ts";
 import { RemovedCodexReviewField } from "./codexReview.ts";
 import {
   ProviderDeliveryPriority,
@@ -93,6 +93,11 @@ export const ProviderSession = Schema.Struct({
   // provider's resolved threshold. Null positively records omission; a legacy
   // runtime missing this field has unknown pairing even if its context matches.
   codexAutoCompactTokenLimit: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  // Evidence of an acknowledged opening. Null records native inheritance,
+  // while an older owner may have provided no evidence at all.
+  codexPostTurnCompactThresholdPercent: Schema.optional(
+    Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+  ),
   threadId: ThreadId,
   resumeCursor: Schema.optional(Schema.Unknown),
   // Server-owned read-only history coordinates, distinct from permission to
@@ -174,6 +179,8 @@ export const ProviderSessionStartInput = Schema.Struct({
   // Orchestration resolves the chat/account request first. Explicit null
   // clears a previous Cafe runtime fallback; native JSON never receives null.
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  // Resolved by the server for this specific opening only.
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   // Internal replacement admission: atomically prove the entire native tree
   // idle before retiring a process for this policy change. Never persist this
   // guard as runtime policy or interpret it as renderer-authored permission.

@@ -327,19 +327,26 @@ effectIt.layer(TestSqliteClient.layerMemory())("transient chain durability", (it
   }
 
   it.effect(
-    "context numeric edits and explicit Reset revoke old automatic recovery without treating title/provider text as consent",
+    "context and post-turn policy edits revoke old recovery without treating title/provider text as consent",
     () =>
       Effect.gen(function* () {
         const s = yield* setup;
-        for (const value of [500_000, null]) {
+        for (const edit of [
+          { codexContextWindowOverride: 500_000 },
+          { codexContextWindowOverride: null },
+          { codexPostTurnPercent: 73 },
+          { codexPostTurnPercent: 0 },
+          { codexPostTurnPercent: null },
+          { codexContextWindowOverride: null, codexPostTurnPercent: 50 },
+        ]) {
           yield* s.humanStart();
           const source = yield* s.marker();
           const input = { ...s.recovery(source), threadId };
           assert.equal(yield* s.readBarrier(input), true);
           yield* s.append("thread.meta-updated", { title: "Presentation only" }, "server");
-          yield* s.append("thread.meta-updated", { codexContextWindowOverride: value }, "provider");
+          yield* s.append("thread.meta-updated", edit, "provider");
           assert.equal(yield* s.readBarrier(input), true);
-          yield* s.append("thread.meta-updated", { codexContextWindowOverride: value }, "client");
+          yield* s.append("thread.meta-updated", edit, "client");
           assert.equal(yield* s.readBarrier(input), false);
           // A fresh failure after the configuration edit also cannot borrow the
           // old human turn's consent through the bounded prior-control index.

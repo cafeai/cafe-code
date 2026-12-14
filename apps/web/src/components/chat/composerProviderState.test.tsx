@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { persistentCompactionLimit } from "@cafecode/shared/codexCompaction";
+import { persistentPostTurnThreshold } from "@cafecode/shared/codexCompaction";
 import {
   ProviderDriverKind,
   ProviderInstanceId,
@@ -92,9 +92,13 @@ describe("saved Codex Persistent requests", () => {
       expect(result.promptEffort).toBe("persistent");
       expect(result.traitsTriggerLabel).toBe("Persistent (saved)");
       expect(result.modelOptionsForDispatch).toEqual(input.modelOptions);
-      expect(persistentCompactionLimit(true, 1_000_000, result.modelOptionsForDispatch)).toBe(
-        272_000,
-      );
+      expect(
+        persistentPostTurnThreshold({
+          model,
+          context: 1_000_000,
+          options: result.modelOptionsForDispatch,
+        }),
+      ).toBe(50);
       expect(traits[0]?.capabilities?.optionDescriptors?.[0]).toEqual({
         ...effort,
         currentValue: "persistent",
@@ -111,7 +115,7 @@ describe("saved Codex Persistent requests", () => {
       models: confirmed,
     }).modelOptionsForDispatch;
     expect(options).toEqual(selections(["fastMode", false]));
-    expect(persistentCompactionLimit(true, 1_000_000, options)).toBeUndefined();
+    expect(persistentPostTurnThreshold({ model, context: 1_000_000, options })).toBeUndefined();
     for (const change of [
       { modelOptions: undefined },
       { model: "gpt-6.2-sol" },

@@ -58,6 +58,7 @@ export interface ProviderAdapterCapabilities {
   readonly codexContextWindow?: boolean;
   /** This Cafe owner pairs and attests nominal compaction requests on opening. */
   readonly codexContextCompaction?: boolean;
+  readonly codexPostTurnCompaction?: boolean;
   /** Cafe exact-process unchanged-policy delivery; never native CLI support. */
   readonly subagentPolicyContinuation?: boolean;
   /** This Cafe owner atomically retires the exact failed root before cold resume. */

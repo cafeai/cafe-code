@@ -348,6 +348,7 @@ export const makeRuntimeRecoveryBarrierReader = Effect.gen(function* () {
               OR (event.event_type = 'thread.meta-updated' AND candidate.turn_id IS NULL AND (
                 json_type(event.payload_json, '$.modelSelection') IS NOT NULL
                 OR json_type(event.payload_json, '$.codexContextWindowOverride') IS NOT NULL
+                OR json_type(event.payload_json, '$.codexPostTurnPercent') IS NOT NULL
                 OR json_type(event.payload_json, '$.projectId') IS NOT NULL
                 OR json_type(event.payload_json, '$.branch') IS NOT NULL
                 OR json_type(event.payload_json, '$.worktreePath') IS NOT NULL
@@ -387,6 +388,7 @@ export const makeRuntimeRecoveryBarrierReader = Effect.gen(function* () {
             CASE WHEN event_type = 'thread.meta-updated' THEN (
               json_type(payload_json, '$.modelSelection') IS NOT NULL
               OR json_type(payload_json, '$.codexContextWindowOverride') IS NOT NULL
+              OR json_type(payload_json, '$.codexPostTurnPercent') IS NOT NULL
               OR json_type(payload_json, '$.projectId') IS NOT NULL
               OR json_type(payload_json, '$.branch') IS NOT NULL
               OR json_type(payload_json, '$.worktreePath') IS NOT NULL

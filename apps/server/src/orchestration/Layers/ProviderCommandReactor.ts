@@ -85,6 +85,7 @@ import {
 import {
   resolveCodexContextWindowPolicy,
   hasCodexContextWindowChange,
+  hasCodexPostTurnChange,
   readCodexAutoCompactTokenLimit,
 } from "../../provider/codexContextWindowPolicy.ts";
 import { selectedCodexCompactionConfig } from "@cafecode/shared/codexCompaction";
@@ -1993,7 +1994,12 @@ const make = Effect.gen(function* () {
           // Use the same selected account and turn options as the adapter.
           // A change in effort can change compaction even at a fixed window.
           modelOptions: desiredModelSelection.options,
-          accountConfig: codexCompactionConfig,
+          model: desiredModelSelection.model,
+          chatPercent: thread.codexPostTurnPercent,
+          accountPercent:
+            concurrencyInstance?.driver === "codex" && concurrencyInstance.enabled !== false
+              ? concurrencyInstance.defaultCodexPostTurnPercent
+              : undefined,
           accountAutoCompactTokenLimit: readCodexAutoCompactTokenLimit(codexCompactionConfig),
         })
       : { requested: undefined, configured: null, configuredAutoCompactTokenLimit: null };
@@ -2061,7 +2067,13 @@ const make = Effect.gen(function* () {
       activeSession !== undefined &&
       activeSession.providerInstanceId === desiredInstanceId &&
       activeSession.provider === "codex" &&
-      hasCodexContextWindowChange(activeSession, contextWindowPolicy);
+      (hasCodexContextWindowChange(activeSession, contextWindowPolicy) ||
+        // Capabilities belong to the primary daemon. Never force an older
+        // draining owner through a handoff just to install this optional
+        // trigger. An ordinary subsequent opening will resolve it afresh.
+        (desiredCapabilities.codexPostTurnCompaction === true &&
+          providerService.isSessionDraining?.(threadId) !== true &&
+          hasCodexPostTurnChange(activeSession, contextWindowPolicy)));
     // This snapshot is advisory only. The same final native locked admission
     // used by subagent-policy replacement checks root, children and ingress.
     const contextWindowPending =
@@ -2210,6 +2222,19 @@ const make = Effect.gen(function* () {
           : retainedControlContextWindowPolicy
         : undefined;
 
+    // Use the existing whole-tree idle guard for this optional setting.
+    // A control operation may only retain the same owner's opening. A
+    // legacy daemon cannot apply this key and must not repeatedly reopen.
+    const codexPostTurnPercent =
+      preferredProvider === "codex" && desiredCapabilities.codexPostTurnCompaction === true
+        ? applySubagentPolicyForTurn && !sessionPolicyPending
+          ? contextWindowPolicy.postTurnPercent
+          : activeSession?.provider === "codex" &&
+              activeSession.providerInstanceId === desiredInstanceId
+            ? (activeSession.codexPostTurnCompactThresholdPercent ?? undefined)
+            : undefined
+        : undefined;
+
     const withSubagentLimitFallback = (
       session: ProviderSession,
       expectedSubagentPolicySession?: ProviderPolicyContinuationSession,
@@ -2252,6 +2277,7 @@ const make = Effect.gen(function* () {
               // a pending request. Native final admission checks children as well.
               ...(maxConcurrentSubagents !== undefined ? { maxConcurrentSubagents } : {}),
               ...(codexContextWindowOverride !== undefined ? { codexContextWindowOverride } : {}),
+              ...(codexPostTurnPercent !== undefined ? { codexPostTurnPercent } : {}),
               ...(concurrencyChanged && !sessionPolicyPending
                 ? { requireIdleForSubagentLimitChange: true }
                 : {}),
@@ -8324,6 +8350,7 @@ const make = Effect.gen(function* () {
       (event.type === "thread.meta-updated" &&
         (event.payload.modelSelection !== undefined ||
           event.payload.codexContextWindowOverride !== undefined ||
+          event.payload.codexPostTurnPercent !== undefined ||
           event.payload.projectId !== undefined ||
           event.payload.branch !== undefined ||
           event.payload.worktreePath !== undefined));

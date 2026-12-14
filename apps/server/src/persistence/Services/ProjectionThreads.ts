@@ -15,6 +15,7 @@ import {
   RuntimeMode,
   SubagentLimits,
   CodexContextWindowOverride,
+  CodexPostTurnPercent,
   ThreadId,
   TurnId,
 } from "@cafecode/contracts";
@@ -34,6 +35,7 @@ export const ProjectionThread = Schema.Struct({
   modelSelection: ModelSelection,
   subagentLimits: Schema.optional(SubagentLimits),
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   branch: Schema.NullOr(Schema.String),
@@ -56,12 +58,14 @@ const ProjectionThreadMappedSqlFields = ProjectionThread.mapFields(
     modelSelection: Schema.fromJsonString(ModelSelection),
     subagentLimits: Schema.NullOr(Schema.fromJsonString(SubagentLimits)),
     codexContextWindowOverride: Schema.NullOr(CodexContextWindowOverride),
+    codexPostTurnPercent: Schema.NullOr(CodexPostTurnPercent),
   }),
 );
 // Preserve legacy absence separately from an explicit Reset to live inheritance.
 const ProjectionThreadSqlFields = Schema.Struct({
   ...ProjectionThreadMappedSqlFields.fields,
   codexContextWindowOverrideKnown: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  codexPostTurnPercentKnown: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
 });
 export const ProjectionThreadSqlRow = ProjectionThreadSqlFields.pipe(
   Schema.decodeTo(
@@ -71,17 +75,22 @@ export const ProjectionThreadSqlRow = ProjectionThreadSqlFields.pipe(
         subagentLimits,
         codexContextWindowOverride,
         codexContextWindowOverrideKnown,
+        codexPostTurnPercent,
+        codexPostTurnPercentKnown,
         ...row
       }) => ({
         ...row,
         ...(subagentLimits === null ? {} : { subagentLimits }),
         ...(codexContextWindowOverrideKnown === 1 ? { codexContextWindowOverride } : {}),
+        ...(codexPostTurnPercentKnown === 1 ? { codexPostTurnPercent } : {}),
       }),
       encode: (row) => ({
         ...row,
         subagentLimits: row.subagentLimits ?? null,
         codexContextWindowOverride: row.codexContextWindowOverride ?? null,
         codexContextWindowOverrideKnown: row.codexContextWindowOverride === undefined ? 0 : 1,
+        codexPostTurnPercent: row.codexPostTurnPercent ?? null,
+        codexPostTurnPercentKnown: row.codexPostTurnPercent === undefined ? 0 : 1,
       }),
     }),
   ),

@@ -8,8 +8,7 @@ import {
 import * as Schema from "effect/Schema";
 import {
   CODEX_AUTO_COMPACT_POLICY_SOURCE,
-  compactPersistentEarlier,
-  persistentCompactionLimit,
+  persistentPostTurnThreshold,
   selectedCodexCompactionConfig,
 } from "@cafecode/shared/codexCompaction";
 import { readCodexCompactionObservation } from "@cafecode/shared/codexCompactionDiagnostics";
@@ -326,10 +325,8 @@ export function summarizeDebugCodexCompactionEvidence(input: {
  * objects, credentials and account/native identities are never returned. */
 export function summarizeDebugCodexSavedPolicy(thread: Thread, settings?: ServerSettings) {
   if (!settings) return null;
-  const selectedAccount = ownCompactionField(
-    ownCompactionField(thread, "modelSelection"),
-    "instanceId",
-  );
+  const selection = ownCompactionField(thread, "modelSelection");
+  const selectedAccount = ownCompactionField(selection, "instanceId");
   const instances = ownCompactionField(settings, "providerInstances");
   const explicitAccount =
     typeof selectedAccount === "string"
@@ -360,12 +357,16 @@ export function summarizeDebugCodexSavedPolicy(thread: Thread, settings?: Server
     ownCompactionField(thread, "codexContextWindowOverride"),
   );
   const requested = typeof override === "number" ? override : (inherited ?? null);
-  const preset = persistentCompactionLimit(
-    compactPersistentEarlier(config),
-    requested,
-    ownCompactionField(ownCompactionField(thread, "modelSelection"), "options"),
-  );
-  const desiredCompaction = explicit ?? preset ?? requested;
+  const accountPercent = ownCompactionField(instance, "defaultCodexPostTurnPercent");
+  const chatPercent = ownCompactionField(thread, "codexPostTurnPercent");
+  const postTurn = persistentPostTurnThreshold({
+    model: ownCompactionField(selection, "model"),
+    options: ownCompactionField(selection, "options"),
+    context: requested,
+    manualLimit: explicit,
+    accountPercent: typeof accountPercent === "number" ? accountPercent : undefined,
+    chatPercent: typeof chatPercent === "number" ? chatPercent : undefined,
+  });
   const session = ownCompactionField(thread, "session");
   const selectedAccountMatchesRuntime =
     hasCurrentCompactionOwner(session) &&
@@ -382,7 +383,7 @@ export function summarizeDebugCodexSavedPolicy(thread: Thread, settings?: Server
   const presentation = deriveCodexContextWindowPresentation({
     requested: override,
     inherited,
-    requestedAutoCompactTokenLimit: explicit ?? preset,
+    requestedAutoCompactTokenLimit: explicit,
     configured,
     configuredAutoCompactTokenLimit: configuredCompaction,
   });
@@ -397,7 +398,8 @@ export function summarizeDebugCodexSavedPolicy(thread: Thread, settings?: Server
     accountDefaultContextWindow: inherited ?? null,
     explicitAccountAutoCompactRequest: explicit ?? null,
     desiredRootContextWindowRequest: requested,
-    desiredRootAutoCompactRequest: desiredCompaction,
+    desiredRootAutoCompactRequest: explicit ?? requested,
+    desiredPostTurnPercent: postTurn ?? null,
     selectedAccountMatchesRuntime,
     comparisonKnown,
     pending:

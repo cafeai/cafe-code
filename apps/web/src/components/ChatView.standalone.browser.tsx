@@ -2369,6 +2369,11 @@ describe("ChatView full app (standalone)", () => {
         expect(
           useComposerDraftStore.getState().getComposerDraft(draftId)?.codexContextWindowOverride,
         ).toBe(1_000_000);
+        // A chat-level percentage travels only with this draft, never as a
+        // sticky model option or an inherited account setting.
+        useComposerDraftStore
+          .getState()
+          .setCodexContextPolicy(draftId, { codexPostTurnPercent: 68 });
         useComposerDraftStore.getState().setPrompt(draftId, "First context-bound message");
         await waitForStandaloneComposerText("First context-bound message");
         (await waitForSendButton()).click();
@@ -2376,7 +2381,10 @@ describe("ChatView full app (standalone)", () => {
           expect(wsRequests.find((body) => body.type === "thread.turn.start")).toMatchObject({
             threadId: draftThreadIdFor(draftId),
             codexContextWindowOverride: 1_000_000,
-            bootstrap: { createThread: { codexContextWindowOverride: 1_000_000 } },
+            codexPostTurnPercent: 68,
+            bootstrap: {
+              createThread: { codexContextWindowOverride: 1_000_000, codexPostTurnPercent: 68 },
+            },
           }),
         );
         const submittedId = draftThreadIdFor(draftId);
@@ -2394,6 +2402,7 @@ describe("ChatView full app (standalone)", () => {
                   branch: null,
                   session: null,
                   codexContextWindowOverride: 1_000_000,
+                  codexPostTurnPercent: 68,
                 }
               : thread,
           ),
@@ -2416,6 +2425,9 @@ describe("ChatView full app (standalone)", () => {
         const fresh = draftIdFromPath(mounted.router.state.location.pathname);
         expect(
           useComposerDraftStore.getState().getComposerDraft(fresh)?.codexContextWindowOverride,
+        ).toBeUndefined();
+        expect(
+          useComposerDraftStore.getState().getComposerDraft(fresh)?.codexPostTurnPercent,
         ).toBeUndefined();
         expect(
           JSON.stringify(useComposerDraftStore.getState().stickyModelSelectionByProvider),
@@ -2498,6 +2510,9 @@ describe("ChatView full app (standalone)", () => {
           expect(
             useComposerDraftStore.getState().getComposerDraft(draftId)?.codexContextWindowOverride,
           ).toBe(requested);
+          useComposerDraftStore.getState().setCodexContextPolicy(draftId, {
+            codexPostTurnPercent: reset ? null : 0,
+          });
           useComposerDraftStore
             .getState()
             .setModelSelection(draftId, createModelSelection(otherAccount, model));
@@ -2530,12 +2545,14 @@ describe("ChatView full app (standalone)", () => {
                 createThread: {
                   modelSelection: { instanceId: otherAccount, model },
                   codexContextWindowOverride: requested,
+                  codexPostTurnPercent: reset ? null : 0,
                 },
               },
             }),
           );
           const sent = wsRequests.find((body) => body.type === "thread.turn.start")!;
           expect(sent).not.toHaveProperty("codexContextWindowOverride");
+          expect(sent).not.toHaveProperty("codexPostTurnPercent");
           expect(sent.modelSelection).not.toHaveProperty("options.codexContextWindowOverride");
           expect(
             JSON.stringify(useComposerDraftStore.getState().stickyModelSelectionByProvider),

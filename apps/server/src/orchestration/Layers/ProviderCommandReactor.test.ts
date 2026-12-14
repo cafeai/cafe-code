@@ -257,6 +257,8 @@ describe("ProviderCommandReactor", () => {
     readonly subagentConcurrency?: boolean | "unknown";
     readonly codexContextWindow?: boolean | "unknown";
     readonly codexContextCompaction?: boolean | "unknown";
+    readonly codexPostTurnCompaction?: boolean;
+    readonly isSessionDraining?: (threadId: ThreadId) => boolean;
     readonly codexFailedRootRestart?: boolean | "unknown";
     readonly codexPhasedFailedRootRecovery?: boolean | "unknown";
     /** Sequential positive fixtures model distinct accepted native roots. */
@@ -386,6 +388,9 @@ describe("ProviderCommandReactor", () => {
           // of pretending an old context-only session ran the new opening path.
           ...(provider === "codex"
             ? {
+                ...(input.codexPostTurnPercent !== undefined
+                  ? { codexPostTurnCompactThresholdPercent: input.codexPostTurnPercent }
+                  : {}),
                 codexAutoCompactTokenLimit:
                   explicitCompactionRequest ?? input.codexContextWindowOverride ?? null,
               }
@@ -559,6 +564,9 @@ describe("ProviderCommandReactor", () => {
         ...(input?.codexContextWindow === "unknown"
           ? {}
           : { codexContextWindow: input?.codexContextWindow ?? true }),
+        ...(input?.codexPostTurnCompaction !== undefined
+          ? { codexPostTurnCompaction: input.codexPostTurnCompaction }
+          : {}),
         ...(input?.codexContextCompaction === "unknown"
           ? {}
           : { codexContextCompaction: input?.codexContextCompaction ?? true }),
@@ -714,6 +722,7 @@ describe("ProviderCommandReactor", () => {
       quiesceThreadForHardDelete: () => unsupported(),
       restartProviderRuntime: () => unsupported(),
       listSessions,
+      ...(input?.isSessionDraining ? { isSessionDraining: input.isSessionDraining } : {}),
       getCapabilities,
       getInstanceInfo: (instanceId) => {
         const raw = String(instanceId);
@@ -3136,6 +3145,87 @@ describe("ProviderCommandReactor", () => {
       expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({ modelSelection: selection });
       expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({ modelSelection: selection });
     });
+
+    it("defers a percentage-only change while work belongs to a draining daemon", async () => {
+      let draining = false;
+      const harness = await createHarness({
+        standalone: true,
+        codexPostTurnCompaction: true,
+        isSessionDraining: (id) => id === threadId && draining,
+        threadModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6.3-astra",
+          options: [{ id: "reasoningEffort", value: "persistent" }],
+        },
+      });
+      await contextDefault(harness, 800_000);
+      await send(harness, "owner-start");
+      draining = true;
+      await harness.markThreadReady(threadId, "2026-01-01T00:00:03.000Z");
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.make("change-while-draining"),
+          threadId,
+          codexPostTurnPercent: 70,
+        }),
+      );
+      await harness.drain();
+      await send(harness, "owner-continue");
+      expect(harness.startSession).toHaveBeenCalledTimes(1);
+      expect(harness.sendTurn).toHaveBeenCalledTimes(2);
+      await harness.markThreadReady(threadId, "2026-01-01T00:00:04.000Z");
+      draining = false;
+      await send(harness, "owner-next");
+      expect(harness.startSession.mock.calls.at(-1)?.[1]).toMatchObject({
+        codexPostTurnPercent: 70,
+        requireIdleForCodexContextWindowChange: true,
+      });
+    });
+
+    it.each([true, false])(
+      "guards post-reply policy changes on an idle Persistent owner with support %s",
+      async (supported) => {
+        const harness = await createHarness({
+          standalone: true,
+          sessionModelSwitch: "in-session",
+          codexPostTurnCompaction: supported,
+          threadModelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.3-astra",
+            options: [{ id: "reasoningEffort", value: "persistent" }],
+          },
+        });
+        await contextDefault(harness, 1_000_000);
+        await send(harness, "initial-post-reply");
+        expect(harness.startSession.mock.calls[0]?.[1]?.codexPostTurnPercent).toBe(
+          supported ? 50 : undefined,
+        );
+        await harness.markThreadReady(threadId, "2026-01-01T00:00:03.000Z");
+        await send(harness, "unchanged-post-reply");
+        expect(harness.startSession).toHaveBeenCalledTimes(1);
+        await harness.markThreadReady(threadId, "2026-01-01T00:00:04.000Z");
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.meta.update",
+            commandId: CommandId.make("timing-only"),
+            threadId,
+            codexPostTurnPercent: 67,
+          }),
+        );
+        await harness.drain();
+        expect(harness.startSession).toHaveBeenCalledTimes(1);
+        await send(harness, "updated-post-reply");
+        expect(harness.startSession).toHaveBeenCalledTimes(supported ? 2 : 1);
+        if (supported)
+          expect(harness.startSession.mock.calls.at(-1)?.[1]).toMatchObject({
+            codexContextWindowOverride: 1_000_000,
+            codexPostTurnPercent: 67,
+            requireIdleForCodexContextWindowChange: true,
+          });
+        expect(harness.sendTurn).toHaveBeenCalledTimes(3);
+      },
+    );
 
     async function compactionOverride(
       harness: Awaited<ReturnType<typeof createHarness>>,

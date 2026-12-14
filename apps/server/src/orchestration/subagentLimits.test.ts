@@ -62,6 +62,7 @@ async function apply(command: OrchestrationCommand, readModel = createEmptyReadM
 const update = (fields: {
   subagentLimits?: { codex?: number; claude?: number };
   codexContextWindowOverride?: number | null;
+  codexPostTurnPercent?: number | null;
   title?: string;
 }): OrchestrationCommand => ({
   type: "thread.meta.update",
@@ -89,6 +90,49 @@ const turn = (limits?: {
 });
 
 describe("subagent policy orchestration", () => {
+  it("keeps a post-turn change pending when an ordinary send becomes a steer", async () => {
+    let { next } = await apply({ ...create, codexPostTurnPercent: 70 });
+    expect(next.threads[0]?.codexPostTurnPercent).toBe(70);
+    ({ next } = await apply(update({ title: "Keep percentage" }), next));
+    expect(next.threads[0]?.codexPostTurnPercent).toBe(70);
+    ({ next } = await apply(update({ codexPostTurnPercent: null }), next));
+    expect(next.threads[0]?.codexPostTurnPercent).toBeNull();
+    const started = await apply({ ...turn(), codexPostTurnPercent: 0 }, next);
+    expect(started.events.at(-1)).toMatchObject({
+      type: "thread.turn-start-requested",
+      payload: { codexPostTurnPercent: 0 },
+    });
+    expect(started.next.threads[0]?.codexPostTurnPercent).toBe(0);
+    const activeTurnId = TurnId.make("post-turn-active");
+    ({ next } = await apply(
+      {
+        type: "thread.session.set",
+        commandId: CommandId.make("post-turn-running"),
+        threadId,
+        session: session({ status: "running", activeTurnId }),
+        createdAt: now,
+      },
+      started.next,
+    ));
+    const steered = await apply(
+      {
+        ...turn(),
+        commandId: CommandId.make("post-turn-steer"),
+        message: { ...turn().message, messageId: MessageId.make("post-turn-steer") },
+        codexPostTurnPercent: 50,
+      },
+      next,
+    );
+    expect(steered.events.map((event) => event.type)).toEqual([
+      "thread.meta-updated",
+      "thread.message-sent",
+      "thread.turn-steer-requested",
+    ]);
+    expect(steered.next.threads[0]?.codexPostTurnPercent).toBe(50);
+    expect(steered.next.threads[0]?.session).toEqual(next.threads[0]?.session);
+    expect(steered.next.threads[0]?.session?.activeTurnId).toBe(activeTurnId);
+  });
+
   it("retains chat-local context intent, explicit Reset and omission without changing the reported materialized policy", async () => {
     let { next } = await apply({ ...create, codexContextWindowOverride: 500_000 });
     expect(next.threads[0]?.codexContextWindowOverride).toBe(500_000);
@@ -123,7 +167,11 @@ describe("subagent policy orchestration", () => {
   });
 
   it("copies requested context into forks/duplicates without copying active runtime authority or account defaults", async () => {
-    const { next } = await apply({ ...create, codexContextWindowOverride: 500_000 });
+    const { next } = await apply({
+      ...create,
+      codexContextWindowOverride: 500_000,
+      codexPostTurnPercent: 0,
+    });
     for (const kind of ["duplicate", "fork"] as const) {
       const targetThreadId = ThreadId.make(`context-${kind}`);
       const command: OrchestrationCommand =
@@ -154,6 +202,7 @@ describe("subagent policy orchestration", () => {
         (entry) => entry.id === targetThreadId,
       );
       expect(copied?.codexContextWindowOverride).toBe(500_000);
+      expect(copied?.codexPostTurnPercent).toBe(0);
       expect(copied?.session?.codexContextWindowOverride).toBe(
         kind === "fork" ? 400_000 : undefined,
       );

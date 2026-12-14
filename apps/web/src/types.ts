@@ -126,6 +126,7 @@ export interface Thread {
   interactionMode: ProviderInteractionMode;
   subagentLimits?: SubagentLimits | undefined;
   codexContextWindowOverride?: number | null | undefined;
+  codexPostTurnPercent?: number | null | undefined;
   session: ThreadSession | null;
   messages: ChatMessage[];
   proposedPlans: ProposedPlan[];
@@ -175,6 +176,7 @@ export interface ThreadShell {
   interactionMode: ProviderInteractionMode;
   subagentLimits?: SubagentLimits | undefined;
   codexContextWindowOverride?: number | null | undefined;
+  codexPostTurnPercent?: number | null | undefined;
   error: string | null;
   /** Local validation is explicit; provider snapshots never inherit this presentation grant. */
   errorOrigin?: "local" | "provider" | undefined;

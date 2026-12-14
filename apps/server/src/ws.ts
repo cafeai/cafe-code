@@ -1037,6 +1037,11 @@ const makeWsRpcLayer = (
                       codexContextWindowOverride: bootstrap.createThread.codexContextWindowOverride,
                     }
                   : {}),
+                ...(bootstrap.createThread.codexPostTurnPercent !== undefined
+                  ? {
+                      codexPostTurnPercent: bootstrap.createThread.codexPostTurnPercent,
+                    }
+                  : {}),
                 runtimeMode: bootstrap.createThread.runtimeMode,
                 interactionMode: bootstrap.createThread.interactionMode,
                 branch: bootstrap.createThread.branch,

@@ -251,6 +251,11 @@ export interface ProviderServiceShape {
    */
   readonly getSession?: (threadId: ThreadId) => Effect.Effect<Option.Option<ProviderSession>>;
 
+  // Advisory only. An optional setting must not force migration of a
+  // draining owner based on the replacement daemon's capabilities. This
+  // hint can only defer such a change, never authorize a stop or a send.
+  readonly isSessionDraining?: (threadId: ThreadId) => boolean;
+
   /**
    * Read capabilities for the adapter bound to a configured provider instance.
    */

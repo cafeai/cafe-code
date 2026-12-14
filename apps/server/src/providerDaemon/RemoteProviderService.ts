@@ -1769,6 +1769,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
         };
       }),
     listSessions,
+    isSessionDraining: (threadId) => targetHandleForThread(threadId) !== undefined,
     getSession: (threadId) => {
       if (hardDeleteRetiredThreadIds.has(String(threadId))) {
         return Effect.succeed(Option.none());

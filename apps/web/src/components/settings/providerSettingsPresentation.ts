@@ -84,21 +84,6 @@ const CodexSettingsCopy: Readonly<Record<string, DisplayMetadata>> = {
       return uiText("Provider default");
     },
   },
-  compactPersistentEarlier: {
-    get label() {
-      return uiText("Compact earlier in Persistent mode");
-    },
-    get description() {
-      return uiText(
-        "Request compaction at 272k tokens for larger windows. A manual override takes priority.",
-      );
-    },
-    get detail() {
-      return uiText(
-        "Keeps the selected context window. Shorter histories can reduce repeated input, but summaries cost tokens and may lose detail. Codex determines when to compact.",
-      );
-    },
-  },
   autoCompactTokenLimit: {
     get label() {
       return uiText("Auto-compact override");

@@ -617,6 +617,9 @@ export const makeScheduledFollowups = Effect.gen(function* () {
         ...(thread.codexContextWindowOverride !== undefined
           ? { codexContextWindowOverride: thread.codexContextWindowOverride }
           : {}),
+        ...(thread.codexPostTurnPercent !== undefined
+          ? { codexPostTurnPercent: thread.codexPostTurnPercent }
+          : {}),
         runtimeMode: thread.runtimeMode,
         interactionMode: thread.interactionMode,
         createdAt: timestamp,
