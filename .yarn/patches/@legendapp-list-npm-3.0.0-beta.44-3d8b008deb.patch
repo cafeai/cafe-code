@@ -1,8 +1,53 @@
 diff --git a/react.js b/react.js
-index 78b664f9fb8637780c987dc5439bb48cd64ff5ab..e4d3f4610bc568022270fe10e12ba1f6503fd466 100644
+index 78b664f9fb8637780c987dc5439bb48cd64ff5ab..07f9e7f9372e1b1b451859331225599111e395be 100644
 --- a/react.js
 +++ b/react.js
-@@ -4141,8 +4141,8 @@ function calculateItemsInView(ctx, params = {}) {
+@@ -763,28 +763,36 @@ var Container = typedMemo(function Container2({
+     if (isNullOrUndefined(currentItemKey)) {
+       return;
+     }
++    // A recycled container may receive a new measurement before the old
++    // row's deferred shrink runs. Even immediate growth supersedes that read.
++    const token = pendingShrinkToken + 1;
++    itemLayoutRef.current.pendingShrinkToken = token;
+     itemLayoutRef.current.didLayout = true;
+     let layout = rectangle;
+     const axis = currentHorizontal ? "width" : "height";
+     const size = roundSize(rectangle[axis]);
+-    const prevSize = lastSize ? roundSize(lastSize[axis]) : void 0;
++    const prevSize = lastSize && itemLayoutRef.current.lastSizeKey === currentItemKey ? roundSize(lastSize[axis]) : void 0;
+     const doUpdate = () => {
++      itemLayoutRef.current.lastSizeKey = currentItemKey;
+       itemLayoutRef.current.lastSize = layout;
+       updateItemSizeFn(currentItemKey, layout);
+       itemLayoutRef.current.didLayout = true;
+     };
+     const shouldDeferWebShrinkLayoutUpdate = !isInMVCPActiveMode(ctx.state) && prevSize !== void 0 && size + 1 < prevSize;
+     if (shouldDeferWebShrinkLayoutUpdate) {
+-      const token = pendingShrinkToken + 1;
+-      itemLayoutRef.current.pendingShrinkToken = token;
++      const element = ref.current;
+       requestAnimationFrame(() => {
+-        var _a4;
+-        if (itemLayoutRef.current.pendingShrinkToken !== token) {
++        const current = itemLayoutRef.current;
++        if (current.pendingShrinkToken !== token || current.itemKey !== currentItemKey ||
++            current.horizontal !== currentHorizontal || !element || element !== ref.current || !element.isConnected) {
+           return;
+         }
+-        const element = ref.current;
+-        const rect = (_a4 = element == null ? void 0 : element.getBoundingClientRect) == null ? void 0 : _a4.call(element);
+-        if (rect) {
++        // Match useOnLayoutSync: a hidden pane's 0x0 rectangle is no
++        // measurement. Preserve this same row's valid observer reading;
++        // caching zero here lets the next work log cover the whole reply.
++        // A genuine collapse with a measurable cross axis still counts.
++        const rect = element.getBoundingClientRect();
++        if (rect.height !== 0 || rect.width !== 0) {
+           layout = { height: rect.height, width: rect.width };
+         }
+         doUpdate();
+@@ -4141,8 +4149,8 @@ function calculateItemsInView(ctx, params = {}) {
        scroll = Math.max(0, totalSize - scrollLength);
      }
      const previousStickyIndex = peek$(ctx, "activeStickyIndex");
@@ -13,7 +58,7 @@ index 78b664f9fb8637780c987dc5439bb48cd64ff5ab..e4d3f4610bc568022270fe10e12ba1f6
      if (currentStickyIdx >= 0 || previousStickyIndex >= 0) {
        set$(ctx, "activeStickyIndex", nextActiveStickyIndex);
      }
-@@ -4155,9 +4155,9 @@ function calculateItemsInView(ctx, params = {}) {
+@@ -4155,9 +4163,9 @@ function calculateItemsInView(ctx, params = {}) {
        scrollBufferTop = drawDistance * 1.5;
        scrollBufferBottom = drawDistance * 0.5;
      }
@@ -26,7 +71,7 @@ index 78b664f9fb8637780c987dc5439bb48cd64ff5ab..e4d3f4610bc568022270fe10e12ba1f6
      if (!suppressInitialScrollSideEffects && !dataChanged && !forceFullItemPositions && scrollForNextCalculateItemsInView) {
        const { top, bottom } = scrollForNextCalculateItemsInView;
        if (top === null && bottom === null) {
-@@ -4187,7 +4187,37 @@ function calculateItemsInView(ctx, params = {}) {
+@@ -4187,7 +4195,37 @@ function calculateItemsInView(ctx, params = {}) {
      if (minIndexSizeChanged !== void 0) {
        state.minIndexSizeChanged = void 0;
      }
@@ -65,10 +110,55 @@ index 78b664f9fb8637780c987dc5439bb48cd64ff5ab..e4d3f4610bc568022270fe10e12ba1f6
      let startBuffered = null;
      let startBufferedId = null;
 diff --git a/react.mjs b/react.mjs
-index f221d68eef4efcf84811adf311f0911c6a26ac14..e3833557fa754c317dfc645a4222d8d642c8fa46 100644
+index f221d68eef4efcf84811adf311f0911c6a26ac14..de05fcd69d818d7b6593874400cca0eb4fe8e2f5 100644
 --- a/react.mjs
 +++ b/react.mjs
-@@ -4120,8 +4120,8 @@ function calculateItemsInView(ctx, params = {}) {
+@@ -742,28 +742,36 @@ var Container = typedMemo(function Container2({
+     if (isNullOrUndefined(currentItemKey)) {
+       return;
+     }
++    // A recycled container may receive a new measurement before the old
++    // row's deferred shrink runs. Even immediate growth supersedes that read.
++    const token = pendingShrinkToken + 1;
++    itemLayoutRef.current.pendingShrinkToken = token;
+     itemLayoutRef.current.didLayout = true;
+     let layout = rectangle;
+     const axis = currentHorizontal ? "width" : "height";
+     const size = roundSize(rectangle[axis]);
+-    const prevSize = lastSize ? roundSize(lastSize[axis]) : void 0;
++    const prevSize = lastSize && itemLayoutRef.current.lastSizeKey === currentItemKey ? roundSize(lastSize[axis]) : void 0;
+     const doUpdate = () => {
++      itemLayoutRef.current.lastSizeKey = currentItemKey;
+       itemLayoutRef.current.lastSize = layout;
+       updateItemSizeFn(currentItemKey, layout);
+       itemLayoutRef.current.didLayout = true;
+     };
+     const shouldDeferWebShrinkLayoutUpdate = !isInMVCPActiveMode(ctx.state) && prevSize !== void 0 && size + 1 < prevSize;
+     if (shouldDeferWebShrinkLayoutUpdate) {
+-      const token = pendingShrinkToken + 1;
+-      itemLayoutRef.current.pendingShrinkToken = token;
++      const element = ref.current;
+       requestAnimationFrame(() => {
+-        var _a4;
+-        if (itemLayoutRef.current.pendingShrinkToken !== token) {
++        const current = itemLayoutRef.current;
++        if (current.pendingShrinkToken !== token || current.itemKey !== currentItemKey ||
++            current.horizontal !== currentHorizontal || !element || element !== ref.current || !element.isConnected) {
+           return;
+         }
+-        const element = ref.current;
+-        const rect = (_a4 = element == null ? void 0 : element.getBoundingClientRect) == null ? void 0 : _a4.call(element);
+-        if (rect) {
++        // Match useOnLayoutSync: a hidden pane's 0x0 rectangle is no
++        // measurement. Preserve this same row's valid observer reading;
++        // caching zero here lets the next work log cover the whole reply.
++        // A genuine collapse with a measurable cross axis still counts.
++        const rect = element.getBoundingClientRect();
++        if (rect.height !== 0 || rect.width !== 0) {
+           layout = { height: rect.height, width: rect.width };
+         }
+         doUpdate();
+@@ -4120,8 +4128,8 @@ function calculateItemsInView(ctx, params = {}) {
        scroll = Math.max(0, totalSize - scrollLength);
      }
      const previousStickyIndex = peek$(ctx, "activeStickyIndex");
@@ -79,7 +169,7 @@ index f221d68eef4efcf84811adf311f0911c6a26ac14..e3833557fa754c317dfc645a4222d8d6
      if (currentStickyIdx >= 0 || previousStickyIndex >= 0) {
        set$(ctx, "activeStickyIndex", nextActiveStickyIndex);
      }
-@@ -4134,9 +4134,9 @@ function calculateItemsInView(ctx, params = {}) {
+@@ -4134,9 +4142,9 @@ function calculateItemsInView(ctx, params = {}) {
        scrollBufferTop = drawDistance * 1.5;
        scrollBufferBottom = drawDistance * 0.5;
      }
@@ -92,7 +182,7 @@ index f221d68eef4efcf84811adf311f0911c6a26ac14..e3833557fa754c317dfc645a4222d8d6
      if (!suppressInitialScrollSideEffects && !dataChanged && !forceFullItemPositions && scrollForNextCalculateItemsInView) {
        const { top, bottom } = scrollForNextCalculateItemsInView;
        if (top === null && bottom === null) {
-@@ -4166,7 +4166,37 @@ function calculateItemsInView(ctx, params = {}) {
+@@ -4166,7 +4174,37 @@ function calculateItemsInView(ctx, params = {}) {
      if (minIndexSizeChanged !== void 0) {
        state.minIndexSizeChanged = void 0;
      }
