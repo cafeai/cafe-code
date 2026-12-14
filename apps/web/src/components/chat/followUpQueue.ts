@@ -13,6 +13,7 @@ export type FollowUpDeliveryAction = "send" | "queue" | "steer";
 
 export interface FollowUpDeliveryInput {
   phase: SessionPhase;
+  explicitAccountSwitch?: boolean;
   requestedSteer: boolean;
   liveSteerSupported: boolean;
 }
@@ -22,7 +23,7 @@ export function decideFollowUpDelivery(input: FollowUpDeliveryInput): FollowUpDe
     return "send";
   }
   if (!input.requestedSteer) {
-    return "queue";
+    return input.explicitAccountSwitch ? "send" : "queue";
   }
   return input.liveSteerSupported ? "steer" : "queue";
 }

@@ -7085,6 +7085,13 @@ export default function ChatView(props: ChatViewProps) {
     updateManualStopBarrier(activeThread.id, null);
     const delivery = decideFollowUpDelivery({
       phase: followUpQueuePhase,
+      // A fresh send for a different account must reach the backend now,
+      // even while the previous account is working. Retries keep their receipt.
+      explicitAccountSwitch:
+        !resend &&
+        snapshot.axiomCommand === undefined &&
+        activeThread.session?.providerInstanceId != null &&
+        activeThread.session.providerInstanceId !== snapshot.modelSelection.instanceId,
       requestedSteer: snapshot.deliveryPriority !== undefined,
       liveSteerSupported:
         snapshot.axiomCommand === undefined &&

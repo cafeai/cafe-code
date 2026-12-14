@@ -992,6 +992,9 @@ const makeRemoteProviderService = Effect.gen(function* () {
     readonly projector: string;
     eventCursor: number;
     readonly ownedThreadIds: Set<string>;
+    // Draining daemons cannot open new sessions. Late inventory and replayed
+    // start events must not reclaim a chat after an acknowledged Stop.
+    readonly switchedThreadIds: Set<string>;
     retired: boolean;
   }
 
@@ -1003,6 +1006,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
         : `${PROVIDER_DAEMON_RUNTIME_CURSOR_PROJECTOR}:draining-${index}`,
     eventCursor: 0,
     ownedThreadIds: new Set<string>(),
+    switchedThreadIds: new Set<string>(),
     retired: false,
   }));
   const drainingThreadOwner = new Map<string, DrainingDaemonHandle>();
@@ -1046,6 +1050,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
     const nextOwned = new Set<string>();
     for (const session of sessions) {
       const tid = String(session.threadId);
+      if (handle.switchedThreadIds.has(tid)) continue;
       nextOwned.add(tid);
       drainingThreadOwner.set(tid, handle);
     }
@@ -1282,7 +1287,11 @@ const makeRemoteProviderService = Effect.gen(function* () {
                 return;
               }
               const tid = String(record.event.threadId);
-              if (record.event.type === "session.started" && !handle.retired) {
+              if (
+                record.event.type === "session.started" &&
+                !handle.retired &&
+                !handle.switchedThreadIds.has(tid)
+              ) {
                 handle.ownedThreadIds.add(tid);
                 drainingThreadOwner.set(tid, handle);
               } else if (record.event.type === "session.exited") {
@@ -1335,10 +1344,11 @@ const makeRemoteProviderService = Effect.gen(function* () {
     }).pipe(Effect.forkScoped);
   }
 
-  const retireIdleSessionOnDrainingHandleForStart = (
+  const retireDrainingSessionForStart = (
     handle: DrainingDaemonHandle,
     threadId: ThreadId,
     input: ProviderSessionStartInput,
+    explicitSwitchFrom?: ProviderSession,
   ): Effect.Effect<void, ProviderServiceError> =>
     Effect.gen(function* () {
       const sessionsResult = yield* rpc(handle.config, {
@@ -1350,10 +1360,68 @@ const makeRemoteProviderService = Effect.gen(function* () {
         return yield* sessionsResult.failure;
       }
       if (handle.retired) return;
+      const changed = () =>
+        new ProviderValidationError({
+          operation: "ProviderDaemonRemoteProviderService.startSession",
+          issue:
+            "The previous session changed during the account switch. Review the account and try again.",
+        });
+      if (explicitSwitchFrom && targetHandleForThread(threadId) !== handle) return yield* changed();
       replaceDrainingHandleSessions(handle, sessionsResult.success);
       const existing = sessionsResult.success.find((session) => session.threadId === threadId);
       if (existing === undefined) {
         clearDrainingThreadOwnership(threadId, handle);
+        return;
+      }
+      if (explicitSwitchFrom) {
+        // A direct account change is a Stop of this chat, including child work.
+        // Never infer intent from an idle-reap refusal or a changed setting.
+        // Require live, captured and durable ownership to agree before invoking
+        // the old daemon's ordinary chat-scoped Stop.
+        const runtimeId = existing.subagentRuntimeId;
+        if (
+          input.threadId !== threadId ||
+          explicitSwitchFrom.threadId !== threadId ||
+          explicitSwitchFrom.provider !== existing.provider ||
+          !existing.providerInstanceId ||
+          explicitSwitchFrom.providerInstanceId !== existing.providerInstanceId ||
+          explicitSwitchFrom.subagentRuntimeId !== runtimeId ||
+          (!runtimeId &&
+            (existing.provider === "codex" ||
+              existing.provider === "claudeAgent" ||
+              existing.provider === "gemini" ||
+              explicitSwitchFrom.createdAt !== existing.createdAt)) ||
+          !input.providerInstanceId ||
+          input.providerInstanceId === existing.providerInstanceId ||
+          input.modelSelection?.instanceId !== input.providerInstanceId ||
+          input.requireIdleForCodexContextWindowChange ||
+          input.requireIdleForSubagentLimitChange
+        )
+          return yield* changed();
+
+        const binding = Option.getOrUndefined(
+          yield* sessionRuntimes.getByThreadId({ threadId }).pipe(Effect.mapError(changed)),
+        );
+        if (
+          !binding ||
+          binding.providerName !== existing.provider ||
+          binding.providerInstanceId !== existing.providerInstanceId ||
+          (binding.status !== "running" && binding.status !== "error") ||
+          !binding.runtimePayload ||
+          typeof binding.runtimePayload !== "object" ||
+          (Object.getOwnPropertyDescriptor(binding.runtimePayload, "subagentRuntimeId")?.value ??
+            undefined) !== runtimeId ||
+          targetHandleForThread(threadId) !== handle
+        )
+          return yield* changed();
+
+        // Join Stop before opening the destination. Unknown acknowledgement
+        // propagates as an error without retrying Stop or submitting a prompt.
+        yield* guardedRpcOn(handle.config, { method: "stopSession", payload: { threadId } });
+        handle.switchedThreadIds.add(String(threadId));
+        const owner = targetHandleForThread(threadId);
+        clearDrainingThreadOwnership(threadId, handle);
+        if (owner !== undefined && owner !== handle) return yield* changed();
         return;
       }
       if (existing.status === "running" || existing.activeTurnId !== undefined) {
@@ -1521,6 +1589,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
         if (handle.retired) continue;
         replaceDrainingHandleSessions(handle, result.success);
         for (const session of result.success) {
+          if (handle.switchedThreadIds.has(String(session.threadId))) continue;
           mergedByThreadId.set(String(session.threadId), session);
         }
       }
@@ -1534,23 +1603,28 @@ const makeRemoteProviderService = Effect.gen(function* () {
     }).pipe(recoverRemoteSessionInventory);
 
   const service: ProviderServiceShape = {
-    startSession: (threadId, input) =>
+    startSession: (threadId, input, explicitSwitchFrom) =>
       guardRemoteProviderThreadOperation({
         retiredThreadIds: hardDeleteRetiredThreadIds,
         operation: "ProviderDaemonRemoteProviderService.startSession",
         threadIds: [threadId],
-        effect: Effect.gen(function* () {
-          const drainingOwner = targetHandleForThread(threadId);
-          if (drainingOwner !== undefined) {
-            yield* retireIdleSessionOnDrainingHandleForStart(drainingOwner, threadId, input);
-          }
-          return yield* guardRemoteCodexContextWindowStart({
-            request: input,
-            readCapabilities: (instanceId) =>
-              requestProviderDaemonCapabilities(daemonConfig, instanceId),
-            // Recheck retirement after the asynchronous capability read as well.
-            effect: guardedRpc({ method: "startSession", payload: { ...input, threadId } }),
-          });
+        // Qualify destination settings before retiring the previous session.
+        effect: guardRemoteCodexContextWindowStart({
+          request: input,
+          readCapabilities: (instanceId) =>
+            requestProviderDaemonCapabilities(daemonConfig, instanceId),
+          effect: Effect.gen(function* () {
+            const drainingOwner = targetHandleForThread(threadId);
+            if (drainingOwner !== undefined) {
+              yield* retireDrainingSessionForStart(
+                drainingOwner,
+                threadId,
+                input,
+                explicitSwitchFrom,
+              );
+            }
+            return yield* guardedRpc({ method: "startSession", payload: { ...input, threadId } });
+          }),
         }),
       }),
     forkSession: (input) => guardedRpc({ method: "forkSession", payload: input }),
@@ -1828,7 +1902,8 @@ const makeRemoteProviderService = Effect.gen(function* () {
         const ownedHandle = targetHandleForThread(threadId);
         if (ownedHandle !== undefined) {
           const session = yield* queryDrainingSession(ownedHandle);
-          if (!ownedHandle.retired) return session;
+          if (!ownedHandle.retired && !ownedHandle.switchedThreadIds.has(String(threadId)))
+            return session;
           // Exit invalidates this route only. A replacement may already own
           // the chat, so require the ordinary inventory reads before opening.
         }
@@ -1837,9 +1912,13 @@ const makeRemoteProviderService = Effect.gen(function* () {
           return primarySession;
         }
         for (const handle of drainingHandles) {
-          if (handle.retired) continue;
+          if (handle.retired || handle.switchedThreadIds.has(String(threadId))) continue;
           const session = yield* queryDrainingSession(handle);
-          if (!handle.retired && Option.isSome(session)) {
+          if (
+            !handle.retired &&
+            !handle.switchedThreadIds.has(String(threadId)) &&
+            Option.isSome(session)
+          ) {
             handle.ownedThreadIds.add(String(threadId));
             drainingThreadOwner.set(String(threadId), handle);
             return session;

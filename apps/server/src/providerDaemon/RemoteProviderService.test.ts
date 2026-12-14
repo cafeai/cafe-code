@@ -1532,6 +1532,14 @@ describe("RemoteProviderService", () => {
       finish: "codex",
       name: "moves a quiet draining Codex root only after its exact native tree is idle",
     },
+    {
+      finish: "switch-root",
+      name: "stops only the exact busy draining Codex root before an explicit account switch",
+    },
+    {
+      finish: "switch-child",
+      name: "stops the exact draining Codex tree with a live child before an explicit account switch",
+    },
     { finish: "legacy", name: "keeps stale draining owners without desktop process evidence" },
     { finish: "fresh", name: "starts a new chat after a silent drain exit on first lookup" },
     { finish: "cached", name: "finds a replacement session after its cached owner exits" },
@@ -1540,13 +1548,14 @@ describe("RemoteProviderService", () => {
     { finish: "pending", name: "ignores an old inventory reply arriving after drain exit" },
   ] as const;
   for (const { finish, name } of handoffs) {
-    const exerciseLiveHandoff = finish === "stop" || finish === "codex";
+    const explicitSwitch = finish === "switch-root" || finish === "switch-child";
+    const exerciseLiveHandoff = finish === "stop" || finish === "codex" || explicitSwitch;
     if (!exerciseLiveHandoff && process.platform === "win32") continue;
     it.effect(name, () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const outerScope = yield* Effect.scope;
-        // Both live handoff cases exercise real IPC on every host. Windows
+        // The live handoff cases exercise real IPC on every host. Windows
         // listeners use per-test named pipes, whose names retire on close.
         // Only the POSIX cases below observe a socket file or native PID.
         const endpointPrefix =
@@ -1603,7 +1612,8 @@ describe("RemoteProviderService", () => {
         const claudeRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000d20");
         const codexRuntimeId = SubagentRuntimeId.make("00000000-0000-4000-8000-000000000d22");
         const idleRequests: unknown[] = [];
-        let codexChildActive = true;
+        const switchPayloads: unknown[] = [];
+        let codexChildActive = finish !== "switch-root";
 
         const primarySessions = new Map<ThreadId, ProviderSession>([
           [
@@ -1710,6 +1720,11 @@ describe("RemoteProviderService", () => {
                 };
                 calls.push(rpcReq.method);
                 callOrder.push(`${kind}:${rpcReq.method}`);
+                if (
+                  explicitSwitch &&
+                  (rpcReq.method === "stopSession" || rpcReq.method === "startSession")
+                )
+                  switchPayloads.push(rpcReq.payload);
                 let value: unknown = null;
                 if (rpcReq.method === "listSessions") {
                   value = Array.from(sessions.values());
@@ -1842,15 +1857,19 @@ describe("RemoteProviderService", () => {
           Layer.provide(SqlitePersistenceTest),
         );
 
-        if (finish === "codex") {
+        if (finish === "codex" || explicitSwitch) {
           return yield* Effect.gen(function* () {
             const provider = yield* ProviderService;
             const repository = yield* ProviderSessionRuntimeRepository;
             const threadId = threadDrainBusy;
+            const destination = ProviderInstanceId.make("codex-replacement");
             const start: ProviderSessionStartInput = {
               threadId,
               provider: ProviderDriverKind.make("codex"),
-              providerInstanceId: ProviderInstanceId.make("codex-replacement"),
+              providerInstanceId: destination,
+              ...(explicitSwitch
+                ? { modelSelection: { instanceId: destination, model: "gpt-5.4" } }
+                : {}),
               runtimeMode: "full-access",
             };
             const quiet: ProviderSession = {
@@ -1863,6 +1882,7 @@ describe("RemoteProviderService", () => {
               updatedAt: "2026-01-01T00:01:00.000Z",
             };
             const lastSeenAt = "2026-01-01T00:02:00.000Z";
+            const resumeCursor = explicitSwitch ? { threadId: "synthetic-original-history" } : null;
             yield* repository.upsert({
               threadId,
               providerName: "codex",
@@ -1871,9 +1891,63 @@ describe("RemoteProviderService", () => {
               runtimeMode: "full-access",
               status: "running",
               lastSeenAt,
-              resumeCursor: null,
+              resumeCursor,
               runtimePayload: { subagentRuntimeId: codexRuntimeId },
             });
+            if (explicitSwitch) {
+              // The child case deliberately leaves the fake native idle check
+              // refusing, even though its root has already become ready.
+              const previous: ProviderSession = {
+                ...(finish === "switch-root" ? drainingSessions.get(threadId)! : quiet),
+                subagentRuntimeId: codexRuntimeId,
+                resumeCursor,
+              };
+              const changed = { ...previous, subagentRuntimeId: claudeRuntimeId };
+              // An identical runtime id cannot excuse a different driver or
+              // account. For the runtime, require agreement among all three
+              // witnesses: captured owner, live inventory and durable binding.
+              for (const [captured, live] of [
+                [{ ...previous, provider: ProviderDriverKind.make("claudeAgent") }, previous],
+                [{ ...previous, providerInstanceId: claudeInstance }, previous],
+                [changed, previous],
+                [previous, changed],
+                [changed, changed],
+              ] as const) {
+                drainingSessions.set(threadId, live);
+                callOrder.length = 0;
+                const refused = yield* provider
+                  .startSession(threadId, start, captured)
+                  .pipe(Effect.flip);
+                assert.equal(refused._tag, "ProviderValidationError");
+                assert.deepEqual(callOrder, ["draining:listSessions"]);
+                assert.strictEqual(drainingSessions.get(threadId), live);
+                assert.isFalse(primarySessions.has(threadId));
+              }
+
+              drainingSessions.set(threadId, previous);
+              callOrder.length = 0;
+              const moved = yield* provider.startSession(threadId, start, previous);
+              assert.equal(moved.providerInstanceId, destination);
+              assert.isFalse(drainingSessions.has(threadId));
+              assert.isTrue(drainingSessions.has(threadDrainOther));
+              assert.isFalse(provider.isSessionDraining?.(threadId));
+              // Only the backend sees the previous owner. Its cursor and
+              // session metadata must never reach the destination account.
+              assert.deepEqual(switchPayloads, [{ threadId }, start]);
+              const turn = yield* provider.sendTurn({
+                threadId,
+                input: "continue",
+                attachments: [],
+              });
+              assert.equal(turn.turnId, TurnId.make("turn-primary"));
+              assert.deepEqual(callOrder, [
+                "draining:listSessions",
+                "draining:stopSession",
+                "primary:startSession",
+                "primary:sendTurn",
+              ]);
+              return;
+            }
             // Neither an old daemon without generation evidence nor a stale
             // inventory entry may retire the current owner or start a rival.
             for (const inventory of [

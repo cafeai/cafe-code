@@ -2452,6 +2452,9 @@ export const ThreadMessageAssistantRepairAppliedPayload = Schema.Struct({
 });
 
 export const ThreadTurnStartRequestedPayload = Schema.Struct({
+  // The decider also resolves inherited selections for automated sends.
+  // Older events and inherited settings cannot authorize stopping an owner.
+  explicitModelSelection: Schema.optional(Schema.Literal(true)),
   threadId: ThreadId,
   axiomCommand: Schema.optional(AxiomCommand),
   axiomWebEnabled: Schema.optional(Schema.Boolean),

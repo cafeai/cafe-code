@@ -2351,6 +2351,16 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             : {}),
           messageId: command.message.messageId,
           ...(modelSelection !== undefined ? { modelSelection } : {}),
+          // Preserve the origin before an inherited model becomes indistinguishable
+          // from an interactive selection. Only the server constructs this event.
+          ...(command.modelSelection !== undefined &&
+          command.useThreadModelSelection !== true &&
+          command.runtimeRecovery === undefined &&
+          command.scheduledFollowUp === undefined &&
+          command.queuedFollowUp === undefined &&
+          command.axiomCommand === undefined
+            ? { explicitModelSelection: true as const }
+            : {}),
           ...(command.subagentLimits !== undefined
             ? { subagentLimits: command.subagentLimits }
             : {}),

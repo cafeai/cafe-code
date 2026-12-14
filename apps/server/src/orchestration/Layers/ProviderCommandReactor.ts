@@ -1844,6 +1844,7 @@ const make = Effect.gen(function* () {
       readonly activeSessionResolved?: boolean;
       /** Only an actual turn request may reconcile pending numeric execution policy. */
       readonly applySubagentPolicyForTurn?: boolean;
+      readonly explicitSwitchFrom?: ProviderSession;
       /** Ordinary follow-up only, never a copied-history bootstrap. */
       readonly allowSubagentPolicyContinuation?: boolean;
       /** Block fresh workspace replacement before native I/O when an explicit command cannot deliver visible context. */
@@ -2231,6 +2232,30 @@ const make = Effect.gen(function* () {
           : subagentLimitNotApplied,
     });
 
+    // Only a direct send selecting a different configured account can retire
+    // work in a draining session. Bind the switch to the original live owner,
+    // never a projection or a replacement observed during preparation.
+    const explicitSwitchFrom = options?.explicitSwitchFrom;
+    if (
+      explicitSwitchFrom &&
+      (!desiredInfo.enabled ||
+        desiredInfo.instanceId !== desiredInstanceId ||
+        requestedModelSelection?.instanceId !== desiredInstanceId ||
+        explicitSwitchFrom.threadId !== threadId ||
+        explicitSwitchFrom.providerInstanceId === desiredInstanceId ||
+        (activeSession !== undefined &&
+          (activeSession.providerInstanceId !== explicitSwitchFrom.providerInstanceId ||
+            activeSession.provider !== explicitSwitchFrom.provider ||
+            activeSession.subagentRuntimeId !== explicitSwitchFrom.subagentRuntimeId)))
+    ) {
+      return yield* new ProviderAdapterRequestError({
+        provider: providerErrorLabel(desiredDriverKind),
+        method: "thread.turn.start",
+        detail:
+          "The selected account is unavailable or the previous session changed. Review the account and try again.",
+      });
+    }
+
     const startProviderSession = (input?: {
       readonly resumeCursor?: unknown;
       readonly provider?: ProviderDriverKind;
@@ -2238,8 +2263,8 @@ const make = Effect.gen(function* () {
       assertRequestedContextWindowSupport.pipe(
         Effect.andThen(assertCompactionMaterializationSupport),
         Effect.andThen(
-          Effect.suspend(() =>
-            providerService.startSession(threadId, {
+          Effect.suspend(() => {
+            const opening: Parameters<typeof providerService.startSession>[1] = {
               threadId,
               ...(preferredProvider ? { provider: preferredProvider } : {}),
               providerInstanceId: desiredInstanceId,
@@ -2267,8 +2292,11 @@ const make = Effect.gen(function* () {
               ...(input?.resumeCursor !== undefined ? { resumeCursor: input.resumeCursor } : {}),
               interactionMode: desiredInteractionMode,
               runtimeMode: desiredRuntimeMode,
-            }),
-          ),
+            };
+            return explicitSwitchFrom
+              ? providerService.startSession(threadId, opening, explicitSwitchFrom)
+              : providerService.startSession(threadId, opening);
+          }),
         ),
       );
 
@@ -2647,6 +2675,7 @@ const make = Effect.gen(function* () {
     readonly deliveryPriority?: ProviderSendTurnInput["deliveryPriority"];
     readonly inputOrigin?: ProviderSendTurnInput["inputOrigin"];
     readonly ordinaryDirectStart?: boolean;
+    readonly explicitSwitchFrom?: ProviderSession;
     readonly allowCodexContextPolicyContinuation?: boolean;
     readonly messageId?: MessageId;
     readonly intentSequence?: ProviderSendTurnInput["intentSequence"];
@@ -2715,6 +2744,7 @@ const make = Effect.gen(function* () {
       ...(input.project !== undefined ? { project: input.project } : {}),
       activeSession,
       activeSessionResolved: true,
+      ...(input.explicitSwitchFrom ? { explicitSwitchFrom: input.explicitSwitchFrom } : {}),
       applySubagentPolicyForTurn: true,
       allowSubagentPolicyContinuation: !preEnsureBootstrapProviderContext,
       allowCodexContextPolicyContinuation:
@@ -4209,6 +4239,12 @@ const make = Effect.gen(function* () {
         event.payload.queuedFollowUp === undefined;
       const sendTurnRequest = yield* buildSendTurnRequestForThread({
         ordinaryDirectStart,
+        ...(ordinaryDirectStart &&
+        event.payload.explicitModelSelection === true &&
+        runtimeActiveSession?.providerInstanceId !== undefined &&
+        runtimeActiveSession.providerInstanceId !== event.payload.modelSelection?.instanceId
+          ? { explicitSwitchFrom: runtimeActiveSession }
+          : {}),
         ...(event.payload.axiomCommand !== undefined
           ? { axiomCommand: event.payload.axiomCommand }
           : {}),

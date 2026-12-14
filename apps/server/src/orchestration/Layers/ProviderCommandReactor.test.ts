@@ -1475,6 +1475,36 @@ describe("ProviderCommandReactor", () => {
       },
     );
 
+    it("keeps scheduled account changes outside the human switch stop path", async () => {
+      const harness = await createHarness();
+      const command = await seed(harness);
+      // A schedule carries an explicit model selection too. Even with a quiet
+      // old root, the occurrence cannot authorize stopping its child work.
+      harness.runtimeSessions.push({
+        threadId,
+        provider: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex-other-account"),
+        status: "ready",
+        runtimeMode: "full-access",
+        createdAt: command.createdAt,
+        updatedAt: command.createdAt,
+      });
+      const opened = Effect.runSync(Deferred.make<ProviderSession>());
+      const original = harness.startSession.getMockImplementation()!;
+      harness.startSession.mockImplementationOnce((...args) =>
+        original(...args).pipe(Effect.tap((session) => Deferred.succeed(opened, session))),
+      );
+      await Effect.runPromise(harness.engine.dispatch(command));
+      expect(await harness.awaitOwnedObserver(Deferred.await(opened))).toMatchObject({
+        threadId,
+        providerInstanceId: selection.instanceId,
+      });
+      await harness.drain();
+      expect(harness.startSession).toHaveBeenCalledTimes(1);
+      expect(harness.startSession.mock.calls[0]?.[2]).toBeUndefined();
+      expect(harness.stopSession).not.toHaveBeenCalled();
+    });
+
     it("does not submit or restart when live runtime is busy behind an idle projection", async () => {
       const harness = await createHarness();
       const command = await seed(harness);
@@ -4006,15 +4036,22 @@ describe("ProviderCommandReactor", () => {
         },
       });
       await send(harness, "context-first-owner-send");
+      expect(harness.startSession.mock.calls[0]?.[2]).toBeUndefined();
       expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({
         providerInstanceId: first,
         codexContextWindowOverride: 500_000,
       });
       await harness.markThreadReady(threadId, "2026-01-01T00:00:02.000Z");
+      // An explicit account switch may stop the old chat owner. Bind that
+      // authority to the exact live inventory even when both accounts use
+      // the same driver and model, and discard it on the next switch.
+      const firstOwner = harness.runtimeSessions[0];
+      expect(firstOwner?.providerInstanceId).toBe(first);
       await send(harness, "context-second-owner-send", false, {
         instanceId: second,
         model: "synthetic-model",
       });
+      expect(harness.startSession.mock.calls[1]?.[2]).toBe(firstOwner);
       expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
         providerInstanceId: second,
         codexContextWindowOverride: 700_000,
@@ -4023,10 +4060,13 @@ describe("ProviderCommandReactor", () => {
         "requireIdleForCodexContextWindowChange",
       );
       await harness.markThreadReady(threadId, "2026-01-01T00:00:04.000Z");
+      const secondOwner = harness.runtimeSessions[0];
+      expect(secondOwner?.providerInstanceId).toBe(second);
       await send(harness, "context-inherited-owner-send", false, {
         instanceId: inherited,
         model: "synthetic-model",
       });
+      expect(harness.startSession.mock.calls[2]?.[2]).toBe(secondOwner);
       expect(harness.startSession.mock.calls[2]?.[1]).toMatchObject({
         providerInstanceId: inherited,
         codexContextWindowOverride: null,
@@ -4048,6 +4088,8 @@ describe("ProviderCommandReactor", () => {
       await harness.markThreadReady(threadId, "2026-01-01T00:00:02.000Z");
       await send(harness, "context-running-after-idle");
       expect(harness.runtimeSessions[0]?.codexContextWindowOverride).toBe(600_000);
+      // A same-account policy replacement still needs native idle proof.
+      expect(harness.startSession.mock.calls[1]?.[2]).toBeUndefined();
     });
 
     it("keeps an unqualified inheritance reset pending without replacing its current numeric owner", async () => {
@@ -10147,6 +10189,8 @@ describe("ProviderCommandReactor", () => {
     await waitFor(() => harness.sendTurn.mock.calls.length === 1);
 
     expect(harness.startSession).toHaveBeenCalledTimes(1);
+    // A different default model without a live owner is only a first opening.
+    expect(harness.startSession.mock.calls[0]?.[2]).toBeUndefined();
     expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({
       provider: ProviderDriverKind.make("claudeAgent"),
       providerInstanceId: ProviderInstanceId.make("claudeAgent"),
@@ -10207,6 +10251,7 @@ describe("ProviderCommandReactor", () => {
       status: "running",
       activeTurnId: asTurnId("stale-claude-active-turn"),
     };
+    const previousOwner = harness.runtimeSessions[0];
 
     await Effect.runPromise(
       harness.engine.dispatch({
@@ -10238,6 +10283,7 @@ describe("ProviderCommandReactor", () => {
 
     expect(harness.steerTurn).not.toHaveBeenCalled();
     expect(harness.startSession).toHaveBeenCalledTimes(2);
+    expect(harness.startSession.mock.calls[1]?.[2]).toBe(previousOwner);
     expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
       provider: ProviderDriverKind.make("codex"),
       providerInstanceId: ProviderInstanceId.make("codex"),

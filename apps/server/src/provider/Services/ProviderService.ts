@@ -106,6 +106,9 @@ export interface ProviderServiceShape {
   readonly startSession: (
     threadId: ThreadId,
     input: ProviderSessionStartInput,
+    // Backend-only witness for a direct change of account. Never include this
+    // session (especially its cursor) in the destination's start RPC.
+    explicitSwitchFrom?: ProviderSession,
   ) => Effect.Effect<ProviderSession, ProviderServiceError>;
 
   /** Persistently fork one Codex/Claude conversation into a new Cafe thread id. */

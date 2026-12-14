@@ -207,6 +207,16 @@ describe("followUpQueue", () => {
     ).toBe("send");
   });
 
+  it("sends an account switch immediately but never promotes a steer to a switch", () => {
+    const pending = {
+      phase: "running",
+      explicitAccountSwitch: true,
+      liveSteerSupported: false,
+    } as const;
+    expect(decideFollowUpDelivery({ ...pending, requestedSteer: false })).toBe("send");
+    expect(decideFollowUpDelivery({ ...pending, requestedSteer: true })).toBe("queue");
+  });
+
   it("queues normal submit while a turn is running", () => {
     expect(
       decideFollowUpDelivery({
