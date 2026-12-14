@@ -47,6 +47,25 @@ describe("Gemini standard API pricing", () => {
     },
   );
 
+  it("keeps Antigravity-hosted models separate from direct provider rates and savings", () => {
+    const hosted = { ...usage, model: "claude-opus-5-5" };
+    expect(rollUpCost([hosted])).toMatchObject({
+      unpricedTokens: 1_100_000,
+      pricedTokens: 0,
+      cost: 0,
+      cacheSavings: 0,
+    });
+    expect(rollUpCost([{ ...hosted, provider: "claudeAgent" }]).pricedTokens).toBe(1_100_000);
+    expect(rollUpCost([hosted], { "claude-opus": RATE }).pricedTokens).toBe(1_100_000);
+    expect(
+      rollUpCost([{ ...hosted, reportedCost: { microusd: "1000000", tokens: 1_100_000 } }]),
+    ).toMatchObject({
+      reportedCost: 1,
+      pricedTokens: 1_100_000,
+      unpricedTokens: 0,
+    });
+  });
+
   it("keeps distinct products, orchestrators and unknown thinking variants unpriced", () => {
     for (const id of [
       "gemini-3.8-flash-tts",

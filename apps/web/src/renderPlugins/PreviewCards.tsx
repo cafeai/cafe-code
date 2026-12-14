@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { PlayIcon, SquareIcon } from "lucide-react";
-import type { CardPreview } from "@cafecode/shared/renderPlugins";
+import {
+  previewFrameTargets,
+  simulationRuns,
+  type CardPreview,
+} from "@cafecode/shared/renderPlugins";
 import { uiText } from "@cafecode/shared/i18n";
 import { useUiLocale } from "../i18n";
 import { Button } from "../components/ui/button";
@@ -13,10 +17,10 @@ type Card = CardPreview["cards"][number];
 type Block = Card["blocks"][number];
 
 const frames = {
-  tools: { target: "toolCard", props: { "data-work-log": "true" } },
-  composer: { target: "composer", props: { "data-chat-composer-mobile-collapsed": "false" } },
-  sent: { target: "sentMessage", props: { "data-user-message": "" } },
-  settings: { target: "settingsCard", props: { "data-slot": "settings-card" } },
+  tools: { "data-work-log": "true" },
+  composer: { "data-chat-composer-mobile-collapsed": "false" },
+  sent: { "data-user-message": "" },
+  settings: { "data-slot": "settings-card" },
 } as const;
 
 function PreviewMeter({ block }: { block: Extract<Block, { type: "meter" }> }) {
@@ -39,7 +43,15 @@ function PreviewMeter({ block }: { block: Extract<Block, { type: "meter" }> }) {
   );
 }
 
-function PreviewBlock({ block, running }: { block: Block; running: boolean }) {
+function PreviewBlock({
+  block,
+  running,
+  playing,
+}: {
+  block: Block;
+  running: boolean;
+  playing: boolean;
+}) {
   switch (block.type) {
     case "heading":
       return (
@@ -57,7 +69,7 @@ function PreviewBlock({ block, running }: { block: Block; running: boolean }) {
       return (
         <div className="flex items-center gap-2 text-xs text-muted-foreground" aria-live="polite">
           {running && <Spinner className="size-3" aria-hidden />}
-          <bdi>{running ? block.running : block.idle}</bdi>
+          <bdi>{playing ? block.running : block.idle}</bdi>
         </div>
       );
     case "companion":
@@ -77,10 +89,10 @@ function PreviewBlock({ block, running }: { block: Block; running: boolean }) {
         </div>
       );
     case "frame": {
-      const { target, props } = frames[block.style];
+      const target = previewFrameTargets[block.style];
       return (
         <div
-          {...props}
+          {...frames[block.style]}
           className={`relative rounded-md border bg-card px-3 py-2.5 ${block.style === "sent" ? "ms-4 self-end" : ""}`}
         >
           <VisualLayers target={target} />
@@ -98,24 +110,36 @@ function PreviewBlock({ block, running }: { block: Block; running: boolean }) {
 
 // Repeated blocks are valid. Keep each meter's local value attached to its
 // own definition, including when a reviewed replacement reuses a card ID.
-function previewBlocks(blocks: Card["blocks"], running: boolean) {
+function previewBlocks(blocks: Card["blocks"], running: boolean, playing: boolean) {
   const seen = new Map<string, number>();
   return blocks.map((block) => {
     const definition = JSON.stringify(block);
     const occurrence = seen.get(definition) ?? 0;
     seen.set(definition, occurrence + 1);
-    return <PreviewBlock key={definition + occurrence} block={block} running={running} />;
+    return (
+      <PreviewBlock
+        key={definition + occurrence}
+        block={block}
+        running={running}
+        playing={playing}
+      />
+    );
   });
 }
 
 // Simulation is local to this card. No prompt, timeline, tool or preference
 // callback is reachable from an author's sample content.
 function PreviewCard({ card, accent }: { card: Card; accent: string | undefined }) {
-  const [running, setRunning] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const signal = playing && card.simulate !== "prompt" ? card.simulate : undefined;
+  // Play can demonstrate a settled result or low quota without waking the
+  // running companion. A legacy prompt still follows Play exactly.
+  const running = playing && simulationRuns(card.simulate);
   const locale = useUiLocale();
   return (
     <div
       data-visual-running={running}
+      data-visual-state={signal}
       className="flex min-w-0 flex-col overflow-clip rounded-md border bg-card"
     >
       <div className="flex min-h-10 items-center justify-between gap-2 border-b px-3 py-1.5 text-sm font-medium">
@@ -131,11 +155,11 @@ function PreviewCard({ card, accent }: { card: Card; accent: string | undefined 
           <Button
             type="button"
             size="sm"
-            aria-pressed={running}
-            onClick={() => setRunning(!running)}
+            aria-pressed={playing}
+            onClick={() => setPlaying(!playing)}
           >
-            {running ? <SquareIcon aria-hidden /> : <PlayIcon aria-hidden />}
-            {running
+            {playing ? <SquareIcon aria-hidden /> : <PlayIcon aria-hidden />}
+            {playing
               ? uiText("Stop", undefined, undefined, locale)
               : uiText("Play", undefined, undefined, locale)}
           </Button>
@@ -145,7 +169,7 @@ function PreviewCard({ card, accent }: { card: Card; accent: string | undefined 
         data-visual-sample={card.surface}
         className="flex flex-1 flex-col justify-between gap-6 bg-background p-5"
       >
-        {previewBlocks(card.blocks, running)}
+        {previewBlocks(card.blocks, running, playing)}
       </div>
     </div>
   );

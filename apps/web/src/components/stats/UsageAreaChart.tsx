@@ -3,6 +3,8 @@ import { uiText } from "@cafecode/shared/i18n";
 import { useId, useMemo, useState, type CSSProperties } from "react";
 
 import { cn } from "../../lib/utils";
+import { usageChartCalendar, usageSegmentControls, type UsageChartCoordinate } from "./usageChart";
+import { utcDayIndexToUsageDay } from "./usageRange";
 
 /**
  * Stacked area chart for daily usage.
@@ -12,25 +14,24 @@ import { cn } from "../../lib/utils";
  * readout. Every colour comes from the caller so the chart inherits the
  * ambiance accent rather than introducing a palette of its own.
  *
- * Series stack in the order given. Values are drawn against a shared maximum so
- * the bands read as parts of a whole, and the curve is a Catmull-Rom spline
- * converted to cubic béziers — a polyline reads as noise at daily resolution,
- * and smoothing is honest here because the underlying quantity is continuous.
+ * Stack on one calendar and shared total scale. All edges use the same
+ * bounded interpolation so adjacent bands cannot cross between samples.
  */
 
 export interface UsageChartSeries {
   readonly key: string;
   readonly label: string;
   readonly color: string;
-  /** One value per point, same length and order as `labels`. */
+  /** One value per point, same length and order as `dayKeys`. */
   readonly values: readonly number[];
 }
 
 export interface UsageAreaChartProps {
-  readonly labels: readonly string[];
+  /** Sorted, unique YYYY-MM-DD keys in the server calendar. */
+  readonly dayKeys: readonly string[];
   readonly series: readonly UsageChartSeries[];
-  /** Formats the hovered total and the axis ceiling. */
-  readonly format: (value: number) => string;
+  /** A compressed gap has no source row, unlike a day of unpriced activity. */
+  readonly format: (value: number, row: number | undefined) => string;
   readonly className?: string;
   readonly height?: number;
   /** CSS display height can follow the caller's container width while the
@@ -40,30 +41,21 @@ export interface UsageAreaChartProps {
 
 const PADDING = { top: 14, right: 8, bottom: 20, left: 8 };
 
-/**
- * Catmull-Rom through the points, emitted as cubic béziers. Tension is kept low
- * so the curve stays close to the data and cannot invent a peak between days.
- */
-function smoothPath(points: ReadonlyArray<readonly [number, number]>): string {
-  if (points.length === 0) return "";
-  if (points.length === 1) return `M ${points[0]![0]} ${points[0]![1]}`;
-  let path = `M ${points[0]![0]} ${points[0]![1]}`;
-  for (let i = 0; i < points.length - 1; i++) {
-    const previous = points[Math.max(0, i - 1)]!;
-    const current = points[i]!;
-    const next = points[i + 1]!;
-    const after = points[Math.min(points.length - 1, i + 2)]!;
-    const c1x = current[0] + (next[0] - previous[0]) / 6;
-    const c1y = current[1] + (next[1] - previous[1]) / 6;
-    const c2x = next[0] - (after[0] - current[0]) / 6;
-    const c2y = next[1] - (after[1] - current[1]) / 6;
-    path += ` C ${c1x} ${c1y}, ${c2x} ${c2y}, ${next[0]} ${next[1]}`;
+/** Render the same bounded interpolation forwards and backwards for each fill. */
+function smoothPath(points: readonly UsageChartCoordinate[], start: "M" | "L"): string {
+  const first = points[0];
+  if (!first) return "";
+  let path = `${start} ${first[0]} ${first[1]}`;
+  for (let i = 1; i < points.length; i++) {
+    const next = points[i]!;
+    const [a, b] = usageSegmentControls(points[i - 1]!, next);
+    path += ` C ${a[0]} ${a[1]}, ${b[0]} ${b[1]}, ${next[0]} ${next[1]}`;
   }
   return path;
 }
 
 export function UsageAreaChart({
-  labels,
+  dayKeys,
   series,
   format,
   className,
@@ -73,32 +65,49 @@ export function UsageAreaChart({
   const uiLocale = useUiLocale();
 
   const gradientId = useId();
-  const [hover, setHover] = useState<number | null>(null);
+  const [hoveredDay, setHoveredDay] = useState<number | null>(null);
   const width = 1000; // viewBox units; the SVG scales to its container.
-
-  const { bands, ceiling, totals } = useMemo(() => {
-    const count = labels.length;
-    const runningTotals: number[] = Array.from({ length: count }, () => 0);
-    // Stack from the baseline up, remembering each band's lower edge.
-    const stacked = series.map((entry) => {
-      const lower = [...runningTotals];
-      for (let i = 0; i < count; i++) {
-        runningTotals[i] = (runningTotals[i] ?? 0) + Math.max(0, entry.values[i] ?? 0);
-      }
-      return { entry, lower, upper: [...runningTotals] };
-    });
-    const peak = Math.max(0, ...runningTotals);
-    return { bands: stacked, ceiling: peak, totals: runningTotals };
-  }, [labels.length, series]);
-
-  const plotWidth = width - PADDING.left - PADDING.right;
   const plotHeight = height - PADDING.top - PADDING.bottom;
-  const x = (index: number) =>
-    PADDING.left + (labels.length <= 1 ? plotWidth / 2 : (index / (labels.length - 1)) * plotWidth);
-  const y = (value: number) =>
-    PADDING.top + plotHeight - (ceiling <= 0 ? 0 : (value / ceiling) * plotHeight);
 
-  if (labels.length === 0) {
+  // Keep path construction off the pointer-move path. A long-lived account
+  // can have thousands of real days even after compressing calendar gaps.
+  const chart = useMemo(() => {
+    const calendar = usageChartCalendar(dayKeys, PADDING.left, width - PADDING.right);
+    if (!calendar) return null;
+    const totals = dayKeys.map(() => 0);
+    let peak = 0;
+    const stacked = series.map((entry) => {
+      for (let i = 0; i < totals.length; i++) {
+        const value = totals[i]! + Math.max(0, entry.values[i] ?? 0);
+        totals[i] = value;
+        peak = Math.max(peak, value);
+      }
+      return { entry, upper: [...totals] };
+    });
+
+    const y = (value: number) =>
+      PADDING.top + plotHeight - (peak <= 0 ? 0 : (value / peak) * plotHeight);
+    const single = calendar.first === calendar.last;
+    let lower = calendar.points.map(({ day }) => [calendar.x(day), y(0)] as const);
+    const bands = stacked.map(({ entry, upper }) => {
+      const edge = calendar.points.map(
+        ({ day, row }) => [calendar.x(day), y(row === null ? 0 : upper[row]!)] as const,
+      );
+      // A single recorded day has no horizontal span. Draw its stack as
+      // one narrow column at the center, including a dot for a zero total.
+      const outline = smoothPath(edge, "M");
+      const back = smoothPath(lower.toReversed(), "L");
+      lower = edge;
+      return {
+        entry,
+        stroke: single ? `${outline} ${back}` : outline,
+        area: single ? null : `${outline} ${back} Z`,
+      };
+    });
+    return { calendar, bands, totals, single };
+  }, [dayKeys, series, plotHeight]);
+
+  if (!chart) {
     // The chart always sits inside a card, so its empty state is borderless.
     return (
       <div
@@ -110,7 +119,14 @@ export function UsageAreaChart({
     );
   }
 
-  const hoveredTotal = hover === null ? null : (totals[hover] ?? 0);
+  // Store a full day across refreshes so appending today's row or changing
+  // ranges cannot silently attach a previous hover to a different date.
+  const { calendar, bands, totals, single } = chart;
+  const { first, last, x } = calendar;
+  const hover =
+    hoveredDay !== null && hoveredDay >= first && hoveredDay <= last ? hoveredDay : null;
+  const row = hover === null ? undefined : calendar.rows.get(hover);
+  const hoveredTotal = row === undefined ? 0 : totals[row]!;
 
   return (
     <div className={cn("relative", className)}>
@@ -128,13 +144,12 @@ export function UsageAreaChart({
           undefined,
           uiLocale,
         )}
-        onPointerLeave={() => setHover(null)}
+        onPointerLeave={() => setHoveredDay(null)}
         onPointerMove={(event) => {
           const rect = event.currentTarget.getBoundingClientRect();
           if (rect.width === 0) return;
           const ratio = (event.clientX - rect.left) / rect.width;
-          const index = Math.round(ratio * (labels.length - 1));
-          setHover(Math.max(0, Math.min(labels.length - 1, index)));
+          setHoveredDay(calendar.dayAtX(ratio * width));
         }}
       >
         <defs>
@@ -170,29 +185,21 @@ export function UsageAreaChart({
           />
         ))}
 
-        {bands.map((band, index) => {
-          const upper = band.upper.map((value, i) => [x(i), y(value)] as const);
-          const lower = band.lower.map((value, i) => [x(i), y(value)] as const);
-          const lastLower = lower.at(-1);
-          if (lastLower === undefined) return null;
-          // Trace the upper edge, drop to the lower edge, and trace it back.
-          const area = `${smoothPath(upper)} L ${lastLower[0]} ${lastLower[1]} ${smoothPath(
-            lower.toReversed(),
-          ).replace(/^M/, "L")} Z`;
-          return (
-            <g key={band.entry.key}>
-              <path d={area} fill={`url(#${gradientId}-${index})`} />
-              <path
-                d={smoothPath(upper)}
-                fill="none"
-                style={{ stroke: band.entry.color }}
-                strokeWidth={1.5}
-                vectorEffect="non-scaling-stroke"
-                strokeLinecap="round"
-              />
-            </g>
-          );
-        })}
+        {bands.map((band, index) => (
+          <g key={band.entry.key}>
+            {band.area !== null ? (
+              <path d={band.area} fill={`url(#${gradientId}-${index})`} />
+            ) : null}
+            <path
+              d={band.stroke}
+              fill="none"
+              style={{ stroke: band.entry.color }}
+              strokeWidth={single ? 6 : 1.5}
+              vectorEffect="non-scaling-stroke"
+              strokeLinecap="round"
+            />
+          </g>
+        ))}
 
         {hover !== null ? (
           <line
@@ -209,9 +216,14 @@ export function UsageAreaChart({
       </svg>
 
       {/* Axis ends only. Dense day labels are unreadable at this width. */}
-      <div className="flex justify-between px-1 font-mono text-2xs text-subtle-foreground">
-        <span>{labels[0]}</span>
-        <span>{labels.at(-1)}</span>
+      <div
+        className={cn(
+          "flex px-1 font-mono text-2xs text-subtle-foreground",
+          single ? "justify-center" : "justify-between",
+        )}
+      >
+        <span>{utcDayIndexToUsageDay(first)}</span>
+        {single ? null : <span>{utcDayIndexToUsageDay(last)}</span>}
       </div>
 
       {hover !== null ? (
@@ -220,13 +232,13 @@ export function UsageAreaChart({
           style={
             {
               left: `${(x(hover) / width) * 100}%`,
-              transform: `translateX(${hover > labels.length / 2 ? "-105%" : "5%"})`,
+              transform: `translateX(${x(hover) > width / 2 ? "-105%" : "5%"})`,
             } as CSSProperties
           }
         >
-          <div className="font-medium text-foreground">{labels[hover]}</div>
+          <div className="font-medium text-foreground">{utcDayIndexToUsageDay(hover)}</div>
           <div className="mt-0.5 tabular-nums text-muted-foreground">
-            {format(hoveredTotal ?? 0)}
+            {format(hoveredTotal, row)}
           </div>
         </div>
       ) : null}

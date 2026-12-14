@@ -77,12 +77,27 @@ const usageHarness = vi.hoisted(() => {
     return () => snapshotListeners.delete(nextListener);
   });
 
+  const registryListeners = new Set<() => void>();
+  const makeConnection = () => ({
+    environmentId: "primary-fixture",
+    client: { server: { getUsageStats, subscribeUsageStats }, subscribeConnectionOpened },
+  });
+  let current: ReturnType<typeof makeConnection> | null = makeConnection();
   return {
     updateSettings,
     getUsageStats,
     subscribeConnectionOpened,
     subscribeUsageStats,
+    snapshotListeners,
+    registryListeners,
+    current: () => current,
+    replace(next: UsageStatsGetResult | null) {
+      current = next ? makeConnection() : null;
+      detail = snapshot = next;
+      for (const listener of registryListeners) listener();
+    },
     reset(nextDetail: unknown, nextSnapshot: unknown) {
+      current = makeConnection();
       detail = nextDetail;
       snapshot = nextSnapshot;
       updateSettings.mockReset();
@@ -104,17 +119,17 @@ const usageHarness = vi.hoisted(() => {
 });
 
 vi.mock("../../environments/runtime", () => ({
-  readEnvironmentConnection: () => undefined,
-  requireEnvironmentConnection: () => undefined,
-  getPrimaryEnvironmentConnection: () => ({
-    client: {
-      server: {
-        getUsageStats: usageHarness.getUsageStats,
-        subscribeUsageStats: usageHarness.subscribeUsageStats,
-      },
-      subscribeConnectionOpened: usageHarness.subscribeConnectionOpened,
-    },
-  }),
+  readEnvironmentConnection: (id: string) =>
+    id === "primary-fixture" ? usageHarness.current() : null,
+  subscribeEnvironmentConnections(listener: () => void) {
+    usageHarness.registryListeners.add(listener);
+    return () => usageHarness.registryListeners.delete(listener);
+  },
+  getPrimaryEnvironmentConnection: () => {
+    const current = usageHarness.current();
+    if (!current) throw new Error("Offline");
+    return current;
+  },
 }));
 
 vi.mock("../../hooks/useSettings", () => ({
@@ -745,15 +760,29 @@ const rangeExpectations = {
   },
 } as const;
 
-function expectCostRange(label: keyof typeof rangeExpectations): void {
+function expectCostRange(
+  label: keyof typeof rangeExpectations,
+  chart: "partial" | "tokens" | "unpriced" = "partial",
+): void {
   const expected = rangeExpectations[label];
   expect(requiredElement("[data-usage-cost-hero-value]").textContent).toBe(expected.cost);
   for (const id of ["processed", "cached", "uncached", "output"] as const) {
     expect(displayedRawCount(id)).toBe(expected[id]);
   }
-  expect(requiredElement("[data-usage-token-full='range']").textContent).toBe(
-    `${expected.processed.toLocaleString("en-US")} tokens in range`,
-  );
+  if (chart === "tokens") {
+    expect(document.querySelector("[data-usage-daily-cost]")).toBeNull();
+    expect(requiredElement("[data-usage-token-full='range']").textContent).toBe(
+      `${expected.processed.toLocaleString("en-US")} tokens in range`,
+    );
+  } else {
+    expect(document.querySelector("[data-usage-token-figure='range']")).toBeNull();
+    // The lifetime Grok charge ($2.25) has no daily attribution. Every
+    // period also contains a day of usage with no known rate.
+    const daily = label === "All" ? "$26.11" : expected.cost;
+    expect(requiredElement("[data-usage-daily-cost]").textContent).toBe(
+      chart === "unpriced" ? "Unpriced" : `${daily} · Partial`,
+    );
+  }
   expect(requiredElement("[data-usage-token-full='reasoning']").textContent).toBe(
     expected.reasoning,
   );
@@ -770,9 +799,12 @@ function expectCostRange(label: keyof typeof rangeExpectations): void {
   expect(modelCostRows()).toEqual(expected.models);
 }
 
-function expectPanelRange(label: keyof typeof rangeExpectations): void {
+function expectPanelRange(
+  label: keyof typeof rangeExpectations,
+  chart: "partial" | "unpriced" = "partial",
+): void {
   const expected = rangeExpectations[label];
-  expectCostRange(label);
+  expectCostRange(label, chart);
   expect(generatedTokens()).toBe(expected.output.toLocaleString("en-US"));
   expect(overviewValue("Chats sent")).toBe(expected.chats);
   expect(overviewValue("Time generating")).toBe(expected.time);
@@ -991,6 +1023,8 @@ describe("UsageStatsPanel", () => {
     // The real resource still owns subscription cleanup. Holding its polling
     // clock must not hide a leaked subscription or interval after unmount.
     expect(detailPollCallbacks.size).toBe(0);
+    expect(usageHarness.registryListeners.size).toBe(0);
+    expect(usageHarness.snapshotListeners.size).toBe(0);
   });
 
   it("selects per-model generating time for 7/30/90/All independently of token attribution", async () => {
@@ -1397,7 +1431,7 @@ describe("UsageStatsPanel", () => {
     await page.getByRole("button", { name: "Tokens", exact: true }).click();
     expect(requiredElement("[data-usage-cost-chart-label]").textContent).toBe("Daily tokens");
     await page.getByRole("button", { name: "7 days", exact: true }).click();
-    expectCostRange("7 days");
+    expectCostRange("7 days", "tokens");
     expect(page.getByRole("button", { name: "Tokens", exact: true }).element().ariaPressed).toBe(
       "true",
     );
@@ -1433,6 +1467,7 @@ describe("UsageStatsPanel", () => {
     expect(requiredElement("[data-usage-cost-hero-value]").textContent).toBe("$0.00");
     expect(providerCostRows()).toEqual([]);
     expect(modelCostRows()).toEqual([]);
+    expect(requiredElement("[data-usage-daily-cost]").textContent).toBe("Unpriced");
     expect(costQualityValue("Priced")).toBe("0.0%");
     expect(costQualityValue("Unpriced")).toBe("100.0%");
     // Without daily attribution the whole period is counted as unattributed,
@@ -1442,7 +1477,7 @@ describe("UsageStatsPanel", () => {
     expect(activeActivityCellCount()).toBe(8);
 
     await page.getByRole("button", { name: "All", exact: true }).click();
-    expectPanelRange("All");
+    expectPanelRange("All", "unpriced");
   });
 
   it("uses live snapshots for generating status and detailed refreshes for matching counters and models", async () => {
@@ -1514,6 +1549,39 @@ describe("UsageStatsPanel", () => {
       },
       { timeout: 3_000 },
     );
+  });
+
+  it("marks disconnected totals stale and binds live activity to the replacement ledger", async () => {
+    const base = { ...createRangeUsageDetail(), asOfMs: Date.parse("2026-07-21T12:00:00Z") };
+    usageHarness.reset(base, base);
+    mounted = await render(<UsageStatsPanel />);
+    await vi.waitFor(() => expect(usageHarness.snapshotListeners.size).toBe(1));
+    const old = [...usageHarness.snapshotListeners][0]!;
+    const active = {
+      ...base,
+      today: { ...base.today, generatingMs: base.today.generatingMs + 10_000 },
+      activeSessionCount: 2,
+      asOfMs: base.asOfMs + 10_000,
+    };
+    usageHarness.emitSnapshot(active);
+    await vi.waitFor(() => expect(overviewValue("Time generating")).toBe("10m 40s"));
+    usageHarness.replace(null);
+    await expect.element(page.getByText(/As of .*\(out of date\)/)).toBeVisible();
+    await vi.waitFor(() => expect(usageHarness.snapshotListeners.size).toBe(0));
+    expect(document.body.textContent).not.toContain("chats generating");
+    expectCostRange("30 days");
+
+    // Re-pair without remounting Settings. The new server can have a lower
+    // clock and activity count even on the same day as the retired client.
+    usageHarness.replace({ ...base, asOfMs: base.asOfMs - 1000 });
+    await vi.waitFor(() => expect(usageHarness.snapshotListeners.size).toBe(1));
+    expect(usageHarness.subscribeUsageStats).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).not.toContain("out of date");
+    expect(overviewValue("Time generating")).toBe("10m 30s");
+    old({ ...active, asOfMs: base.asOfMs + 90_000 });
+    usageHarness.emitSnapshot({ ...base, activeSessionCount: 3 });
+    await expect.element(page.getByText("3 chats generating", { exact: true })).toBeVisible();
+    expect(overviewValue("Time generating")).toBe("10m 30s");
   });
 
   it("uses reported time for delayed live updates and retains today's Activity across ranges", async () => {
@@ -1967,6 +2035,12 @@ describe("UsageStatsPanel", () => {
     expect(modelCosts).toHaveLength(3);
     expect(modelCosts.every((entry) => /^\$[\d,.]+$/.test(entry.textContent ?? ""))).toBe(true);
 
+    // The aggregate contains 250k output tokens, but only 200k have
+    // attributed model rows. The plotted dollars cover the priced subset.
+    expect(requiredElement("[data-usage-daily-cost]").textContent).toBe(
+      hero.textContent + " · Partial",
+    );
+    await page.getByRole("button", { name: "Tokens", exact: true }).click();
     expect(requiredElement('[data-usage-token-full="range"]').textContent).toBe(
       "3,000,000 tokens in range",
     );
@@ -2113,11 +2187,15 @@ describe("UsageStatsPanel", () => {
       ),
     };
     usageHarness.refreshDetail(withoutUnknownWrites);
-    await vi.waitFor(async () => {
-      expect(await tooltipTextFor(infoTipTrigger("About cost estimates"))).not.toContain(
-        "Cache-write duration is unknown",
-      );
+    // Observe the replacement data before issuing one native hover. Repeating
+    // pointer input inside a polling assertion can target a retiring popup.
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-usage-model="gpt-5.6-codex"]')).not.toBeNull();
+      expect(document.querySelector('[data-usage-model="claude-opus-5-5"]')).toBeNull();
     });
+    expect(await tooltipTextFor(infoTipTrigger("About cost estimates"))).not.toContain(
+      "Cache-write duration is unknown",
+    );
     expect(await tooltipTextFor(infoTipTrigger("About estimated cost"))).not.toContain(
       "Cache-write duration is unknown",
     );
@@ -2148,6 +2226,7 @@ describe("UsageStatsPanel", () => {
   it("updates model, composition, savings, and cost-quality totals", async () => {
     const [initialUsage, updatedUsage] = createAnimatedUsageUpdate();
     mounted = await render(<UsageCostContent usage={initialUsage} range="all" />);
+    await page.getByRole("button", { name: "Tokens", exact: true }).click();
 
     expect(document.querySelector<HTMLElement>("[data-usage-model]")?.dataset.usageModel).not.toBe(
       "gpt-5.6-codex",
@@ -2239,6 +2318,7 @@ describe("UsageStatsPanel", () => {
     settleLayoutCountersImmediately();
     const [initialUsage, updatedUsage] = createAnimatedUsageUpdate();
     mounted = await render(<UsageCostContent usage={initialUsage} range="all" />);
+    await page.getByRole("button", { name: "Tokens", exact: true }).click();
     const targetModel = updatedUsage.tokenBreakdown.find(
       (entry) => entry.provider === "codex" && entry.model === "gpt-5.6-codex",
     )!;

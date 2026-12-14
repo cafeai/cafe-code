@@ -93,6 +93,43 @@ describe("resolveNewThreadModelSelection", () => {
   const codexId = ProviderInstanceId.make("codex");
   const claudeId = ProviderInstanceId.make("claudeAgent");
 
+  it("keeps ordinary options without inheriting an unbound Persistent default", async () => {
+    const tier = { id: "serviceTier", value: "default" };
+    const options = [{ id: "reasoningEffort", value: "persistent" }, tier];
+    const settings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [codexId]: { driver: ProviderDriverKind.make("codex"), defaultModelOptions: options },
+      },
+    };
+    const model = "gpt-6.3-astra";
+    const providers = [makeProvider({ instanceId: codexId, models: [model] })];
+    const project = { instanceId: codexId, model };
+    const [created, moved, explicit] = await Effect.runPromise(
+      Effect.all([
+        resolveNewThreadModelSelection({
+          settings,
+          providers,
+          projectDefaultModelSelection: project,
+        }),
+        resolveUpdatedThreadModelSelection({
+          settings,
+          providers,
+          currentSelection: { instanceId: claudeId, model: "claude-fable-5-2" },
+          input: { instanceId: codexId },
+        }),
+        resolveNewThreadModelSelection({
+          settings,
+          providers,
+          projectDefaultModelSelection: { ...project, options },
+        }),
+      ]),
+    );
+    expect(created).toEqual({ ...project, options: [tier] });
+    expect(moved).toEqual({ ...project, options: [tier] });
+    expect(explicit).toEqual({ ...project, options });
+  });
+
   it("prefers configured instance defaultModel and defaultModelOptions over a legacy project default", async () => {
     const settings: ServerSettings = {
       ...DEFAULT_SERVER_SETTINGS,

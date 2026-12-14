@@ -15234,6 +15234,146 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  it.effect("meters the final Claude sampling window while accounting for the entire loop", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const observed = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({ threadId: THREAD_ID, input: "hello", attachments: [] });
+
+      const result = makeSuccessfulClaudeResult("sdk-iteration-usage");
+      const usage = {
+        ...result.usage,
+        input_tokens: 100,
+        cache_read_input_tokens: 80,
+        cache_creation_input_tokens: 15,
+        output_tokens: 5,
+        iterations: [
+          {
+            type: "message" as const,
+            input_tokens: 65,
+            cache_read_input_tokens: 50,
+            cache_creation_input_tokens: 10,
+            cache_creation: null,
+            output_tokens: 2,
+          },
+          {
+            type: "message" as const,
+            input_tokens: 35,
+            cache_read_input_tokens: 30,
+            cache_creation_input_tokens: 5,
+            cache_creation: null,
+            output_tokens: 3,
+          },
+        ],
+      };
+      harness.query.emit({
+        type: "assistant",
+        uuid: "sdk-iteration-assistant",
+        session_id: result.session_id,
+        parent_tool_use_id: null,
+        message: {
+          id: "api-iteration-usage",
+          model: "claude-sonnet-5",
+          role: "assistant",
+          content: [],
+          usage,
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({ ...result, usage });
+
+      const events = Array.from(yield* Fiber.join(observed));
+      const latest = events.findLast((event) => event.type === "thread.token-usage.updated");
+      assert.equal(latest?.payload.usage.usedTokens, 73);
+      assert.equal(latest?.payload.usage.lastUsedTokens, 73);
+      assert.equal(latest?.payload.usage.totalProcessedTokens, 200);
+      const billing = events.find((event) => event.type === "thread.usage-accounting.updated");
+      assert.equal(billing?.payload.models[0]?.inputTokens, 195);
+      assert.equal(billing?.payload.models[0]?.cachedInputTokens, 80);
+      assert.equal(billing?.payload.models[0]?.cacheWriteInputTokens, 15);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect(
+    "preserves cache-write changes and falls back for invalid Claude iteration tails",
+    () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const observed = yield* adapter.streamEvents.pipe(
+          Stream.takeUntil((event) => event.type === "turn.completed"),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: ProviderDriverKind.make("claudeAgent"),
+          runtimeMode: "full-access",
+        });
+        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "hello", attachments: [] });
+        const result = makeSuccessfulClaudeResult("sdk-iteration-deltas");
+        const last = {
+          type: "message",
+          input_tokens: 3,
+          cache_creation_input_tokens: 1,
+          cache_read_input_tokens: 2,
+          output_tokens: 1,
+        };
+        let sequence = 0;
+        const emit = (writes: number, iterations: unknown[]) =>
+          harness.query.emit({
+            type: "stream_event",
+            session_id: result.session_id,
+            parent_tool_use_id: null,
+            uuid: `sdk-iteration-delta-${sequence++}`,
+            event: {
+              type: "message_delta",
+              usage: {
+                input_tokens: 20 - writes,
+                cache_creation_input_tokens: writes,
+                cache_read_input_tokens: 5,
+                output_tokens: 2,
+                iterations,
+              },
+            },
+          } as unknown as SDKMessage);
+
+        emit(1, [last]);
+        emit(2, [last, { ...last, type: "advisor_message" }]);
+        // The total, combined input, read and output counters are all unchanged.
+        // A changed write subset must still be published, but an exact replay
+        // must be deduplicated.
+        emit(3, [last, { ...last, input_tokens: -1 }]);
+        emit(3, [last, { ...last, input_tokens: -1 }]);
+        emit(4, [last, { ...last, output_tokens: 3 }]);
+        emit(5, []);
+        harness.query.emit(result);
+
+        const events = Array.from(yield* Fiber.join(observed));
+        const usages = events.filter((event) => event.type === "thread.token-usage.updated");
+        assert.deepEqual(
+          usages.map(({ payload: { usage } }) => [usage.usedTokens, usage.cacheWriteInputTokens]),
+          [
+            [7, 1],
+            [27, 2],
+            [27, 3],
+            [27, 4],
+            [27, 5],
+          ],
+        );
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
   it.effect("emits explicit output and reasoning resets for each Claude message", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {

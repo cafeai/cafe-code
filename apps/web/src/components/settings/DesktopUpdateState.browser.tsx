@@ -5,7 +5,9 @@ import type {
 } from "@cafecode/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, vi, type TestContext } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
+import { SidebarDevBadge } from "../sidebar/SidebarDevBadge";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { render } from "vitest-browser-react";
 import {
   desktopUpdateQueryKeys,
@@ -77,7 +79,11 @@ function deferred<T>() {
 
 // These inert methods are the complete native read/event boundary used by the
 // two actual hooks. No provider, updater check, download or installer runs.
-function fixture(kind: Kind, context: TestContext) {
+function fixture(
+  kind: Kind,
+  context: TestContext,
+  developmentCheck?: () => Promise<DesktopSourceUpdateState>,
+) {
   const previousBridge = window.desktopBridge;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const release = deferred<DesktopUpdateState>();
@@ -132,7 +138,7 @@ function fixture(kind: Kind, context: TestContext) {
     checkForUpdate: unexpectedBridgeCall,
     downloadUpdate: unexpectedBridgeCall,
     installUpdate: unexpectedBridgeCall,
-    checkSourceUpdate: unexpectedBridgeCall,
+    checkSourceUpdate: developmentCheck ?? unexpectedBridgeCall,
     getUpdateState: vi.fn<DesktopBridge["getUpdateState"]>(() => release.promise),
     getSourceUpdateState: vi.fn<DesktopBridge["getSourceUpdateState"]>(() => source.promise),
     onUpdateState: (listener: (state: DesktopUpdateState) => void) => {
@@ -195,9 +201,9 @@ function fixture(kind: Kind, context: TestContext) {
       else delete window.desktopBridge;
     }
   });
-  const publish = () => {
+  const publish = (state: DesktopSourceUpdateState = sourceBehind) => {
     if (kind === "release") for (const listener of activeRelease) listener(releaseAvailable);
-    else for (const listener of activeSource) listener(sourceBehind);
+    else for (const listener of activeSource) listener(state);
   };
   return {
     client,
@@ -250,7 +256,15 @@ function fixture(kind: Kind, context: TestContext) {
       }
       pendingRender = render(
         <QueryClientProvider client={client}>
-          {kind === "release" ? <ReleaseHarness /> : <SourceHarness />}
+          {developmentCheck ? (
+            <AppAtomRegistryProvider>
+              <SidebarDevBadge />
+            </AppAtomRegistryProvider>
+          ) : kind === "release" ? (
+            <ReleaseHarness />
+          ) : (
+            <SourceHarness />
+          )}
         </QueryClientProvider>,
       );
       view = await pendingRender;
@@ -259,6 +273,37 @@ function fixture(kind: Kind, context: TestContext) {
     ready: () => (kind === "release" ? bridge.getUpdateState : bridge.getSourceUpdateState),
   };
 }
+
+it("checks the source branch only on request and updates the open Dev disclosure from the native event", async (context) => {
+  const check = vi.fn(async () => sourceCurrent);
+  const owned = fixture("source", context, check);
+  if (!(await owned.mount())) return;
+  owned.resolve();
+  const trigger = page.getByRole("button", { name: "Dev build details" });
+  await trigger.click();
+  if (owned.retired()) return;
+  await expect.element(page.getByText("Provider daemon")).toBeVisible();
+  await expect.element(page.getByText("Some components have no reported revision.")).toBeVisible();
+  if (owned.retired()) return;
+  expect(check).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "Refresh" }).click();
+  if (owned.retired()) return;
+  expect(check).toHaveBeenCalledTimes(1);
+  // The check returned the old state. Only the subscribed bridge event
+  // carries this new daemon observation.
+  owned.publish({
+    ...sourceCurrent,
+    localHash: "a".repeat(40),
+    daemonBuild: { version: "1.2.3", revision: "b".repeat(40) },
+  });
+  await expect.element(page.getByText("bbbbbbbbb")).toBeVisible();
+  await expect.element(page.getByText("Builds differ.", { exact: false })).toBeVisible();
+  if (owned.retired()) return;
+  await userEvent.keyboard("{Escape}");
+  if (owned.retired()) return;
+  await expect.element(trigger).toHaveFocus();
+  expect(check).toHaveBeenCalledTimes(1);
+});
 
 it.for(["release", "source"] as const)(
   "accepts the fresh %s initial native state",

@@ -255,6 +255,8 @@ describe("ProviderCommandReactor", () => {
     readonly subagentConcurrency?: boolean | "unknown";
     readonly codexContextWindow?: boolean | "unknown";
     readonly codexContextCompaction?: boolean | "unknown";
+    readonly codexPostTurnCompaction?: boolean;
+    readonly isSessionDraining?: (threadId: ThreadId) => boolean;
     readonly codexFailedRootRestart?: boolean | "unknown";
     readonly codexPhasedFailedRootRecovery?: boolean | "unknown";
     /** Sequential positive fixtures model distinct accepted native roots. */
@@ -384,6 +386,9 @@ describe("ProviderCommandReactor", () => {
           // of pretending an old context-only session ran the new opening path.
           ...(provider === "codex"
             ? {
+                ...(input.codexPostTurnPercent !== undefined
+                  ? { codexPostTurnCompactThresholdPercent: input.codexPostTurnPercent }
+                  : {}),
                 codexAutoCompactTokenLimit:
                   explicitCompactionRequest ?? input.codexContextWindowOverride ?? null,
               }
@@ -512,6 +517,9 @@ describe("ProviderCommandReactor", () => {
         ...(input?.codexContextWindow === "unknown"
           ? {}
           : { codexContextWindow: input?.codexContextWindow ?? true }),
+        ...(input?.codexPostTurnCompaction !== undefined
+          ? { codexPostTurnCompaction: input.codexPostTurnCompaction }
+          : {}),
         ...(input?.codexContextCompaction === "unknown"
           ? {}
           : { codexContextCompaction: input?.codexContextCompaction ?? true }),
@@ -667,6 +675,7 @@ describe("ProviderCommandReactor", () => {
       quiesceThreadForHardDelete: () => unsupported(),
       restartProviderRuntime: () => unsupported(),
       listSessions,
+      ...(input?.isSessionDraining ? { isSessionDraining: input.isSessionDraining } : {}),
       getCapabilities,
       getInstanceInfo: (instanceId) => {
         const raw = String(instanceId);
@@ -3053,6 +3062,103 @@ describe("ProviderCommandReactor", () => {
         }),
       );
     }
+
+    it("uses the saved Codex effort on a direct start without a picker payload", async () => {
+      const selection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6.3-astra",
+        options: [{ id: "reasoningEffort", value: "persistent" }],
+      };
+      const harness = await createHarness({
+        standalone: true,
+        sessionModelSwitch: "in-session",
+        threadModelSelection: selection,
+      });
+      await send(harness, "direct-without-picker");
+      expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({ modelSelection: selection });
+      expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({ modelSelection: selection });
+    });
+
+    it("defers a percentage-only change while work belongs to a draining daemon", async () => {
+      let draining = false;
+      const harness = await createHarness({
+        standalone: true,
+        codexPostTurnCompaction: true,
+        isSessionDraining: (id) => id === threadId && draining,
+        threadModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6.3-astra",
+          options: [{ id: "reasoningEffort", value: "persistent" }],
+        },
+      });
+      await contextDefault(harness, 800_000);
+      await send(harness, "owner-start");
+      draining = true;
+      await harness.markThreadReady(threadId, "2026-01-01T00:00:03.000Z");
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.make("change-while-draining"),
+          threadId,
+          codexPostTurnPercent: 70,
+        }),
+      );
+      await harness.drain();
+      await send(harness, "owner-continue");
+      expect(harness.startSession).toHaveBeenCalledTimes(1);
+      expect(harness.sendTurn).toHaveBeenCalledTimes(2);
+      await harness.markThreadReady(threadId, "2026-01-01T00:00:04.000Z");
+      draining = false;
+      await send(harness, "owner-next");
+      expect(harness.startSession.mock.calls.at(-1)?.[1]).toMatchObject({
+        codexPostTurnPercent: 70,
+        requireIdleForCodexContextWindowChange: true,
+      });
+    });
+
+    it.each([true, false])(
+      "guards post-reply policy changes on an idle Persistent owner with support %s",
+      async (supported) => {
+        const harness = await createHarness({
+          standalone: true,
+          sessionModelSwitch: "in-session",
+          codexPostTurnCompaction: supported,
+          threadModelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.3-astra",
+            options: [{ id: "reasoningEffort", value: "persistent" }],
+          },
+        });
+        await contextDefault(harness, 1_000_000);
+        await send(harness, "initial-post-reply");
+        expect(harness.startSession.mock.calls[0]?.[1]?.codexPostTurnPercent).toBe(
+          supported ? 50 : undefined,
+        );
+        await harness.markThreadReady(threadId, "2026-01-01T00:00:03.000Z");
+        await send(harness, "unchanged-post-reply");
+        expect(harness.startSession).toHaveBeenCalledTimes(1);
+        await harness.markThreadReady(threadId, "2026-01-01T00:00:04.000Z");
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.meta.update",
+            commandId: CommandId.make("timing-only"),
+            threadId,
+            codexPostTurnPercent: 67,
+          }),
+        );
+        await harness.drain();
+        expect(harness.startSession).toHaveBeenCalledTimes(1);
+        await send(harness, "updated-post-reply");
+        expect(harness.startSession).toHaveBeenCalledTimes(supported ? 2 : 1);
+        if (supported)
+          expect(harness.startSession.mock.calls.at(-1)?.[1]).toMatchObject({
+            codexContextWindowOverride: 1_000_000,
+            codexPostTurnPercent: 67,
+            requireIdleForCodexContextWindowChange: true,
+          });
+        expect(harness.sendTurn).toHaveBeenCalledTimes(3);
+      },
+    );
 
     async function compactionOverride(
       harness: Awaited<ReturnType<typeof createHarness>>,
@@ -10469,6 +10575,78 @@ describe("ProviderCommandReactor", () => {
       },
       runtimeMode: "full-access",
     });
+  });
+
+  it("compares Claude settings with the live query after reattachment and a scheduled override", async () => {
+    const threadId = ThreadId.make("thread-1");
+    const account = ProviderInstanceId.make("claudeAgent");
+    const selection = (fastMode: boolean) =>
+      createModelSelection(account, "claude-opus-5-5", [{ id: "fastMode", value: fastMode }]);
+    const harness = await createHarness({
+      threadModelSelection: selection(false),
+      distinctNativeTurns: true,
+    });
+
+    // First simulate a retained query with a cold reactor cache. Then model a
+    // scheduled opening that changed a launch-only setting without changing
+    // the user's saved selection or the last manual command in that cache.
+    for (const fastMode of [false, true]) {
+      const now = fastMode ? "2026-01-01T00:00:02.000Z" : "2026-01-01T00:00:01.000Z";
+      const subagentRuntimeId = SubagentRuntimeId.make(crypto.randomUUID());
+      const session = {
+        threadId,
+        providerInstanceId: account,
+        subagentRuntimeId,
+        status: "ready" as const,
+        runtimeMode: "full-access" as const,
+        updatedAt: now,
+      };
+      harness.runtimeSessions.splice(0, 1, {
+        ...session,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        model: selection(fastMode).model,
+        modelSelection: selection(fastMode),
+        cwd: "/tmp/provider-project",
+        resumeCursor: { opaque: "retained-query" },
+        createdAt: now,
+      });
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make(`cmd-claude-query-${subagentRuntimeId}`),
+          threadId,
+          session: {
+            ...session,
+            providerName: "claudeAgent",
+            activeTurnId: null,
+            lastError: null,
+          },
+          createdAt: now,
+        }),
+      );
+
+      const messageId = asMessageId(`message-claude-query-${subagentRuntimeId}`);
+      const turn = harness.observeNextProviderTurn(messageId);
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-claude-send-${subagentRuntimeId}`),
+          threadId,
+          message: { messageId, role: "user", text: "Continue", attachments: [] },
+          modelSelection: selection(false),
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          createdAt: now,
+        }),
+      );
+      await harness.markThreadReady(threadId, now, turn);
+      expect(harness.startSession).toHaveBeenCalledTimes(fastMode ? 1 : 0);
+    }
+    expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({
+      modelSelection: selection(false),
+      resumeCursor: { opaque: "retained-query" },
+    });
+    expect(harness.sendTurn).toHaveBeenCalledTimes(2);
   });
 
   it("restarts claude sessions when claude effort changes", async () => {

@@ -93,6 +93,8 @@ export interface EnvironmentState {
   subagentPolicySequenceByThreadId?: Record<ThreadId, number>;
   /** Independent watermark: unrelated subagent saves cannot certify context intent. */
   codexContextPolicySequenceByThreadId?: Record<ThreadId, number>;
+  /** Partial metadata updates may save post-turn policy independently of the window. */
+  codexPostTurnPolicySequenceByThreadId?: Record<ThreadId, number>;
   threadSessionById: Record<ThreadId, ThreadSession | null>;
   threadTurnStateById: Record<ThreadId, ThreadTurnState>;
 
@@ -145,6 +147,7 @@ const initialEnvironmentState: EnvironmentState = {
   threadShellById: {},
   subagentPolicySequenceByThreadId: {},
   codexContextPolicySequenceByThreadId: {},
+  codexPostTurnPolicySequenceByThreadId: {},
   threadSessionById: {},
   threadTurnStateById: {},
   messageIdsByThreadId: {},
@@ -336,6 +339,7 @@ function mapThread(thread: OrchestrationThread, environmentId: EnvironmentId): T
     interactionMode: thread.interactionMode,
     subagentLimits: thread.subagentLimits,
     codexContextWindowOverride: thread.codexContextWindowOverride,
+    codexPostTurnPercent: thread.codexPostTurnPercent,
     session: thread.session ? mapSession(thread.session) : null,
     messages: thread.messages.map((message) => mapMessage(environmentId, message)),
     proposedPlans: thread.proposedPlans.map(mapProposedPlan),
@@ -387,6 +391,7 @@ function mapThreadShell(
     interactionMode: thread.interactionMode,
     subagentLimits: thread.subagentLimits,
     codexContextWindowOverride: thread.codexContextWindowOverride,
+    codexPostTurnPercent: thread.codexPostTurnPercent,
     error,
     errorOrigin: error === null ? undefined : "provider",
     createdAt: thread.createdAt,
@@ -446,6 +451,7 @@ function toThreadShell(thread: Thread): ThreadShell {
     interactionMode: thread.interactionMode,
     subagentLimits: thread.subagentLimits,
     codexContextWindowOverride: thread.codexContextWindowOverride,
+    codexPostTurnPercent: thread.codexPostTurnPercent,
     error: thread.error,
     errorOrigin: thread.errorOrigin,
     createdAt: thread.createdAt,
@@ -520,6 +526,7 @@ function cloneThreadContextForDuplicate(input: {
     ...targetThread,
     subagentLimits: sourceThread.subagentLimits ? { ...sourceThread.subagentLimits } : undefined,
     codexContextWindowOverride: sourceThread.codexContextWindowOverride,
+    codexPostTurnPercent: sourceThread.codexPostTurnPercent,
     latestTurn,
     pendingSourceProposedPlan: latestTurn?.sourceProposedPlan,
     session: null,
@@ -721,6 +728,7 @@ function threadShellsEqual(left: ThreadShell | undefined, right: ThreadShell): b
     subagentLimitsEqual(left.subagentLimits, right.subagentLimits) &&
     left.codexContextWindowOverride === right.codexContextWindowOverride &&
     left.error === right.error &&
+    left.codexPostTurnPercent === right.codexPostTurnPercent &&
     left.errorOrigin === right.errorOrigin &&
     left.createdAt === right.createdAt &&
     left.archivedAt === right.archivedAt &&
@@ -897,36 +905,34 @@ function reconcileThreadSubagentPolicy(
 }
 
 /**
- * Requested context has its own exact-chat watermark. A title/subagent update
- * is not evidence that this independently acknowledged scalar has caught up.
+ * Both fields can share one metadata command but each has its own witness.
+ * For example, a later window-only detail event cannot suppress an earlier
+ * post-turn update still in flight from the shell stream (or vice versa).
  */
 function reconcileThreadCodexContextPolicy(
   state: EnvironmentState,
   shell: ThreadShell,
-  sequence: number | undefined,
+  windowSequence: number | undefined,
+  postTurnSequence: number | undefined,
 ): { state: EnvironmentState; shell: ThreadShell } {
-  const previousSequence = state.codexContextPolicySequenceByThreadId?.[shell.id];
-  if (previousSequence !== undefined && (sequence === undefined || sequence <= previousSequence)) {
-    const previous = state.threadShellById[shell.id]?.codexContextWindowOverride;
-    return {
-      state,
-      shell:
-        previous === shell.codexContextWindowOverride
-          ? shell
-          : { ...shell, codexContextWindowOverride: previous },
-    };
+  const previous = state.threadShellById[shell.id];
+  for (const field of ["codexContextWindowOverride", "codexPostTurnPercent"] as const) {
+    const isWindow = field === "codexContextWindowOverride";
+    const watermark = isWindow
+      ? "codexContextPolicySequenceByThreadId"
+      : "codexPostTurnPolicySequenceByThreadId";
+    const sequence = isWindow ? windowSequence : postTurnSequence;
+    const previousSequence = state[watermark]?.[shell.id];
+    if (
+      previousSequence !== undefined &&
+      (sequence === undefined || sequence <= previousSequence)
+    ) {
+      if (previous?.[field] !== shell[field]) shell = { ...shell, [field]: previous?.[field] };
+    } else if (sequence !== undefined) {
+      state = { ...state, [watermark]: { ...state[watermark], [shell.id]: sequence } };
+    }
   }
-  if (sequence === undefined) return { state, shell };
-  return {
-    shell,
-    state: {
-      ...state,
-      codexContextPolicySequenceByThreadId: {
-        ...state.codexContextPolicySequenceByThreadId,
-        [shell.id]: sequence,
-      },
-    },
-  };
+  return { state, shell };
 }
 
 /**
@@ -957,6 +963,7 @@ function writeThreadState(
   previousThread?: Thread,
   policySequence?: number,
   contextPolicySequence?: number,
+  postTurnPolicySequence?: number,
 ): EnvironmentState {
   // Local lifecycle/error changes carry no policy witness. Qualified stream
   // snapshots/events alone may replace a previously sequenced policy.
@@ -969,6 +976,7 @@ function writeThreadState(
     subagentPolicy.state,
     subagentPolicy.shell,
     contextPolicySequence,
+    postTurnPolicySequence,
   );
   const nextShell = policy.shell;
   const nextTurnState = toThreadTurnState(nextThread);
@@ -1165,6 +1173,7 @@ function writeThreadShellState(
     subagentPolicy.state,
     subagentPolicy.shell,
     policySequence,
+    policySequence,
   );
   nextThread = { ...nextThread, shell: policy.shell };
   const previousShell = state.threadShellById[nextThread.shell.id];
@@ -1269,6 +1278,8 @@ function removeThreadState(state: EnvironmentState, threadId: ThreadId): Environ
     state.subagentPolicySequenceByThreadId ?? {};
   const { [threadId]: _removedContextPolicySequence, ...codexContextPolicySequenceByThreadId } =
     state.codexContextPolicySequenceByThreadId ?? {};
+  const { [threadId]: _removedPostTurnPolicySequence, ...codexPostTurnPolicySequenceByThreadId } =
+    state.codexPostTurnPolicySequenceByThreadId ?? {};
   const { [threadId]: _removedSession, ...threadSessionById } = state.threadSessionById;
   const { [threadId]: _removedTurnState, ...threadTurnStateById } = state.threadTurnStateById;
   const { [threadId]: _removedMessageIds, ...messageIdsByThreadId } = state.messageIdsByThreadId;
@@ -1301,6 +1312,7 @@ function removeThreadState(state: EnvironmentState, threadId: ThreadId): Environ
     threadShellById,
     subagentPolicySequenceByThreadId,
     codexContextPolicySequenceByThreadId,
+    codexPostTurnPolicySequenceByThreadId,
     threadSessionById,
     threadTurnStateById,
     messageIdsByThreadId,
@@ -1829,6 +1841,7 @@ function updateThreadState(
   updater: (thread: Thread) => Thread,
   policySequence?: number,
   contextPolicySequence?: number,
+  postTurnPolicySequence?: number,
 ): EnvironmentState {
   const currentThread = getThreadFromEnvironmentState(state, threadId);
   if (!currentThread) {
@@ -1838,7 +1851,14 @@ function updateThreadState(
   if (nextThread === currentThread) {
     return state;
   }
-  return writeThreadState(state, nextThread, currentThread, policySequence, contextPolicySequence);
+  return writeThreadState(
+    state,
+    nextThread,
+    currentThread,
+    policySequence,
+    contextPolicySequence,
+    postTurnPolicySequence,
+  );
 }
 
 function mergeThreadMessage(previous: ChatMessage, incoming: ChatMessage): ChatMessage {
@@ -2167,6 +2187,7 @@ function syncEnvironmentShellSnapshot(
           Math.max(
             state.subagentPolicySequenceByThreadId?.[thread.id] ?? -1,
             state.codexContextPolicySequenceByThreadId?.[thread.id] ?? -1,
+            state.codexPostTurnPolicySequenceByThreadId?.[thread.id] ?? -1,
           ) > snapshot.snapshotSequence,
       )
       .map((thread) => thread.id),
@@ -2186,6 +2207,10 @@ function syncEnvironmentShellSnapshot(
     ),
     codexContextPolicySequenceByThreadId: retainThreadScopedRecord(
       state.codexContextPolicySequenceByThreadId ?? {},
+      nextThreadIds,
+    ),
+    codexPostTurnPolicySequenceByThreadId: retainThreadScopedRecord(
+      state.codexPostTurnPolicySequenceByThreadId ?? {},
       nextThreadIds,
     ),
     threadSessionById: retainThreadScopedRecord(state.threadSessionById, newerOmittedIds),
@@ -2277,6 +2302,7 @@ export function syncServerThreadDetail(
       environmentState,
       mapThread(thread, environmentId),
       previousThread,
+      snapshotSequence,
       snapshotSequence,
       snapshotSequence,
     ),
@@ -2485,6 +2511,7 @@ function applyEnvironmentOrchestrationEvent(
           interactionMode: event.payload.interactionMode,
           subagentLimits: event.payload.subagentLimits,
           codexContextWindowOverride: event.payload.codexContextWindowOverride,
+          codexPostTurnPercent: event.payload.codexPostTurnPercent,
           branch: event.payload.branch,
           worktreePath: event.payload.worktreePath,
           latestTurn: null,
@@ -2501,7 +2528,14 @@ function applyEnvironmentOrchestrationEvent(
         },
         environmentId,
       );
-      return writeThreadState(state, nextThread, previousThread, event.sequence, event.sequence);
+      return writeThreadState(
+        state,
+        nextThread,
+        previousThread,
+        event.sequence,
+        event.sequence,
+        event.sequence,
+      );
     }
 
     case "thread.duplicated": {
@@ -2588,6 +2622,7 @@ function applyEnvironmentOrchestrationEvent(
       return Math.max(
         state.subagentPolicySequenceByThreadId?.[event.payload.threadId] ?? -1,
         state.codexContextPolicySequenceByThreadId?.[event.payload.threadId] ?? -1,
+        state.codexPostTurnPolicySequenceByThreadId?.[event.payload.threadId] ?? -1,
       ) > event.sequence
         ? state
         : removeThreadState(state, event.payload.threadId);
@@ -2624,6 +2659,9 @@ function applyEnvironmentOrchestrationEvent(
           ...(event.payload.codexContextWindowOverride !== undefined
             ? { codexContextWindowOverride: event.payload.codexContextWindowOverride }
             : {}),
+          ...(event.payload.codexPostTurnPercent !== undefined
+            ? { codexPostTurnPercent: event.payload.codexPostTurnPercent }
+            : {}),
           ...(event.payload.modelSelection !== undefined
             ? { modelSelection: normalizeModelSelection(event.payload.modelSelection) }
             : {}),
@@ -2635,6 +2673,7 @@ function applyEnvironmentOrchestrationEvent(
         }),
         event.payload.subagentLimits !== undefined ? event.sequence : undefined,
         event.payload.codexContextWindowOverride !== undefined ? event.sequence : undefined,
+        event.payload.codexPostTurnPercent !== undefined ? event.sequence : undefined,
       );
       const currentSummary = nextState.sidebarThreadSummaryById[event.payload.threadId];
       if (!currentSummary) {
@@ -2725,6 +2764,9 @@ function applyEnvironmentOrchestrationEvent(
             ...(event.payload.codexContextWindowOverride !== undefined
               ? { codexContextWindowOverride: event.payload.codexContextWindowOverride }
               : {}),
+            ...(event.payload.codexPostTurnPercent !== undefined
+              ? { codexPostTurnPercent: event.payload.codexPostTurnPercent }
+              : {}),
             pendingSourceProposedPlan: event.payload.sourceProposedPlan,
             session: {
               ...(previousSession?.subagentRuntimeId !== undefined
@@ -2754,6 +2796,7 @@ function applyEnvironmentOrchestrationEvent(
         },
         event.payload.subagentLimits !== undefined ? event.sequence : undefined,
         event.payload.codexContextWindowOverride !== undefined ? event.sequence : undefined,
+        event.payload.codexPostTurnPercent !== undefined ? event.sequence : undefined,
       );
 
     case "thread.turn-interrupt-requested": {
@@ -3338,6 +3381,7 @@ function applyEnvironmentShellEvent(
       return Math.max(
         state.subagentPolicySequenceByThreadId?.[event.threadId] ?? -1,
         state.codexContextPolicySequenceByThreadId?.[event.threadId] ?? -1,
+        state.codexPostTurnPolicySequenceByThreadId?.[event.threadId] ?? -1,
       ) > event.sequence
         ? state
         : removeThreadState(state, event.threadId);

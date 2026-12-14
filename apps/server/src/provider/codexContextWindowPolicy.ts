@@ -1,3 +1,4 @@
+import { persistentPostTurnThreshold } from "@cafecode/shared/codexCompaction";
 import { validCodexContextWindowOverride, type ProviderSession } from "@cafecode/contracts";
 
 /**
@@ -27,10 +28,15 @@ export function resolveCodexContextWindowPolicy(input: {
   readonly chatOverride?: number | null | undefined;
   readonly accountDefault?: unknown;
   readonly accountAutoCompactTokenLimit?: unknown;
+  readonly model?: unknown;
+  readonly accountPercent?: number | null | undefined;
+  readonly chatPercent?: number | null | undefined;
+  readonly modelOptions?: unknown;
 }): {
   readonly requested: number | undefined;
   readonly configured: number | null;
   readonly configuredAutoCompactTokenLimit: number | null;
+  readonly postTurnPercent?: number;
 } {
   const requested =
     input.driver !== "codex"
@@ -52,11 +58,30 @@ export function resolveCodexContextWindowPolicy(input: {
     validCodexContextWindowOverride(input.accountAutoCompactTokenLimit)
       ? input.accountAutoCompactTokenLimit
       : undefined;
+  // The post-reply setting must never lower the in-flight budget or
+  // replace the paired limit. The provider decides when a reply is final.
+  const postTurnPercent = persistentPostTurnThreshold({
+    model: input.model,
+    options: input.modelOptions,
+    context: requested,
+    accountPercent: input.accountPercent,
+    chatPercent: input.chatPercent,
+    manualLimit: explicitAutoCompactTokenLimit,
+  });
   return {
     requested,
     configured: requested ?? null,
     configuredAutoCompactTokenLimit: explicitAutoCompactTokenLimit ?? requested ?? null,
+    ...(postTurnPercent !== undefined ? { postTurnPercent } : {}),
   };
+}
+
+/** Compare only for a qualified live owner, never a cached UI snapshot. */
+export function hasCodexPostTurnChange(
+  session: ProviderSession,
+  policy: ReturnType<typeof resolveCodexContextWindowPolicy>,
+): boolean {
+  return (session.codexPostTurnCompactThresholdPercent ?? undefined) !== policy.postTurnPercent;
 }
 
 /** Unknown legacy configuration never causes an unsolicited inherited reset. */

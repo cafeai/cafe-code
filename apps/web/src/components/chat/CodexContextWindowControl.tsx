@@ -1,6 +1,10 @@
 import { useId, useState } from "react";
 import { InfoIcon } from "lucide-react";
-import { validCodexContextWindowOverride } from "@cafecode/contracts";
+import { validCodexContextWindowOverride, validCodexPostTurnPercent } from "@cafecode/contracts";
+import {
+  DEFAULT_CODEX_POST_TURN_PERCENT,
+  persistentPostTurnThreshold,
+} from "@cafecode/shared/codexCompaction";
 import { uiText } from "@cafecode/shared/i18n";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { UiMessage } from "~/i18n";
@@ -8,10 +12,12 @@ import {
   formatCodexContextWindowOverride,
   formatCodexContextCompactionEstimate,
   type CodexContextWindowPresentation,
+  type CodexPostTurnPreference,
   codexContextWindowSourceLabel,
 } from "../../codexContextWindow";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { CodexPostTurnControl, postTurnMode } from "./CodexPostTurnControl";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   Dialog,
@@ -115,6 +121,23 @@ export function CodexContextWindowDetails(props: {
             </span>
           </>
         ) : null}
+        {props.showHeading !== false && props.presentation?.postTurn ? (
+          <span className="mt-1 block font-normal text-muted-foreground">
+            {props.presentation.postTurn.supported
+              ? uiText(
+                  "After final replies · {percent}% requested",
+                  { percent: props.presentation.postTurn.percent },
+                  undefined,
+                  uiLocale,
+                )
+              : uiText(
+                  "After final replies · {percent}% pending support",
+                  { percent: props.presentation.postTurn.percent },
+                  undefined,
+                  uiLocale,
+                )}
+          </span>
+        ) : null}
       </div>
       <ContextWindowHelp presentation={props.presentation ?? undefined} />
     </div>
@@ -124,8 +147,13 @@ export function CodexContextWindowDetails(props: {
 interface CodexContextWindowControlProps {
   readonly supported: boolean;
   readonly override: number | null | undefined;
+  readonly inherited?: number | undefined;
+  readonly postTurn?: CodexPostTurnPreference | undefined;
   readonly presentation: CodexContextWindowPresentation;
-  readonly onChange: (value: number | null) => Promise<void>;
+  readonly onChange: (
+    value: number | null | undefined,
+    postTurnPercent?: number | null,
+  ) => Promise<void>;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }
@@ -145,17 +173,90 @@ function CodexContextWindowEditor(props: CodexContextWindowControlProps) {
   const uiLocale = useUiLocale();
   // Received metadata updates explanation only. One opening owns its unsaved input.
   const [value, setValue] = useState(() => (props.override == null ? "" : String(props.override)));
+  const [initialWindow] = useState(props.override ?? null);
+  const [initialPercent] = useState(props.postTurn?.chatPercent ?? null);
+  const [mode, setMode] = useState(() => postTurnMode(initialPercent));
+  const [custom, setCustom] = useState(() =>
+    String(initialPercent || props.postTurn?.accountPercent || DEFAULT_CODEX_POST_TURN_PERCENT),
+  );
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const parsed = value.trim() === "" ? null : Number(value);
   const valid = parsed === null || validCodexContextWindowOverride(parsed);
   const inputId = useId();
-  const commit = async (next: number | null) => {
-    if (pending || (next !== null && !props.supported)) return;
+  const percent = mode === "inherit" ? null : mode === "native" ? 0 : Number(custom);
+  const percentValid =
+    mode !== "custom" || (percent !== null && percent > 0 && validCodexPostTurnPercent(percent));
+  const percentChanged = percent !== initialPercent;
+  const percentOnly = percentChanged && parsed === initialWindow;
+  const manual = props.presentation.requestedAutoCompactTokenLimit;
+  const context = parsed ?? props.inherited;
+  // Check eligibility separately from the selected rule: an account with a
+  // manual limit or Native selected must still offer the Custom action.
+  const eligible =
+    props.postTurn !== undefined &&
+    persistentPostTurnThreshold({
+      model: props.postTurn.model,
+      options: props.postTurn.options,
+      context,
+    }) !== undefined;
+  const preview =
+    props.postTurn && percentValid
+      ? persistentPostTurnThreshold({
+          ...props.postTurn,
+          context,
+          manualLimit: manual,
+          chatPercent: percent,
+        })
+      : undefined;
+  const describePostTurn = () => {
+    if (!eligible)
+      return uiText(
+        "Applies only to extended Astra 6.3 chats on Persistent.",
+        undefined,
+        undefined,
+        uiLocale,
+      );
+    if (manual !== undefined && mode === "inherit")
+      return uiText(
+        "The manual token limit takes priority. Choose Custom to use both.",
+        undefined,
+        undefined,
+        uiLocale,
+      );
+    if (!percentValid) return null;
+    if (preview === undefined)
+      return uiText("Codex chooses when to compact.", undefined, undefined, uiLocale);
+    if (!props.postTurn?.supported)
+      return uiText(
+        "You can save {percent}%. After-reply compaction needs Codex 0.177.4 or later with runtime support.",
+        { percent: preview },
+        undefined,
+        uiLocale,
+      );
+    return manual === undefined
+      ? uiText(
+          "Request compaction at {percent}% context use.",
+          { percent: preview },
+          undefined,
+          uiLocale,
+        )
+      : uiText(
+          "Request compaction at {percent}% context use. The manual token limit still applies.",
+          { percent: preview },
+          undefined,
+          uiLocale,
+        );
+  };
+  const commit = async (next: number | null | undefined, nextPercent?: number | null) => {
+    if (pending || (next != null && !props.supported)) return;
     setPending(true);
     setFailed(false);
     try {
-      await props.onChange(next);
+      // Omission preserves the other preference, including edits made in
+      // another pane while this dialog was open. Reset is context-only.
+      if (nextPercent !== undefined) await props.onChange(next, nextPercent);
+      else await props.onChange(next);
       props.onOpenChange(false);
     } catch {
       // No provider exception strings, and redraws never replay the metadata save.
@@ -206,6 +307,33 @@ function CodexContextWindowEditor(props: CodexContextWindowControlProps) {
           </p>
         ) : null}
         <CodexContextWindowDetails presentation={props.presentation} showHeading={false} />
+        {props.postTurn && (eligible || initialPercent !== null || percentChanged) ? (
+          <div className="border-t border-border-subtle pt-3">
+            <CodexPostTurnControl
+              scope="chat"
+              mode={mode}
+              disabled={pending}
+              onModeChange={setMode}
+              description={describePostTurn()}
+            >
+              <Input
+                aria-label={uiText("Context used (%)", undefined, undefined, uiLocale)}
+                type="number"
+                min={1}
+                max={100}
+                step={1}
+                value={custom}
+                onChange={(event) => setCustom(event.target.value)}
+                aria-invalid={!percentValid}
+              />
+              {!percentValid ? (
+                <p role="alert" className="text-xs text-destructive-foreground">
+                  {uiText("Enter a whole number from 1 to 100.", undefined, undefined, uiLocale)}
+                </p>
+              ) : null}
+            </CodexPostTurnControl>
+          </div>
+        ) : null}
         {!props.supported ? (
           <p className="text-xs text-muted-foreground">
             {uiText(
@@ -232,8 +360,16 @@ function CodexContextWindowEditor(props: CodexContextWindowControlProps) {
           {uiText("Reset", undefined, undefined, uiLocale)}
         </Button>
         <Button
-          disabled={pending || !valid || (parsed !== null && !props.supported)}
-          onClick={() => void commit(parsed)}
+          disabled={
+            pending ||
+            !valid ||
+            !percentValid ||
+            (percentChanged && !props.postTurn) ||
+            (!percentOnly && parsed !== null && !props.supported)
+          }
+          onClick={() =>
+            void commit(percentOnly ? undefined : parsed, percentChanged ? percent : undefined)
+          }
         >
           {uiText("Save", undefined, undefined, uiLocale)}
         </Button>

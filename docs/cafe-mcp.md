@@ -585,6 +585,16 @@ On desktop upgrade, Cafe recognizes its old private connection and retires match
 - **Not attached automatically**: Axiom and external OpenCode servers do not receive global MCP servers.
 - **Session lifecycle**: Global MCP definitions are resolved fresh from disk when a provider session starts or resumes. Saving or disabling a server does not silently restart running chats; however, disabling, deleting, or disconnecting OAuth revokes active loopback proxy streams and rejects further proxied requests immediately.
 
+### Connectors beside the prompt
+
+Open the plug next to attachments. **This chat** shows the selected provider account. **In session** means Cafe supplied that exact saved revision to the provider on startup. Use **Test** to check the server separately. A server test cannot establish which tools a model has loaded. A missing report stays unconfirmed. A pending change waits for a new session to refresh the tool list. The picker never restarts the provider.
+
+**Browse** searches saved servers and a small local directory. **Paste setup** accepts a URL, local command, MCP JSON or a supported Claude or Codex add command. Review the parsed setup and provider chips before saving. Adding from a chat selects only its provider by default. The setting applies across chats on each selected provider. The existing Settings editor retains its defaults.
+
+Pasting a setup never runs the installer command. Running a local server test launches the reviewed command. If a batch stops partway through, check each entry's outcome and refresh before manually adding anything missing. A lost response can leave an entry unconfirmed. Cafe never automatically repeats the write.
+
+Only a management-authorized caller can read startup evidence for a matching chat, account and native runtime. This evidence consists of saved server IDs and revision timestamps. HTTP access is still checked by the proxy on individual requests. The startup snapshot cannot grant, revoke or extend access.
+
 ### Storage, secrets and OAuth 2.1 proxy
 
 Global MCP metadata is stored per data profile at `<stateDir>/global-mcp.json` (`0o600` on POSIX), completely separate from `settings.json` and isolated between Debug and Production profiles. Sensitive environment variables, sensitive HTTP headers, and OAuth 2.1 tokens/registrations are encrypted at rest with AES-256-GCM inside `<secretsDir>/global-mcp/` and never appear in renderer snapshots, `ProviderSessionStartInput`, SQLite command ledgers, or provider diagnostic logs.

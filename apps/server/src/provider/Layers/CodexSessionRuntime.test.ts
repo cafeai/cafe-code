@@ -196,6 +196,16 @@ const childMetadata = (id: string, parentThreadId: string): AncestryMetadata => 
 
 for (const request of [
   { label: "inherited", expected: null },
+  { label: "post-turn-only", postTurn: 50, expected: null },
+  {
+    label: "custom-post-turn-resume",
+    postTurn: 73,
+    resume: true,
+    context: 1_000_000,
+    explicit: 640_000,
+    expected: 640_000,
+  },
+  { label: "fractional-post-turn", malformedPercent: 50.5, expected: null },
   { label: "paired", context: 800_000, expected: 800_000 },
   { label: "explicit", context: 800_000, explicit: 600_000, expected: 600_000 },
   { label: "paired-resume", context: 800_000, resume: true, expected: 800_000 },
@@ -244,12 +254,13 @@ for (const request of [
   { label: "accessor-setting", accessor: true, expected: null },
   {
     label: "captured-setting",
+    postTurn: 35,
     context: 800_000,
     explicit: 600_000,
     mutate: true,
     expected: 600_000,
   },
-  { label: "failed-opening", context: 800_000, failed: true, expected: 800_000 },
+  { label: "failed-opening", context: 800_000, postTurn: 50, failed: true, expected: 800_000 },
   { label: "native-question-response-winner", questionRace: true, expected: null },
   { label: "native-human-command-approval", humanApproval: true, expected: null },
   { label: "interrupt-mismatch-retry-lost", interruptRetryLost: true, expected: null },
@@ -483,6 +494,10 @@ for (const request of [
             : {}),
           ...("context" in request ? { codexContextWindowOverride: request.context } : {}),
           ...("explicit" in request ? { autoCompactTokenLimit: request.explicit } : {}),
+          ...("postTurn" in request ? { postTurnCompactThresholdPercent: request.postTurn } : {}),
+          ...("malformedPercent" in request
+            ? { postTurnCompactThresholdPercent: request.malformedPercent }
+            : {}),
           ...("resume" in request ? { resumeCursor: { threadId: nativeThreadId } } : {}),
           ...("exact" in request ? { requireExactResume: true as const } : {}),
           ...("secretRunner" in request
@@ -496,10 +511,15 @@ for (const request of [
           Object.setPrototypeOf(runtimeOptions, {
             autoCompactTokenLimit: 150_000,
             codexContextWindowOverride: 800_000,
+            postTurnCompactThresholdPercent: 50,
           });
         }
         if ("accessor" in request) {
-          for (const field of ["autoCompactTokenLimit", "codexContextWindowOverride"]) {
+          for (const field of [
+            "autoCompactTokenLimit",
+            "codexContextWindowOverride",
+            "postTurnCompactThresholdPercent",
+          ]) {
             Object.defineProperty(runtimeOptions, field, {
               enumerable: true,
               get: () => {
@@ -540,8 +560,11 @@ for (const request of [
         }
         // Mere runtime construction/settings are not evidence of a successful
         // native opening. The additive request field is unknown until its ACK.
-        assert.equal(Object.hasOwn(yield* runtime.getSession, "codexAutoCompactTokenLimit"), false);
+        const connecting = yield* runtime.getSession;
+        assert.equal(Object.hasOwn(connecting, "codexAutoCompactTokenLimit"), false);
+        assert.equal(Object.hasOwn(connecting, "codexPostTurnCompactThresholdPercent"), false);
         if ("mutate" in request) {
+          Object.defineProperty(runtimeOptions, "postTurnCompactThresholdPercent", { value: 99 });
           Object.defineProperty(runtimeOptions, "autoCompactTokenLimit", { value: 150_000 });
           Object.defineProperty(runtimeOptions, "codexContextWindowOverride", { value: 500_000 });
         }
@@ -549,10 +572,9 @@ for (const request of [
           const exit = yield* Effect.exit(runtime.start());
           assert.equal(exit._tag, "Failure");
           assert.equal(calls.filter((call) => call.method === "thread/inject_items").length, 0);
-          assert.equal(
-            Object.hasOwn(yield* runtime.getSession, "codexAutoCompactTokenLimit"),
-            false,
-          );
+          const failed = yield* runtime.getSession;
+          assert.equal(Object.hasOwn(failed, "codexAutoCompactTokenLimit"), false);
+          assert.equal(Object.hasOwn(failed, "codexPostTurnCompactThresholdPercent"), false);
           if ("exact" in request) {
             // Exercise the actual runtime-to-native opening path, not just the
             // helper: missing cursors never initialize, and recoverable errors
@@ -648,6 +670,10 @@ for (const request of [
           "context" in request ? request.context : null,
         );
         assert.equal(session.codexAutoCompactTokenLimit, request.expected);
+        assert.equal(
+          session.codexPostTurnCompactThresholdPercent,
+          "postTurn" in request ? request.postTurn : null,
+        );
         const opening = calls.find(
           (call) => call.method === ("resume" in request ? "thread/resume" : "thread/start"),
         )!;
@@ -668,6 +694,9 @@ for (const request of [
           ...("context" in request ? { model_context_window: request.context } : {}),
           ...(request.expected !== null
             ? { model_auto_compact_token_limit: request.expected }
+            : {}),
+          ...("postTurn" in request
+            ? { model_post_turn_compact_threshold_percent: request.postTurn }
             : {}),
         });
         if ("humanApproval" in request) {
@@ -5406,6 +5435,40 @@ describe("Codex thread settings reconciliation", () => {
     }
   });
 
+  it("keeps the owner of Persistent through open, admission, and an exact turn ACK", () => {
+    const model = "gpt-6.3-astra";
+    const opened = {
+      ...makeThreadOpenResponse("provider-thread-1"),
+      model,
+      reasoningEffort: "persistent",
+    };
+    const initial = observeCodexThreadOpenReasoningEffort({ current: undefined, opened });
+    assert.equal(initial.model, model);
+    const requestToken = Symbol();
+    const admitted = admitCodexReasoningEffortRequest({
+      current: initial,
+      providerThreadId: opened.thread.id,
+      requestToken,
+    });
+    assert.equal(admitted.model, model);
+    const next = acknowledgeCodexReasoningEffortRequest({
+      current: admitted,
+      providerThreadId: opened.thread.id,
+      requestToken,
+      requestedRevision: initial.revision,
+      requestedModel: "gpt-6.2-sol",
+      requestedEffort: "high",
+    });
+    assert.equal(next?.model, "gpt-6.2-sol");
+    assert.equal(next?.effort, "high");
+    const observed = observeCodexThreadSettingsReasoningEffort({
+      current: next,
+      currentProviderThreadId: opened.thread.id,
+      notification,
+    });
+    assert.equal(observed?.model, notification.threadSettings.model);
+  });
+
   it("does not let a late opening ACK replace newer matching settings", () => {
     const current = observeCodexThreadSettingsReasoningEffort({
       current: makeReasoningEffortSnapshot("low"),
@@ -9892,6 +9955,47 @@ describe("openCodexThread", () => {
       assert.deepStrictEqual(payload.config, {
         model_auto_compact_token_limit: 150_000,
       });
+    }
+  });
+
+  it("sends only whole 1–100 post-turn percentages without changing the paired 1M token budget", async () => {
+    for (const resumeThreadId of [undefined, "existing-thread"]) {
+      const calls: Array<{ method: "thread/start" | "thread/resume"; payload: unknown }> = [];
+      const client = {
+        raw: {
+          request: (method: "thread/start" | "thread/resume", payload: unknown) => {
+            calls.push({ method, payload });
+            return Effect.succeed(makeThreadOpenResponse("existing-thread"));
+          },
+        },
+      };
+      // Exercise the public opening boundary directly, including malformed
+      // settings arriving at runtime from outside the typed caller.
+      for (const value of [1, 100, undefined, 0, -1, 101, 1.5, NaN, Infinity, "50", null]) {
+        const input = {
+          client,
+          threadId: ThreadId.make("post-turn-thread"),
+          runtimeMode: "full-access",
+          cwd: process.cwd(),
+          requestedModel: "gpt-6.3-astra",
+          serviceTier: undefined,
+          resumeThreadId,
+          codexContextWindowOverride: 1_000_000,
+        } as const;
+        if (value !== undefined)
+          Object.defineProperty(input, "postTurnCompactThresholdPercent", { value });
+        await Effect.runPromise(openCodexThread(input));
+        assert.equal(calls.length, 1);
+        const call = calls.pop()!;
+        assert.equal(call.method, resumeThreadId ? "thread/resume" : "thread/start");
+        assert.deepEqual((call.payload as { config: unknown }).config, {
+          model_context_window: 1_000_000,
+          model_auto_compact_token_limit: 1_000_000,
+          ...(value === 1 || value === 100
+            ? { model_post_turn_compact_threshold_percent: value }
+            : {}),
+        });
+      }
     }
   });
 

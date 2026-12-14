@@ -66,6 +66,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstab
 import { RpcSerialization, RpcServer } from "effect/unstable/rpc";
 
 import { ServerConfig } from "./config.ts";
+import { SOURCE_REVISION } from "./applicationVersion.ts";
 import {
   canReadProviderActivityDiagnostic,
   hasObservedPrivateRpcTransport,
@@ -908,6 +909,11 @@ const makeWsRpcLayer = (
                       codexContextWindowOverride: bootstrap.createThread.codexContextWindowOverride,
                     }
                   : {}),
+                ...(bootstrap.createThread.codexPostTurnPercent !== undefined
+                  ? {
+                      codexPostTurnPercent: bootstrap.createThread.codexPostTurnPercent,
+                    }
+                  : {}),
                 runtimeMode: bootstrap.createThread.runtimeMode,
                 interactionMode: bootstrap.createThread.interactionMode,
                 branch: bootstrap.createThread.branch,
@@ -993,6 +999,15 @@ const makeWsRpcLayer = (
           ...(config.dataProfile === undefined
             ? {}
             : { dataProfile: config.dataProfile, dataDirectoryPath: config.stateDir }),
+          // Keep source metadata on the local Debug owner's authenticated
+          // config stream. Public descriptors retain their release identity.
+          ...(sameMachineTransport &&
+          currentSession.role === "owner" &&
+          config.mode === "desktop" &&
+          config.dataProfile === "debug" &&
+          SOURCE_REVISION
+            ? { sourceRevision: SOURCE_REVISION }
+            : {}),
           ...(providerDataProfiles ? { providerDataProfiles } : {}),
           cwd: config.cwd,
           keybindingsConfigPath: config.keybindingsConfigPath,
@@ -2059,36 +2074,47 @@ const makeWsRpcLayer = (
             : Stream.concat(Stream.make(false), Stream.never),
         [WS_METHODS.serverSubscribeProviderQuota]: (input) => {
           if (currentSession.role !== "owner") return unavailableProviderQuotaStream();
+          const observeConfiguration = Effect.gen(function* () {
+            yield* sessions.validateActiveSession(currentSession);
+            const settings = yield* serverSettings.getSettings;
+            const explicit = settings.providerInstances[input.instanceId];
+            const legacy =
+              !explicit && input.instanceId === "claudeAgent"
+                ? settings.providers.claudeAgent
+                : undefined;
+            if (
+              (!explicit && !legacy) ||
+              explicit?.enabled === false ||
+              legacy?.enabled === false ||
+              (explicit && explicit.driver !== "claudeAgent")
+            )
+              return undefined;
+            // Instance envelopes can inherit enabled from their decoded
+            // driver config; an omitted envelope flag is not automatic consent.
+            const config = decodeQuotaClaudeSettings(explicit ? (explicit.config ?? {}) : legacy);
+            const enabled = explicit?.enabled ?? config.enabled;
+            if (!enabled) return undefined;
+            return claudeCommandsConfigurationKey({
+              config,
+              enabled,
+              ...(explicit?.environment ? { environment: explicit.environment } : {}),
+            });
+          });
+          // Settings and queryless chats may read a native plan without any
+          // session. Recheck the exact owner and selected configuration twice
+          // on each side of the read, independently of workspace inventory.
+          const accountConfiguration = Effect.gen(function* () {
+            const first = yield* observeConfiguration;
+            return first && first === (yield* observeConfiguration) ? first : undefined;
+          }).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
           const resolveAuthority = Effect.gen(function* () {
             let previous: ProviderQuotaAuthority | undefined;
             // Observe the selected authority twice, including qualified standalone
             // cwd resolution. An unrelated chat need not stop streaming for these
             // exact configuration/runtime/workspace witnesses to agree.
             for (let observation = 0; observation < 2; observation++) {
-              yield* sessions.validateActiveSession(currentSession);
-              const settings = yield* serverSettings.getSettings;
-              const explicit = settings.providerInstances[input.instanceId];
-              const legacy =
-                !explicit && input.instanceId === "claudeAgent"
-                  ? settings.providers.claudeAgent
-                  : undefined;
-              if (
-                (!explicit && !legacy) ||
-                explicit?.enabled === false ||
-                legacy?.enabled === false ||
-                (explicit && explicit.driver !== "claudeAgent")
-              )
-                return undefined;
-              // Instance envelopes can inherit enabled from their decoded
-              // driver config; an omitted envelope flag is not automatic consent.
-              const config = decodeQuotaClaudeSettings(explicit ? (explicit.config ?? {}) : legacy);
-              const enabled = explicit?.enabled ?? config.enabled;
-              if (!enabled) return undefined;
-              const configuration = claudeCommandsConfigurationKey({
-                config,
-                enabled,
-                ...(explicit?.environment ? { environment: explicit.environment } : {}),
-              });
+              const configuration = yield* observeConfiguration;
+              if (!configuration) return undefined;
               const snapshot = yield* projectionSnapshotQuery.getShellSnapshot();
               const admittedSessions: ProviderQuotaAuthority["sessions"][number][] = [];
               for (const thread of snapshot.threads) {
@@ -2127,6 +2153,33 @@ const makeWsRpcLayer = (
             }
             return undefined;
           }).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+          const sessionChanges = [
+            providerService.streamEvents.pipe(
+              Stream.filter(
+                (event) =>
+                  event.provider === "claudeAgent" &&
+                  event.providerInstanceId === input.instanceId &&
+                  (!input.session || event.threadId === input.session.threadId) &&
+                  (event.type === "session.configured" ||
+                    event.type === "session.started" ||
+                    event.type === "session.exited"),
+              ),
+            ),
+            orchestrationEngine.streamDomainEvents.pipe(
+              Stream.filter(
+                (event) =>
+                  event.aggregateKind === "project" ||
+                  ((!input.session || event.aggregateId === input.session.threadId) &&
+                    (event.type === "thread.created" ||
+                      event.type === "thread.restored" ||
+                      event.type === "thread.unarchived" ||
+                      event.type === "thread.session-set" ||
+                      event.type === "thread.meta-updated" ||
+                      event.type === "thread.deleted" ||
+                      event.type === "thread.archived")),
+              ),
+            ),
+          ];
           // This is a read-only, volatile stream: report values never enter a
           // command ledger, activity event, durable status cache or RPC trace.
           return subscribeProviderQuota(
@@ -2135,41 +2188,13 @@ const makeWsRpcLayer = (
               resolveAuthority,
               providerService.listSessions(),
               providerRegistry.readInstanceAccountQuota?.(input.instanceId),
+              accountConfiguration,
             ),
-            [
-              // The subscription schedules the next check from the completed
-              // read. The owning instance still shares one cached control read
-              // across settings, rail and popovers.
-              providerService.streamEvents.pipe(
-                Stream.filter(
-                  (event) =>
-                    event.provider === "claudeAgent" &&
-                    event.providerInstanceId === input.instanceId &&
-                    (!input.session || event.threadId === input.session.threadId) &&
-                    (event.type === "session.configured" ||
-                      event.type === "session.started" ||
-                      event.type === "session.exited"),
-                ),
-              ),
-              serverSettings.streamChanges,
-              orchestrationEngine.streamDomainEvents.pipe(
-                Stream.filter(
-                  (event) =>
-                    event.aggregateKind === "project" ||
-                    ((!input.session || event.aggregateId === input.session.threadId) &&
-                      (event.type === "thread.created" ||
-                        event.type === "thread.restored" ||
-                        event.type === "thread.unarchived" ||
-                        event.type === "thread.session-set" ||
-                        event.type === "thread.meta-updated" ||
-                        event.type === "thread.deleted" ||
-                        event.type === "thread.archived")),
-                ),
-              ),
-            ],
+            [serverSettings.streamChanges, ...(input.session ? sessionChanges : [])],
             providerRegistry.streamInstanceAccountQuotaUpdates
               ? [providerRegistry.streamInstanceAccountQuotaUpdates(input.instanceId)]
               : [],
+            input.session ? [] : sessionChanges,
           ).pipe(Stream.provideService(References.TracerEnabled, false));
         },
         [WS_METHODS.serverListProviderSkills]: (input) =>
@@ -2707,7 +2732,7 @@ const makeWsRpcLayer = (
             { "rpc.aggregate": "server" },
           ),
         [WS_METHODS.serverGetMcpStatus]: () => mcpManagement.status(mcpAccess),
-        [WS_METHODS.globalMcpList]: () =>
+        [WS_METHODS.globalMcpList]: (input) =>
           observeRpcEffect(
             WS_METHODS.globalMcpList,
             Effect.gen(function* () {
@@ -2718,7 +2743,24 @@ const makeWsRpcLayer = (
                     message: "The authenticated session is no longer active.",
                   }),
               );
-              return yield* globalMcp.list(mcpAccess);
+              const result = yield* globalMcp.list(mcpAccess);
+              const target = input.session;
+              if (!result.canManage || !target) return result;
+              const selection = yield* readGlobalMcpSelection(providerService, target);
+              yield* requireActiveSession(
+                () =>
+                  new GlobalMcpError({
+                    code: "not_authorized",
+                    message: "The authenticated session is no longer active.",
+                  }),
+              );
+              if (!selection) return result;
+              return {
+                ...result,
+                sessionSelection: selection.filter(({ id }) =>
+                  result.servers.some((server) => server.id === id),
+                ),
+              };
             }),
             { "rpc.aggregate": "server" },
           ),
@@ -3600,4 +3642,5 @@ export const websocketRpcRouteLayer = Layer.unwrap(
 ).pipe(Layer.provide(ProviderMaintenanceRunner.layer), Layer.provide(McpManagementLive));
 import { CafeMcpError, GlobalMcpError, ServerSettingsError } from "@cafecode/contracts";
 import { McpManagement, McpManagementLive, type McpManagementShape } from "./mcp/McpManagement.ts";
+import { readGlobalMcpSelection } from "./mcp/readGlobalMcpSelection.ts";
 import { GlobalMcpService, type GlobalMcpServiceShape } from "./mcp/GlobalMcpService.ts";

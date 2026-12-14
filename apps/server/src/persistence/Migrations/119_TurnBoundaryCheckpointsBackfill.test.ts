@@ -10,7 +10,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 117 });
+      yield* runMigrations({ toMigrationInclusive: 118 });
 
       const now = "2026-12-08T00:00:00.000Z";
       const seedThread = (threadId: string) => sql`
@@ -94,8 +94,8 @@ it.effect(
             NULL, NULL, NULL, '[]', NULL)
       `;
 
-      expect(yield* runMigrations({ toMigrationInclusive: 118 })).toEqual([
-        [118, "TurnBoundaryCheckpointsBackfill"],
+      expect(yield* runMigrations({ toMigrationInclusive: 119 })).toEqual([
+        [119, "TurnBoundaryCheckpointsBackfill"],
       ]);
 
       const rows = yield* sql<{
@@ -168,6 +168,6 @@ it.effect(
       ]);
 
       // Idempotent re-run.
-      expect(yield* runMigrations({ toMigrationInclusive: 118 })).toEqual([]);
+      expect(yield* runMigrations({ toMigrationInclusive: 119 })).toEqual([]);
     }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
 );

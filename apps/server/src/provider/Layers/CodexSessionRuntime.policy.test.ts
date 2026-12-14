@@ -469,6 +469,31 @@ describe("buildTurnStartParams", () => {
     }
   });
 
+  it("retains Persistent on Astra without transferring it to a different model", () => {
+    const input = {
+      threadId: "provider-thread-1",
+      runtimeMode: "full-access",
+      interactionMode: "plan",
+      model: "gpt-6.3-astra",
+      nativeEffortModel: "gpt-6.3-astra",
+      nativeReasoningEffort: "persistent",
+    } as const;
+    const same = Effect.runSync(buildTurnStartParams(input));
+    assert.equal(same.collaborationMode?.settings.reasoning_effort, "persistent");
+    assert.equal(same.effort, undefined);
+    const changed = { ...input, model: "gpt-6.2-sol" };
+    const unknown = Effect.runSyncExit(buildTurnStartParams(changed));
+    assert.equal(unknown._tag, "Failure");
+    if (unknown._tag === "Failure") assert.match(String(unknown.cause), /different model/);
+    const { interactionMode: _mode, ...noMode } = changed;
+    const inherited = Effect.runSync(buildTurnStartParams(noMode));
+    assert.equal(inherited.collaborationMode, undefined);
+    assert.equal(inherited.effort, undefined);
+    const selected = Effect.runSync(buildTurnStartParams({ ...changed, effort: "low" }));
+    assert.equal(selected.collaborationMode?.settings.reasoning_effort, "low");
+    assert.equal(selected.effort, "low");
+  });
+
   it("gives explicit effort precedence over native selection and native-default delegation", () => {
     for (const nativeReasoningEffort of ["high", null, undefined]) {
       const params = Effect.runSync(

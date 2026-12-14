@@ -1247,6 +1247,9 @@ function registerThreadTools(
           commandId: commandId(),
           threadId: thread.id,
           message: { messageId, role: "user", text: message, attachments: [] },
+          // This shell can predate a queued update_thread or an active turn.
+          // Let the engine bind the destination's settings at admission.
+          useThreadModelSelection: true,
           runtimeMode: thread.runtimeMode,
           interactionMode: thread.interactionMode,
           createdAt: nowIso(),

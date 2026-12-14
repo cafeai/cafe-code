@@ -6,7 +6,11 @@ import {
   validCodexContextWindowOverride,
 } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
-import { CODEX_AUTO_COMPACT_POLICY_SOURCE } from "@cafecode/shared/codexCompaction";
+import {
+  CODEX_AUTO_COMPACT_POLICY_SOURCE,
+  persistentPostTurnThreshold,
+  selectedCodexCompactionConfig,
+} from "@cafecode/shared/codexCompaction";
 import { readCodexCompactionObservation } from "@cafecode/shared/codexCompactionDiagnostics";
 import { readProviderTaskOwnerPayload } from "@cafecode/shared/providerTaskOwnership";
 import { deriveCodexContextWindowPresentation } from "../../codexContextWindow";
@@ -321,15 +325,20 @@ export function summarizeDebugCodexCompactionEvidence(input: {
  * objects, credentials and account/native identities are never returned. */
 export function summarizeDebugCodexSavedPolicy(thread: Thread, settings?: ServerSettings) {
   if (!settings) return null;
-  const selectedAccount = ownCompactionField(
-    ownCompactionField(thread, "modelSelection"),
-    "instanceId",
-  );
+  const selection = ownCompactionField(thread, "modelSelection");
+  const selectedAccount = ownCompactionField(selection, "instanceId");
   const instances = ownCompactionField(settings, "providerInstances");
-  const instance =
+  const explicitAccount =
     typeof selectedAccount === "string"
       ? ownCompactionField(instances, selectedAccount)
       : undefined;
+  const config =
+    typeof selectedAccount === "string"
+      ? selectedCodexCompactionConfig(settings, selectedAccount)
+      : undefined;
+  const instance =
+    explicitAccount ??
+    (selectedAccount === "codex" && config !== undefined ? { driver: "codex" } : undefined);
   if (
     !boundedCompactionIdentity(selectedAccount) ||
     ownCompactionField(instance, "driver") !== "codex" ||
@@ -340,7 +349,7 @@ export function summarizeDebugCodexSavedPolicy(thread: Thread, settings?: Server
     ownCompactionField(instance, "defaultCodexContextWindowOverride"),
   );
   const explicitValue = debugRecordedCodexRequest(
-    ownCompactionField(ownCompactionField(instance, "config"), "autoCompactTokenLimit"),
+    ownCompactionField(config, "autoCompactTokenLimit"),
   );
   const inherited = typeof inheritedValue === "number" ? inheritedValue : undefined;
   const explicit = typeof explicitValue === "number" ? explicitValue : undefined;
@@ -348,7 +357,16 @@ export function summarizeDebugCodexSavedPolicy(thread: Thread, settings?: Server
     ownCompactionField(thread, "codexContextWindowOverride"),
   );
   const requested = typeof override === "number" ? override : (inherited ?? null);
-  const desiredCompaction = explicit ?? requested;
+  const accountPercent = ownCompactionField(instance, "defaultCodexPostTurnPercent");
+  const chatPercent = ownCompactionField(thread, "codexPostTurnPercent");
+  const postTurn = persistentPostTurnThreshold({
+    model: ownCompactionField(selection, "model"),
+    options: ownCompactionField(selection, "options"),
+    context: requested,
+    manualLimit: explicit,
+    accountPercent: typeof accountPercent === "number" ? accountPercent : undefined,
+    chatPercent: typeof chatPercent === "number" ? chatPercent : undefined,
+  });
   const session = ownCompactionField(thread, "session");
   const selectedAccountMatchesRuntime =
     hasCurrentCompactionOwner(session) &&
@@ -380,7 +398,8 @@ export function summarizeDebugCodexSavedPolicy(thread: Thread, settings?: Server
     accountDefaultContextWindow: inherited ?? null,
     explicitAccountAutoCompactRequest: explicit ?? null,
     desiredRootContextWindowRequest: requested,
-    desiredRootAutoCompactRequest: desiredCompaction,
+    desiredRootAutoCompactRequest: explicit ?? requested,
+    desiredPostTurnPercent: postTurn ?? null,
     selectedAccountMatchesRuntime,
     comparisonKnown,
     pending:

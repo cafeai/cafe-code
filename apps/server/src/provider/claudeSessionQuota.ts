@@ -46,6 +46,23 @@ function percent(value: unknown): number {
     : invalid();
 }
 
+/** Claude 2.1.335+ can include a more precise percentage beside the
+ * rounded get_usage value. It refines a known reading only. Keep the
+ * legacy null/invalid contract and ignore unusable optional precision. */
+function windowPercent(window: Record<string, unknown>): number | null {
+  const utilization = own(window, "utilization");
+  if (utilization === null) return null;
+  const reported = percent(utilization);
+  const precise = own(window, "utilization_precise");
+  return typeof precise === "number" &&
+    Number.isFinite(precise) &&
+    precise >= 0 &&
+    precise <= 100 &&
+    Math.abs(precise - reported) < 1
+    ? precise
+    : reported;
+}
+
 function nullableAmount(value: unknown): number | null {
   if (value === null) return null;
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : invalid();
@@ -227,12 +244,12 @@ export function mapClaudeAccountQuotaReport(
         const window = own(limits, key);
         if (window === undefined || window === null) continue;
         const data = record(window);
-        const utilization = own(data, "utilization");
+        const utilization = windowPercent(data);
         if (utilization === null) continue;
         rows.push({
           kind,
           group,
-          percent: percent(utilization),
+          percent: utilization,
           resets_at: own(data, "resets_at"),
           severity: "unknown",
           is_active: false,
@@ -264,13 +281,13 @@ export function mapClaudeAccountQuotaReport(
             own(data, "display_name"),
             PROVIDER_SESSION_QUOTA_MAX_LABEL_CHARS,
           );
-          const utilization = own(data, "utilization");
+          const utilization = windowPercent(data);
           // A declared null utilization is unknown, never a fabricated zero.
           if (utilization === null) continue;
           rows.push({
             kind: "weekly_scoped",
             group: "weekly",
-            percent: percent(utilization),
+            percent: utilization,
             resets_at: own(data, "resets_at"),
             severity: "unknown",
             is_active: false,

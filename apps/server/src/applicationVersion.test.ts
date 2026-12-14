@@ -30,6 +30,21 @@ describe("application build version", () => {
     expect(APPLICATION_VERSION).toBe(packageJson.version);
   });
 
+  it("keeps a Debug source revision separate from ambient values and the release version", async () => {
+    const revision = "a".repeat(40);
+    vi.stubEnv("CAFE_SOURCE_REVISION", "b".repeat(40));
+    vi.resetModules();
+    expect((await import("./applicationVersion.ts")).SOURCE_REVISION).toBeNull();
+    vi.stubGlobal("__CAFE_SOURCE_REVISION__", revision);
+    vi.resetModules();
+    const loaded = await import("./applicationVersion.ts");
+    vi.stubGlobal("__CAFE_SOURCE_REVISION__", "invalid");
+    expect(loaded.SOURCE_REVISION).toBe(revision);
+    expect(loaded.APPLICATION_VERSION).toBe(packageJson.version);
+    vi.resetModules();
+    expect((await import("./applicationVersion.ts")).SOURCE_REVISION).toBeNull();
+  });
+
   it("captures the injected build identity once despite later ambient changes", async () => {
     // A test-owned global exercises the free compile-time identifier's source
     // branch. The real emitted-bundle regression separately proves that

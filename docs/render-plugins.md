@@ -1,19 +1,20 @@
 # Visual plugins
 
-Cafe imports visual plugins as ZIP archives. Each archive contains a manifest,
-the visual rules it names and any artwork and preview cards they need.
+Cafe imports visual plugins from ZIP archives or, on supported desktops,
+from Git. Each package contains a manifest, the visual rules it names and
+any artwork and preview cards they need.
 
 ## Try a plugin
 
-1. Download [Harbor](examples/harbor.cafe-plugin.zip) for light and dark palettes, [Signal](examples/signal.cafe-plugin.zip) for a composer pulse, or [Slime](examples/slime.cafe-plugin.zip) for animated meters. Keep the ZIP intact.
-2. Open **Settings → Plugins → Import plugin ZIP** and select the ZIP. Try the sample controls. **Play** simulates a running prompt in one preview card without sending a message. Plugins without cards get a sample slider at 88%.
+1. Download [Beacon](examples/beacon.cafe-plugin.zip) for reactive chat states, [Harbor](examples/harbor.cafe-plugin.zip) for light and dark palettes, [Signal](examples/signal.cafe-plugin.zip) for a composer pulse, or [Slime](examples/slime.cafe-plugin.zip) for animated meters. Keep the ZIP intact.
+2. Open **Settings → Plugins → Import plugin ZIP** and select the ZIP. Try the sample controls. **Play** simulates the selected card's state without sending a message. Plugins without cards get a sample slider at 88%.
 3. Choose **Install**, then turn on the switch to apply the effect across the app.
 
 Cafe keeps the validated render data on this device. You can move or delete
 the ZIP. To update a plugin, import a new ZIP with the same ID and choose
 **Replace**. The replacement keeps its place in the list and starts off.
 **Cancel** keeps the installed version and its switch unchanged. Previously
-installed plugins continue to work. All new installs and replacements require a ZIP.
+installed plugins continue to work.
 
 Combine a theme with independent effects or use just one tweak. Cafe applies
 one enabled dark preset first, then visual rules in library order. For the
@@ -98,10 +99,59 @@ In the file named by `contributes.visuals`, use any combination of the following
 - **layers** places up to 16 inert drawings. Each specifies a `target`, `art` ID, and `size` in pixels. Use `sentMessage`, `toolCard`, `composer`, `settingsCard` or `titleBar` with a size of 4–64 and `x` and `y` offsets of up to ±32. The task list's unused `railSpace` permits 4–256 and offsets up to ±128. Set `anchor` to `center`, a side, or a corner such as `top-right`. Offsets move the center of the art right and down. Set `opacity` from 0 to 1. Cafe clips overflow and leaves input handling to the host.
 
 Styles, layers and icons may specify `scheme`. Omit it for both modes.
-Styles and layers can use `state` for `hover`, `focus` (including descendants),
-`running` or `idle`. The last two follow the local chat or task rail. They
-supply no prompt, message text, author or tool arguments. Controls outside a
-chat have no running state.
+
+### Reactive states
+
+Set `state` on a style or layer. The existing `hover`, `focus` (including
+descendants), `running` and `idle` rules work unchanged. Keep `visualApi` at `1`.
+Existing plugins need no edits. Older Cafe versions reject packages that
+name states they do not recognize.
+
+Try [Beacon](examples/beacon.cafe-plugin.zip) or edit its [source](examples/beacon/).
+These two rules add an amber edge while an approval is pending and a green
+border when work finishes.
+
+```json
+{
+  "styles": [
+    {
+      "target": "composer",
+      "state": "approval",
+      "edge": { "side": "top", "size": 3, "color": "#ffab40" }
+    },
+    { "target": "composer", "state": "completed", "border": "#22c58b" }
+  ]
+}
+```
+
+| State          | When it applies in the current chat                                                                                                                           |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connecting`   | Cafe is connecting to the provider for this chat.                                                                                                             |
+| `responding`   | The current turn is streaming an assistant reply.                                                                                                             |
+| `compacting`   | Context compaction is in progress. Providers that only announce completion can trigger a short pulse.                                                         |
+| `resting`      | The active turn is waiting on a provider sleep operation.                                                                                                     |
+| `steering`     | A message is pending delivery to the running turn.                                                                                                            |
+| `subagents`    | This chat has active subagents.                                                                                                                               |
+| `background`   | A provider task is running in the background, even if the foreground reply has ended.                                                                         |
+| `stopped`      | The latest turn was interrupted without an error.                                                                                                             |
+| `approval`     | An approval request is still open.                                                                                                                            |
+| `question`     | A user question is pending, including a nonblocking one.                                                                                                      |
+| `reasoning`    | The provider reports a public reasoning summary in progress on the active turn.                                                                               |
+| `tool`         | A foreground tool is active on that turn. A rest, compaction or detached background job does not count.                                                       |
+| `completed`    | The latest turn finished successfully and no more work, approval or question is pending. For `target: "task"`, each finished plan step matches independently. |
+| `error`        | The latest turn failed or the chat has an error. An ordinary Stop does not count. Starting a new turn clears the previous result.                             |
+| `quotaWarning` | A current account allowance has 10% or less remaining. This excludes the context window, credits and spend limits.                                            |
+
+These states can overlap. For example, `running`, `tool` and `approval` can
+all match at once. Put specific overrides after general rules. Each pane
+and its Tasks rail follow their own chat. Global targets such as the sidebar
+and Settings cannot use chat states. Cafe exposes only the state names,
+never prompts, summary text, tool arguments or account details.
+
+Quota warnings use existing readings only. Stale or disconnected readings
+do not trigger a warning. Warnings expire at reset or after five minutes
+without a refresh. Gemini uses the selected model's allowance group. Claude
+uses its scoped quota report while the rail or usage popover is open.
 
 Layers accept `transition` (0–3 seconds to fade between states) and
 `animation`. Supply `seconds` from 0.25 to 120 and 2–64 equally spaced
@@ -118,8 +168,13 @@ is a complete example.
 Set `preview` in the manifest to a path such as `preview.json`. This file uses `format` 1, an optional six-digit
 `accent` and 1–4 `cards`. Give each card a unique `id`, `title`, `surface`
 (`chat`, `rail` or `panel`) and 1–6 `blocks`. Use `simulate` set to `prompt`
-to add Play and Stop controls for a reactive card. Each card owns its
-simulated state and slider values. Import review is local to Settings.
+to add Play and Stop controls for a reactive card. To preview a specific
+state, set `simulate` to one of the state names above, such as
+`"approval"`. Include a matching style or layer and a block that shows its
+target. Play also turns on `running` except for connection, detached
+background work, stop, completion, error and quota previews. The activity
+block shows its `running` label while playing. Each card owns its simulated
+state and slider values. Play never sends a prompt or checks an account.
 
 | Block `type`         | Content                                                                           |
 | -------------------- | --------------------------------------------------------------------------------- |

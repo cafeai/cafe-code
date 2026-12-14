@@ -44,6 +44,18 @@ function effectiveProviderSettings(
   return deriveProviderInstanceConfigMap(settings)[instanceId];
 }
 
+/** Account options can outlive a cleared default model. Ordinary preferences
+ * still apply, but an inherited Persistent request must belong to the chosen
+ * Codex model. Explicit input, project and current-chat options bypass this
+ * helper because their owner is already known. */
+function instanceOptionsForModel(settings: ProviderInstanceConfig | undefined, model: string) {
+  const options = settings?.defaultModelOptions;
+  if (settings?.driver !== "codex" || settings.defaultModel === model) return options;
+  return options?.filter(
+    (option) => option.id !== "reasoningEffort" || option.value !== "persistent",
+  );
+}
+
 function isUsableProvider(provider: ServerProvider): boolean {
   return (
     provider.enabled &&
@@ -165,19 +177,18 @@ export function resolveNewThreadModelSelection(params: {
       );
     }
 
+    const instanceOptions = instanceOptionsForModel(instanceSettings, selectedModel);
     const options =
       input.options ??
       (input.model !== undefined
         ? input.model === instanceSettings?.defaultModel
-          ? instanceSettings.defaultModelOptions
+          ? instanceOptions
           : matchingProjectSelection && input.model === matchingProjectSelection.model
             ? matchingProjectSelection.options
             : undefined
         : instanceSettings?.defaultModel !== undefined
-          ? instanceSettings.defaultModelOptions
-          : matchingProjectSelection
-            ? (matchingProjectSelection.options ?? instanceSettings?.defaultModelOptions)
-            : instanceSettings?.defaultModelOptions);
+          ? instanceOptions
+          : (matchingProjectSelection?.options ?? instanceOptions));
 
     return {
       instanceId: selectedInstanceId,
@@ -226,7 +237,7 @@ export function resolveUpdatedThreadModelSelection(params: {
       (sameInstance && selectedModel === currentSelection.model
         ? currentSelection.options
         : input.model === undefined || input.model === instanceSettings?.defaultModel
-          ? instanceSettings?.defaultModelOptions
+          ? instanceOptionsForModel(instanceSettings, selectedModel)
           : undefined);
 
     return {

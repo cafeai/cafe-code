@@ -4679,16 +4679,26 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             sendTurn: () => Effect.die("quota must not submit prompts"),
           },
           serverSettings: {
-            getSettings: Effect.sync(() => ({
-              ...DEFAULT_SERVER_SETTINGS,
-              providerInstances: {
-                [instanceId]: {
-                  driver: ProviderDriverKind.make("claudeAgent"),
-                  enabled,
-                  config: DEFAULT_SERVER_SETTINGS.providers.claudeAgent,
+            getSettings: Effect.sync(() => {
+              const snapshot = {
+                ...DEFAULT_SERVER_SETTINGS,
+                providerInstances: {
+                  [instanceId]: {
+                    driver: ProviderDriverKind.make("claudeAgent"),
+                    enabled,
+                    config: DEFAULT_SERVER_SETTINGS.providers.claudeAgent,
+                  },
                 },
-              },
-            })),
+              };
+              // Change the actual selected configuration between the two
+              // observations. Native reads must not require chat inventory.
+              if (disableDuringAssembly) {
+                disableDuringAssembly = false;
+                enabled = false;
+              }
+              if (retireDuringRecheck && calls === 3) nativeReadingCurrent = false;
+              return snapshot;
+            }),
           },
           projectionSnapshotQuery: {
             getShellSnapshot: () =>
@@ -4700,11 +4710,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 };
                 // Another chat commits after every coherent shell transaction.
                 sequence++;
-                if (disableDuringAssembly) {
-                  disableDuringAssembly = false;
-                  enabled = false;
-                }
-                if (retireDuringRecheck && calls === 3) nativeReadingCurrent = false;
                 return snapshot;
               }),
             getSnapshotSequence: () => Effect.sync(() => ({ snapshotSequence: sequence })),
@@ -4732,7 +4737,9 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             ),
           ),
         );
+      const scansBeforeRead = sequence;
       assert.deepEqual(yield* first(wsUrl, { instanceId }), [reading]);
+      assert.equal(sequence, scansBeforeRead);
       assert.equal(calls, 1);
       disableDuringAssembly = true;
       assert.deepEqual(yield* first(wsUrl, { instanceId }), [{ report: null }]);
@@ -8279,6 +8286,80 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
+  it.effect(
+    "creates the first-send thread and preserves Codex context settings before turn start",
+    () =>
+      Effect.gen(function* () {
+        const dispatchedCommands: Array<OrchestrationCommand> = [];
+
+        yield* buildAppUnderTest({
+          layers: {
+            orchestrationEngine: {
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  dispatchedCommands.push(command);
+                  return { sequence: dispatchedCommands.length };
+                }),
+              readEvents: () => Stream.empty,
+            },
+          },
+        });
+
+        const createdAt = "2026-01-01T00:00:00.000Z";
+        const wsUrl = yield* getWsServerUrl("/ws");
+        const response = yield* Effect.scoped(
+          withWsRpcClient(wsUrl, (client) =>
+            client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
+              type: "thread.turn.start",
+              commandId: CommandId.make("cmd-bootstrap-turn-start"),
+              threadId: ThreadId.make("thread-bootstrap"),
+              message: {
+                messageId: MessageId.make("msg-bootstrap"),
+                role: "user",
+                text: "hello",
+                attachments: [],
+              },
+              modelSelection: defaultModelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              bootstrap: {
+                createThread: {
+                  projectId: defaultProjectId,
+                  title: "Bootstrap Thread",
+                  codexContextWindowOverride: 500_000,
+                  codexPostTurnPercent: 0,
+                  modelSelection: defaultModelSelection,
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  branch: null,
+                  worktreePath: null,
+                  createdAt,
+                },
+              },
+              createdAt,
+            }),
+          ),
+        );
+
+        assert.equal(response.sequence, 2);
+        assert.deepEqual(
+          dispatchedCommands.map((command) => command.type),
+          ["thread.create", "thread.turn.start"],
+        );
+
+        const createdCommand = dispatchedCommands[0];
+        const finalCommand = dispatchedCommands[1];
+        assertTrue(createdCommand?.type === "thread.create");
+        if (createdCommand?.type === "thread.create") {
+          assert.equal(createdCommand.codexContextWindowOverride, 500_000);
+          assert.equal(createdCommand.codexPostTurnPercent, 0);
+        }
+        assertTrue(finalCommand?.type === "thread.turn.start");
+        if (finalCommand?.type === "thread.turn.start") {
+          assert.equal(finalCommand.bootstrap, undefined);
+        }
+      }).pipe(Effect.scoped, Effect.provide(makeHttpServerTestLayer())),
+  );
   for (const association of ["project", "standalone"] as const) {
     for (const attachmentType of ["image", "file"] as const) {
       it.effect(

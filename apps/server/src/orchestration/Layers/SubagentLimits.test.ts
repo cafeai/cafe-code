@@ -91,15 +91,21 @@ const session = (fields: Partial<OrchestrationSession> = {}): OrchestrationSessi
 });
 
 describe("durable subagent policy projections", () => {
-  it("round-trips context override/reset/unknown through all durable snapshots and isolated reload", async () => {
+  it("round-trips context and post-turn intent through durable snapshots and reload", async () => {
     const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "cafe-context-policy-"));
     const unknownId = ThreadId.make("unknown-context-policy");
+    const nativeId = ThreadId.make("native-post-turn-policy");
     const duplicateId = ThreadId.make("context-duplicate");
     const forkId = ThreadId.make("context-fork");
     try {
       const system = await openSystem(baseDir);
       try {
-        await system.dispatch({ ...create(threadId), codexContextWindowOverride: 500_000 });
+        await system.dispatch({
+          ...create(threadId),
+          codexContextWindowOverride: 500_000,
+          codexPostTurnPercent: 73,
+        });
+        await system.dispatch({ ...create(nativeId), codexPostTurnPercent: 0 });
         await system.dispatch(create(unknownId));
         let sequence = 0;
         const set = (fields: Partial<OrchestrationSession>) =>
@@ -143,11 +149,11 @@ describe("durable subagent policy projections", () => {
             codexContextWindowOverride: 400_000,
           }),
         });
-        for (const id of [duplicateId, forkId])
-          expect(
-            Option.getOrThrow(await system.read(system.query.getThreadDetailById(id)))
-              .codexContextWindowOverride,
-          ).toBe(500_000);
+        for (const id of [duplicateId, forkId]) {
+          const copy = Option.getOrThrow(await system.read(system.query.getThreadDetailById(id)));
+          expect(copy.codexContextWindowOverride).toBe(500_000);
+          expect(copy.codexPostTurnPercent).toBe(73);
+        }
         expect(
           Option.getOrThrow(await system.read(system.query.getThreadDetailById(duplicateId)))
             .session,
@@ -171,6 +177,7 @@ describe("durable subagent policy projections", () => {
           commandId: CommandId.make("reset-context"),
           threadId,
           codexContextWindowOverride: null,
+          codexPostTurnPercent: null,
         };
         await system.dispatch(reset);
         const beforeRepeat = await system.read(system.query.getSnapshotSequence());
@@ -200,9 +207,15 @@ describe("durable subagent policy projections", () => {
           expect(
             snapshot.threads.find((entry) => entry.id === threadId)?.codexContextWindowOverride,
           ).toBeNull();
-          expect(snapshot.threads.find((entry) => entry.id === unknownId)).not.toHaveProperty(
-            "codexContextWindowOverride",
-          );
+          const unknown = snapshot.threads.find((entry) => entry.id === unknownId);
+          expect(unknown).not.toHaveProperty("codexContextWindowOverride");
+          expect(unknown).not.toHaveProperty("codexPostTurnPercent");
+          expect(
+            snapshot.threads.find((entry) => entry.id === nativeId)?.codexPostTurnPercent,
+          ).toBe(0);
+          expect(
+            snapshot.threads.find((entry) => entry.id === threadId)?.codexPostTurnPercent,
+          ).toBeNull();
         }
         const detail = Option.getOrThrow(
           await reopened.read(reopened.query.getThreadDetailById(threadId)),
@@ -212,16 +225,16 @@ describe("durable subagent policy projections", () => {
         );
         for (const row of [detail, shell]) {
           expect(row.codexContextWindowOverride).toBeNull();
+          expect(row.codexPostTurnPercent).toBeNull();
           expect(row.session?.codexContextWindowOverride).toBeNull();
         }
-        expect(
-          (await reopened.read(reopened.query.getArchivedShellSnapshot())).threads[0]
-            ?.codexContextWindowOverride,
-        ).toBe(500_000);
-        expect(
-          (await reopened.read(reopened.query.getDeletedShellSnapshot())).threads[0]
-            ?.codexContextWindowOverride,
-        ).toBe(500_000);
+        for (const snapshot of [
+          await reopened.read(reopened.query.getArchivedShellSnapshot()),
+          await reopened.read(reopened.query.getDeletedShellSnapshot()),
+        ]) {
+          expect(snapshot.threads[0]?.codexContextWindowOverride).toBe(500_000);
+          expect(snapshot.threads[0]?.codexPostTurnPercent).toBe(73);
+        }
       } finally {
         await reopened.dispose();
       }

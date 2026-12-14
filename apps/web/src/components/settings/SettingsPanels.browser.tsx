@@ -37,6 +37,8 @@ import { useEffect, useState } from "react";
 import { useSettings } from "../../hooks/useSettings";
 import { meterZip, pluginZip } from "@cafecode/shared/test/pluginZip";
 import { RenderPlugins } from "../../renderPlugins/RenderPlugins";
+import { compileVisuals } from "../../renderPlugins/visuals";
+import { TaskProgressDetails } from "../chat/TaskProgressDetails";
 import { UsageMeterBar } from "../ProviderAccountQuotaDetails";
 import { ProgressBar } from "../ui/progress";
 import { RenderPluginSettings } from "./RenderPluginSettings";
@@ -2579,6 +2581,137 @@ describe("settings panels", () => {
     await expect.element(page.getByText("Notebook")).not.toBeInTheDocument();
     expect(save).toHaveBeenCalledTimes(3);
     expect(updateClientSettings).not.toHaveBeenCalled();
+  });
+
+  it("scopes plugin signals to one pane and completion to each finished plan step", async (context) => {
+    const fixture = settingsFixture(context);
+    const { container } = await fixture.render(
+      <div>
+        <div data-visual-running="true" data-visual-state="approval tool">
+          <div data-chat-composer-mobile-collapsed="false">First</div>
+          <div data-visual-preview="">
+            <div data-chat-composer-mobile-collapsed="false">Preview</div>
+          </div>
+        </div>
+        <div data-visual-running="false" data-visual-state="completed">
+          <div data-chat-composer-mobile-collapsed="false">Second</div>
+          <span data-visual-quota-warning="true" />
+          <TaskProgressDetails
+            plan={{
+              steps: [
+                { step: "Ready", status: "completed" },
+                { step: "Later", status: "pending" },
+              ],
+            }}
+          />
+        </div>
+        <div data-session-rail="true" data-visual-state="approval tool">
+          Detached rail
+        </div>
+      </div>,
+    );
+    // Exercise actual browser selector parsing without sampling paint or
+    // animations. The detached rail must work without a chat ancestor.
+    const matches = (
+      target: "composer" | "rail" | "task",
+      state: "approval" | "quotaWarning" | "completed",
+    ) => {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(
+        compileVisuals({ styles: [{ target, state, border: "#ffaa00" }] }, "app", 0).css,
+      );
+      const media = sheet.cssRules[0] as CSSMediaRule;
+      const rule = media.cssRules[0] as CSSStyleRule;
+      return [...container.querySelectorAll(rule.selectorText)].map(
+        (element) => element.textContent,
+      );
+    };
+    expect(matches("composer", "approval")).toEqual(["First"]);
+    expect(matches("composer", "quotaWarning")).toEqual(["Second"]);
+    expect(matches("rail", "approval")).toEqual(["Detached rail"]);
+    expect(matches("task", "completed")).toEqual([expect.stringContaining("Ready")]);
+  });
+
+  it("plays overlapping prompt rules and a settled result in independent plugin cards", async (context) => {
+    const fixture = settingsFixture(context);
+    const bridge = createDesktopBridgeStub();
+    const save = vi.fn().mockResolvedValue(undefined);
+    bridge.setDevicePreferences = save;
+    window.desktopBridge = bridge;
+    installClientSettingsNativeApi(bridge);
+    setServerConfigSnapshot(createBaseServerConfig());
+    const { container } = await fixture.render(
+      <AppAtomRegistryProvider>
+        <RenderPlugins>
+          <RenderPluginSettings />
+        </RenderPlugins>
+      </AppAtomRegistryProvider>,
+    );
+    const source = pluginZip({
+      "manifest.json": {
+        format: 2,
+        visualApi: 1,
+        version: "1.0.0",
+        id: "stages",
+        name: "Stages",
+        contributes: { visuals: "visuals.json" },
+        preview: "preview.json",
+      },
+      "visuals.json": {
+        art: [{ id: "dot", width: 8, height: 8, paths: [["#ffaa88", "M0 0H8V8Z"]] }],
+        layers: ["running", "approval", "completed"].map((state) => ({
+          target: "composer",
+          art: "dot",
+          size: 8,
+          state,
+        })),
+      },
+      "preview.json": {
+        format: 1,
+        cards: ["approval", "completed"].map((simulate) => ({
+          id: simulate,
+          title: simulate,
+          surface: "chat",
+          simulate,
+          blocks: [{ type: "frame", style: "composer", title: "Input", text: "Ask" }],
+        })),
+      },
+    });
+    await fixture.input(() =>
+      page
+        .getByLabelText("Plugin file")
+        .upload(new File([source], "stages.zip", { type: "application/zip" })),
+    );
+    const play = page.getByRole("button", { name: "Play", exact: true });
+    await expect.element(play.first()).toBeVisible();
+    // These inert layers have no animation. Check which rules are active,
+    // independently of the drawing's colors, location and dimensions.
+    const active = () =>
+      [...container.querySelectorAll('[data-visual-stack="composer"]')].map((stack) =>
+        [...stack.children].map((layer) => getComputedStyle(layer).opacity !== "0"),
+      );
+    expect(active()).toEqual([
+      [false, false, false],
+      [false, false, false],
+    ]);
+    await fixture.input(() => play.first().click());
+    expect(active()).toEqual([
+      [true, true, false],
+      [false, false, false],
+    ]);
+    await fixture.input(() => play.click());
+    expect(active()).toEqual([
+      [true, true, false],
+      [false, false, true],
+    ]);
+    await fixture.input(() =>
+      page.getByRole("button", { name: "Stop", exact: true }).first().click(),
+    );
+    expect(active()).toEqual([
+      [false, false, false],
+      [false, false, true],
+    ]);
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("keeps dark theme reviews local and retires the applied theme on removal", async (context) => {

@@ -88,7 +88,7 @@ function clampPercentage(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
-function formatPercentage(value: number): string {
+export function formatPercentage(value: number): string {
   const rounded = Math.round(clampPercentage(value) * 10) / 10;
   return uiText("{percent}%", {
     percent: Number.isInteger(rounded) ? rounded : rounded.toFixed(1),
@@ -129,7 +129,7 @@ function formatWindowDuration(minutes: number | null | undefined): string | null
   return parts.join(", ");
 }
 
-function formatShortDuration(minutes: number | null | undefined): string | null {
+export function formatShortDuration(minutes: number | null | undefined): string | null {
   if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0) {
     return null;
   }
@@ -270,7 +270,7 @@ function formatUsdCreditBalance(
   };
 }
 
-function formatCreditValue(
+export function formatCreditValue(
   credits: NonNullable<ServerProviderAccountRateLimitSnapshot["credits"]>,
   compact = false,
 ): string {

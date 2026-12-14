@@ -6,6 +6,7 @@ import {
 } from "@cafecode/contracts";
 import {
   buildCodexContextWindowEditorKey,
+  codexPostTurnPreference,
   deriveCodexContextWindowPresentation,
   formatCodexContextWindowOverride,
   formatCodexContextCompactionEstimate,
@@ -48,6 +49,69 @@ describe("Codex context-window preference presentation", () => {
       ),
     ).toBeUndefined();
   });
+  it("uses the legacy mirror only for an absent built-in Codex account", () => {
+    const id = ProviderInstanceId.make("codex");
+    const legacy = {
+      ...settings,
+      providers: {
+        ...settings.providers,
+        codex: { ...settings.providers.codex, autoCompactTokenLimit: 150_000 },
+      },
+    };
+    expect(requestedCodexAutoCompactTokenLimit(legacy, id, "codex")).toBe(150_000);
+    expect(requestedCodexAutoCompactTokenLimit(legacy, account, "codex")).toBeUndefined();
+    expect(
+      requestedCodexAutoCompactTokenLimit(
+        {
+          ...legacy,
+          providerInstances: { [id]: { driver: ProviderDriverKind.make("codex"), config: {} } },
+        },
+        id,
+        "codex",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("keeps the after-reply request separate from the native token pair and its adoption", () => {
+    const selected = {
+      model: "gpt-6.3-astra",
+      options: [{ id: "reasoningEffort", value: "persistent" }],
+      chatPercent: null,
+      supported: false,
+    };
+    const preview = (requested: number | null, manual?: number, chatPercent?: number) =>
+      deriveCodexContextWindowPresentation({
+        requested,
+        requestedAutoCompactTokenLimit: manual,
+        configured: requested,
+        configuredAutoCompactTokenLimit: manual ?? requested,
+        postTurn: codexPostTurnPreference(settings, account, { ...selected, chatPercent }),
+      });
+    const window = preview(1_000_000);
+    expect(window.postTurn).toEqual({ percent: 50, supported: false });
+    expect(window.pendingCompaction).toBe(false);
+    expect(window.pending).toBe(false);
+    expect(estimateCodexContextCompactionThreshold(window)).toBe(900_000);
+    expect(preview(272_000).postTurn).toBeUndefined();
+    expect(preview(null).postTurn).toBeUndefined();
+    expect(preview(1_000_000, 150_000).postTurn).toBeUndefined();
+    expect(preview(1_000_000, undefined, 0).postTurn).toBeUndefined();
+    const both = preview(1_000_000, 150_000, 65);
+    expect(both.postTurn?.percent).toBe(65);
+    expect(estimateCodexContextCompactionThreshold(both)).toBe(150_000);
+    const peer = ProviderInstanceId.make("codex-peer");
+    const accounts = {
+      ...settings,
+      providerInstances: {
+        ...settings.providerInstances,
+        [peer]: { ...settings.providerInstances[account]!, defaultCodexPostTurnPercent: 74 },
+      },
+    };
+    expect(codexPostTurnPreference(accounts, peer, selected)?.accountPercent).toBe(74);
+    expect(codexPostTurnPreference(accounts, account, selected)?.accountPercent).toBeUndefined();
+    expect(codexPostTurnPreference(settings, peer, selected)).toBeUndefined();
+  });
+
   it("lets chat intent win while Reset tracks later live account edits", () => {
     const first = deriveCodexContextWindowPresentation({
       requested: 1_000_000,
@@ -302,17 +366,20 @@ describe("Codex context-window preference presentation", () => {
   it("matches only actual nominal companion proof, including explicit account precedence and reset", () => {
     for (const explicit of [undefined, 150_000, 900_000]) {
       const desired = explicit ?? 800_000;
-      const applied = deriveCodexContextWindowPresentation({
+      // Reuse the original intent, never the derived preview as a source
+      // of native policy or a substitute for the selected model and effort.
+      const request = {
         requested: 800_000,
         configured: 800_000,
         requestedAutoCompactTokenLimit: explicit,
         configuredAutoCompactTokenLimit: desired,
         canApplyWhenIdle: true,
-      });
+      };
+      const applied = deriveCodexContextWindowPresentation(request);
       expect(applied.pending).toBe(false);
       expect(formatCodexContextWindowOverride(applied, "en")).toBe("Context override: 800K");
       const changed = deriveCodexContextWindowPresentation({
-        ...applied,
+        ...request,
         configuredAutoCompactTokenLimit: desired === 150_000 ? 800_000 : 150_000,
       });
       expect(changed.pending).toBe(true);

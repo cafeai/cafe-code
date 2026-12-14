@@ -18,6 +18,10 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
+import {
+  DesktopProviderDaemonManager,
+  type DesktopProviderDaemonSnapshot,
+} from "../backend/DesktopProviderDaemonManager.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 
@@ -381,6 +385,30 @@ export const checkSourceUpdateForTests = Effect.fn("desktop.sourceUpdates.check"
   };
 });
 
+/**
+ * Read only the existing authenticated observation. A source check must
+ * never launch a daemon, refresh inventory or act on a provider. The Windows
+ * manager and adopted POSIX owners also report a matching health snapshot.
+ * Return a fresh object so no endpoint or native process data can cross IPC.
+ */
+export function observedDaemonBuild(
+  daemon: Pick<
+    DesktopProviderDaemonSnapshot,
+    "status" | "pid" | "lastError" | "lastHealth" | "observedBuild"
+  >,
+): DesktopSourceUpdateState["daemonBuild"] {
+  if (daemon.status !== "running" || Option.isSome(daemon.lastError) || Option.isNone(daemon.pid))
+    return undefined;
+  const health = Option.getOrUndefined(daemon.lastHealth);
+  const build = daemon.observedBuild ?? (health?.pid === daemon.pid.value ? health : undefined);
+  if (!build || !/^[a-zA-Z0-9.+-]{1,128}$/u.test(build.version)) return undefined;
+  const revision = build.sourceRevision;
+  return {
+    version: build.version,
+    revision: revision && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(revision) ? revision : null,
+  };
+}
+
 const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
@@ -392,11 +420,18 @@ const make = Effect.gen(function* () {
   // Only source-owned finite presentation getters remain lazy internally.
   // Every delivered state is a plain snapshot: no getter/function reaches IPC,
   // and hashes/status/check timestamps retain their original source identity.
-  const snapshot = (state: DesktopSourceUpdateState): DesktopSourceUpdateState => ({ ...state });
+  const manager = yield* Effect.serviceOption(DesktopProviderDaemonManager);
+  const snapshot = (state: DesktopSourceUpdateState): Effect.Effect<DesktopSourceUpdateState> =>
+    Effect.gen(function* () {
+      if (environment.dataProfile !== "debug" || Option.isNone(manager)) return { ...state };
+      const daemonBuild = observedDaemonBuild(yield* manager.value.snapshot);
+      return { ...state, ...(daemonBuild ? { daemonBuild } : {}) };
+    });
 
   const emitState = Ref.get(stateRef).pipe(
+    Effect.flatMap(snapshot),
     Effect.flatMap((state) =>
-      electronWindow.sendAll(IpcChannels.SOURCE_UPDATE_STATE_CHANNEL, snapshot(state)),
+      electronWindow.sendAll(IpcChannels.SOURCE_UPDATE_STATE_CHANNEL, state),
     ),
   );
   const setState = (state: DesktopSourceUpdateState): Effect.Effect<void> =>
@@ -437,7 +472,7 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const inFlight = yield* Ref.get(inFlightRef);
       if (inFlight) {
-        return snapshot(yield* Ref.get(stateRef));
+        return yield* snapshot(yield* Ref.get(stateRef));
       }
 
       yield* Ref.set(inFlightRef, true);
@@ -487,7 +522,7 @@ const make = Effect.gen(function* () {
 
       yield* setState(next);
       yield* Ref.set(inFlightRef, false);
-      return snapshot(next);
+      return yield* snapshot(next);
     }).pipe(Effect.ensuring(Ref.set(inFlightRef, false)));
 
   const configure: Effect.Effect<void, never, Scope.Scope> = Effect.gen(function* () {
@@ -510,7 +545,7 @@ const make = Effect.gen(function* () {
   }).pipe(Effect.withSpan("desktop.sourceUpdates.configure"));
 
   return DesktopSourceUpdates.of({
-    getState: Ref.get(stateRef).pipe(Effect.map(snapshot)),
+    getState: Ref.get(stateRef).pipe(Effect.flatMap(snapshot)),
     configure,
     check,
   });

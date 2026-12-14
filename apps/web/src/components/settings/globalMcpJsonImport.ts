@@ -1,4 +1,5 @@
 import {
+  GLOBAL_MCP_MAX_SERVERS,
   GlobalMcpRemoteAuthMode,
   GlobalMcpServerName,
   isReservedGlobalMcpServerName,
@@ -187,14 +188,20 @@ export function parseGlobalMcpJsonSnippet(
     return { ok: false, error: "No MCP servers were found in this JSON." };
   }
 
+  if (entries.length > GLOBAL_MCP_MAX_SERVERS)
+    return { ok: false, error: "Too many MCP servers in one import." };
+  const names = new Set<string>();
   const drafts: Array<ParsedGlobalMcpDraft> = [];
   for (const [key, value] of entries) {
     const record = asRecord(value);
-    if (!record) continue;
+    if (!record) return { ok: false, error: "Each MCP server must be a configuration object." };
     const entry = parseEntry(key, record);
     if ("error" in entry) {
       return { ok: false, error: `${key}: ${entry.error}` };
     }
+    if (names.has(entry.name.toLowerCase()))
+      return { ok: false, error: "Two servers have the same name. Rename one before importing." };
+    names.add(entry.name.toLowerCase());
     drafts.push(entry);
   }
 
@@ -243,7 +250,7 @@ const RUNNER_COMMANDS = new Set([
 const RUNNER_SUBCOMMANDS = new Set(["exec", "dlx", "run", "tool", "x", "-y", "--yes"]);
 const ENV_ASSIGNMENT_PATTERN = /^([a-zA-Z_][a-zA-Z0-9_]*)=(.*)$/;
 
-function splitCommandLine(raw: string): Array<string> {
+function splitCommandLine(raw: string): Array<string> | null {
   const tokens: Array<string> = [];
   let current = "";
   let quote: "'" | '"' | null = null;
@@ -252,7 +259,9 @@ function splitCommandLine(raw: string): Array<string> {
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i]!;
     if (quote) {
-      if (ch === "\\" && quote === '"' && i + 1 < raw.length) {
+      // A quoted Windows path can contain spaces and literal backslashes.
+      // Only consume a slash when it escapes the delimiter or another slash.
+      if (ch === "\\" && quote === '"' && (raw[i + 1] === '"' || raw[i + 1] === "\\")) {
         current += raw[i + 1]!;
         i += 1;
       } else if (ch === quote) {
@@ -284,6 +293,7 @@ function splitCommandLine(raw: string): Array<string> {
     current += ch;
     hasToken = true;
   }
+  if (quote) return null;
   if (hasToken) {
     tokens.push(current);
   }
@@ -314,6 +324,81 @@ function deriveNameFromCommand(command: string, args: ReadonlyArray<string>): st
 }
 
 /**
+ * Read common Claude and Codex installation snippets as data. Stop parsing
+ * options at the explicit -- boundary so flags belonging to the inner
+ * program are preserved. Scope and auth indirection cannot be copied
+ * faithfully across hosts, so require a direct URL or command in those cases.
+ */
+function parseMcpSetup(tokens: string[]): SmartGlobalMcpInputResult {
+  const invalid = (error: string): SmartGlobalMcpInputResult => ({ kind: "invalid", error });
+  if (tokens[2] !== "add") return invalid("Paste an MCP add command, server URL or JSON.");
+  const boundary = tokens.indexOf("--", 3);
+  const options = tokens.slice(3, boundary < 0 ? undefined : boundary);
+  const local = boundary < 0 ? [] : tokens.slice(boundary + 1);
+  const positional: string[] = [];
+  let transport: string | undefined;
+  let url: string | undefined;
+  const headers: Record<string, string> = Object.create(null);
+  const env: Record<string, string> = Object.create(null);
+  for (let i = 0; i < options.length; i++) {
+    const flag = options[i]!;
+    if (!flag.startsWith("-")) {
+      positional.push(flag);
+      continue;
+    }
+    const value = options[++i];
+    if (!value || value.startsWith("-"))
+      return invalid("Check the setup options or paste the server URL directly.");
+    if (
+      (flag === "--transport" || flag === "-t") &&
+      !transport &&
+      (value === "http" || value === "stdio")
+    )
+      transport = value;
+    else if (flag === "--url" && !url) url = value;
+    else if (flag === "--env" || flag === "-e") {
+      const pair = ENV_ASSIGNMENT_PATTERN.exec(value);
+      if (!pair || Object.hasOwn(env, pair[1]!))
+        return invalid("Use one NAME=value per environment variable.");
+      env[pair[1]!] = pair[2]!;
+    } else if (flag === "--header" || flag === "-H") {
+      const split = value.indexOf(":");
+      const key = value.slice(0, split).trim();
+      if (
+        split < 1 ||
+        !key ||
+        Object.keys(headers).some((k) => k.toLowerCase() === key.toLowerCase())
+      )
+        return invalid("Check the header names before importing.");
+      headers[key] = value.slice(split + 1).trim();
+    } else
+      return invalid(
+        "Unsupported setup option. Paste the server URL or command and choose access in Cafe Code.",
+      );
+  }
+  const [name, endpoint] = positional;
+  if (!name || !isGlobalMcpServerName(name))
+    return invalid("Choose a valid, non-reserved MCP server name.");
+  if (positional.length > 2 || (endpoint && url))
+    return invalid("Use -- before a local server command.");
+  url ??= endpoint;
+  const remote = Boolean(url);
+  if (
+    (remote && (boundary >= 0 || transport === "stdio" || Object.keys(env).length)) ||
+    (!remote && (!local[0] || transport === "http" || Object.keys(headers).length))
+  )
+    return invalid("Check the MCP transport and its options.");
+  const entry = parseEntry(
+    name,
+    remote
+      ? { url, headers, ...(Object.keys(headers).length ? { authMode: "headers" } : {}) }
+      : { command: local[0], args: local.slice(1), env },
+  );
+  if ("error" in entry) return invalid(entry.error);
+  return { kind: "json", drafts: [entry] };
+}
+
+/**
  * Auto-detect whether a single pasted/typed input is a remote MCP URL, a local
  * stdio command (with optional leading `KEY=VALUE` env vars), or a JSON snippet.
  */
@@ -341,7 +426,18 @@ export function parseSmartGlobalMcpInput(input: string): SmartGlobalMcpInputResu
     };
   }
 
-  const tokens = splitCommandLine(trimmed);
+  const tokens = splitCommandLine(trimmed.replace(/\\\r?\n/g, " "));
+  if (!tokens) return { kind: "invalid", error: "Close the quoted value before continuing." };
+  // Setup instructions belong to the importer. Running the outer CLI as an
+  // MCP server would mutate another application's configuration on startup.
+  const launcher = tokens[0]
+    ?.split(/[\\/]/)
+    .pop()
+    ?.replace(/\.(exe|cmd)$/i, "")
+    .toLowerCase();
+  if ((launcher === "claude" || launcher === "codex") && tokens[1]?.toLowerCase() === "mcp") {
+    return parseMcpSetup(tokens);
+  }
   const env: Array<GlobalMcpEnvEntry> = [];
   const seenEnv = new Set<string>();
   let index = 0;
@@ -363,6 +459,12 @@ export function parseSmartGlobalMcpInput(input: string): SmartGlobalMcpInputResu
       kind: "invalid",
       error: "Enter a remote https:// URL, a local command, or paste MCP JSON.",
     };
+  }
+  if (
+    tokens[index + 1]?.toLowerCase() === "mcp" &&
+    /^(claude|codex)(\.exe|\.cmd)?$/i.test(command.split(/[\\/]/).pop() ?? "")
+  ) {
+    return { kind: "invalid", error: "Paste the MCP setup command without a launcher prefix." };
   }
   const args = tokens.slice(index + 1);
   return {

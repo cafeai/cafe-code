@@ -111,6 +111,7 @@ function sourceFingerprint(source: Thread): string | null {
     source.subagentLimits?.codex,
     source.subagentLimits?.claude,
     source.codexContextWindowOverride,
+    source.codexPostTurnPercent,
     session?.provider,
     session?.providerInstanceId,
     session?.status,

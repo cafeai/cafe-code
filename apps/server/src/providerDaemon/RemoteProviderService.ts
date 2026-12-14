@@ -60,6 +60,8 @@ import {
   type ProviderServiceShape,
 } from "../provider/Services/ProviderService.ts";
 import { ServerConfig } from "../config.ts";
+import { ProviderSessionRuntimeRepository } from "../persistence/Services/ProviderSessionRuntime.ts";
+import { ProviderSessionRuntimeRepositoryLive } from "../persistence/Layers/ProviderSessionRuntime.ts";
 import { ProjectionStateRepository } from "../persistence/Services/ProjectionState.ts";
 import { ProjectionStateRepositoryLive } from "../persistence/Layers/ProjectionState.ts";
 import {
@@ -114,6 +116,7 @@ const MUTATING_RPC_METHODS = new Set<ProviderDaemonRpcRequest["method"]>([
   "respondToUserInput",
   "snoozeUserInput",
   "stopSession",
+  "reapIdleCodexSession",
   "reapIdleGeminiSession",
   "reapIdleClaudeSession",
   "quiesceThreadForHardDelete",
@@ -948,6 +951,7 @@ export function resolveProviderDaemonReplayCursor<E, R>(input: {
 const makeRemoteProviderService = Effect.gen(function* () {
   const config = yield* ServerConfig;
   const projectionStateRepository = yield* ProjectionStateRepository;
+  const sessionRuntimes = yield* ProviderSessionRuntimeRepository;
   const daemonConfig = config.providerDaemon ?? config.providerSupervisor;
   if (daemonConfig === undefined) {
     return yield* toProviderRuntimeEndpointUnavailable();
@@ -1386,7 +1390,56 @@ const makeRemoteProviderService = Effect.gen(function* () {
           }),
         );
       }
-      if (
+      if (existing.provider === "codex") {
+        // A quiet root can still have a live child. Bind this handoff to the
+        // old account and generation, even if the requested start switches
+        // accounts. Legacy inventory cannot authorize an unconditional Stop.
+        const unconfirmed = () =>
+          new ProviderValidationError({
+            operation: "ProviderDaemonRemoteProviderService.startSession",
+            issue:
+              "The previous Codex session could not confirm it was idle. No replacement was started.",
+          });
+        const { providerInstanceId, subagentRuntimeId } = existing;
+        if (!providerInstanceId || !subagentRuntimeId || existing.status !== "ready") {
+          return yield* unconfirmed();
+        }
+
+        // The daemon and backend share this row. The native session's updatedAt
+        // is a different clock. The exact owner rechecks the persisted activity
+        // stamp under its lifecycle lock before reserving whole-tree retirement.
+        const binding = Option.getOrUndefined(
+          yield* sessionRuntimes.getByThreadId({ threadId }).pipe(Effect.mapError(unconfirmed)),
+        );
+        if (
+          !binding ||
+          binding.providerName !== "codex" ||
+          (binding.status !== "running" && binding.status !== "error") ||
+          binding.providerInstanceId !== providerInstanceId ||
+          !binding.runtimePayload ||
+          typeof binding.runtimePayload !== "object" ||
+          Object.getOwnPropertyDescriptor(binding.runtimePayload, "subagentRuntimeId")?.value !==
+            subagentRuntimeId ||
+          targetHandleForThread(threadId) !== handle
+        ) {
+          return yield* unconfirmed();
+        }
+        const reaped = yield* guardedRpcOn(handle.config, {
+          method: "reapIdleCodexSession",
+          payload: {
+            threadId,
+            providerInstanceId,
+            runtimeId: subagentRuntimeId,
+            observedLastSeenAt: binding.lastSeenAt,
+          },
+        });
+        // A false reply also covers a changed owner or missing native support.
+        // It is neither a permission to retry nor proof of retained policy.
+        const currentOwner = targetHandleForThread(threadId);
+        if (!reaped || (currentOwner !== undefined && currentOwner !== handle)) {
+          return yield* unconfirmed();
+        }
+      } else if (
         existing.provider === "claudeAgent" &&
         existing.providerInstanceId !== undefined &&
         existing.subagentRuntimeId !== undefined
@@ -1613,6 +1666,21 @@ const makeRemoteProviderService = Effect.gen(function* () {
         ),
       );
     },
+    reapIdleCodexSession: (input) => {
+      // This independent method cannot degrade to Stop on an older daemon.
+      // A refusal or lost acknowledgement leaves the draining route intact.
+      const owner = targetHandleForThread(input.threadId);
+      return guardedRpcOn(owner?.config ?? daemonConfig, {
+        method: "reapIdleCodexSession",
+        payload: input,
+      }).pipe(
+        Effect.tap((reaped) =>
+          Effect.sync(() => {
+            if (reaped && owner !== undefined) clearDrainingThreadOwnership(input.threadId, owner);
+          }),
+        ),
+      );
+    },
     reapIdleGeminiSession: (input) => {
       const owner = targetHandleForThread(input.threadId);
       const targetConfig = owner?.config ?? daemonConfig;
@@ -1701,6 +1769,7 @@ const makeRemoteProviderService = Effect.gen(function* () {
         };
       }),
     listSessions,
+    isSessionDraining: (threadId) => targetHandleForThread(threadId) !== undefined,
     getSession: (threadId) => {
       if (hardDeleteRetiredThreadIds.has(String(threadId))) {
         return Effect.succeed(Option.none());
@@ -1849,6 +1918,9 @@ const makeRemoteProviderService = Effect.gen(function* () {
 export const RemoteProviderServiceLive = Layer.effect(
   ProviderService,
   makeRemoteProviderService,
-).pipe(Layer.provide(ProjectionStateRepositoryLive));
+).pipe(
+  Layer.provide(ProjectionStateRepositoryLive),
+  Layer.provide(ProviderSessionRuntimeRepositoryLive),
+);
 
 export type RemoteProviderServiceError = ProviderServiceError;

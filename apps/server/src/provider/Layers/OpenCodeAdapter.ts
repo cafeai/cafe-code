@@ -1725,6 +1725,9 @@ export function makeOpenCodeAdapter(
         const createdAt = yield* nowIso;
         const subagentRuntimeId = SubagentRuntimeId.make(yield* Random.nextUUIDv4);
         const session: ProviderSession = {
+          ...(!started.server.external && started.server.globalMcpSelection
+            ? { globalMcpSelection: started.server.globalMcpSelection }
+            : {}),
           provider: PROVIDER,
           providerInstanceId: boundInstanceId,
           subagentRuntimeId,

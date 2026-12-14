@@ -2,6 +2,8 @@ import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import type { ServerProviderAccountRateLimits } from "@cafecode/contracts";
 import { useState } from "react";
+import { useVisualSignals } from "~/renderPlugins/useRenderSlot";
+import { useQuotaWarning } from "~/renderPlugins/quotaWarning";
 
 import { cn } from "~/lib/utils";
 import { type ContextWindowSnapshot, formatContextWindowTokens } from "~/lib/contextWindow";
@@ -50,6 +52,12 @@ export function ContextWindowMeter(props: {
   const isTouchDevice = useHasOnScreenKeyboard();
   const useBottomSheet = isMobile || isTouchDevice;
   const sessionQuota = useProviderQuota(props.quotaContext, open);
+  const signals = useVisualSignals();
+  const quotaWarning = useQuotaWarning({
+    connected: signals.has("quotaWarning") && open && props.quotaContext?.connected === true,
+    sessionQuota,
+    selectedModel: props.quotaContext?.selectedModel,
+  });
   const usedPercentage = formatPercentage(usage?.usedPercentage ?? null);
   const normalizedPercentage = Math.max(0, Math.min(100, usage?.usedPercentage ?? 0));
   const radius = 9.75;
@@ -59,6 +67,7 @@ export function ContextWindowMeter(props: {
   const triggerButton = (
     <button
       type="button"
+      data-visual-quota-warning={quotaWarning || undefined}
       className="focus-ring group inline-flex items-center justify-center rounded-full transition-opacity duration-(--duration-fast) hover:opacity-85"
       aria-label={
         !usage

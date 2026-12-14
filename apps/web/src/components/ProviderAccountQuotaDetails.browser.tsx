@@ -146,31 +146,35 @@ describe("ProviderAccountQuotaDetails bounds", () => {
     await expect.element(page.getByText("Last reported: 82% left", { exact: true })).toBeVisible();
   });
 
-  it.each(["compact", "popover", "settings"] as const)(
-    "bounds all buckets in %s layout while keeping the reset count outside scrolling",
-    async (layout) => {
-      await page.viewport(1100, 800);
-      const presentation = formatCodexRateLimitPresentation({
-        checkedAt: "2026-09-29T00:00:00.000Z",
-        rateLimits: {},
-        rateLimitsByLimitId: Object.fromEntries(
-          Array.from({ length: 20 }, (_, index) => [
-            `quota-${index}`,
-            {
-              limitName: `Quota ${index}`,
-              primary: { usedPercent: 25, windowDurationMins: 300 },
-              credits: { hasCredits: false, unlimited: false, balance: "0" },
-            },
-          ]),
-        ),
-        rateLimitResetCredits: { availableCount: 0 },
-      })!;
-      mounted = await render(
+  it("bounds all buckets in compact, popover and settings layouts with fixed reset count", async () => {
+    await page.viewport(1100, 800);
+    const presentation = formatCodexRateLimitPresentation({
+      checkedAt: "2026-09-29T00:00:00.000Z",
+      rateLimits: {},
+      rateLimitsByLimitId: Object.fromEntries(
+        Array.from({ length: 20 }, (_, index) => [
+          `quota-${index}`,
+          {
+            limitName: `Quota ${index}`,
+            primary: { usedPercent: 25, windowDurationMins: 300 },
+            credits: { hasCredits: false, unlimited: false, balance: "0" },
+          },
+        ]),
+      ),
+      rateLimitResetCredits: { availableCount: 0 },
+    })!;
+    // The buckets and viewport are identical. Reuse the mounted account,
+    // but start each layout at the top so every case must really scroll.
+    for (const layout of ["compact", "popover", "settings"] as const) {
+      const view = (
         <div style={{ width: 300 }}>
           <ProviderAccountQuotaDetails presentation={presentation} layout={layout} />
-        </div>,
+        </div>
       );
+      if (mounted) await mounted.rerender(view);
+      else mounted = await render(view);
       const scroll = document.querySelector<HTMLElement>("[data-account-quota-scroll]")!;
+      scroll.scrollTop = 0;
       const count = page.getByText("Usage limit resets available: 0", { exact: true }).element();
       expect(document.querySelectorAll("[data-account-quota-bucket]")).toHaveLength(20);
       expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
@@ -178,10 +182,11 @@ describe("ProviderAccountQuotaDetails bounds", () => {
       expect(scroll.contains(count)).toBe(false);
       const countTop = count.getBoundingClientRect().top;
       scroll.scrollTop = scroll.scrollHeight;
-      expect(count.getBoundingClientRect().top).toBe(countTop);
+      expect(scroll.scrollTop, layout).toBeGreaterThan(0);
+      expect(count.getBoundingClientRect().top, layout).toBe(countTop);
       expect(scroll.scrollWidth).toBeLessThanOrEqual(scroll.clientWidth + 1);
-    },
-  );
+    }
+  });
 
   it("keeps a reset-only settings window full width without inventing remaining usage", async () => {
     await page.viewport(1200, 800);

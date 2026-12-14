@@ -1,4 +1,7 @@
-import { VisualLayers } from "~/renderPlugins/useRenderSlot";
+import { VisualLayers, useVisualSignals } from "~/renderPlugins/useRenderSlot";
+import { deriveTurnActivity, useCompactionPulse } from "~/renderPlugins/turnActivity";
+import { useQuotaWarning } from "~/renderPlugins/quotaWarning";
+import { visualState } from "~/renderPlugins/visualState";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import {
@@ -78,6 +81,7 @@ import {
   deriveSubagentConcurrencyPresentation,
 } from "../subagentConcurrency";
 import {
+  codexPostTurnPreference,
   deriveCodexContextWindowPresentation,
   inheritedCodexContextWindowOverride,
   requestedCodexAutoCompactTokenLimit,
@@ -87,7 +91,7 @@ import { useDesktopDebugEnabled } from "~/lib/desktopDebugState";
 import { usePrimaryEnvironmentId } from "../environments/primary";
 import { getWsConnectionStatus, useWsConnectionStatus } from "../rpc/wsConnectionState";
 import { providerSkillsScopeRevision } from "./chat/useProviderSkills";
-import type { ProviderQuotaContext } from "./chat/useProviderQuota";
+import { useProviderQuota, type ProviderQuotaContext } from "./chat/useProviderQuota";
 import { geminiQuotaTarget } from "./chat/useGeminiQuotaRefresh";
 import { claudeChatQuotaScope, selectedQuotaDriver } from "../lib/claudeSessionQuota";
 import { readEnvironmentApi } from "../environmentApi";
@@ -228,6 +232,7 @@ import {
   type FollowUpQueueViewItem,
   type SteeringFollowUpViewItem,
 } from "./chat/ChatComposer";
+import { getComposerProviderState, getComposerTraitModels } from "./chat/composerProviderState";
 import { useComposerOutboxState, type OutboxReservation } from "../composerOutbox";
 import {
   readyComposerFiles,
@@ -313,6 +318,7 @@ import {
   readRecoveredSteerMessageId,
   readFileAsDataUrl,
   readSteerProcessingMessageId,
+  readSettledSteerReceipt,
   restoreCanonicalRetryImages,
   resolveFollowUpQueuePhase,
   revokeBlobPreviewUrl,
@@ -322,6 +328,7 @@ import {
   shouldPinTimelineToEndForLocalMessage,
   shouldWriteThreadErrorToCurrentServerThread,
 } from "./ChatView.logic";
+import { useSteerReceipts } from "./chat/useSteerReceipts";
 import { useComposerHandleContext } from "../composerHandleContext";
 import type { ProviderDiagnosticAction } from "../providerDiagnostic";
 import type { TimelineViewPosition } from "./chat/timelineViewState";
@@ -626,6 +633,7 @@ interface ComposerSendSnapshot {
   readonly deliveryPriority?: import("@cafecode/contracts").ProviderDeliveryPriority;
   readonly subagentLimits?: SubagentLimits;
   readonly codexContextWindowOverride?: number | null;
+  readonly codexPostTurnPercent?: number | null;
   promptText: string;
   images: ComposerImageAttachment[];
   files: import("@cafecode/contracts").ChatFileAttachment[];
@@ -741,6 +749,8 @@ interface PendingSteerDispatch {
   readonly commandId: CommandId;
   readonly requiresIntentSequence: boolean;
   readonly turnId: TurnId | null;
+  /** Display clock only. Do not substitute the latest turn after a handoff. */
+  readonly turnStartedAt: string | null;
   /** Stop settlement requires the active Claude turn observed at admission. */
   readonly claudeActiveTurnId: TurnId | null;
   /** Exact native owner observed at the final steer admission boundary. */
@@ -1282,6 +1292,9 @@ export default function ChatView(props: ChatViewProps) {
   );
   const composerContextOverride = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.codexContextWindowOverride,
+  );
+  const composerPostTurnPercent = useComposerDraftStore(
+    (store) => store.getComposerDraft(composerDraftTarget)?.codexPostTurnPercent,
   );
   const composerActiveProvider = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.activeProvider ?? null,
@@ -1855,6 +1868,11 @@ export default function ChatView(props: ChatViewProps) {
     ),
   );
   const activeThreadId = activeThread?.id ?? null;
+  const { byMessage: steerReceipts, update: updateSteerReceipt } = useSteerReceipts(
+    runtimeKey,
+    activeThreadId,
+    activeThread?.activities ?? EMPTY_ACTIVITIES,
+  );
   const recordFollowUpQueueDebugAttempt = useCallback(
     (
       source: string,
@@ -2317,12 +2335,18 @@ export default function ChatView(props: ChatViewProps) {
           }
           continue;
         }
+        // Evaluate receipts only after the delivery owner has independently
+        // settled this attempt. A Stop or generic completion alone produces
+        // no positive evidence and cannot mark a sibling message as consumed.
+        const receipt = readSettledSteerReceipt(thread, pending);
+        if (receipt) updateSteerReceipt(thread.id, pending.messageId, receipt);
         next ??= { ...current };
         delete next[messageId];
       }
       return next ?? current;
     });
   }, [
+    updateSteerReceipt,
     watchedQueueAndSteerThreads,
     pendingSteerDispatchByMessageId,
     pendingSteerInterruptRecoveryByThreadId,
@@ -5209,6 +5233,9 @@ export default function ChatView(props: ChatViewProps) {
       ...(sendCtx.codexContextWindowOverride !== undefined
         ? { codexContextWindowOverride: sendCtx.codexContextWindowOverride }
         : {}),
+      ...(sendCtx.codexPostTurnPercent !== undefined
+        ? { codexPostTurnPercent: sendCtx.codexPostTurnPercent }
+        : {}),
       runtimeMode,
       interactionMode: chatInteractionModeForServer(environmentId, sendCtx.selectedProvider),
     };
@@ -6402,6 +6429,9 @@ export default function ChatView(props: ChatViewProps) {
     const messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = outgoingTextForSnapshot(snapshot);
     const optimisticAttachments = optimisticAttachmentsForSnapshot(snapshot);
+    // A retry can deliberately reuse the original bubble. Retire its previous
+    // receipt before allowing the new attempt to become visible.
+    updateSteerReceipt(activeThread.id, messageIdForSend, null);
     updatePendingSteerDispatches((current) => {
       const next = {
         ...current,
@@ -6413,6 +6443,11 @@ export default function ChatView(props: ChatViewProps) {
           requiresIntentSequence: options?.queuedItem?.automaticSteerRetry != null,
           turnId:
             currentSteerSession?.activeTurnId ?? currentSteerThread?.latestTurn?.turnId ?? null,
+          turnStartedAt:
+            currentSteerThread?.latestTurn &&
+            currentSteerThread.latestTurn.turnId === currentSteerSession?.activeTurnId
+              ? currentSteerThread.latestTurn.startedAt
+              : null,
           // The latest completed turn can be a useful presentation fallback,
           // but it was not the active target of a steer admitted as a new start.
           claudeActiveTurnId:
@@ -6704,7 +6739,12 @@ export default function ChatView(props: ChatViewProps) {
           context.selectedModelOptionsForDispatch,
           context.selectedPromptEffort,
           context.subagentLimits,
-          context.codexContextWindowOverride,
+          // Object fields preserve omitted vs explicit reset across JSON
+          // serialization. Array slots alone would collapse both to null.
+          {
+            window: context.codexContextWindowOverride,
+            postTurn: context.codexPostTurnPercent,
+          },
           context.deliveryPriority,
           context.axiomWebEnabled,
           context.axiomCommand,
@@ -6712,7 +6752,16 @@ export default function ChatView(props: ChatViewProps) {
           draft?.activeProvider,
           draft?.modelSelectionByProvider,
           draft?.subagentLimits,
-          draft?.codexContextWindowOverride,
+          {
+            window: draft?.codexContextWindowOverride,
+            postTurn: draft?.codexPostTurnPercent,
+          },
+          "modelSelection" in thread
+            ? {
+                window: thread.codexContextWindowOverride,
+                postTurn: thread.codexPostTurnPercent,
+              }
+            : undefined,
           "modelSelection" in thread ? thread.modelSelection : undefined,
           thread.runtimeMode,
           thread.interactionMode,
@@ -7228,6 +7277,9 @@ export default function ChatView(props: ChatViewProps) {
               ...(snapshot.codexContextWindowOverride !== undefined
                 ? { codexContextWindowOverride: snapshot.codexContextWindowOverride }
                 : {}),
+              ...(snapshot.codexPostTurnPercent !== undefined
+                ? { codexPostTurnPercent: snapshot.codexPostTurnPercent }
+                : {}),
               branch: activeThread.projectId === null ? null : (activeThread.branch ?? null),
               worktreePath: activeThread.projectId === null ? null : activeThread.worktreePath,
               createdAt: activeThread.createdAt,
@@ -7276,6 +7328,9 @@ export default function ChatView(props: ChatViewProps) {
         // replacement must never send this Codex-only policy to another driver.
         ...(snapshot.provider === "codex" && snapshot.codexContextWindowOverride !== undefined
           ? { codexContextWindowOverride: snapshot.codexContextWindowOverride }
+          : {}),
+        ...(snapshot.provider === "codex" && snapshot.codexPostTurnPercent !== undefined
+          ? { codexPostTurnPercent: snapshot.codexPostTurnPercent }
           : {}),
         runtimeMode,
         interactionMode: turnInteractionMode,
@@ -10260,6 +10315,19 @@ export default function ChatView(props: ChatViewProps) {
     ],
   );
 
+  // Share the composer's current-turn stream check with the theme host. A
+  // dangling assistant item from a prior turn must never animate this turn.
+  const streamingReply = useMemo(
+    () =>
+      timelineMessages.some(
+        (message) =>
+          message.role === "assistant" &&
+          message.streaming &&
+          message.turnId === activeLatestTurn?.turnId,
+      ),
+    [timelineMessages, activeLatestTurn?.turnId],
+  );
+
   const chatActivity = useMemo(
     () =>
       uiPresentation.deriveChatActivityPresentation({
@@ -10270,12 +10338,7 @@ export default function ChatView(props: ChatViewProps) {
         running: isWorking,
         preparing: false,
         connecting: isComposerConnecting,
-        streaming: timelineMessages.some(
-          (message) =>
-            message.role === "assistant" &&
-            message.streaming &&
-            message.turnId === activeLatestTurn?.turnId,
-        ),
+        streaming: streamingReply,
         approvalCount: pendingApprovals.length,
         questionCount: pendingUserInputs.filter((question) => question.isBlocking).length,
       }),
@@ -10286,16 +10349,49 @@ export default function ChatView(props: ChatViewProps) {
       activeLatestTurn?.turnId,
       isWorking,
       isComposerConnecting,
-      timelineMessages,
+      streamingReply,
       pendingApprovals.length,
       pendingUserInputs,
       uiPresentation,
     ],
   );
 
-  if (!activeThread) {
-    return <NoActiveThreadState />;
-  }
+  const requestedSignals = useVisualSignals();
+  // Only fold detailed activity if a currently enabled plugin uses it. Token
+  // deltas leave the activity window and work log unchanged.
+  const visualTurnId =
+    phase === "running" &&
+    activeLatestTurn?.state === "running" &&
+    activeThread?.session?.activeTurnId === activeLatestTurn.turnId
+      ? activeLatestTurn.turnId
+      : null;
+  const turnActivity = useMemo(
+    () =>
+      deriveTurnActivity({
+        activities: threadActivities,
+        workLogEntries,
+        turnId: visualTurnId,
+        runtimeId: subagentRuntimeId,
+        running:
+          requestedSignals.has("tool") ||
+          requestedSignals.has("reasoning") ||
+          requestedSignals.has("compacting") ||
+          requestedSignals.has("resting") ||
+          requestedSignals.has("responding"),
+      }),
+    [threadActivities, workLogEntries, visualTurnId, subagentRuntimeId, requestedSignals],
+  );
+
+  const compactionPulse = useCompactionPulse(
+    threadActivities,
+    routeThreadKey,
+    requestedSignals.has("compacting") &&
+      (visualTurnId !== null ||
+        (!isWorking && !isComposerConnecting && activeThread?.session?.status === "ready"))
+      ? visualTurnId
+      : undefined,
+    subagentRuntimeId,
+  );
 
   const shouldRenderPlanSidebar = planSidebarOpen && hasPlanSidebarContent;
   // The former viewport breakpoint assumed one chat. Desk panes use their own
@@ -10314,8 +10410,8 @@ export default function ChatView(props: ChatViewProps) {
   );
   const subagentPolicyExplicitInstanceId =
     composerActiveProvider ??
-    activeThread.session?.providerInstanceId ??
-    activeThread.modelSelection.instanceId ??
+    activeThread?.session?.providerInstanceId ??
+    activeThread?.modelSelection.instanceId ??
     activeProject?.defaultModelSelection?.instanceId ??
     null;
   const subagentPolicyDriver =
@@ -10327,7 +10423,7 @@ export default function ChatView(props: ChatViewProps) {
     ) ??
     ProviderDriverKind.make("codex");
   const subagentPolicyLockedInstanceId =
-    activeThread.session?.providerInstanceId ?? activeThread.modelSelection.instanceId;
+    activeThread?.session?.providerInstanceId ?? activeThread?.modelSelection.instanceId;
   const subagentPolicyLockedContinuationGroupKey = lockedProvider
     ? (subagentPolicyEntries.find((entry) => entry.instanceId === subagentPolicyLockedInstanceId)
         ?.continuationGroupKey ?? null)
@@ -10335,8 +10431,8 @@ export default function ChatView(props: ChatViewProps) {
   const subagentPolicyInstanceId = resolveComposerProviderInstance({
     entries: subagentPolicyEntries,
     activeProvider: composerActiveProvider,
-    sessionInstanceId: activeThread.session?.providerInstanceId,
-    threadInstanceId: activeThread.modelSelection.instanceId,
+    sessionInstanceId: activeThread?.session?.providerInstanceId,
+    threadInstanceId: activeThread?.modelSelection.instanceId,
     defaultInstanceId: settings.defaultProviderInstanceId,
     projectInstanceId: activeProject?.defaultModelSelection?.instanceId,
     selectedProvider: subagentPolicyDriver,
@@ -10350,11 +10446,11 @@ export default function ChatView(props: ChatViewProps) {
   );
   const sessionRailSubagentConcurrency = deriveSubagentConcurrencyPresentation({
     provider: subagentPolicyDriver,
-    limits: composerSubagentLimits ?? activeThread.subagentLimits,
+    limits: composerSubagentLimits ?? activeThread?.subagentLimits,
     inheritedLimit: inheritedSubagentPolicy.limit,
     inheritedSource: inheritedSubagentPolicy.source,
     configuredLimit:
-      activeThread.session?.providerInstanceId === subagentPolicyInstanceId &&
+      activeThread?.session?.providerInstanceId === subagentPolicyInstanceId &&
       activeThread.session.provider === subagentPolicyDriver
         ? activeThread.session.maxConcurrentSubagents
         : undefined,
@@ -10363,39 +10459,6 @@ export default function ChatView(props: ChatViewProps) {
   const contextPolicyStatus = providerStatuses.find(
     (status) => status.instanceId === subagentPolicyInstanceId && status.driver === "codex",
   );
-  const sessionRailContextOverride =
-    subagentPolicyDriver === "codex"
-      ? deriveCodexContextWindowPresentation({
-          requested:
-            composerContextOverride !== undefined
-              ? composerContextOverride
-              : activeThread.codexContextWindowOverride,
-          inherited: inheritedCodexContextWindowOverride(
-            settings,
-            subagentPolicyInstanceId,
-            subagentPolicyDriver,
-          ),
-          requestedAutoCompactTokenLimit: requestedCodexAutoCompactTokenLimit(
-            settings,
-            subagentPolicyInstanceId,
-            subagentPolicyDriver,
-          ),
-          configured:
-            activeThread.session?.providerInstanceId === subagentPolicyInstanceId &&
-            activeThread.session.provider === "codex"
-              ? activeThread.session.codexContextWindowOverride
-              : undefined,
-          configuredAutoCompactTokenLimit:
-            activeThread.session?.providerInstanceId === subagentPolicyInstanceId &&
-            activeThread.session.provider === "codex"
-              ? activeThread.session.codexAutoCompactTokenLimit
-              : undefined,
-          canApplyWhenIdle:
-            contextPolicyStatus?.enabled === true &&
-            contextPolicyStatus.runtimeCapabilities?.codexContextWindow === true &&
-            contextPolicyStatus.runtimeCapabilities.codexContextCompaction === true,
-        })
-      : null;
   const sessionRailProviderInstanceId = subagentPolicyInstanceId;
   const sessionRailProviderStatus =
     subagentPolicyEntries.find((entry) => entry.instanceId === sessionRailProviderInstanceId)
@@ -10406,20 +10469,90 @@ export default function ChatView(props: ChatViewProps) {
     instanceId: sessionRailProviderInstanceId,
     configuredDriver: settings.providerInstances?.[sessionRailProviderInstanceId]?.driver,
     snapshot: sessionRailProviderStatus,
-    session: activeThread.session,
+    session: activeThread?.session ?? null,
   });
-  const sessionRailSelectedModel = deriveEffectiveComposerModelState({
-    draft: {
-      activeProvider: composerActiveProvider,
-      modelSelectionByProvider: composerQuotaModels ?? {},
-    },
-    providers: providerStatuses,
-    selectedProvider: sessionRailQuotaDriver ?? subagentPolicyDriver,
-    selectedInstanceId: sessionRailProviderInstanceId,
-    threadModelSelection: activeThread.modelSelection,
-    projectModelSelection: activeProject?.defaultModelSelection,
-    settings,
-  }).selectedModel;
+  const { selectedModel: sessionRailSelectedModel, modelOptions: sessionRailModelOptions } =
+    deriveEffectiveComposerModelState({
+      draft: {
+        activeProvider: composerActiveProvider,
+        modelSelectionByProvider: composerQuotaModels ?? {},
+      },
+      providers: providerStatuses,
+      selectedProvider: sessionRailQuotaDriver ?? subagentPolicyDriver,
+      selectedInstanceId: sessionRailProviderInstanceId,
+      threadModelSelection: activeThread?.modelSelection,
+      projectModelSelection: activeProject?.defaultModelSelection,
+      settings,
+    });
+  // Use the options the composer would actually dispatch. A fallback
+  // catalogue may retain a saved effort that a fresh native list supersedes.
+  // Codex has no prompt-injected effort, so the rail needs no text subscription.
+  const railCodexOptions =
+    subagentPolicyDriver === "codex"
+      ? (() => {
+          const input = {
+            provider: subagentPolicyDriver,
+            model: sessionRailSelectedModel,
+            models:
+              subagentPolicyEntries.find(
+                (entry) => entry.instanceId === sessionRailProviderInstanceId,
+              )?.models ?? [],
+            modelOptions: sessionRailModelOptions?.[sessionRailProviderInstanceId],
+          };
+          return getComposerProviderState({
+            ...input,
+            models: getComposerTraitModels({
+              ...input,
+              source: sessionRailProviderStatus?.codexModelCatalogSource,
+            }),
+            prompt: "",
+          }).modelOptionsForDispatch;
+        })()
+      : undefined;
+  const sessionRailContextOverride =
+    subagentPolicyDriver === "codex"
+      ? deriveCodexContextWindowPresentation({
+          requested:
+            composerContextOverride !== undefined
+              ? composerContextOverride
+              : activeThread?.codexContextWindowOverride,
+          inherited: inheritedCodexContextWindowOverride(
+            settings,
+            subagentPolicyInstanceId,
+            subagentPolicyDriver,
+          ),
+          requestedAutoCompactTokenLimit: requestedCodexAutoCompactTokenLimit(
+            settings,
+            subagentPolicyInstanceId,
+            subagentPolicyDriver,
+          ),
+          postTurn: codexPostTurnPreference(settings, subagentPolicyInstanceId, {
+            model: sessionRailSelectedModel,
+            options: railCodexOptions,
+            chatPercent:
+              composerPostTurnPercent !== undefined
+                ? composerPostTurnPercent
+                : activeThread?.codexPostTurnPercent,
+            supported:
+              contextPolicyStatus?.enabled === true &&
+              contextPolicyStatus.runtimeCapabilities?.codexPostTurnCompaction === true,
+          }),
+          configured:
+            activeThread?.session?.providerInstanceId === subagentPolicyInstanceId &&
+            activeThread.session.provider === "codex"
+              ? activeThread.session.codexContextWindowOverride
+              : undefined,
+          configuredAutoCompactTokenLimit:
+            activeThread?.session?.providerInstanceId === subagentPolicyInstanceId &&
+            activeThread.session.provider === "codex"
+              ? activeThread.session.codexAutoCompactTokenLimit
+              : undefined,
+          canApplyWhenIdle:
+            contextPolicyStatus?.enabled === true &&
+            contextPolicyStatus.runtimeCapabilities?.codexContextWindow === true &&
+            contextPolicyStatus.runtimeCapabilities.codexContextCompaction === true,
+        })
+      : null;
   const sessionRailRateLimits = shouldSurfaceProviderAccountRateLimits(sessionRailProviderStatus)
     ? (sessionRailProviderStatus?.accountRateLimits ?? null)
     : null;
@@ -10428,7 +10561,7 @@ export default function ChatView(props: ChatViewProps) {
       ? quotaConnectionStatus.phase === "connected"
       : savedRuntime?.connectionState === "connected";
   const sessionRailQuotaContext: ProviderQuotaContext | undefined =
-    sessionRailQuotaDriver === "claudeAgent"
+    activeThread && sessionRailQuotaDriver === "claudeAgent"
       ? {
           environmentId,
           selectedModel: sessionRailSelectedModel,
@@ -10446,13 +10579,64 @@ export default function ChatView(props: ChatViewProps) {
           connected: quotaConnected,
         }
       : undefined;
+  const isMobileRightDrawerOpen = mobileSessionSheetOpen || shouldRenderPlanSidebar;
+  // Share the rail's visible-only subscription with this pane. The mobile
+  // sheet may be in a portal, so ancestry alone cannot identify its chat.
+  // Switching themes must never open, close or change a quota subscription.
+  const railQuota = useProviderQuota(
+    sessionRailQuotaContext,
+    sessionRailVisible || (shouldUsePlanSidebarSheet && isMobileRightDrawerOpen),
+  );
+  const quotaWarning = useQuotaWarning({
+    connected:
+      !!activeThread &&
+      requestedSignals.has("quotaWarning") &&
+      quotaConnected &&
+      (sessionRailQuotaDriver === "claudeAgent" || sessionRailProviderStatus?.enabled === true),
+    sessionQuota: railQuota,
+    rateLimits: sessionRailQuotaDriver === "claudeAgent" ? null : sessionRailRateLimits,
+    selectedModel: sessionRailSelectedModel,
+    antigravity: sessionRailQuotaDriver === "gemini",
+  });
+  const paneVisualState = visualState(requestedSignals, {
+    ...turnActivity,
+    compacting: turnActivity.compacting || compactionPulse,
+    connecting: isComposerConnecting,
+    responding: visualTurnId !== null && streamingReply,
+    // A queued follow-up and an unresolved receipt for a previous turn are
+    // not live steering. Reuse only this pane's in-flight composer dispatches.
+    steering:
+      requestedSignals.has("steering") &&
+      visualTurnId !== null &&
+      steeringFollowUpViewItems.some((item) => {
+        const pending = pendingSteerDispatchByMessageId[item.id];
+        return (
+          pending?.environmentId === environmentId &&
+          pending.turnId === visualTurnId &&
+          pending.providerInstanceId === (activeThread?.session?.providerInstanceId ?? null) &&
+          pending.subagentRuntimeId === (subagentRuntimeId ?? null)
+        );
+      }),
+    subagents: (chatActivity?.agentCount ?? 0) > 0,
+    quotaWarning,
+    approval: pendingApprovals.length > 0,
+    question: pendingUserInputs.length > 0,
+    turnState: activeLatestTurn?.state,
+    settled: latestTurnSettled,
+    busy: isWorking || codexRecovery !== null,
+    backgroundWork: (chatActivity?.taskCount ?? 0) > 0,
+    hasError:
+      !!activeThread?.error ||
+      activeThread?.session?.status === "error" ||
+      (activeLatestTurn?.state === "interrupted" && !!activeThread?.session?.lastError),
+  });
   const shouldRenderRightColumn =
     (shouldRenderPlanSidebar && !shouldUsePlanSidebarSheet) || sessionRailVisible;
-  const isMobileRightDrawerOpen = mobileSessionSheetOpen || shouldRenderPlanSidebar;
   const sidebarContext = useOptionalSidebar();
   const sidebarOpenMobile = sidebarContext?.isMobile ? sidebarContext.openMobile : false;
   const rightDrawerSwipeHandlers = useHorizontalCanvasSwipe({
     enabled:
+      !!activeThread &&
       shouldUsePlanSidebarSheet &&
       (isMobile || hasOnScreenKeyboard) &&
       !sidebarOpenMobile &&
@@ -10467,8 +10651,11 @@ export default function ChatView(props: ChatViewProps) {
 
   const headerSwipeRef = useRef<{ startX: number; startY: number } | null>(null);
   const suppressHeaderClickRef = useRef(false);
+  const headerEnvironmentId = activeThread?.environmentId;
+  const headerProjectId = activeThread?.projectId;
   const cycleHeaderConversation = useCallback(
     (direction: "previous" | "next") => {
+      if (!activeThreadId || !headerEnvironmentId) return;
       const currentTabKey =
         props.routeKind === "draft" && props.draftId
           ? deskTabKey({ kind: "draft", draftId: props.draftId })
@@ -10509,32 +10696,32 @@ export default function ChatView(props: ChatViewProps) {
       if (props.routeKind !== "server") return;
       const scopedThreads = selectThreadsForEnvironment(
         useStore.getState(),
-        activeThread.environmentId,
+        headerEnvironmentId,
       ).filter(
         (candidate) =>
           candidate.archivedAt == null &&
-          (activeThread.projectId !== null
-            ? candidate.projectId === activeThread.projectId
+          (headerProjectId !== null
+            ? candidate.projectId === headerProjectId
             : candidate.projectId === null),
       );
       const sortedThreads = sortThreads(scopedThreads, "updated_at");
       if (sortedThreads.length <= 1) return;
-      const currentIndex = sortedThreads.findIndex((candidate) => candidate.id === activeThread.id);
+      const currentIndex = sortedThreads.findIndex((candidate) => candidate.id === activeThreadId);
       if (currentIndex === -1) return;
       const delta = direction === "next" ? 1 : -1;
       const nextThread =
         sortedThreads[(currentIndex + delta + sortedThreads.length) % sortedThreads.length];
-      if (!nextThread || nextThread.id === activeThread.id) return;
+      if (!nextThread || nextThread.id === activeThreadId) return;
       triggerHaptic("tick");
       void navigate({
         to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(scopeThreadRef(activeThread.environmentId, nextThread.id)),
+        params: buildThreadRouteParams(scopeThreadRef(headerEnvironmentId, nextThread.id)),
       });
     },
     [
-      activeThread.environmentId,
-      activeThread.id,
-      activeThread.projectId,
+      headerEnvironmentId,
+      activeThreadId,
+      headerProjectId,
       navigate,
       props.draftId,
       props.routeKind,
@@ -10585,6 +10772,10 @@ export default function ChatView(props: ChatViewProps) {
     headerSwipeRef.current = null;
   }, []);
 
+  if (!activeThread) {
+    return <NoActiveThreadState />;
+  }
+
   const headerControls = (
     <ChatHeader
       compact={Boolean(props.navigationSlot) && !props.navigationShowsTitle}
@@ -10602,6 +10793,7 @@ export default function ChatView(props: ChatViewProps) {
     <div
       ref={paneElementRef}
       data-visual-running={phase === "running"}
+      data-visual-state={paneVisualState}
       className="group/chat-view flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background"
     >
       {/* Top bar — hidden while the mobile composer has the on-screen keyboard
@@ -10741,6 +10933,7 @@ export default function ChatView(props: ChatViewProps) {
               failedMessageEditDisabled={!composerDraftEmpty}
               resentMessageIds={resentMessageIds}
               awaitingDeliveryMessageIds={awaitingDeliveryMessageIds}
+              steerReceipts={steerReceipts}
               automaticRecoveryTurnId={
                 codexRecovery !== null ? (activeLatestTurn?.turnId ?? null) : null
               }
@@ -10966,6 +11159,7 @@ export default function ChatView(props: ChatViewProps) {
             {sessionRailVisible ? (
               <SessionRail
                 isTurnRunning={phase === "running"}
+                visualState={paneVisualState}
                 codexRecovery={codexRecovery}
                 onStopCodexRecovery={() => void onInterrupt()}
                 codexRecoveryStopDisabled={activeEnvironmentUnavailable || stopInFlight}
@@ -10980,6 +11174,7 @@ export default function ChatView(props: ChatViewProps) {
                   sessionRailProviderStatus,
                 )}
                 quotaContext={sessionRailQuotaContext}
+                sessionQuota={railQuota}
                 geminiQuotaTarget={
                   quotaConnected
                     ? geminiQuotaTarget(environmentId, sessionRailProviderStatus)
@@ -11033,6 +11228,7 @@ export default function ChatView(props: ChatViewProps) {
             <SessionRail
               active={isMobileRightDrawerOpen}
               isTurnRunning={phase === "running"}
+              visualState={paneVisualState}
               codexRecovery={codexRecovery}
               onStopCodexRecovery={() => void onInterrupt()}
               codexRecoveryStopDisabled={activeEnvironmentUnavailable || stopInFlight}
@@ -11047,6 +11243,7 @@ export default function ChatView(props: ChatViewProps) {
                 sessionRailProviderStatus,
               )}
               quotaContext={sessionRailQuotaContext}
+              sessionQuota={railQuota}
               geminiQuotaTarget={
                 quotaConnected
                   ? geminiQuotaTarget(environmentId, sessionRailProviderStatus)

@@ -4,6 +4,7 @@ import {
   parseRenderPlugin,
   readPluginLibrary,
   reviewRenderPluginFile,
+  simulationRuns,
 } from "@cafecode/shared/renderPlugins";
 import { readFile } from "node:fs/promises";
 import { compileVisuals } from "./visuals";
@@ -28,6 +29,15 @@ const withCards = (...cards: unknown[]) =>
   parseRenderPlugin(source({ styles: [send] }, { format: 1, cards }));
 
 describe("visual contributions", () => {
+  it("installs a reactive ZIP alongside the existing prompt and palette examples", async () => {
+    const beacon = await example("beacon");
+    const library = readPluginLibrary([signal, beacon, harbor]);
+    const active = activeRenderPlugins(library, ["harbor", "beacon", "signal"]);
+    expect(active.map((plugin) => plugin.id)).toEqual(["signal", "beacon", "harbor"]);
+    expect(active[0]?.preview?.cards[0]?.simulate).toBe("prompt");
+    expect(active[1]?.preview?.cards.map((card) => card.simulate)).toContain("completed");
+    expect(parseRenderPlugin(beacon)).toEqual(active[1]);
+  });
   it("composes a two-mode theme, a prompt effect and a single style without requiring a preset", () => {
     const tiny = source({ styles: [send] });
     const library = readPluginLibrary([harbor, signal, tiny]);
@@ -38,6 +48,69 @@ describe("visual contributions", () => {
     expect(activeRenderPlugins(library, ["signal"]).map((p) => p.id)).toEqual(["signal"]);
     expect(parseRenderPlugin(signal)).toEqual(plugins[1]);
   });
+  it("accepts new signals in styles, layers and matching previews alongside original rules", () => {
+    for (const state of [
+      "connecting",
+      "responding",
+      "compacting",
+      "resting",
+      "steering",
+      "subagents",
+      "background",
+      "stopped",
+      "approval",
+      "question",
+      "reasoning",
+      "tool",
+      "completed",
+      "error",
+      "quotaWarning",
+    ]) {
+      const card = {
+        id: "case",
+        title: "A sample",
+        surface: "chat",
+        simulate: state,
+        blocks: [{ type: "frame", style: "composer", title: "Prompt", text: "Hello" }],
+      };
+      const visuals = {
+        art: [drawing],
+        layers: [{ ...base, state }],
+        styles: ["hover", "focus", "running", "idle", state].map((name) => ({
+          target: send.target,
+          radius: send.radius,
+          state: name,
+        })),
+      };
+      const original = source(visuals, { format: 1, cards: [card] });
+      const [entry] = readPluginLibrary([original]);
+      expect(entry?.source).toBe(original);
+      expect(entry?.plugin).toEqual(JSON.parse(original));
+      const rendered = compileVisuals(entry!.plugin!.slots.visuals!, "app", 0);
+      expect(rendered.css).toContain(`[data-visual-state~="${state}"]`);
+      expect(rendered.css).toContain('[data-visual-running="true"]');
+      expect(rendered.css).toContain('[data-visual-running="false"]');
+      expect(
+        parseRenderPlugin(source({ styles: [send] }, { format: 1, cards: [card] })),
+      ).toBeNull();
+      // A sent-message rule has no matching frame on this composer-only card.
+      expect(
+        parseRenderPlugin(source({ styles: [{ ...send, state }] }, { format: 1, cards: [card] })),
+      ).toBeNull();
+      expect(
+        parseRenderPlugin(source({ styles: [{ ...send, target: "sidebar", state }] })),
+      ).toBeNull();
+    }
+  });
+
+  it("simulates detached tasks and interruptions without starting a foreground prompt", () => {
+    expect(simulationRuns("prompt")).toBe(true);
+    expect(simulationRuns("compacting")).toBe(true);
+    expect(simulationRuns("connecting")).toBe(false);
+    expect(simulationRuns("background")).toBe(false);
+    expect(simulationRuns("stopped")).toBe(false);
+  });
+
   it("keeps named artwork local to its plugin and only generates host-owned image URLs", () => {
     const visuals = parseRenderPlugin(
       source({
@@ -69,6 +142,9 @@ describe("visual contributions", () => {
       { styles: [{ ...send, css: "position:fixed" }] },
       { styles: [{ ...send, target: "form button" }] },
       { styles: [{ ...send, state: "running", target: "settingsCard" }] },
+      { styles: [{ ...send, state: "unknown" }] },
+      { styles: [{ ...send, state: 'tool"] body [x="' }] },
+      { art: [drawing], layers: [{ ...base, state: "quotaWarning", target: "settingsCard" }] },
       { styles: [{ ...send, edge: { side: "left", size: 9, color: "#112233" } }] },
       { art: [drawing], icons: [{ name: "x,body", art: "leaf" }] },
       { art: [drawing], icons: [{ name: "x", art: "other" }] },

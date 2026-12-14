@@ -906,12 +906,32 @@ const makeUsageStatsService = Effect.gen(function* () {
             accrue(tracking, now);
             resetAttribution(tracking, event.provider);
           }
+          const usage = event.payload.usage;
+          // Codex can fill an exhausted window with estimated occupancy and
+          // zero categories. Never let that estimate seed a reattachment
+          // baseline or reset a real one and charge that history again.
+          if (
+            event.provider === "codex" &&
+            usage.totalInputTokens === 0 &&
+            usage.totalOutputTokens === 0 &&
+            usage.usedTokens > 0
+          )
+            return;
           tracking.sawTokenUsageThisTurn = true;
           // Each counter carries its own watermark: providers mix cumulative
           // and per-request semantics per field, so they cannot share one.
           const deltas = zeroCounts();
           for (const field of USAGE_TOKEN_FIELDS) {
-            const counter = selectCounter(event.payload.usage, field);
+            // Codex's last-request writes and cumulative writes are optional
+            // independently. A request count cannot advance or replace the
+            // session watermark. The next total includes the missing interval.
+            if (
+              event.provider === "codex" &&
+              field === "cacheWriteInputTokens" &&
+              usage.totalCacheWriteInputTokens === undefined
+            )
+              continue;
+            const counter = selectCounter(usage, field);
             if (counter === undefined) {
               continue;
             }

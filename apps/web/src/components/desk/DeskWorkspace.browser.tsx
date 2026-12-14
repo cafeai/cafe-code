@@ -21,6 +21,7 @@ import type { ThreadRouteTarget } from "../../threadRoutes";
 import { type ThreadStatusPill } from "../Sidebar.logic";
 import { SidebarProvider } from "../ui/sidebar";
 import { browserInputPoint as browserPoint } from "../nativeInput.browser.fixture";
+import { createScopedBrowserRender } from "../scopedRender.browser.fixture";
 import DeskWorkspace from "./DeskWorkspace";
 
 const mocks = vi.hoisted(() => ({
@@ -302,7 +303,10 @@ beforeEach(async () => {
   mocks.confirm.mockClear();
   mocks.palette.mockClear();
 });
-afterEach(() => {
+let restoreFixture: ReturnType<typeof createScopedBrowserRender> | undefined;
+afterEach(async () => {
+  await restoreFixture?.cleanup();
+  restoreFixture = undefined;
   selectWorkspaceEnvironment(null);
   localStorage.removeItem("cafe-code:desk:v1:remote-workspace-fixture");
   useDeskStore.setState({ desk: createDeskState(), draftEditors: {}, activeDraftId: null });
@@ -1800,6 +1804,39 @@ describe("Desk workspace navigation chrome", () => {
     }
   });
 
+  it("creates a right-hand group from the clicked tab, even when another tab is active", async (context) => {
+    const fixture = createScopedBrowserRender(context);
+    restoreFixture = fixture;
+    for (const id of ["one", "two", "three"]) {
+      useDeskStore.getState().dispatch({ type: "open", target: target(id) });
+    }
+    const screen = await fixture.render(
+      <SidebarProvider defaultOpen={false}>
+        <DeskWorkspace />
+      </SidebarProvider>,
+    );
+    const openMenu = (name: string) =>
+      fixture.run(() => screen.getByRole("tab", { name, exact: true }).click({ button: "right" }));
+
+    await openMenu("Chat three");
+    expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual(
+      expect.objectContaining({ id: "move-right-new-group", disabled: true }),
+    );
+    mocks.showMenu.mockResolvedValueOnce("move-right-new-group");
+    await openMenu("Chat one");
+    expect(mocks.showMenu.mock.calls[1]?.[0]).toContainEqual({
+      id: "move-right-new-group",
+      label: "New group from tabs to the right",
+      disabled: false,
+    });
+    await expect.element(screen.getByRole("region", { name: "Group 2 chat group" })).toBeVisible();
+    const desk = useDeskStore.getState().desk;
+    expect(desk.groups.g1?.tabs).toEqual([key("one")]);
+    expect(desk.groups.g2?.tabs).toEqual([key("two"), key("three")]);
+    expect(desk.groups.g2?.activeTabKey).toBe(key("three"));
+    expect(desk.closed).toEqual([]);
+  });
+
   it("provides context close-right, close-others, close-all and reopen without chat mutations", async () => {
     const { screen, host, cleanup } = await setup();
     try {
@@ -2039,36 +2076,44 @@ describe("Desk workspace navigation chrome", () => {
     },
   );
 
-  it.each(["close-group", "others", "right", "split-right", "move-g2", "merge-g2", "swap-g2"])(
-    "rejects delayed %s after the clicked tab changes group ownership",
-    async (choice) => {
-      const { screen, cleanup } = await setup();
-      try {
-        useDeskStore.getState().dispatch({
-          type: "split",
-          tabKey: key("three"),
-          targetGroupId: "g1",
-          edge: "right",
-        });
-        await expect
-          .element(screen.getByRole("region", { name: "Group 2 chat group" }))
-          .toBeVisible();
-        const finish = deferMenu();
-        await screen.getByRole("tab", { name: "Chat one", exact: true }).click({ button: "right" });
-        useDeskStore
-          .getState()
-          .dispatch({ type: "move", tabKey: key("one"), groupId: "g2", index: 1 });
-        await vi.waitFor(() => expect(mocks.params.threadId).toBe("one"));
-        const moved = useDeskStore.getState().desk;
-        await finish(choice);
-        expect(useDeskStore.getState().desk).toBe(moved);
-        expect(moved.groups.g1?.tabs).toEqual([key("two")]);
-        expect(moved.groups.g2?.tabs).toEqual([key("three"), key("one")]);
-      } finally {
-        await cleanup();
-      }
-    },
-  );
+  it.each([
+    "close-group",
+    "others",
+    "right",
+    "split-right",
+    "move-right-new-group",
+    "move-g2",
+    "merge-g2",
+    "swap-g2",
+  ])("rejects delayed %s after the clicked tab changes group ownership", async (choice) => {
+    const { screen, cleanup } = await setup();
+    try {
+      useDeskStore.getState().dispatch({
+        type: "split",
+        tabKey: key("three"),
+        targetGroupId: "g1",
+        edge: "right",
+      });
+      await expect
+        .element(screen.getByRole("region", { name: "Group 2 chat group" }))
+        .toBeVisible();
+      const finish = deferMenu();
+      await screen.getByRole("tab", { name: "Chat one", exact: true }).click({ button: "right" });
+      // Keep a tab to its right so a stale relative command would actually
+      // change the new pane if the original menu binding were lost.
+      useDeskStore
+        .getState()
+        .dispatch({ type: "move", tabKey: key("one"), groupId: "g2", index: 0 });
+      await vi.waitFor(() => expect(mocks.params.threadId).toBe("one"));
+      const moved = useDeskStore.getState().desk;
+      await finish(choice);
+      expect(useDeskStore.getState().desk).toBe(moved);
+      expect(moved.groups.g1?.tabs).toEqual([key("two")]);
+      expect(moved.groups.g2?.tabs).toEqual([key("one"), key("three")]);
+    } finally {
+      await cleanup();
+    }
+  });
 
   it("retires an older menu while allowing its same-layout successor to act", async () => {
     const { screen, cleanup } = await setup();
@@ -2434,6 +2479,58 @@ describe("Desk workspace navigation chrome", () => {
       }
     },
   );
+
+  it("restores three groups in a smaller Desk and returns to the saved columns without losing a draft", async (context) => {
+    const fixture = createScopedBrowserRender(context);
+    restoreFixture = fixture;
+    const { dispatch } = useDeskStore.getState();
+    for (const id of ["one", "two", "three"]) dispatch({ type: "open", target: target(id) });
+    for (const id of ["three", "two"]) {
+      dispatch({ type: "split", targetGroupId: "g1", tabKey: key(id), edge: "right" });
+    }
+    dispatch({ type: "focus", groupId: "g3" });
+    const saved = rootDeskSplit();
+    const screen = await fixture.render(
+      <div data-restore-test="" style={{ width: 1000 }}>
+        <SidebarProvider defaultOpen={false}>
+          <DeskWorkspace />
+        </SidebarProvider>
+      </div>,
+    );
+    const host = screen.container.querySelector<HTMLElement>("[data-restore-test]")!;
+    const restore = screen.getByRole("button", { name: "Restore layout", exact: true });
+    const composer = screen.getByRole("textbox", { name: "Existing composer two" });
+    await fixture.run(() => composer.fill("Keep this draft"));
+    const editor = composer.element();
+    await expect.element(restore).toBeEnabled();
+
+    // An open native menu retains its original Desk reference across a resize.
+    // It must not clear explicit focus if the offered restore no longer fits.
+    const finish = deferMenu();
+    await fixture.run(() => screen.getByRole("button", { name: "Group 3 tab actions" }).click());
+    host.style.width = "700px";
+    await expect.element(restore).toBeDisabled();
+    await expect
+      .element(screen.getByText("Enlarge the window to restore all groups"))
+      .toBeVisible();
+    await fixture.run(() => finish("focus"));
+    expect(useDeskStore.getState().desk.focusedGroupId).toBe("g3");
+
+    host.style.width = "1000px";
+    await expect.element(restore).toBeEnabled();
+    await fixture.run(() => restore.click());
+    await vi.waitFor(() => expectUsablePanes(host, 3));
+    expect(host.querySelectorAll('.desk-divider[data-axis="y"]')).toHaveLength(1);
+    expect(useDeskStore.getState().desk.focusedGroupId).toBeNull();
+    host.style.width = "1300px";
+    await vi.waitFor(() =>
+      expect(host.querySelectorAll('.desk-divider[data-axis="x"]')).toHaveLength(2),
+    );
+    expectUsablePanes(host, 3);
+    expect(rootDeskSplit()).toBe(saved);
+    expect(composer.element()).toBe(editor);
+    await expect.element(composer).toHaveValue("Keep this draft");
+  });
 
   it("disables impossible restores and recovers automatically when the window expands", async () => {
     const { screen, host, cleanup } = await setup();

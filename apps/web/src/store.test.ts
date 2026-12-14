@@ -331,6 +331,8 @@ function makeState(thread: Thread): AppState {
         interactionMode: thread.interactionMode,
         subagentLimits: thread.subagentLimits,
         error: thread.error,
+        codexContextWindowOverride: thread.codexContextWindowOverride,
+        codexPostTurnPercent: thread.codexPostTurnPercent,
         createdAt: thread.createdAt,
         archivedAt: thread.archivedAt,
         updatedAt: thread.updatedAt,
@@ -522,9 +524,14 @@ describe("thread context override copying", () => {
   it.each(["thread.duplicated", "thread.forked"] as const)(
     "copies requested numeric/reset intent through %s, never materialized session evidence",
     (kind) => {
-      for (const value of [500_000, null]) {
+      for (const [value, percent] of [
+        [500_000, 50],
+        [500_000, 0],
+        [null, null],
+      ] as const) {
         const source = makeThread({
           codexContextWindowOverride: value,
+          codexPostTurnPercent: percent,
           messages: [
             {
               id: MessageId.make("source-failed-input"),
@@ -553,6 +560,7 @@ describe("thread context override copying", () => {
           title: "Copied chat",
           session: null,
           codexContextWindowOverride: value,
+          codexPostTurnPercent: percent,
           updatedAt: source.createdAt,
           deletedAt: null,
           latestUserMessageAt: null,
@@ -575,6 +583,7 @@ describe("thread context override copying", () => {
           scopeThreadRef(localEnvironmentId, targetId),
         );
         expect(copied?.codexContextWindowOverride).toBe(value);
+        expect(copied?.codexPostTurnPercent).toBe(percent);
         expect(copied?.session).toBeNull();
         expect(copied?.messages[0]?.originatingTurn).toEqual({
           turnId: `copy:${targetId}:source-failed-turn`,
@@ -587,7 +596,7 @@ describe("thread context override copying", () => {
           {
             kind: "thread-upserted",
             sequence: 3,
-            thread: { ...target, codexContextWindowOverride: 900_000 },
+            thread: { ...target, codexContextWindowOverride: 900_000, codexPostTurnPercent: 90 },
           },
           localEnvironmentId,
         );
@@ -595,8 +604,8 @@ describe("thread context override copying", () => {
           selectThreadByRef(
             applyOrchestrationEvent(newer, { ...event, sequence: 2 }, localEnvironmentId),
             scopeThreadRef(localEnvironmentId, targetId),
-          )?.codexContextWindowOverride,
-        ).toBe(900_000);
+          ),
+        ).toMatchObject({ codexContextWindowOverride: 900_000, codexPostTurnPercent: 90 });
       }
     },
   );
@@ -2306,6 +2315,7 @@ describe("incremental orchestration updates", () => {
       makeEvent("thread.turn-start-requested", {
         threadId: thread.id,
         messageId: MessageId.make("message-starting"),
+        codexPostTurnPercent: 0,
         runtimeMode: "approval-required",
         interactionMode: "default",
         createdAt: "2026-02-27T00:00:00.000Z",
@@ -2317,6 +2327,8 @@ describe("incremental orchestration updates", () => {
     expect(nextThread?.session?.status).toBe("connecting");
     expect(nextThread?.session?.orchestrationStatus).toBe("starting");
     expect(nextThread?.session?.activeTurnId).toBeUndefined();
+    expect(nextThread?.codexPostTurnPercent).toBe(0);
+    expect(nextThread?.session).not.toHaveProperty("codexPostTurnPercent");
     expect(nextThread?.runtimeMode).toBe("approval-required");
   });
 

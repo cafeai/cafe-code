@@ -272,6 +272,8 @@ export const ServerProviderRuntimeCapabilities = Schema.Struct({
   // This backend knows paired request provenance; native-owner RPC remains
   // authoritative. Absence on an older build is unsupported, never inferred.
   codexContextCompaction: Schema.optional(Schema.Boolean),
+  // Deliberately independent of support for the nominal token limit.
+  codexPostTurnCompaction: Schema.optional(Schema.Boolean),
   /** Explicit priority is qualified against the configured native CLI. */
   deliveryPriority: Schema.optional(Schema.Boolean),
   taskControls: Schema.optional(Schema.Boolean),
@@ -931,6 +933,7 @@ export const ServerProviderDataProfile = Schema.Struct({
 export type ServerProviderDataProfile = typeof ServerProviderDataProfile.Type;
 
 export const ServerConfig = Schema.Struct({
+  sourceRevision: Schema.optionalKey(Schema.String),
   dataProfile: Schema.optional(Schema.Literals(["production", "debug"])),
   dataDirectoryPath: Schema.optional(TrimmedNonEmptyString),
   providerDataProfiles: Schema.optional(

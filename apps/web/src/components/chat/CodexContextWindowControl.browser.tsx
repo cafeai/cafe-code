@@ -9,13 +9,15 @@ import {
   deriveCodexContextWindowPresentation,
   formatCodexContextWindowTokens,
   formatCodexContextCompactionEstimate,
+  type CodexPostTurnPreference,
 } from "../../codexContextWindow";
 import { MenuItem } from "../ui/menu";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
-import { CodexContextWindowControl } from "./CodexContextWindowControl";
+import { CodexContextWindowControl, CodexContextWindowDetails } from "./CodexContextWindowControl";
 
 function Harness(props: {
-  onChange: (value: number | null) => Promise<void>;
+  onChange: (value: number | null | undefined, percent?: number | null) => Promise<void>;
+  postTurn?: CodexPostTurnPreference;
   override?: number | null;
   configured?: number | null;
   inherited?: number;
@@ -32,6 +34,7 @@ function Harness(props: {
     requested: props.override,
     configured: props.configured,
     inherited: props.inherited,
+    postTurn: props.postTurn,
     requestedAutoCompactTokenLimit: props.requestedAutoCompactTokenLimit,
     configuredAutoCompactTokenLimit: props.configuredAutoCompactTokenLimit,
     canApplyWhenIdle: supported && props.pairedSupported !== false,
@@ -65,6 +68,8 @@ function Harness(props: {
           onOpenChange={setOpen}
           supported={supported && props.pairedSupported !== false}
           override={props.override}
+          inherited={props.inherited}
+          postTurn={props.postTurn}
           presentation={presentation}
           onChange={props.onChange}
         />
@@ -213,6 +218,111 @@ describe("Codex context-window editor", () => {
     );
     await expect.element(page.getByText("Source: Account default.", { exact: true })).toBeVisible();
     expect(document.body.textContent).toContain("not verified model capacity");
+  });
+
+  const persistent = {
+    model: "gpt-6.3-astra",
+    options: [{ id: "reasoningEffort", value: "persistent" }],
+    chatPercent: null,
+    accountPercent: 65,
+    supported: true,
+  };
+
+  it("separates the account's post-reply request from the native estimate on the usage rail", async () => {
+    const details = (supported: boolean) => (
+      <CodexContextWindowDetails
+        presentation={deriveCodexContextWindowPresentation({
+          requested: null,
+          inherited: 1_000_000,
+          configured: 1_000_000,
+          configuredAutoCompactTokenLimit: 1_000_000,
+          postTurn: { ...persistent, supported },
+        })}
+      />
+    );
+    mounted = await render(details(false));
+    await expect.element(page.getByText("(~900K compaction)", { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByText("After final replies · 65% pending support", { exact: true }))
+      .toBeVisible();
+    await mounted.rerender(details(true));
+    await expect
+      .element(page.getByText("After final replies · 65% requested", { exact: true }))
+      .toBeVisible();
+  });
+
+  it("offers an independent after-reply rule on extending a Persistent window", async () => {
+    const onChange = vi.fn(async () => {});
+    mounted = await render(
+      <Harness
+        onChange={onChange}
+        override={272_000}
+        requestedAutoCompactTokenLimit={150_000}
+        postTurn={persistent}
+      />,
+    );
+    await openEditor();
+    const group = page.getByRole("group", { name: "Compact after final replies" });
+    await expect.element(group).not.toBeInTheDocument();
+    await page.getByRole("spinbutton", { name: "Context window (tokens)" }).fill("1000000");
+    await expect
+      .element(
+        group.getByText("The manual token limit takes priority. Choose Custom to use both.", {
+          exact: true,
+        }),
+      )
+      .toBeVisible();
+    await group.getByText("Custom", { exact: true }).click();
+    const input = group.getByRole("spinbutton", { name: "Context used (%)" });
+    await expect.element(input).toHaveValue(65);
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    await input.fill("101");
+    await expect.element(save).toBeDisabled();
+    await input.fill("45");
+    await expect
+      .element(
+        group.getByText(
+          "Request compaction at 45% context use. The manual token limit still applies.",
+          { exact: true },
+        ),
+      )
+      .toBeVisible();
+    await save.click();
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(1_000_000, 45);
+  });
+
+  it("saves Native and Inherit without writing a locked window or treating support as confirmed", async () => {
+    const onChange = vi.fn(async () => {});
+    const view = (chatPercent: number | null) => (
+      <Harness
+        onChange={onChange}
+        override={800_000}
+        supported={false}
+        postTurn={{ ...persistent, chatPercent, supported: false }}
+      />
+    );
+    mounted = await render(view(null));
+    await openEditor();
+    const group = page.getByRole("group", { name: "Compact after final replies" });
+    await expect
+      .element(
+        group.getByText(
+          "You can save 65%. After-reply compaction needs Codex 0.177.4 or later with runtime support.",
+          { exact: true },
+        ),
+      )
+      .toBeVisible();
+    await group.getByText("Native", { exact: true }).click();
+    await expect.element(group.getByRole("spinbutton")).not.toBeInTheDocument();
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    await save.click();
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(undefined, 0);
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    await mounted.rerender(view(0));
+    await openEditor();
+    await group.getByText("Inherit", { exact: true }).click();
+    await save.click();
+    expect(onChange).toHaveBeenNthCalledWith(2, undefined, null);
   });
 
   it("revokes numeric save after capability loss but leaves Reset available", async () => {

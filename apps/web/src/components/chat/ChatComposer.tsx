@@ -94,6 +94,7 @@ import { AxiomMcpControl } from "./AxiomMcpControl";
 import { AxiomWebSearchControl } from "./AxiomWebSearchControl";
 import { ComposerTab } from "./ComposerTab";
 import { useUiStateStore } from "../../uiStateStore";
+import { ComposerConnectors } from "./ComposerConnectors";
 import { ComposerAttachImageButton } from "./ComposerAttachImageButton";
 import { FileAttachmentPendingPill, FileAttachmentPill } from "./FileAttachmentPill";
 import { uploadFileAttachment } from "../../attachments/fileAttachments";
@@ -117,6 +118,7 @@ import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { searchSlashCommandItems } from "./composerSlashCommandSearch";
 import {
   getComposerProviderState,
+  getComposerTraitModels,
   getModelOptionsForModelChange,
   renderProviderTraitsMenuContent,
 } from "./composerProviderState";
@@ -126,6 +128,7 @@ import { CodexContextWindowControl } from "./CodexContextWindowControl";
 import { useCodexContextWindowOverride } from "./useCodexContextWindowOverride";
 import {
   buildCodexContextWindowEditorKey,
+  codexPostTurnPreference,
   deriveCodexContextWindowPresentation,
   inheritedCodexContextWindowOverride,
   requestedCodexAutoCompactTokenLimit,
@@ -410,6 +413,7 @@ export interface ChatComposerHandle {
     selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
     subagentLimits?: SubagentLimits;
     codexContextWindowOverride?: number | null;
+    codexPostTurnPercent?: number | null;
     deliveryPriority?: ProviderDeliveryPriority;
     axiomWebEnabled?: boolean;
     axiomMcpRevision?: number | undefined;
@@ -1496,6 +1500,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     () => selectedProviderEntry?.models ?? [],
     [selectedProviderEntry],
   );
+  const traitModels = useMemo(
+    () =>
+      getComposerTraitModels({
+        provider: selectedProvider,
+        source: selectedProviderStatus?.codexModelCatalogSource,
+        models: selectedProviderModels,
+        model: selectedModel,
+        modelOptions: selectedComposerModelOptions,
+      }),
+    [
+      selectedProvider,
+      selectedProviderStatus?.codexModelCatalogSource,
+      selectedProviderModels,
+      selectedModel,
+      selectedComposerModelOptions,
+    ],
+  );
   // Open state is bound to the exact pane/account identity. A route or picker
   // change closes the editor in the same render, before any user event can
   // reach a different target; an effect would leave one transient open frame.
@@ -1675,19 +1696,50 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerDraft.codexContextWindowOverride !== undefined
       ? composerDraft.codexContextWindowOverride
       : activeThread?.codexContextWindowOverride;
+  const desiredPostTurnPercent =
+    composerDraft.codexPostTurnPercent !== undefined
+      ? composerDraft.codexPostTurnPercent
+      : activeThread?.codexPostTurnPercent;
   const contextSupported =
     selectedProvider === "codex" &&
     selectedProviderStatus?.runtimeCapabilities?.codexContextWindow === true &&
     selectedProviderStatus.runtimeCapabilities.codexContextCompaction === true;
+  const composerProviderState = useMemo(
+    () =>
+      getComposerProviderState({
+        provider: selectedProvider,
+        model: selectedModel,
+        models: traitModels,
+        prompt,
+        modelOptions: selectedComposerModelOptions,
+      }),
+    [prompt, selectedComposerModelOptions, selectedModel, selectedProvider, traitModels],
+  );
+
+  const inheritedContext = inheritedCodexContextWindowOverride(
+    settings,
+    selectedInstanceId,
+    selectedProvider,
+  );
+  const postTurn =
+    selectedProvider === "codex"
+      ? codexPostTurnPreference(settings, selectedInstanceId, {
+          model: selectedModel,
+          options: composerProviderState.modelOptionsForDispatch,
+          chatPercent: desiredPostTurnPercent,
+          supported:
+            selectedProviderStatus?.enabled === true &&
+            selectedProviderStatus.driver === "codex" &&
+            selectedProviderStatus.instanceId === selectedInstanceId &&
+            selectedProviderStatus.runtimeCapabilities?.codexPostTurnCompaction === true,
+        })
+      : undefined;
   const contextPresentation =
     selectedProvider === "codex"
       ? deriveCodexContextWindowPresentation({
           requested: desiredContextOverride,
-          inherited: inheritedCodexContextWindowOverride(
-            settings,
-            selectedInstanceId,
-            selectedProvider,
-          ),
+          inherited: inheritedContext,
+          postTurn,
           requestedAutoCompactTokenLimit: requestedCodexAutoCompactTokenLimit(
             settings,
             selectedInstanceId,
@@ -1725,6 +1777,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         disabled={
           !contextSupported &&
           desiredContextOverride == null &&
+          desiredPostTurnPercent == null &&
           contextPresentation?.configured == null &&
           contextPresentation?.requested == null
         }
@@ -1733,18 +1786,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         {uiText("Context window…", undefined, undefined, uiLocale)}
       </MenuItem>
     ) : null;
-
-  const composerProviderState = useMemo(
-    () =>
-      getComposerProviderState({
-        provider: selectedProvider,
-        model: selectedModel,
-        models: selectedProviderModels,
-        prompt,
-        modelOptions: selectedComposerModelOptions,
-      }),
-    [prompt, selectedComposerModelOptions, selectedModel, selectedProvider, selectedProviderModels],
-  );
 
   const selectedPromptEffort = composerProviderState.promptEffort;
   const selectedModelOptionsForDispatch = composerProviderState.modelOptionsForDispatch;
@@ -2288,7 +2329,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ...(routeKind === "server" ? { threadRef: routeThreadRef } : {}),
     ...(routeKind === "draft" && draftId ? { draftId } : {}),
     model: selectedModel,
-    models: selectedProviderModels,
+    models: traitModels,
     modelOptions: selectedComposerModelOptions,
     prompt,
     onPromptChange: setPromptFromTraits,
@@ -3793,6 +3834,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ...(!isServerThread && desiredContextOverride !== undefined
           ? { codexContextWindowOverride: desiredContextOverride }
           : {}),
+        ...(!isServerThread && desiredPostTurnPercent !== undefined
+          ? { codexPostTurnPercent: desiredPostTurnPercent }
+          : {}),
         ...(deliveryPriority !== undefined ? { deliveryPriority } : {}),
       }),
     }),
@@ -3823,6 +3867,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       selectedProviderModels,
       desiredSubagentLimits,
       desiredContextOverride,
+      desiredPostTurnPercent,
       isServerThread,
       deliveryPriority,
       axiomInspectorKey,
@@ -4605,7 +4650,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   disabled={pendingUserInputs.length > 0 || activeThreadId === null}
                   onClick={openComposerImagePicker}
                 />
+                <ComposerConnectors
+                  key={deliveryChoiceKey}
+                  environmentId={environmentId}
+                  threadId={activeThreadId}
+                  provider={selectedProvider}
+                  instanceId={selectedInstanceId}
+                  displayName={selectedProviderEntry?.displayName ?? selectedProvider}
+                  session={activeThread?.session ?? null}
+                  connected={commandsConnected}
+                />
                 <ProviderModelPicker
+                  quotaEnvironment={{ environmentId, connected: commandsConnected }}
                   compact={isComposerFooterCompact}
                   activeInstanceId={selectedInstanceId}
                   model={selectedModelForPickerWithCustomFallback}
@@ -4763,6 +4819,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onOpenChange={setContextEditorOpen}
           supported={contextSupported}
           override={desiredContextOverride}
+          inherited={inheritedContext}
+          postTurn={postTurn}
           presentation={contextPresentation}
           onChange={saveContextOverride}
         />

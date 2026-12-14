@@ -206,6 +206,8 @@ describe("shared native chat duplication receipts", () => {
       source({ runtimeMode: "approval-required" }),
       source({ interactionMode: "plan" }),
       source({ codexContextWindowOverride: null }),
+      source({ codexPostTurnPercent: null }),
+      source({ codexPostTurnPercent: 0 }),
       source({ subagentLimits: {} }),
       source({ modelSelection: { ...original.modelSelection, options: [] } }),
       source({ modelSelection: { ...original.modelSelection, model: "other-model" } }),

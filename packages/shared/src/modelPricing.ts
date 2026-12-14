@@ -426,6 +426,18 @@ export function rollUpCost(
       continue;
     }
     const selection = resolveModelRateSelection(entry.model, overrides, entry.day);
+    // Antigravity can route Claude and other third-party models. Their
+    // names do not establish direct API cache semantics or prices. Retain
+    // recorded token volume and honor user rates and native receipts.
+    if (
+      entry.provider === "gemini" &&
+      selection &&
+      !selection.overridden &&
+      !geminiSchedule(normalizeModelId(entry.model))
+    ) {
+      unpricedTokens += tokens;
+      continue;
+    }
     if (selection === undefined) {
       const days = entry.day === undefined ? history?.get(pricingHistoryKey(entry)) : undefined;
       if (days && daysFitTotal(entry, days)) {

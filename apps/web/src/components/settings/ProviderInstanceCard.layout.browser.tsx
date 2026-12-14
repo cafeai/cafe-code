@@ -446,7 +446,7 @@ it("shows one merged subagent limit and migrates a legacy runtime value only on 
   expect(fixture.onRestartRuntime).not.toHaveBeenCalled();
 });
 
-it("validates and clears the Codex account context default without runtime writes or restart", async () => {
+it("validates Codex context and after-reply defaults without runtime writes or restart", async () => {
   const fixture = cardFixture("minimal", true);
   const instance = { ...fixture.instance, config: { maxConcurrentSubagents: 6 } };
   const card = (current: ProviderInstanceConfig) => (
@@ -505,6 +505,47 @@ it("validates and clears the Codex account context default without runtime write
     }),
   );
   await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  // A manual runtime setting suppresses the account preference. Editing the
+  // latter must neither clear the former nor reset the account's window.
+  const account = {
+    ...instance,
+    defaultCodexContextWindowOverride: 500_000,
+    config: { ...instance.config, autoCompactTokenLimit: 300_000 },
+  };
+  await mounted.rerender(card(account));
+  const group = page.getByRole("group", { name: "Compact after final replies" });
+  await expect
+    .element(
+      group.getByText(
+        "Your manual token limit takes priority. A chat can still set a custom percentage.",
+        { exact: true },
+      ),
+    )
+    .toBeVisible();
+  await group.getByText("Native", { exact: true }).click();
+  expect(fixture.onUpdate).toHaveBeenLastCalledWith({ ...account, defaultCodexPostTurnPercent: 0 });
+  await mounted.rerender(card({ ...account, defaultCodexPostTurnPercent: 0 }));
+  await group.getByText("Custom", { exact: true }).click();
+  expect(fixture.onUpdate).toHaveBeenLastCalledWith({
+    ...account,
+    defaultCodexPostTurnPercent: 50,
+  });
+  await mounted.rerender(card({ ...account, defaultCodexPostTurnPercent: 50 }));
+  const percent = group.getByRole("spinbutton", { name: "Context used (%)" });
+  fixture.onUpdate.mockClear();
+  await percent.fill("0");
+  await blur();
+  expect(fixture.onUpdate).not.toHaveBeenCalled();
+  await expect.element(percent).toHaveAttribute("aria-invalid", "true");
+  await percent.fill("80");
+  await blur();
+  expect(fixture.onUpdate).toHaveBeenCalledExactlyOnceWith({
+    ...account,
+    defaultCodexPostTurnPercent: 80,
+  });
+  await mounted.rerender(card({ ...account, defaultCodexPostTurnPercent: 80 }));
+  await group.getByText("50% default", { exact: true }).click();
+  expect(fixture.onUpdate).toHaveBeenLastCalledWith(account);
   expect(fixture.onRestartRuntime).not.toHaveBeenCalled();
   expect(api.ensureLocalApi).not.toHaveBeenCalled();
 });

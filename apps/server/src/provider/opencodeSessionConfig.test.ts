@@ -1,6 +1,43 @@
 import { describe, expect, it } from "vitest";
-import { openCodeSessionConfig } from "./opencodeRuntime.ts";
+import { openCodeSessionConfig, resolveOpenCodeSessionConfig } from "./opencodeRuntime.ts";
 describe("OpenCode launch-only management configuration", () => {
+  it("reports only Cafe servers actually added alongside inherited definitions", () => {
+    const updatedAt = "2026-11-10T12:00:00.000Z";
+    const launch = resolveOpenCodeSessionConfig(
+      undefined,
+      [
+        {
+          id: "shadowed",
+          name: "notes",
+          updatedAt,
+          transport: "stdio",
+          command: "node",
+          args: ["notes.js"],
+          env: {},
+          hasSensitiveEnv: false,
+        },
+        {
+          id: "admitted",
+          name: "issues",
+          updatedAt,
+          transport: "http",
+          url: "http://127.0.0.1:12345/mcp/remote/issues",
+          headers: { Authorization: "Bearer synthetic" },
+          hasSensitiveHeaders: true,
+        },
+      ],
+      JSON.stringify({ mcp: { notes: { enabled: false } } }),
+    );
+
+    // Even a disabled native override reserves the name. The other server's
+    // private transport stays entirely outside the reported inventory.
+    expect(JSON.parse(launch.content).mcp).toMatchObject({
+      notes: { enabled: false },
+      issues: { type: "remote", enabled: true },
+    });
+    expect(launch.globalMcpSelection).toEqual([{ id: "admitted", updatedAt }]);
+  });
+
   it("keeps inventory/default launches empty and carries only the admitted local bridge", () => {
     expect(openCodeSessionConfig()).toBe("{}");
     const binding = {

@@ -73,7 +73,8 @@ import { useWorkspaceProjects, useWorkspaceSidebarThreads } from "../environment
 import { WorkspaceEnvironmentSelector } from "./WorkspaceEnvironmentSelector";
 import { isElectron } from "../env";
 import { getLocalShellCapabilities } from "../localCapabilities";
-import { APP_VERSION } from "../branding";
+import { APP_STAGE_LABEL, APP_VERSION } from "../branding";
+import { SidebarDevBadge } from "./sidebar/SidebarDevBadge";
 import { CafeCodeWordmark, SidebarReleaseBadge } from "./CafeCodeWordmark";
 import { useSidebarImage } from "../hooks/useSidebarImage";
 import { useSidebarGlow } from "../sidebarGlow";
@@ -3762,6 +3763,9 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
 
   const { isMobile } = useSidebar();
   const isMacDesktop = isElectron && !isMobile && isMacPlatform(navigator.platform);
+  // Keep the source-only control outside the draggable wordmark and its tooltip.
+  const showDev =
+    isElectron && APP_STAGE_LABEL === "Dev" && Boolean(window.desktopBridge?.checkSourceUpdate);
   const wordmark = (
     <div
       className={cn(
@@ -3782,7 +3786,8 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
               <span
                 className={cn(
                   "ml-1 flex min-w-0 items-center gap-1",
-                  isMacDesktop && "ml-0 flex-1 overflow-hidden",
+                  isMacDesktop && "ml-0 overflow-hidden",
+                  isMacDesktop && !showDev && "flex-1",
                 )}
               >
                 <CafeCodeWordmark className={cn(isMacDesktop && "min-w-0 shrink truncate")} />
@@ -3806,6 +3811,9 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           <UiMessage message={"Version <slot1></slot1>"} slots={{ slot1: APP_VERSION }} />
         </TooltipPopup>
       </Tooltip>
+      {showDev && (
+        <SidebarDevBadge className={cn(isMacDesktop && "@max-[150px]/sidebar-header:hidden")} />
+      )}
     </div>
   );
   const persistentHeaderClassName = "relative z-30 transition-[padding] duration-200 ease-linear";

@@ -450,7 +450,11 @@ function makeRuntimeFactory() {
   };
 }
 
-function makeFailedRootRecoveryFixture(fastMode = false, prepareRuntimeHome?: Effect.Effect<void>) {
+function makeFailedRootRecoveryFixture(
+  fastMode = false,
+  prepareRuntimeHome?: Effect.Effect<void>,
+  postTurnSupport?: () => boolean,
+) {
   const factory = makeRuntimeFactory();
   const generations = [
     SubagentRuntimeId.make("00000000-0000-4000-8000-000000000081"),
@@ -496,6 +500,7 @@ function makeFailedRootRecoveryFixture(fastMode = false, prepareRuntimeHome?: Ef
         makeRuntime: factory.factory,
         getSubagentConcurrencySupport: () => true,
         getCodexContextWindowSupport: () => true,
+        ...(postTurnSupport ? { getCodexPostTurnCompactionSupport: postTurnSupport } : {}),
         ...(prepareRuntimeHome !== undefined ? { prepareRuntimeHome } : {}),
       },
     ),
@@ -525,8 +530,9 @@ function makeFailedRootRecoveryFixture(fastMode = false, prepareRuntimeHome?: Ef
       interactionMode: "plan",
       cwd: process.cwd(),
       additionalDirectories: [path.join(process.cwd(), "packages")],
-      modelSelection: createModelSelection(account, "gpt-5.4", [
-        { id: "reasoningEffort", value: "high" },
+      ...(postTurnSupport ? { codexPostTurnPercent: 63 } : {}),
+      modelSelection: createModelSelection(account, postTurnSupport ? "gpt-6.3-astra" : "gpt-5.4", [
+        { id: "reasoningEffort", value: postTurnSupport ? "persistent" : "high" },
         ...(fastMode ? [{ id: "fastMode", value: true }] : []),
       ]),
       maxConcurrentSubagents: 3,
@@ -2014,6 +2020,38 @@ it.effect(
     }).pipe(Effect.provide(fixture.layer));
   },
 );
+
+for (const stillSupported of [true, false]) {
+  it.effect(
+    `cold recovery rechecks after-reply support on the replacement CLI (supported: ${stillSupported})`,
+    () => {
+      let supported = true;
+      const fixture = makeFailedRootRecoveryFixture(false, undefined, () => supported);
+      return Effect.gen(function* () {
+        const { adapter, oldRuntime } = yield* fixture.prepare;
+        assert.equal(oldRuntime.options.postTurnCompactThresholdPercent, 63);
+        oldRuntime.closeIfFailedRootImpl.mockResolvedValue({ retired: true });
+        supported = stillSupported;
+        yield* adapter.sendTurn({
+          threadId: fixture.threadId,
+          input: "Resume the unfinished work.",
+          expectedFailedRoot: fixture.expectedFailedRoot,
+        });
+        const replacement = fixture.factory.runtimes[1]!;
+        assert.equal(
+          Object.hasOwn(replacement.options, "postTurnCompactThresholdPercent"),
+          stillSupported,
+        );
+        assert.equal(
+          replacement.options.postTurnCompactThresholdPercent,
+          stillSupported ? 63 : undefined,
+        );
+        assert.equal(replacement.options.autoCompactTokenLimit, 640_000);
+        assert.equal(replacement.sendTurnImpl.mock.calls.length, 1);
+      }).pipe(Effect.provide(fixture.layer));
+    },
+  );
+}
 
 it.effect(
   "cold failed-root recovery retires before exact-history reopening and submits one new turn with unchanged launch policy",
@@ -4516,6 +4554,29 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
 
   for (const request of [
     { label: "explicit compaction", autoCompactTokenLimit: 150_000 },
+    {
+      label: "after-reply compaction",
+      autoCompactTokenLimit: undefined,
+      effort: "persistent",
+      percent: 50,
+      applied: 50,
+    },
+    {
+      label: "an explicit trigger alongside a manual limit",
+      autoCompactTokenLimit: 460_000,
+      effort: "persistent",
+      percent: 67,
+      applied: 67,
+    },
+    { label: "high effort", autoCompactTokenLimit: undefined, effort: "high", percent: 50 },
+    { label: "native choice", autoCompactTokenLimit: undefined, effort: "persistent" },
+    {
+      label: "an older CLI",
+      autoCompactTokenLimit: undefined,
+      effort: "persistent",
+      percent: 50,
+      old: true,
+    },
     { label: "no separate compaction setting", autoCompactTokenLimit: undefined },
     { label: "inherited compaction ignored", autoCompactTokenLimit: undefined, inherited: true },
     { label: "accessor compaction ignored", autoCompactTokenLimit: undefined, accessor: true },
@@ -4547,6 +4608,7 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
             return yield* makeCodexAdapter(codexConfig, {
               makeRuntime: customRuntimeFactory.factory,
               getCodexContextWindowSupport: () => true,
+              getCodexPostTurnCompactionSupport: () => !("old" in request),
             });
           }),
         ).pipe(
@@ -4566,12 +4628,26 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
             threadId,
             runtimeMode: "full-access",
             codexContextWindowOverride: 800_000,
+            ...("percent" in request ? { codexPostTurnPercent: request.percent } : {}),
+            ...("effort" in request
+              ? {
+                  modelSelection: createModelSelection(
+                    ProviderInstanceId.make("codex"),
+                    "gpt-6.3-astra",
+                    [{ id: "reasoningEffort", value: request.effort }],
+                  ),
+                }
+              : {}),
           });
           const runtime = customRuntimeFactory.lastRuntime;
           assert.ok(runtime);
           assert.equal(session.codexContextWindowOverride, 800_000);
           assert.equal(runtime.options.codexContextWindowOverride, 800_000);
           assert.equal(runtime.options.autoCompactTokenLimit, autoCompactTokenLimit);
+          assert.equal(
+            runtime.options.postTurnCompactThresholdPercent,
+            "applied" in request ? request.applied : undefined,
+          );
           assert.equal(accessorReads, 0);
           // The adapter cannot fabricate new-opening request evidence from
           // settings; only the actual native runtime can report that field.

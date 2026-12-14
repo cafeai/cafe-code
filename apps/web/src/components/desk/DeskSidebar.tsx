@@ -1,8 +1,8 @@
 import { useUiLocale } from "~/i18n";
 import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
-import { uiText } from "@cafecode/shared/i18n";
+import { uiFormatNumber, uiText } from "@cafecode/shared/i18n";
 import type { EnvironmentId, ScopedThreadRef } from "@cafecode/contracts";
-import { PanelsTopLeftIcon, PencilIcon, XIcon } from "lucide-react";
+import { ListFilterIcon, PanelsTopLeftIcon, PencilIcon, XIcon } from "lucide-react";
 import {
   Fragment,
   memo,
@@ -30,7 +30,7 @@ import {
 import { useDeskStore } from "../../deskStore";
 import { renameThread } from "../../threadRename";
 import { readLocalApi } from "../../localApi";
-import { selectSidebarThreadSummaryByRef, useStore } from "../../store";
+import { selectEnvironmentState, selectSidebarThreadSummaryByRef, useStore } from "../../store";
 import type { ThreadRouteTarget } from "../../threadRoutes";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { useUiStateStore } from "../../uiStateStore";
@@ -53,12 +53,18 @@ import {
   SIDEBAR_LIST_ANIMATION_MAX_ITEMS,
 } from "../sidebar/sidebarListAnimation";
 import { Button } from "../ui/button";
+import { Menu, MenuTrigger, MenuPopup, MenuRadioGroup, MenuRadioItem } from "../ui/menu";
 import { SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem } from "../ui/sidebar";
 import { SwipeableRow, type SwipeRowActionConfig } from "../ui/SwipeableRow";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
 import { useLongPress } from "../../hooks/useTouchGestures";
-import { buildDeskSidebarEntries, hasDeskTargetWork } from "./deskSidebar.logic";
+import {
+  buildDeskSidebarEntries,
+  buildDeskStatusMatches,
+  hasDeskTargetWork,
+  type DeskStatusFilter,
+} from "./deskSidebar.logic";
 import { useDeskTabMetadata } from "./useDeskTabMetadata";
 import { useDeskChatActions } from "./useDeskChatActions";
 import { useOpenDeskSidebarChat } from "./useOpenDeskSidebarChat";
@@ -636,6 +642,31 @@ export function DeskSidebar({
   const setThreadGroupExpanded = useUiStateStore((state) => state.setThreadGroupExpanded);
   const paneIds = deskGroupIds(desk.layout);
   const tabKeys = paneIds.flatMap((id) => desk.groups[id]?.tabs ?? []);
+  // Keep the filter transient and local to the current environment. Scan
+  // only while the user is choosing or using a filter. The normal sidebar
+  // should not rerender on every shell update in a large workspace.
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [selection, setSelection] = useState<{
+    environmentId: EnvironmentId | null;
+    status: DeskStatusFilter;
+  } | null>(null);
+  const filter = selection?.environmentId === desk.environmentId ? selection.status : "all";
+  const shells = useStore((state) =>
+    filterOpen || filter !== "all"
+      ? selectEnvironmentState(state, desk.environmentId).sidebarThreadSummaryById
+      : null,
+  );
+  const matches = useMemo(
+    () => shells && buildDeskStatusMatches(desk, drafts, threadGroupIndex, shells),
+    [desk, drafts, threadGroupIndex, shells],
+  );
+  const filtered = filter === "all" ? null : (matches?.[filter] ?? []);
+  const filterLabels = {
+    all: uiText("All Desk chats", undefined, undefined, uiLocale),
+    attention: uiText("Needs you", undefined, undefined, uiLocale),
+    running: uiText("Running", undefined, undefined, uiLocale),
+    failed: uiText("Failed", undefined, undefined, uiLocale),
+  };
   const busyTabs = useStore(
     useShallow((state) =>
       tabKeys.filter((key) => hasDeskTargetWork(state, drafts, desk.targets[key])),
@@ -714,29 +745,104 @@ export function DeskSidebar({
         <SidebarNewChatButton
           label={uiText("New chat in active tab group", undefined, undefined, uiLocale)}
           disabled={newChatDisabled}
-          onClick={onNewChat}
+          onClick={() => {
+            setSelection(null);
+            onNewChat();
+          }}
         />
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="outline"
-                size="xs"
-                className="ml-auto"
-                aria-label={uiText("Clear desk", undefined, undefined, uiLocale)}
-                disabled={!hasIdleViews}
-                onClick={clearIdleViews}
+        {tabKeys.length > 0 || filtered ? (
+          <Menu open={filterOpen} onOpenChange={setFilterOpen}>
+            <MenuTrigger
+              render={
+                <Button
+                  variant={filtered ? "secondary" : "ghost"}
+                  size="xs"
+                  className="ml-auto min-w-0 shrink text-muted-foreground"
+                />
+              }
+              aria-label={uiText("Filter Desk chats by status", undefined, undefined, uiLocale)}
+            >
+              <ListFilterIcon aria-hidden="true" />
+              <span className="truncate">
+                {filtered ? filterLabels[filter] : uiText("Filter", undefined, undefined, uiLocale)}
+              </span>
+              {filtered ? (
+                <span className="tabular-nums">
+                  {uiFormatNumber(filtered.length, undefined, uiLocale)}
+                </span>
+              ) : null}
+            </MenuTrigger>
+            <MenuPopup align="end" className="min-w-44">
+              <MenuRadioGroup
+                value={filter}
+                onValueChange={(status) => {
+                  if (
+                    status === "all" ||
+                    status === "attention" ||
+                    status === "running" ||
+                    status === "failed"
+                  ) {
+                    setSelection({ environmentId: desk.environmentId, status });
+                  }
+                }}
               >
-                {uiText("Clear", undefined, undefined, uiLocale)}
-              </Button>
-            }
-          />
-          <TooltipPopup side="bottom">
-            {uiText("Close idle chats", undefined, undefined, uiLocale)}
-          </TooltipPopup>
-        </Tooltip>
+                {(["all", "attention", "running", "failed"] as const).map((status) => (
+                  <MenuRadioItem key={status} value={status} closeOnClick>
+                    <span className="flex items-center justify-between gap-4">
+                      {filterLabels[status]}
+                      {status !== "all" && matches ? (
+                        <span className="text-xs tabular-nums text-subtle-foreground">
+                          {uiFormatNumber(matches[status].length, undefined, uiLocale)}
+                        </span>
+                      ) : null}
+                    </span>
+                  </MenuRadioItem>
+                ))}
+              </MenuRadioGroup>
+            </MenuPopup>
+          </Menu>
+        ) : null}
+        {/* Clear closes tabs across every pane. Do not put it beside a filter
+            where it could be mistaken for a reset or close unseen tabs. */}
+        {filtered ? (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => setSelection(null)}
+            aria-label={uiText("Clear Desk filter", undefined, undefined, uiLocale)}
+          >
+            <XIcon aria-hidden="true" />
+          </Button>
+        ) : (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="outline"
+                  size="xs"
+                  className={tabKeys.length === 0 ? "ml-auto" : undefined}
+                  aria-label={uiText("Clear desk", undefined, undefined, uiLocale)}
+                  disabled={!hasIdleViews}
+                  onClick={clearIdleViews}
+                >
+                  {uiText("Clear", undefined, undefined, uiLocale)}
+                </Button>
+              }
+            />
+            <TooltipPopup side="bottom">
+              {uiText("Close idle chats", undefined, undefined, uiLocale)}
+            </TooltipPopup>
+          </Tooltip>
+        )}
       </div>
+      {filtered?.length === 0 ? (
+        <p className="px-3 py-1 text-xs text-subtle-foreground" role="status">
+          {uiText("No matching chats", undefined, undefined, uiLocale)}
+        </p>
+      ) : null}
       {paneIds.map((groupId) => {
+        const paneMatches = filtered?.filter((match) => match.groupId === groupId);
+        if (paneMatches?.length === 0) return null;
         const group = desk.groups[groupId];
         if (!group) return null;
         const { roots, tabsByThreadKey, activeThreadKey } = buildDeskSidebarEntries(
@@ -789,7 +895,8 @@ export function DeskSidebar({
           activePathOnly: boolean,
         ): ReactNode => {
           const { target, threadKey, tabKey } = entry;
-          const groups = threadKey ? threadGroupIndex.groupsByOwnerKey.get(threadKey) : undefined;
+          const groups =
+            !filtered && threadKey ? threadGroupIndex.groupsByOwnerKey.get(threadKey) : undefined;
           return (
             <Fragment key={threadKey ?? tabKey}>
               <DeskSidebarRow
@@ -870,36 +977,49 @@ export function DeskSidebar({
             aria-label={uiText("{value0} tab group", { value0: group.name }, undefined, uiLocale)}
             className="mb-2"
           >
-            <DeskSidebarGroupHeading
-              group={group}
-              environmentId={desk.environmentId}
-              count={group.tabs.length}
-              selected={desk.activeGroupId === groupId}
-              onActivate={() => {
-                dispatch({ type: "activateGroup", groupId });
-                const active = group.activeTabKey ? desk.targets[group.activeTabKey] : null;
-                if (active) onNavigate(active);
-              }}
-              onRename={(name) => {
-                // A namespace switch may precede React's unmount/blur work.
-                // The captured group can only mutate its original local Desk.
-                if (useDeskStore.getState().desk.environmentId !== desk.environmentId) return;
-                dispatch({ type: "renameGroup", groupId, name });
-              }}
-            />
+            {/* Group activation normally jumps back to the active tab, which can
+                be hidden by the filter. Keep only matching chats actionable. */}
+            {paneMatches ? (
+              <h3 className="flex h-7 items-center gap-2 px-2 text-xs font-medium text-muted-foreground">
+                <span className="min-w-0 flex-1 truncate">{group.name}</span>
+                <span className="text-2xs font-normal tabular-nums text-subtle-foreground">
+                  {uiFormatNumber(paneMatches.length, undefined, uiLocale)}
+                </span>
+              </h3>
+            ) : (
+              <DeskSidebarGroupHeading
+                group={group}
+                environmentId={desk.environmentId}
+                count={group.tabs.length}
+                selected={desk.activeGroupId === groupId}
+                onActivate={() => {
+                  dispatch({ type: "activateGroup", groupId });
+                  const active = group.activeTabKey ? desk.targets[group.activeTabKey] : null;
+                  if (active) onNavigate(active);
+                }}
+                onRename={(name) => {
+                  // A namespace switch may precede React's unmount/blur work.
+                  // The captured group can only mutate its original local Desk.
+                  if (useDeskStore.getState().desk.environmentId !== desk.environmentId) return;
+                  dispatch({ type: "renameGroup", groupId, name });
+                }}
+              />
+            )}
             <SidebarMenuSub
               ref={
-                roots.length <= SIDEBAR_LIST_ANIMATION_MAX_ITEMS
+                (paneMatches?.length ?? roots.length) <= SIDEBAR_LIST_ANIMATION_MAX_ITEMS
                   ? attachSidebarListAnimation
                   : undefined
               }
               className="mx-1 my-0 w-full translate-x-0 gap-0.5 overflow-hidden px-1.5 py-0"
             >
-              {roots.map((entry) =>
-                entry.kind === "group"
-                  ? renderGroup(entry.node, 0, false)
-                  : renderChat(entry, 0, false),
-              )}
+              {paneMatches
+                ? paneMatches.map((entry) => renderChat(entry, 0, false))
+                : roots.map((entry) =>
+                    entry.kind === "group"
+                      ? renderGroup(entry.node, 0, false)
+                      : renderChat(entry, 0, false),
+                  )}
             </SidebarMenuSub>
             {group.tabs.length === 0 ? (
               <p className="px-3 py-1 text-xs text-subtle-foreground">

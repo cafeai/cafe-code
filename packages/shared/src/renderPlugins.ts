@@ -11,7 +11,15 @@ import * as Schema from "effect/Schema";
 
 import { range, percent, paint } from "./renderPluginPaint.ts";
 import { Visuals, CardPreview, validPreview } from "./renderPluginVisuals.ts";
-export type { Visuals, VisualTarget, CardPreview } from "./renderPluginVisuals.ts";
+export {
+  isVisualSignal,
+  previewFrameTargets,
+  simulationRuns,
+  type VisualSignal,
+  type Visuals,
+  type VisualTarget,
+  type CardPreview,
+} from "./renderPluginVisuals.ts";
 export type { Paint, VectorPath } from "./renderPluginPaint.ts";
 import { resolvePluginPackage, PluginVersion } from "./renderPluginPackage.ts";
 import { readPluginZip } from "./renderPluginZip.ts";

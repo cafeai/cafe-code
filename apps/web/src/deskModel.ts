@@ -69,6 +69,7 @@ export type DeskAction =
   | { readonly type: "close"; readonly tabKey: string }
   | { readonly type: "closeOthers"; readonly tabKey: string }
   | { readonly type: "closeRight"; readonly tabKey: string }
+  | { readonly type: "moveRightToNewGroup"; readonly tabKey: string }
   | { readonly type: "closeGroup"; readonly groupId: string }
   | { readonly type: "closeAll" }
   | {
@@ -364,11 +365,23 @@ function closeTabs(state: DeskState, keys: readonly string[], remember = true): 
   return pruneTargets(next);
 }
 
-function allocateAllowed(state: DeskState): boolean {
+/** The menu and reducer share the pane budget. Moving a sole tab to another
+ * pane's edge replaces its old pane and is still legal at the limit. Splitting
+ * within one pane always needs both a surviving tab and a free pane slot. */
+export function canSplitDeskGroup(
+  state: DeskState,
+  source: DeskGroup,
+  target: DeskGroup = source,
+): boolean {
   return (
+    source.tabs.length > 0 &&
+    (source.tabs.length === 1
+      ? source.id !== target.id
+      : Object.keys(state.groups).length < DESK_LIMITS.panes) &&
     Number.isSafeInteger(state.nextId) &&
     state.nextId > 0 &&
-    state.nextId < 1_000_000_000 &&
+    // The incremented counter must still be accepted on the next restore.
+    state.nextId + 1 < 1_000_000_000 &&
     !Object.hasOwn(state.groups, `g${state.nextId}`)
   );
 }
@@ -560,19 +573,40 @@ export function reduceDesk(state: DeskState, action: DeskAction): DeskState {
       );
       return next;
     }
+    case "moveRightToNewGroup":
     case "split": {
       const source = deskGroupForTab(state, action.tabKey);
-      const target = ownGroup(state, action.targetGroupId);
+      const moveRight = action.type === "moveRightToNewGroup";
+      const target = moveRight ? source : ownGroup(state, action.targetGroupId);
+      const edge = moveRight ? "right" : action.edge;
       if (
         !source ||
         !target ||
-        !["left", "right", "top", "bottom"].includes(action.edge) ||
-        !allocateAllowed(state)
+        !["left", "right", "top", "bottom"].includes(edge) ||
+        !canSplitDeskGroup(state, source, target)
       )
         return state;
-      if (source.id === target.id && source.tabs.length === 1) return state;
-      if (Object.keys(state.groups).length + (source.tabs.length === 1 ? 0 : 1) > DESK_LIMITS.panes)
-        return state;
+
+      // Partition the captured strip once. Dispatching one move per tab would
+      // publish partial layouts, change the selection and risk losing previews.
+      const boundary = source.tabs.indexOf(action.tabKey) + 1;
+      const tabs = moveRight ? source.tabs.slice(boundary) : [action.tabKey];
+      if (!tabs.length) return state;
+      const movedActive =
+        source.activeTabKey !== null && tabs.includes(source.activeTabKey)
+          ? source.activeTabKey
+          : null;
+      // An explicitly moved preview becomes a kept tab, just like Split right.
+      // A preview that stayed on the left remains temporary in its own pane.
+      const remaining = moveRight
+        ? {
+            ...(source.previewTabKey && tabs.includes(source.previewTabKey)
+              ? withoutPreviewMarker(source)
+              : source),
+            tabs: source.tabs.slice(0, boundary),
+            activeTabKey: movedActive === null ? source.activeTabKey : action.tabKey,
+          }
+        : withoutTab(source, action.tabKey);
       const id = `g${state.nextId}`;
       const usedNames = new Set(Object.values(state.groups).map((group) => group.name));
       let suffix = 2;
@@ -580,8 +614,8 @@ export function reduceDesk(state: DeskState, action: DeskAction): DeskState {
       const group: DeskGroup = {
         id,
         name: `Group ${suffix}`,
-        tabs: [action.tabKey],
-        activeTabKey: action.tabKey,
+        tabs,
+        activeTabKey: movedActive ?? tabs[0]!,
         sessionRailDocked: source.sessionRailDocked,
       };
       const layout = mapLayout(state.layout, (node) => {
@@ -590,17 +624,16 @@ export function reduceDesk(state: DeskState, action: DeskAction): DeskState {
         return {
           kind: "split",
           id: `s${state.nextId}`,
-          axis: action.edge === "left" || action.edge === "right" ? "x" : "y",
+          axis: edge === "left" || edge === "right" ? "x" : "y",
           ratio: 0.5,
-          children:
-            action.edge === "left" || action.edge === "top" ? [newLeaf, node] : [node, newLeaf],
+          children: edge === "left" || edge === "top" ? [newLeaf, node] : [node, newLeaf],
         };
       });
       return collapseEmpty(
         {
           ...state,
           layout,
-          groups: { ...state.groups, [source.id]: withoutTab(source, action.tabKey), [id]: group },
+          groups: { ...state.groups, [source.id]: remaining, [id]: group },
           activeGroupId: id,
           focusedGroupId: state.focusedGroupId === null ? null : id,
           nextId: state.nextId + 1,

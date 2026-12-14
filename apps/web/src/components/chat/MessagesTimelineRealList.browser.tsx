@@ -185,6 +185,7 @@ function TimelineFixture({
   entries,
   listRef,
   scope,
+  liveTurn = null,
   scheduledFollowups,
   scrollControl = false,
   stickRevision = 0,
@@ -196,6 +197,7 @@ function TimelineFixture({
   entries: TimelineEntries;
   listRef: TimelineProps["listRef"];
   scope: string;
+  liveTurn?: TurnId | null;
   scheduledFollowups?: TimelineProps["scheduledFollowups"];
   scrollControl?: boolean;
   stickRevision?: number;
@@ -229,15 +231,16 @@ function TimelineFixture({
         activeThreadId={ThreadId.make(scope)}
         activeThreadEnvironmentId={EnvironmentId.make("real-list-fixture")}
         activeProvider={ProviderDriverKind.make("codex")}
-        activeTurnId={null}
-        activeTurnInProgress={false}
+        activeTurnId={liveTurn}
+        activeTurnInProgress={liveTurn !== null}
         activeTurnStartedAt={null}
         autoFollowTail={following}
         completionDividerAfterEntryId={null}
         completionSummary={null}
         isRevertingCheckpoint={false}
         isThreadHistoryHydrating={hydrating}
-        isWorking={false}
+        isWorking={liveTurn !== null}
+        showWorkingIndicator={false}
         listRef={listRef}
         markdownCwd={undefined}
         onImageExpand={ignore}
@@ -1421,6 +1424,121 @@ describe("MessagesTimeline with real LegendList", () => {
       }
     },
   );
+
+  it("keeps a steered reply readable between work logs when a pane briefly reports no layout", async (context) => {
+    const owner = createScrollControlOwner(context);
+    const scope = "steer-layout";
+    const listRef = createRef<LegendListRef>();
+    const host = createHost();
+    owner.setHost(host);
+    host.style.width = "480px";
+    host.style.height = "820px";
+    const turnId = TurnId.make(scope);
+    const id = MessageId.make("assistant:call_01234567890123456789012345678901");
+    const text =
+      "The answer is still here. " + "A longer answer wraps across several lines. ".repeat(10);
+    const work = (key: string, label: string, tone: "info" | "tool"): TimelineEntries[number] => ({
+      id: key,
+      kind: "work",
+      createdAt: CREATED_AT,
+      entry: { id: key, label, tone, turnId, createdAt: CREATED_AT },
+    });
+    // The two work groups are distinct because a reply separates them. A
+    // text-only assertion passes even if the second group paints over it.
+    const history = messages(scope, 2_000);
+    const before = [
+      ...history,
+      work("attempt", "Steer delivery attempted", "info"),
+      work("accepted", "Steer accepted", "info"),
+    ];
+    const reply = (streaming: boolean): TimelineEntries[number] => ({
+      id,
+      kind: "message",
+      createdAt: CREATED_AT,
+      message: { id, text, role: "assistant", createdAt: CREATED_AT, turnId, streaming },
+    });
+    const fixture = (entries: TimelineEntries) => (
+      <TimelineFixture scope={scope} entries={entries} listRef={listRef} liveTurn={turnId} />
+    );
+    try {
+      const view = await owner.own(() => {
+        const rendering = render(fixture(before), { container: host });
+        owner.setRendering(rendering);
+        return rendering;
+      });
+      const scroller = readScroller(listRef);
+      await owner.waitFor(() => expect(host.textContent).toContain("Steer accepted"));
+      await owner.own(() => view.rerender(fixture([...before.slice(1), reply(true)])));
+      await owner.waitFor(() => expect(readMessage(host, id).textContent).toContain(text.trim()));
+      await owner.own(() =>
+        view.rerender(
+          fixture([
+            ...before.slice(1),
+            reply(false),
+            work("next-tool", "Tool updated", "tool"),
+            work("command", "Ran command", "tool"),
+          ]),
+        ),
+      );
+      await owner.waitFor(() => expect(host.textContent).toContain("Ran command"));
+      const state = () => listRef.current!.getState();
+      const index = state().data.findIndex((item) => item.id === id);
+      const cell = state().elementAtIndex(index) as HTMLElement;
+      const body = readMessage(host, id).querySelector<HTMLElement>(
+        '[data-chat-copy-region="assistant"]',
+      )!;
+      expect(cell.contains(body)).toBe(true);
+
+      // Establish a measured, wrapped reply and a native scroll receipt before
+      // reflow. Only this cell's deferred read loses its layout. ResizeObserver
+      // still provides a real, positive measurement for the new line breaks.
+      const bounds = cell.getBoundingClientRect.bind(cell);
+      const originalHeight = bounds().height;
+      body.style.maxWidth = "300px";
+      await owner.waitFor(() => {
+        expect(bounds().height).toBeGreaterThan(originalHeight);
+        expect(state().sizeAtIndex(index)).toBe(Math.round(bounds().height));
+      });
+      // A no-op at the current offset would not deliver a scroll event and
+      // could leave the list using its immediate data-change measurement path.
+      const previousTop = scroller.scrollTop;
+      const offset = tailDistance(scroller) < 24 ? 48 : 12;
+      scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - offset;
+      await owner.waitFor(() => {
+        expect(scroller.scrollTop).not.toBe(previousTop);
+        expect(state().scroll).toBe(scroller.scrollTop);
+      });
+      const wrappedHeight = bounds().height;
+      let missedLayout = false;
+      const measure = vi.spyOn(cell, "getBoundingClientRect").mockImplementation(() => {
+        const rect = bounds();
+        if (!missedLayout && rect.height < wrappedHeight) {
+          missedLayout = true;
+          return new DOMRect();
+        }
+        return rect;
+      });
+      try {
+        body.style.removeProperty("max-width");
+        await owner.waitFor(() => {
+          expect(missedLayout).toBe(true);
+          const list = state();
+          const height = Math.round(bounds().height);
+          expect(height).toBeGreaterThan(0);
+          expect(list.sizeAtIndex(index)).toBe(height);
+          expect(list.positionAtIndex(index + 1)).toBeGreaterThanOrEqual(
+            list.positionAtIndex(index) + height,
+          );
+          expect(host.querySelectorAll(`[data-message-id="${id}"]`)).toHaveLength(1);
+          expect(readMessage(host, id).textContent).toContain(text.trim());
+        });
+      } finally {
+        measure.mockRestore();
+      }
+    } finally {
+      await owner.cleanup();
+    }
+  });
 
   it("opens at the newest message and follows appended rows and row growth", async () => {
     const host = createHost();

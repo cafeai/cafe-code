@@ -21,6 +21,7 @@ import {
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
+import type { PickerQuotaEnvironment } from "./ModelPickerQuota";
 import { ModelPickerContent } from "./ModelPickerContent";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import {
@@ -37,6 +38,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
    * icon, label and the default-highlighted combobox row.
    */
   activeInstanceId: ProviderInstanceId;
+  quotaEnvironment?: PickerQuotaEnvironment | undefined;
   model: string;
   lockedProvider: ProviderDriverKind | null;
   lockedContinuationGroupKey?: string | null;
@@ -197,6 +199,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const pickerContent = (layout: "popover" | "sheet") => (
     <ModelPickerContent
       activeInstanceId={activeInstanceId}
+      quotaEnvironment={isMenuOpen ? props.quotaEnvironment : undefined}
       model={props.model}
       lockedProvider={props.lockedProvider}
       lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}

@@ -68,7 +68,10 @@ import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
 import type { ProviderDriver, ProviderInstance } from "../ProviderDriver.ts";
 import type { ServerProviderDraft } from "../providerSnapshot.ts";
 import { supportsSubagentConcurrency } from "./SubagentConcurrency.ts";
-import { supportsCodexContextWindow } from "./CodexContextWindow.ts";
+import {
+  supportsCodexContextWindow,
+  supportsCodexPostTurnCompaction,
+} from "./CodexContextWindow.ts";
 import { mergeProviderInstanceEnvironment } from "../ProviderInstanceEnvironment.ts";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
@@ -150,6 +153,7 @@ const withInstanceIdentity =
       // native runtime are required. A legacy daemon's context-only bit cannot
       // establish that a new opening will apply the companion policy.
       codexContextCompaction: supportsCodexContextWindow(snapshot.version),
+      codexPostTurnCompaction: supportsCodexPostTurnCompaction(snapshot.version),
       // This Cafe owner supports a separately fenced unchanged-policy
       // continuation. It must not upgrade the native version qualification.
       subagentPolicyContinuation: true,
@@ -327,6 +331,8 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
         getSubagentConcurrencySupport: () =>
           supportsSubagentConcurrency("codex", observedCliVersion),
         getCodexContextWindowSupport: () => supportsCodexContextWindow(observedCliVersion),
+        getCodexPostTurnCompactionSupport: () =>
+          supportsCodexPostTurnCompaction(observedCliVersion),
         instanceId,
         environment: effectiveEnvironment,
         prepareRuntimeHome: refreshCodexShadowHome,

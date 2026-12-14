@@ -155,6 +155,66 @@ describe("passive session quota subscriptions", () => {
     }),
   );
 
+  it.effect(
+    "keeps account-only reads independent of chat inventory while fencing passive fallback",
+    () =>
+      Effect.gen(function* () {
+        const account = { instanceId: input.instanceId };
+        const native = { report: { ...report, source: "claude-cli" as const } };
+        const configuration = Effect.succeed(authority.configuration);
+        assert.deepEqual(
+          yield* readBoundProviderQuota(
+            account,
+            Effect.die("native report cannot depend on chat projection"),
+            Effect.die("native report cannot depend on passive inventory"),
+            Effect.succeed(native),
+            configuration,
+          ),
+          native,
+        );
+        // A passive report cannot use the queryless shortcut. Both a changed
+        // selection and a duplicated runtime owner must fail closed.
+        for (const invalid of [
+          { ...authority, configuration: "different" },
+          { ...authority, sessions: [...authority.sessions, ...authority.sessions] },
+        ]) {
+          assert.deepEqual(
+            yield* readBoundProviderQuota(
+              account,
+              Effect.succeed(invalid),
+              Effect.die("unverified session"),
+              Effect.succeed(available),
+              configuration,
+            ),
+            UNAVAILABLE_SESSION_QUOTA,
+          );
+        }
+      }),
+  );
+
+  it.effect("keeps a session change from discarding the native account reading only", () =>
+    Effect.gen(function* () {
+      const changes = yield* PubSub.unbounded<void>();
+      for (const source of ["claude-cli", "claude-session"] as const) {
+        const reading = { report: { ...report, source } };
+        const read = Effect.gen(function* () {
+          yield* PubSub.publish(changes, undefined);
+          yield* Effect.yieldNow;
+          return reading;
+        });
+        const values = yield* subscribeProviderQuota(
+          read,
+          [],
+          [],
+          [Stream.fromPubSub(changes)],
+        ).pipe(Stream.take(1), Stream.runCollect);
+        assert.deepEqual(Array.from(values), [
+          source === "claude-cli" ? reading : UNAVAILABLE_SESSION_QUOTA,
+        ]);
+      }
+    }),
+  );
+
   it.effect("binds native reads to the exact enabled Claude instance generation", () =>
     Effect.gen(function* () {
       let calls = 0;
@@ -182,7 +242,21 @@ describe("passive session quota subscriptions", () => {
           UNAVAILABLE_SESSION_QUOTA,
         );
       assert.equal(calls, 0);
-      assert.deepEqual(yield* readBoundInstanceQuota(Effect.succeed(original)), previous);
+      // The first health observation retires previous login evidence. Never
+      // spend the minute-long native cache on a probe that will be retired.
+      const admitted = yield* Deferred.make<typeof original>();
+      const waiting = yield* readBoundInstanceQuota(
+        Effect.succeed(original),
+        Deferred.await(admitted),
+      ).pipe(Effect.forkChild({ startImmediately: true }));
+      assert.equal(calls, 0);
+      yield* Deferred.succeed(admitted, { ...original });
+      assert.deepEqual(yield* Fiber.join(waiting), UNAVAILABLE_SESSION_QUOTA);
+      assert.equal(calls, 0);
+      assert.deepEqual(
+        yield* readBoundInstanceQuota(Effect.succeed(original), Effect.succeed(original)),
+        previous,
+      );
       let reads = 0;
       assert.deepEqual(
         yield* readBoundInstanceQuota(

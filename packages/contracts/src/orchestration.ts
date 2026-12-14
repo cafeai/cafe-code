@@ -11,7 +11,7 @@ import {
   ProviderTaskControlResult,
 } from "./providerTaskControls.ts";
 import { MaxConcurrentSubagents, SubagentLimits } from "./subagentLimits.ts";
-import { CodexContextWindowOverride } from "./codexContextWindow.ts";
+import { CodexContextWindowOverride, CodexPostTurnPercent } from "./codexContextWindow.ts";
 import { ProviderDiagnosticSnapshot } from "./providerDiagnostic.ts";
 import { RepositoryIdentity } from "./environment.ts";
 import { LegacyCodexReviewTarget, RemovedCodexReviewField } from "./codexReview.ts";
@@ -496,6 +496,9 @@ export const OrchestrationThread = Schema.Struct({
   // Dedicated Codex chat intent: null Reset inherits the selected account's
   // live preference, then native guidance. Never copied to sticky model options.
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  // This is chat intent only. Null inherits the account, zero keeps native
+  // behavior and 1–100 requests that whole percentage on the next opening.
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROVIDER_INTERACTION_MODE)),
@@ -588,6 +591,7 @@ export const OrchestrationThreadShell = Schema.Struct({
   modelSelection: ModelSelection,
   subagentLimits: Schema.optional(SubagentLimits),
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROVIDER_INTERACTION_MODE)),
@@ -1203,6 +1207,7 @@ const ThreadCreateCommand = Schema.Struct({
   modelSelection: ModelSelection,
   subagentLimits: Schema.optional(SubagentLimits),
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROVIDER_INTERACTION_MODE)),
@@ -1329,6 +1334,7 @@ const ThreadMetaUpdateCommand = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   subagentLimits: Schema.optional(SubagentLimits),
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
 });
@@ -1355,6 +1361,7 @@ const ThreadTurnStartBootstrapCreateThread = Schema.Struct({
   modelSelection: ModelSelection,
   subagentLimits: Schema.optional(SubagentLimits),
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   branch: Schema.NullOr(TrimmedNonEmptyString),
@@ -1439,8 +1446,13 @@ export const ThreadTurnStartCommand = Schema.Struct({
     attachments: Schema.Array(ChatAttachment),
   }),
   modelSelection: Schema.optional(ModelSelection),
+  // Internal management sends name a destination, never a provider override.
+  // Resolve its selection only after the serialized decider has ruled out a
+  // steer. This is intentionally absent from ClientThreadTurnStartCommand.
+  useThreadModelSelection: Schema.optional(Schema.Literal(true)),
   subagentLimits: Schema.optional(SubagentLimits),
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   titleSeed: Schema.optional(TrimmedNonEmptyString),
   runtimeMode: RuntimeMode.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE))),
   interactionMode: ProviderInteractionMode.pipe(
@@ -1478,6 +1490,7 @@ const ClientThreadTurnStartCommand = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   subagentLimits: Schema.optional(SubagentLimits),
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   titleSeed: Schema.optional(TrimmedNonEmptyString),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -2195,6 +2208,7 @@ export const ThreadCreatedPayload = Schema.Struct({
   modelSelection: ModelSelection,
   subagentLimits: Schema.optional(SubagentLimits),
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   runtimeMode: RuntimeMode.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE))),
   interactionMode: ProviderInteractionMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROVIDER_INTERACTION_MODE)),
@@ -2257,6 +2271,7 @@ export const ThreadMetaUpdatedPayload = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   subagentLimits: Schema.optional(SubagentLimits),
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   updatedAt: IsoDateTime,
@@ -2359,6 +2374,7 @@ export const ThreadTurnStartRequestedPayload = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   subagentLimits: Schema.optional(SubagentLimits),
   codexContextWindowOverride: Schema.optional(Schema.NullOr(CodexContextWindowOverride)),
+  codexPostTurnPercent: Schema.optional(Schema.NullOr(CodexPostTurnPercent)),
   titleSeed: Schema.optional(TrimmedNonEmptyString),
   runtimeMode: RuntimeMode.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE))),
   interactionMode: ProviderInteractionMode.pipe(

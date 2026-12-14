@@ -67,6 +67,29 @@ Resetting a chat still pairs an inherited provider context default; clearing the
 final context choice removes only the derived request, not a separate compaction
 setting. No global Codex config file is changed.
 
+### Compact after final replies
+
+For **Astra 6.3** with **Persistent** effort, a chat or account window above
+the model’s normal 272,000 tokens requests compaction after a final reply at
+**50%** of the usable window. Codex computes that percentage and decides
+whether the reply is eligible. The entire in-turn budget remains available
+subject to Codex’s usual limits. Normal, unspecified and smaller windows,
+other models and other efforts keep their usual policy.
+
+In **Settings → Providers → Codex account → Defaults**, choose the 50%
+default, **Native** for Codex’s own timing, or **Custom** for 1–100%.
+In a chat’s **Context window** editor, **Inherit** follows that account.
+**Native** and **Custom** override it for this chat only. A manual token
+limit takes priority over inherited percentages. A custom chat percentage
+can supplement the manual limit without changing it.
+
+Changes apply at a safe opening on a subsequent send. A running turn or
+background task keeps its existing owner. Older or unconfirmed CLIs keep the
+preference saved and omit the extra request. Cafe qualifies the native
+`model_post_turn_compact_threshold_percent` setting starting at stable
+Codex 0.177.4, on start and resume. Compaction can reduce repeated input,
+but summaries also cost tokens and may omit details.
+
 Cafe separately records the nominal automatic-compaction request after an actual
 successful native opening. Missing older evidence stays unknown; it is not
 backfilled from the saved 800K choice. At the next ordinary send, an older session

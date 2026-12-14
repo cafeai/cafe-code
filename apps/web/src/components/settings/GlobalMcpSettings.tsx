@@ -55,6 +55,13 @@ import { Skeleton } from "../ui/skeleton";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
+import {
+  ConnectorList,
+  ConnectorTabs,
+  currentConnectorTest,
+  type ConnectorContext,
+  type ConnectorTab,
+} from "./ConnectorList";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import {
   looksSensitiveKey,
@@ -155,7 +162,7 @@ function draftFromServer(server: GlobalMcpServerSummary): EditorDraft {
     oauthClientId: "",
     oauthScope: "",
     command: server.command,
-    argsText: server.args.join("\n"),
+    argsText: editableArgs(server.args),
     env: server.env.map((entry, idx) => ({
       id: `e-${idx}-${entry.name}`,
       name: entry.name,
@@ -165,6 +172,15 @@ function draftFromServer(server: GlobalMcpServerSummary): EditorDraft {
     })),
     disabledProviders: [...server.disabledProviders],
   };
+}
+
+// Preserve empty, whitespace-sensitive and array-looking arguments in pasted
+// launchers. The editor also accepts the ordinary one-per-line form.
+function editableArgs(args: readonly string[]) {
+  return args.some((arg) => !arg || arg !== arg.trim() || /[\r\n]/.test(arg)) ||
+    args[0]?.startsWith("[")
+    ? JSON.stringify(args)
+    : args.join("\n");
 }
 
 function parseArgsLines(text: string): ReadonlyArray<string> {
@@ -252,20 +268,45 @@ function oauthStatusBadge(server: GlobalMcpServerSummary, locale: UiLocale) {
   );
 }
 
-export function GlobalMcpSettings() {
+export function GlobalMcpSettings({ picker }: { picker?: ConnectorContext } = {}) {
+  const workspace = useWorkspaceEnvironmentId();
+  const environmentId = picker?.environmentId ?? workspace;
+  // A host or chat switch must discard unsaved credentials and stale results.
+  return (
+    <McpWorkspace
+      key={JSON.stringify([environmentId, picker?.session, picker?.provider])}
+      environmentId={environmentId}
+      picker={picker}
+    />
+  );
+}
+
+function McpWorkspace({
+  picker,
+  environmentId,
+}: {
+  picker: ConnectorContext | undefined;
+  environmentId: ConnectorContext["environmentId"] | null;
+}) {
   const uiLocale = useUiLocale();
-  const environmentId = useWorkspaceEnvironmentId();
   const queryClient = useQueryClient();
-  const queryKey = useMemo(() => ["global-mcp", environmentId] as const, [environmentId]);
+  const [tab, setTab] = useState<ConnectorTab>("chat");
+  const [importStatus, setImportStatus] = useState<readonly ("saved" | "unconfirmed")[]>([]);
+  const session = picker?.session;
+  const scopeKey = useMemo(() => ["global-mcp", environmentId] as const, [environmentId]);
+  const queryKey = session ? ([...scopeKey, session] as const) : scopeKey;
 
   const listQuery = useQuery({
     queryKey,
     queryFn: () => {
       if (!environmentId) throw new Error("No Cafe environment.");
-      return requireEnvironmentConnection(environmentId).client.server.listGlobalMcp();
+      return requireEnvironmentConnection(environmentId).client.server.listGlobalMcp(
+        session ? { session } : {},
+      );
     },
     enabled: environmentId !== null,
     retry: false,
+    ...(picker ? { gcTime: 0 } : {}),
   });
   const showLoading = useDelayedFlag(listQuery.isPending);
 
@@ -296,8 +337,8 @@ export function GlobalMcpSettings() {
   const [oauthDialogError, setOAuthDialogError] = useState<string | null>(null);
 
   const refetchList = useCallback(async () => {
-    await queryClient.invalidateQueries({ queryKey });
-  }, [queryClient, queryKey]);
+    await queryClient.invalidateQueries({ queryKey: scopeKey });
+  }, [queryClient, scopeKey]);
 
   // Poll while the OAuth browser sign-in dialog is open so the UI closes
   // automatically as soon as the browser hits /api/mcp/oauth/callback.
@@ -309,11 +350,12 @@ export function GlobalMcpSettings() {
         const result =
           await requireEnvironmentConnection(environmentId).client.server.listGlobalMcp();
         if (!active) return;
-        queryClient.setQueryData(queryKey, result);
+        queryClient.setQueryData(scopeKey, result);
         const match = result.servers.find((entry) => entry.id === oauthDialog.serverId);
         if (match?.transport === "http" && match.oauthStatus === "connected") {
           setOAuthDialog(null);
           setManualCallback("");
+          void refetchList();
           setOAuthDialogError(null);
         }
       } catch {
@@ -327,7 +369,7 @@ export function GlobalMcpSettings() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [oauthDialog, environmentId, queryClient, queryKey]);
+  }, [oauthDialog, environmentId, queryClient, scopeKey, refetchList]);
 
   const smartParsed = !draft.id ? parseSmartGlobalMcpInput(smartInput) : null;
   const probeTargetUrl =
@@ -407,7 +449,7 @@ export function GlobalMcpSettings() {
         sensitive: entry.sensitive,
       })),
       command: item.command,
-      argsText: item.args.join("\n"),
+      argsText: editableArgs(item.args),
       env: item.env.map((entry, idx) => ({
         id: `e-json-${idx}-${entry.name}`,
         name: entry.name,
@@ -419,13 +461,17 @@ export function GlobalMcpSettings() {
   };
 
   const handleSmartInputChange = (nextValue: string) => {
+    setImportStatus([]);
+    setAuthEdited(false);
+    setProbeState({ status: "idle" });
     setSmartInput(nextValue);
     setEditorError(null);
     const parsed = parseSmartGlobalMcpInput(nextValue);
     if (parsed.kind === "http") {
       setDraft((prev) => ({
-        ...prev,
-        transport: "http",
+        // A replacement URL must never inherit another site's credentials.
+        ...emptyDraft("http"),
+        disabledProviders: prev.disabledProviders,
         url: parsed.url,
         name: nameEdited ? prev.name : parsed.suggestedName,
       }));
@@ -434,7 +480,7 @@ export function GlobalMcpSettings() {
         ...prev,
         transport: "stdio",
         command: parsed.command,
-        argsText: parsed.args.join("\n"),
+        argsText: editableArgs(parsed.args),
         env: parsed.env.map((entry, idx) => ({
           id: `e-cmd-${idx}-${entry.name}`,
           name: entry.name,
@@ -450,9 +496,19 @@ export function GlobalMcpSettings() {
     }
   };
 
-  const openAddDialog = (transport: "http" | "stdio" = "http") => {
-    setDraft(emptyDraft(transport));
-    setSmartInput("");
+  const openAddDialog = (transport: "http" | "stdio" = "http", url = "") => {
+    const parsed = parseSmartGlobalMcpInput(url);
+    setImportStatus([]);
+    setDraft({
+      ...emptyDraft(transport),
+      ...(parsed.kind === "http" ? { url, name: parsed.suggestedName } : {}),
+      // A composer add is scoped to the selected provider unless the user
+      // explicitly checks others. Existing Settings defaults are preserved.
+      disabledProviders: picker
+        ? GLOBAL_MCP_PROVIDER_KINDS.filter((kind) => kind !== picker.provider)
+        : [],
+    });
+    setSmartInput(url);
     setShowAdvanced(false);
     setNameEdited(false);
     setAuthEdited(false);
@@ -462,6 +518,7 @@ export function GlobalMcpSettings() {
   };
 
   const openEditDialog = (server: GlobalMcpServerSummary) => {
+    setImportStatus([]);
     setDraft(draftFromServer(server));
     setSmartInput("");
     setShowAdvanced(false);
@@ -473,7 +530,7 @@ export function GlobalMcpSettings() {
   };
 
   const handleSave = async () => {
-    if (!environmentId || saving) return;
+    if (!environmentId || saving || importStatus.length || !listQuery.data?.canManage) return;
     setEditorError(null);
 
     if (!draft.id) {
@@ -493,6 +550,22 @@ export function GlobalMcpSettings() {
         return;
       }
       if (smartParsed.kind === "json" && smartParsed.drafts.length > 1) {
+        if (
+          smartParsed.drafts.some((item) =>
+            listQuery.data.servers.some((s) => s.name.toLowerCase() === item.name.toLowerCase()),
+          )
+        ) {
+          setEditorError(
+            uiText(
+              "A server with this name already exists. Rename it before importing.",
+              undefined,
+              undefined,
+              uiLocale,
+            ),
+          );
+          return;
+        }
+        const completed: Array<"saved" | "unconfirmed"> = [];
         setSaving(true);
         try {
           const client = requireEnvironmentConnection(environmentId).client.server;
@@ -518,12 +591,23 @@ export function GlobalMcpSettings() {
                     env: item.env,
                   };
             await client.saveGlobalMcp(payload);
+            completed.push("saved");
+            setImportStatus([...completed]);
           }
-          await refetchList();
-          setEditorOpen(false);
-        } catch (error) {
-          setEditorError(extractErrorMessage(error, "Could not import MCP server JSON."));
+        } catch {
+          // Stop at the first uncertain result. Replaying a batch can duplicate
+          // already committed work. Leave the exact outcome next to every row.
+          setImportStatus([...completed, "unconfirmed"]);
+          setEditorError(
+            uiText(
+              "Import stopped. Review saved servers before trying the remaining entries.",
+              undefined,
+              undefined,
+              uiLocale,
+            ),
+          );
         } finally {
+          await refetchList();
           setSaving(false);
         }
         return;
@@ -630,6 +714,9 @@ export function GlobalMcpSettings() {
         await requireEnvironmentConnection(environmentId).client.server.saveGlobalMcp(payload);
       await refetchList();
       setEditorOpen(false);
+      setSmartInput("");
+      setDraft(emptyDraft("http"));
+      if (picker) setTab("chat");
       if (shouldAutoStartOAuth) {
         void handleStartOAuth(saved);
       }
@@ -682,6 +769,11 @@ export function GlobalMcpSettings() {
     if (!environmentId || busyServerId) return;
     setBusyServerId(server.id);
     setPageError(null);
+    setTestResults((previous) => {
+      const next = { ...previous };
+      delete next[server.id];
+      return next;
+    });
     try {
       const result = await requireEnvironmentConnection(environmentId).client.server.testGlobalMcp({
         id: server.id,
@@ -779,800 +871,656 @@ export function GlobalMcpSettings() {
   const canManage = listQuery.data?.canManage ?? false;
   const servers = listQuery.data?.servers ?? [];
 
+  const selectTab = (next: ConnectorTab) => {
+    if (saving || busyServerId) return;
+    if (next === "paste") {
+      if (!smartInput || draft.id || importStatus.length) openAddDialog();
+      else setEditorOpen(true);
+    } else {
+      setEditorOpen(false);
+      setTab(next);
+      setPageError(null);
+    }
+  };
+  const currentTab = editorOpen ? "paste" : tab;
+  const hasImportResults = importStatus.length > 0 && !saving;
+  const closeEditor = () => {
+    if (saving) return;
+    if (picker && !editorOpen) picker.close();
+    setEditorOpen(false);
+    setSmartInput("");
+    setImportStatus([]);
+    setDraft(emptyDraft("http"));
+  };
   return (
-    <SettingsPageContainer
-      title={uiText("MCP servers", undefined, undefined, uiLocale)}
-      description={uiText(
-        "Configure local and remote MCP servers once in Cafe Code and share them across Claude, Codex, and Gemini.",
-        undefined,
-        undefined,
-        uiLocale,
-      )}
-    >
-      {pageError ? (
-        <div
-          role="alert"
-          className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive-foreground"
+    <>
+      {!picker ? (
+        <SettingsPageContainer
+          title={uiText("MCP servers", undefined, undefined, uiLocale)}
+          description={uiText(
+            "Share local or remote MCP servers with Claude, Codex, Gemini, Grok and local OpenCode. Changes apply to new sessions.",
+            undefined,
+            undefined,
+            uiLocale,
+          )}
         >
-          {pageError}
-        </div>
-      ) : null}
-
-      <SettingsSection
-        searchId="mcp.globalServers"
-        title={uiText("Configured servers", undefined, undefined, uiLocale)}
-        headerAction={
-          <div className="flex items-center gap-1.5">
-            {canManage ? (
-              <>
-                <Button size="xs" variant="outline" onClick={() => openAddDialog("http")}>
-                  <PlusIcon className="size-3" />
-                  {uiText("Add server", undefined, undefined, uiLocale)}
-                </Button>
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-                  aria-label={uiText("Refresh MCP servers", undefined, undefined, uiLocale)}
-                  disabled={listQuery.isFetching || busyServerId !== null}
-                  onClick={() => void listQuery.refetch()}
-                >
-                  <RefreshCwIcon className="size-3" />
-                </Button>
-              </>
-            ) : null}
-            <InfoTip label={uiText("How global MCP servers work", undefined, undefined, uiLocale)}>
-              {uiText(
-                "Cafe Code injects enabled servers into new or reopened Claude, Codex, Gemini, Grok, and local OpenCode sessions without modifying provider config files. Remote OAuth tokens and sensitive credentials stay in Cafe Code's private encrypted store and are proxied over loopback. Axiom and external OpenCode servers are not automatically attached. Running chats keep their existing MCP connections until stopped and resumed.",
-                undefined,
-                undefined,
-                uiLocale,
-              )}
-            </InfoTip>
-          </div>
-        }
-      >
-        {listQuery.isPending ? (
-          showLoading ? (
-            <div className="space-y-3 p-5">
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
+          {pageError ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive-foreground"
+            >
+              {pageError}
             </div>
-          ) : null
-        ) : listQuery.isError ? (
-          <div role="alert" className="p-5 text-xs text-destructive-foreground">
-            {uiText(
-              "Could not load global MCP servers. Refresh and try again.",
-              undefined,
-              undefined,
-              uiLocale,
-            )}
-          </div>
-        ) : !canManage ? (
-          <div className="p-5 text-xs text-muted-foreground">
-            {uiText(
-              "Only an owner connection over a secure transport can view or manage global MCP servers.",
-              undefined,
-              undefined,
-              uiLocale,
-            )}
-          </div>
-        ) : servers.length === 0 ? (
-          <p className="px-4 py-3.5 text-xs text-muted-foreground sm:px-5">
-            {uiText("No MCP servers added yet.", undefined, undefined, uiLocale)}
-          </p>
-        ) : (
-          <div className="divide-y divide-border-subtle">
-            {servers.map((server) => {
-              const busy = busyServerId === server.id;
-              const testResult = testResults[server.id];
-              const targetSummary =
-                server.transport === "http"
-                  ? server.url
-                  : [server.command, ...server.args].join(" ");
-              const enabledProviderSummary =
-                server.disabledProviders.length === 0
-                  ? uiText("All supported providers", undefined, undefined, uiLocale)
-                  : GLOBAL_MCP_PROVIDER_KINDS.filter(
-                      (kind) => !server.disabledProviders.includes(kind),
-                    )
-                      .map((kind) => providerDisplayLabel(kind, uiLocale))
-                      .join(", ");
+          ) : null}
 
-              return (
-                <SettingsRow
-                  key={server.id}
-                  title={
-                    <span className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-foreground">{server.name}</span>
-                      {oauthStatusBadge(server, uiLocale)}
-                    </span>
-                  }
-                  description={
-                    <span className="flex flex-col gap-0.5">
-                      <span className="truncate font-mono text-2xs text-muted-foreground">
-                        {targetSummary}
-                      </span>
-                      <span className="text-2xs text-subtle-foreground">
-                        {enabledProviderSummary}
-                      </span>
-                    </span>
-                  }
-                  status={
-                    server.transport === "http" && server.oauthLastError ? (
-                      <span className="text-destructive-foreground">{server.oauthLastError}</span>
-                    ) : undefined
-                  }
-                  control={
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {server.transport === "http" && server.authMode === "oauth" ? (
-                        server.oauthStatus === "connected" ? (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={busy}
-                            onClick={() => void handleDisconnectOAuth(server)}
-                          >
-                            <LogOutIcon className="size-3" />
-                            {uiText("Sign out", undefined, undefined, uiLocale)}
-                          </Button>
-                        ) : (
-                          <Button
-                            size="xs"
-                            variant="default"
-                            disabled={busy}
-                            onClick={() => void handleStartOAuth(server)}
-                          >
-                            <KeyRoundIcon className="size-3" />
-                            {uiText("Sign in", undefined, undefined, uiLocale)}
-                          </Button>
-                        )
-                      ) : null}
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() => void handleTest(server)}
-                      >
-                        {busy ? <Spinner className="size-3" /> : <WrenchIcon className="size-3" />}
-                        {uiText("Test", undefined, undefined, uiLocale)}
-                      </Button>
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={uiText(
-                          "Edit {name}",
-                          { name: server.name },
-                          undefined,
-                          uiLocale,
-                        )}
-                        disabled={busy}
-                        onClick={() => openEditDialog(server)}
-                      >
-                        <PencilIcon className="size-3.5" />
-                      </Button>
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={uiText(
-                          "Delete {name}",
-                          { name: server.name },
-                          undefined,
-                          uiLocale,
-                        )}
-                        disabled={busy}
-                        onClick={() => void handleDelete(server)}
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </Button>
-                      <Switch
-                        checked={server.enabled}
-                        disabled={busy}
-                        aria-label={uiText(
-                          "Enable {name}",
-                          { name: server.name },
-                          undefined,
-                          uiLocale,
-                        )}
-                        onCheckedChange={(checked) => void handleToggleEnabled(server, checked)}
-                      />
-                    </div>
-                  }
+          <SettingsSection
+            searchId="mcp.globalServers"
+            title={uiText("Configured servers", undefined, undefined, uiLocale)}
+            headerAction={
+              <div className="flex items-center gap-1.5">
+                {canManage ? (
+                  <>
+                    <Button size="xs" variant="outline" onClick={() => openAddDialog("http")}>
+                      <PlusIcon className="size-3" />
+                      {uiText("Add server", undefined, undefined, uiLocale)}
+                    </Button>
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                      aria-label={uiText("Refresh MCP servers", undefined, undefined, uiLocale)}
+                      disabled={listQuery.isFetching || busyServerId !== null}
+                      onClick={() => void listQuery.refetch()}
+                    >
+                      <RefreshCwIcon className="size-3" />
+                    </Button>
+                  </>
+                ) : null}
+                <InfoTip
+                  label={uiText("How global MCP servers work", undefined, undefined, uiLocale)}
                 >
-                  {testResult ? (
-                    <div className="mt-2 mb-3.5 rounded-lg border border-border-subtle bg-muted/30 px-3 py-2 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span
-                          className={
-                            testResult.status === "connected"
-                              ? "font-medium text-status-done-foreground"
-                              : "font-medium text-destructive-foreground"
-                          }
-                        >
-                          {testResult.status === "connected"
-                            ? uiText(
-                                "Connected ({count} tools)",
-                                { count: testResult.tools.length },
-                                undefined,
-                                uiLocale,
-                              )
-                            : (testResult.error ??
-                              uiText("Connection failed.", undefined, undefined, uiLocale))}
-                        </span>
-                        {testResult.status === "needs_auth" &&
-                        testResult.oauthDetected &&
-                        server.transport === "http" ? (
-                          <Button
-                            size="xs"
-                            variant="default"
-                            onClick={() => {
-                              if (server.authMode === "oauth") {
-                                void handleStartOAuth(server);
-                              } else {
-                                openEditDialog({ ...server, authMode: "oauth" });
-                              }
-                            }}
-                          >
-                            <KeyRoundIcon className="size-3" />
-                            {uiText("Sign in with OAuth", undefined, undefined, uiLocale)}
-                          </Button>
-                        ) : null}
-                      </div>
-                      {testResult.tools.length > 0 ? (
-                        <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto pr-1">
-                          {testResult.tools.map((tool) => (
-                            <li key={tool.name} className="flex items-baseline gap-2 text-2xs">
-                              <code className="shrink-0 font-mono text-foreground">
-                                {tool.name}
-                              </code>
-                              {tool.description ? (
-                                <span className="truncate text-muted-foreground">
-                                  {tool.description}
-                                </span>
-                              ) : null}
-                            </li>
-                          ))}
-                        </ul>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </SettingsRow>
-              );
-            })}
-          </div>
-        )}
-      </SettingsSection>
-
-      {/* Add / Edit Server Dialog */}
-      <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
-        <DialogPopup className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>
-              {draft.id
-                ? uiText("Edit MCP server", undefined, undefined, uiLocale)
-                : uiText("Add MCP server", undefined, undefined, uiLocale)}
-            </DialogTitle>
-            <DialogDescription>
-              {draft.id
-                ? uiText(
-                    "Shared across new and reopened Claude, Codex, Gemini, Grok, and local OpenCode chats.",
-                    undefined,
-                    undefined,
-                    uiLocale,
-                  )
-                : uiText(
-                    "Paste a remote URL, a local command, or an MCP JSON snippet.",
+                  {uiText(
+                    "Cafe Code injects enabled servers into new or reopened Claude, Codex, Gemini, Grok, and local OpenCode sessions without modifying provider config files. Remote OAuth tokens and sensitive credentials stay in Cafe Code's private encrypted store and are proxied over loopback. Axiom and external OpenCode servers are not automatically attached. Running chats keep their existing MCP connections until stopped and resumed.",
                     undefined,
                     undefined,
                     uiLocale,
                   )}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel className="space-y-4">
-            {!draft.id ? (
-              <div className="space-y-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-foreground" htmlFor="mcp-smart-input">
-                    {uiText("URL, command, or JSON", undefined, undefined, uiLocale)}
-                  </label>
-                  <Textarea
-                    id="mcp-smart-input"
-                    rows={smartInput.trim().startsWith("{") ? 6 : 2}
-                    className="font-mono text-xs"
-                    placeholder={uiText(
-                      "https://mcp.example.com/mcp or npx -y ...",
+                </InfoTip>
+              </div>
+            }
+          >
+            {listQuery.isPending ? (
+              showLoading ? (
+                <div className="space-y-3 p-5">
+                  <Skeleton className="h-12 w-full" />
+                  <Skeleton className="h-12 w-full" />
+                </div>
+              ) : null
+            ) : listQuery.isError ? (
+              <div role="alert" className="p-5 text-xs text-destructive-foreground">
+                {uiText(
+                  "Could not load global MCP servers. Refresh and try again.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )}
+              </div>
+            ) : !canManage ? (
+              <div className="p-5 text-xs text-muted-foreground">
+                {uiText(
+                  "Only an owner connection over a secure transport can view or manage global MCP servers.",
+                  undefined,
+                  undefined,
+                  uiLocale,
+                )}
+              </div>
+            ) : servers.length === 0 ? (
+              <p className="px-4 py-3.5 text-xs text-muted-foreground sm:px-5">
+                {uiText("No MCP servers added yet.", undefined, undefined, uiLocale)}
+              </p>
+            ) : (
+              <div className="divide-y divide-border-subtle">
+                {servers.map((server) => {
+                  const busy = busyServerId === server.id;
+                  const testResult = currentConnectorTest(server, testResults[server.id]);
+                  const targetSummary =
+                    server.transport === "http"
+                      ? server.url
+                      : [server.command, ...server.args].join(" ");
+                  const enabledProviderSummary =
+                    server.disabledProviders.length === 0
+                      ? uiText("All supported providers", undefined, undefined, uiLocale)
+                      : GLOBAL_MCP_PROVIDER_KINDS.filter(
+                          (kind) => !server.disabledProviders.includes(kind),
+                        )
+                          .map((kind) => providerDisplayLabel(kind, uiLocale))
+                          .join(", ");
+
+                  return (
+                    <SettingsRow
+                      key={server.id}
+                      title={
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground">{server.name}</span>
+                          {oauthStatusBadge(server, uiLocale)}
+                        </span>
+                      }
+                      description={
+                        <span className="flex flex-col gap-0.5">
+                          <span className="truncate font-mono text-2xs text-muted-foreground">
+                            {targetSummary}
+                          </span>
+                          <span className="text-2xs text-subtle-foreground">
+                            {enabledProviderSummary}
+                          </span>
+                        </span>
+                      }
+                      status={
+                        server.transport === "http" && server.oauthLastError ? (
+                          <span className="text-destructive-foreground">
+                            {server.oauthLastError}
+                          </span>
+                        ) : undefined
+                      }
+                      control={
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {server.transport === "http" && server.authMode === "oauth" ? (
+                            server.oauthStatus === "connected" ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={busy}
+                                onClick={() => void handleDisconnectOAuth(server)}
+                              >
+                                <LogOutIcon className="size-3" />
+                                {uiText("Sign out", undefined, undefined, uiLocale)}
+                              </Button>
+                            ) : (
+                              <Button
+                                size="xs"
+                                variant="default"
+                                disabled={busy}
+                                onClick={() => void handleStartOAuth(server)}
+                              >
+                                <KeyRoundIcon className="size-3" />
+                                {uiText("Sign in", undefined, undefined, uiLocale)}
+                              </Button>
+                            )
+                          ) : null}
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => void handleTest(server)}
+                          >
+                            {busy ? (
+                              <Spinner className="size-3" />
+                            ) : (
+                              <WrenchIcon className="size-3" />
+                            )}
+                            {uiText("Test", undefined, undefined, uiLocale)}
+                          </Button>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={uiText(
+                              "Edit {name}",
+                              { name: server.name },
+                              undefined,
+                              uiLocale,
+                            )}
+                            disabled={busy}
+                            onClick={() => openEditDialog(server)}
+                          >
+                            <PencilIcon className="size-3.5" />
+                          </Button>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={uiText(
+                              "Delete {name}",
+                              { name: server.name },
+                              undefined,
+                              uiLocale,
+                            )}
+                            disabled={busy}
+                            onClick={() => void handleDelete(server)}
+                          >
+                            <Trash2Icon className="size-3.5" />
+                          </Button>
+                          <Switch
+                            checked={server.enabled}
+                            disabled={busy}
+                            aria-label={uiText(
+                              "Enable {name}",
+                              { name: server.name },
+                              undefined,
+                              uiLocale,
+                            )}
+                            onCheckedChange={(checked) => void handleToggleEnabled(server, checked)}
+                          />
+                        </div>
+                      }
+                    >
+                      {testResult ? (
+                        <div className="mt-2 mb-3.5 rounded-lg border border-border-subtle bg-muted/30 px-3 py-2 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span
+                              className={
+                                testResult.status === "connected"
+                                  ? "font-medium text-status-done-foreground"
+                                  : "font-medium text-destructive-foreground"
+                              }
+                            >
+                              {testResult.status === "connected"
+                                ? uiText(
+                                    "Connected ({count} tools)",
+                                    { count: testResult.tools.length },
+                                    undefined,
+                                    uiLocale,
+                                  )
+                                : (testResult.error ??
+                                  uiText("Connection failed.", undefined, undefined, uiLocale))}
+                            </span>
+                            {testResult.status === "needs_auth" &&
+                            testResult.oauthDetected &&
+                            server.transport === "http" ? (
+                              <Button
+                                size="xs"
+                                variant="default"
+                                onClick={() => {
+                                  if (server.authMode === "oauth") {
+                                    void handleStartOAuth(server);
+                                  } else {
+                                    openEditDialog({ ...server, authMode: "oauth" });
+                                  }
+                                }}
+                              >
+                                <KeyRoundIcon className="size-3" />
+                                {uiText("Sign in with OAuth", undefined, undefined, uiLocale)}
+                              </Button>
+                            ) : null}
+                          </div>
+                          {testResult.tools.length > 0 ? (
+                            <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto pr-1">
+                              {testResult.tools.map((tool) => (
+                                <li key={tool.name} className="flex items-baseline gap-2 text-2xs">
+                                  <code className="shrink-0 font-mono text-foreground">
+                                    {tool.name}
+                                  </code>
+                                  {tool.description ? (
+                                    <span className="truncate text-muted-foreground">
+                                      {tool.description}
+                                    </span>
+                                  ) : null}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </SettingsRow>
+                  );
+                })}
+              </div>
+            )}
+          </SettingsSection>
+        </SettingsPageContainer>
+      ) : null}
+
+      {/* The same editor owns validation, OAuth and save in both entry points. */}
+      <Dialog
+        open={Boolean(picker) || editorOpen}
+        onOpenChange={(open) => {
+          if (!open) closeEditor();
+        }}
+      >
+        <DialogPopup className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {picker && !draft.id
+                ? uiText("Connectors", undefined, undefined, uiLocale)
+                : draft.id
+                  ? uiText("Edit MCP server", undefined, undefined, uiLocale)
+                  : uiText("Add MCP server", undefined, undefined, uiLocale)}
+            </DialogTitle>
+            <DialogDescription>
+              {picker && !editorOpen
+                ? uiText(
+                    "MCP servers · {provider}",
+                    { provider: picker.displayName },
+                    undefined,
+                    uiLocale,
+                  )
+                : draft.id
+                  ? uiText(
+                      "Shared across new and reopened Claude, Codex, Gemini, Grok, and local OpenCode chats.",
+                      undefined,
+                      undefined,
+                      uiLocale,
+                    )
+                  : uiText(
+                      "Paste a remote URL, a local command, or an MCP JSON snippet.",
                       undefined,
                       undefined,
                       uiLocale,
                     )}
-                    value={smartInput}
-                    onChange={(event) => handleSmartInputChange(event.target.value)}
-                  />
-                  {smartParsed && smartParsed.kind !== "empty" ? (
-                    <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
-                      {smartParsed.kind === "invalid" ? (
-                        <span className="text-destructive-foreground">{smartParsed.error}</span>
-                      ) : smartParsed.kind === "http" ? (
-                        probeState.status === "probing" && probeState.url === smartParsed.url ? (
-                          <>
-                            <Spinner className="size-3" />
-                            <span>
-                              {uiText("Detecting server...", undefined, undefined, uiLocale)}
-                            </span>
-                          </>
-                        ) : probeState.status === "done" && probeState.url === smartParsed.url ? (
-                          probeState.result.oauthDetected ? (
-                            <>
-                              <GlobeIcon className="size-3 text-status-done-foreground" />
-                              <span>
-                                {uiText(
-                                  "Remote HTTP · OAuth 2.1 sign-in detected",
-                                  undefined,
-                                  undefined,
-                                  uiLocale,
-                                )}
-                              </span>
-                            </>
-                          ) : probeState.result.reachable &&
-                            probeState.result.authMode === "none" ? (
-                            <>
-                              <GlobeIcon className="size-3 text-status-done-foreground" />
-                              <span>
-                                {uiText(
-                                  "Remote HTTP · Ready (no sign-in required)",
-                                  undefined,
-                                  undefined,
-                                  uiLocale,
-                                )}
-                              </span>
-                            </>
-                          ) : probeState.result.reachable &&
-                            probeState.result.authMode === "headers" ? (
-                            <>
-                              <KeyRoundIcon className="size-3" />
-                              <span>
-                                {uiText(
-                                  "Remote HTTP · API key or header required",
-                                  undefined,
-                                  undefined,
-                                  uiLocale,
-                                )}
-                              </span>
-                            </>
-                          ) : (
-                            <>
-                              <GlobeIcon className="size-3" />
-                              <span>
-                                {uiText(
-                                  "Remote HTTP · Could not reach server yet",
-                                  undefined,
-                                  undefined,
-                                  uiLocale,
-                                )}
-                              </span>
-                            </>
-                          )
-                        ) : (
-                          <>
-                            <GlobeIcon className="size-3" />
-                            <span>{uiText("Remote HTTP", undefined, undefined, uiLocale)}</span>
-                          </>
-                        )
-                      ) : smartParsed.kind === "stdio" ? (
-                        <>
-                          <TerminalIcon className="size-3" />
-                          <span>
-                            {smartParsed.env.length > 0
-                              ? uiText(
-                                  "Local stdio · {count} env vars detected",
-                                  { count: smartParsed.env.length },
-                                  undefined,
-                                  uiLocale,
-                                )
-                              : uiText("Local stdio", undefined, undefined, uiLocale)}
-                          </span>
-                        </>
-                      ) : (
-                        <span>
-                          {uiText(
-                            "JSON · {count, plural, one {# server} other {# servers}} detected",
-                            { count: smartParsed.drafts.length },
+            </DialogDescription>
+            {picker && canManage && !draft.id ? (
+              <ConnectorTabs
+                tab={currentTab}
+                select={selectTab}
+                disabled={saving || busyServerId !== null}
+              />
+            ) : null}
+          </DialogHeader>
+          {picker && !editorOpen ? (
+            <DialogPanel>
+              {pageError ? (
+                <p role="alert" className="text-xs text-destructive-foreground">
+                  {pageError}
+                </p>
+              ) : null}
+              <ConnectorList
+                key={tab}
+                context={picker}
+                tab={tab}
+                servers={servers}
+                selection={listQuery.data?.sessionSelection}
+                results={testResults}
+                busy={busyServerId}
+                open={(url) => (url ? openAddDialog("http", url) : selectTab("browse"))}
+                edit={openEditDialog}
+                signIn={(server) => void handleStartOAuth(server)}
+                test={(server) => void handleTest(server)}
+                refresh={() => void listQuery.refetch()}
+                loading={listQuery.isPending}
+                error={listQuery.isError}
+                canManage={canManage}
+              />
+            </DialogPanel>
+          ) : (
+            <>
+              <DialogPanel className="space-y-4">
+                <fieldset className="min-w-0 space-y-4" disabled={saving || hasImportResults}>
+                  {!draft.id ? (
+                    <div className="space-y-3">
+                      <div className="space-y-1.5">
+                        <label
+                          className="text-xs font-medium text-foreground"
+                          htmlFor="mcp-smart-input"
+                        >
+                          {uiText("URL, command, or JSON", undefined, undefined, uiLocale)}
+                        </label>
+                        <Textarea
+                          id="mcp-smart-input"
+                          rows={smartInput.trim().startsWith("{") ? 6 : 2}
+                          className="font-mono text-xs"
+                          placeholder={uiText(
+                            "https://mcp.example.com/mcp or npx -y ...",
+                            undefined,
                             undefined,
                             uiLocale,
                           )}
-                        </span>
-                      )}
-                    </div>
-                  ) : null}
-                </div>
-
-                {smartParsed?.kind === "json" && smartParsed.drafts.length > 1 ? (
-                  <ul className="divide-y divide-border-subtle rounded-lg border border-border-subtle bg-muted/30">
-                    {smartParsed.drafts.map((item) => (
-                      <li
-                        key={item.name}
-                        className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
-                      >
-                        <span className="font-medium text-foreground">{item.name}</span>
-                        <span className="truncate font-mono text-2xs text-muted-foreground">
-                          {item.transport === "http"
-                            ? item.url
-                            : [item.command, ...item.args].join(" ")}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-
-                {smartParsed &&
-                (smartParsed.kind === "http" ||
-                  smartParsed.kind === "stdio" ||
-                  (smartParsed.kind === "json" && smartParsed.drafts.length === 1)) ? (
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-foreground" htmlFor="mcp-name">
-                      {uiText("Server name", undefined, undefined, uiLocale)}
-                    </label>
-                    <Input
-                      id="mcp-name"
-                      placeholder={uiText(
-                        "my-server",
-                        undefined,
-                        "example MCP server name",
-                        uiLocale,
-                      )}
-                      value={draft.name}
-                      onChange={(event) => {
-                        setNameEdited(true);
-                        setDraft((prev) => ({ ...prev, name: event.target.value }));
-                      }}
-                    />
-                  </div>
-                ) : null}
-
-                {!showAdvanced &&
-                smartParsed?.kind === "http" &&
-                draft.authMode === "headers" &&
-                draft.headers.length > 0 ? (
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-foreground" htmlFor="mcp-quick-auth">
-                      {uiText("Authorization header", undefined, undefined, uiLocale)}
-                    </label>
-                    <Input
-                      id="mcp-quick-auth"
-                      type="password"
-                      className="font-mono text-xs"
-                      placeholder={uiText("Bearer ...", undefined, "HTTP header value", uiLocale)}
-                      value={draft.headers[0]?.value ?? ""}
-                      onChange={(event) => {
-                        const nextValue = event.target.value;
-                        setDraft((prev) => ({
-                          ...prev,
-                          headers: prev.headers.map((item, i) =>
-                            i === 0 ? { ...item, value: nextValue } : item,
-                          ),
-                        }));
-                      }}
-                    />
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-foreground" htmlFor="mcp-name">
-                    {uiText("Server name", undefined, undefined, uiLocale)}
-                  </label>
-                  <Input
-                    id="mcp-name"
-                    placeholder={uiText(
-                      "my-server",
-                      undefined,
-                      "example MCP server name",
-                      uiLocale,
-                    )}
-                    value={draft.name}
-                    onChange={(event) =>
-                      setDraft((prev) => ({ ...prev, name: event.target.value }))
-                    }
-                  />
-                </div>
-                {draft.transport === "http" ? (
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-foreground" htmlFor="mcp-url">
-                      {uiText("Endpoint URL", undefined, undefined, uiLocale)}
-                    </label>
-                    <Input
-                      id="mcp-url"
-                      placeholder="https://mcp.example.com/mcp"
-                      value={draft.url}
-                      onChange={(event) =>
-                        setDraft((prev) => ({ ...prev, url: event.target.value }))
-                      }
-                    />
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-foreground" htmlFor="mcp-command">
-                        {uiText("Command", undefined, undefined, uiLocale)}
-                      </label>
-                      <Input
-                        id="mcp-command"
-                        placeholder={uiText("npx", undefined, "example command", uiLocale)}
-                        className="font-mono text-xs"
-                        value={draft.command}
-                        onChange={(event) =>
-                          setDraft((prev) => ({ ...prev, command: event.target.value }))
-                        }
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-foreground" htmlFor="mcp-args">
-                        {uiText(
-                          "Arguments (one per line or JSON array)",
-                          undefined,
-                          undefined,
-                          uiLocale,
-                        )}
-                      </label>
-                      <Textarea
-                        id="mcp-args"
-                        rows={3}
-                        className="font-mono text-xs"
-                        placeholder={uiText(
-                          "-y\n@modelcontextprotocol/server-filesystem",
-                          undefined,
-                          "example stdio args",
-                          uiLocale,
-                        )}
-                        value={draft.argsText}
-                        onChange={(event) =>
-                          setDraft((prev) => ({ ...prev, argsText: event.target.value }))
-                        }
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Collapsible Advanced options */}
-            <div className="border-t border-border-subtle pt-2.5">
-              <button
-                type="button"
-                className="flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
-                aria-expanded={showAdvanced}
-                onClick={() => setShowAdvanced((prev) => !prev)}
-              >
-                {showAdvanced ? (
-                  <ChevronDownIcon className="size-3.5" />
-                ) : (
-                  <ChevronRightIcon className="size-3.5" />
-                )}
-                {uiText("Advanced", undefined, undefined, uiLocale)}
-              </button>
-
-              {showAdvanced ? (
-                <div className="mt-3 space-y-4">
-                  {!(smartParsed?.kind === "json" && smartParsed.drafts.length > 1) ? (
-                    draft.transport === "http" ? (
-                      <div className="space-y-3">
-                        <div className="space-y-1.5">
-                          <span className="text-xs font-medium text-foreground">
-                            {uiText("Authentication", undefined, undefined, uiLocale)}
-                          </span>
-                          <div className="inline-flex w-full rounded-lg bg-muted p-0.5">
-                            {(
-                              [
-                                ["oauth", uiText("OAuth 2.1", undefined, undefined, uiLocale)],
-                                [
-                                  "headers",
-                                  uiText("API key / Headers", undefined, undefined, uiLocale),
-                                ],
-                                ["none", uiText("None", undefined, undefined, uiLocale)],
-                              ] as const
-                            ).map(([mode, label]) => (
-                              <button
-                                key={mode}
-                                type="button"
-                                className={
-                                  draft.authMode === mode
-                                    ? "flex-1 rounded-md bg-background px-2.5 py-1 text-xs font-medium text-foreground shadow-xs"
-                                    : "flex-1 rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground"
-                                }
-                                onClick={() => {
-                                  setAuthEdited(true);
-                                  setDraft((prev) => ({ ...prev, authMode: mode }));
-                                }}
-                              >
-                                {label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {draft.authMode === "oauth" ? (
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <div className="space-y-1">
-                              <label
-                                className="text-xs text-muted-foreground"
-                                htmlFor="mcp-oauth-client-id"
-                              >
-                                {uiText(
-                                  "OAuth client ID (optional)",
-                                  undefined,
-                                  undefined,
-                                  uiLocale,
-                                )}
-                              </label>
-                              <Input
-                                id="mcp-oauth-client-id"
-                                placeholder={uiText(
-                                  "Auto (Dynamic registration)",
-                                  undefined,
-                                  undefined,
-                                  uiLocale,
-                                )}
-                                value={draft.oauthClientId}
-                                onChange={(event) =>
-                                  setDraft((prev) => ({
-                                    ...prev,
-                                    oauthClientId: event.target.value,
-                                  }))
-                                }
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <label
-                                className="text-xs text-muted-foreground"
-                                htmlFor="mcp-oauth-scope"
-                              >
-                                {uiText("OAuth scope (optional)", undefined, undefined, uiLocale)}
-                              </label>
-                              <Input
-                                id="mcp-oauth-scope"
-                                placeholder={uiText(
-                                  "Auto-discovered",
-                                  undefined,
-                                  undefined,
-                                  uiLocale,
-                                )}
-                                value={draft.oauthScope}
-                                onChange={(event) =>
-                                  setDraft((prev) => ({ ...prev, oauthScope: event.target.value }))
-                                }
-                              />
-                            </div>
-                          </div>
-                        ) : null}
-
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-medium text-foreground">
-                              {uiText("HTTP headers", undefined, undefined, uiLocale)}
-                            </span>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              onClick={() =>
-                                setDraft((prev) => ({
-                                  ...prev,
-                                  headers: [
-                                    ...prev.headers,
-                                    {
-                                      id: `h-${Date.now()}-${prev.headers.length}`,
-                                      name:
-                                        prev.headers.length === 0 && prev.authMode === "headers"
-                                          ? "Authorization"
-                                          : "",
-                                      value: "",
-                                      sensitive: true,
-                                    },
-                                  ],
-                                }))
-                              }
-                            >
-                              <PlusIcon className="size-3" />
-                              {uiText("Add header", undefined, undefined, uiLocale)}
-                            </Button>
-                          </div>
-                          {draft.headers.map((row, idx) => (
-                            <div key={row.id} className="flex items-center gap-1.5">
-                              <Input
-                                placeholder={uiText(
-                                  "Authorization",
-                                  undefined,
-                                  "HTTP header name",
-                                  uiLocale,
-                                )}
-                                className="w-36 font-mono text-xs"
-                                value={row.name}
-                                onChange={(event) => {
-                                  const nextName = event.target.value;
-                                  setDraft((prev) => ({
-                                    ...prev,
-                                    headers: prev.headers.map((item, i) =>
-                                      i === idx
-                                        ? {
-                                            ...item,
-                                            name: nextName,
-                                            sensitive: item.valueRedacted
-                                              ? true
-                                              : looksSensitiveKey(nextName) || item.sensitive,
-                                          }
-                                        : item,
-                                    ),
-                                  }));
-                                }}
-                              />
-                              <Input
-                                type={row.sensitive ? "password" : "text"}
-                                placeholder={
-                                  row.valueRedacted
-                                    ? uiText(
-                                        "Saved (leave blank to keep)",
+                          value={smartInput}
+                          onChange={(event) => handleSmartInputChange(event.target.value)}
+                        />
+                        {smartParsed && smartParsed.kind !== "empty" ? (
+                          <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
+                            {smartParsed.kind === "invalid" ? (
+                              <span className="text-destructive-foreground">
+                                {smartParsed.error}
+                              </span>
+                            ) : smartParsed.kind === "http" ? (
+                              probeState.status === "probing" &&
+                              probeState.url === smartParsed.url ? (
+                                <>
+                                  <Spinner className="size-3" />
+                                  <span>
+                                    {uiText("Detecting server...", undefined, undefined, uiLocale)}
+                                  </span>
+                                </>
+                              ) : probeState.status === "done" &&
+                                probeState.url === smartParsed.url ? (
+                                probeState.result.oauthDetected ? (
+                                  <>
+                                    <GlobeIcon className="size-3 text-status-done-foreground" />
+                                    <span>
+                                      {uiText(
+                                        "Remote HTTP · OAuth 2.1 sign-in detected",
                                         undefined,
                                         undefined,
                                         uiLocale,
+                                      )}
+                                    </span>
+                                  </>
+                                ) : probeState.result.reachable &&
+                                  probeState.result.authMode === "none" ? (
+                                  <>
+                                    <GlobeIcon className="size-3 text-status-done-foreground" />
+                                    <span>
+                                      {uiText(
+                                        "Remote HTTP · Ready (no sign-in required)",
+                                        undefined,
+                                        undefined,
+                                        uiLocale,
+                                      )}
+                                    </span>
+                                  </>
+                                ) : probeState.result.reachable &&
+                                  probeState.result.authMode === "headers" ? (
+                                  <>
+                                    <KeyRoundIcon className="size-3" />
+                                    <span>
+                                      {uiText(
+                                        "Remote HTTP · API key or header required",
+                                        undefined,
+                                        undefined,
+                                        uiLocale,
+                                      )}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <GlobeIcon className="size-3" />
+                                    <span>
+                                      {uiText(
+                                        "Remote HTTP · Could not reach server yet",
+                                        undefined,
+                                        undefined,
+                                        uiLocale,
+                                      )}
+                                    </span>
+                                  </>
+                                )
+                              ) : (
+                                <>
+                                  <GlobeIcon className="size-3" />
+                                  <span>
+                                    {uiText("Remote HTTP", undefined, undefined, uiLocale)}
+                                  </span>
+                                </>
+                              )
+                            ) : smartParsed.kind === "stdio" ? (
+                              <>
+                                <TerminalIcon className="size-3" />
+                                <span>
+                                  {smartParsed.env.length > 0
+                                    ? uiText(
+                                        "Local stdio · {count} env vars detected",
+                                        { count: smartParsed.env.length },
+                                        undefined,
+                                        uiLocale,
                                       )
-                                    : uiText("Bearer ...", undefined, "HTTP header value", uiLocale)
-                                }
-                                className="flex-1 font-mono text-xs"
-                                value={row.value}
-                                onChange={(event) => {
-                                  const nextValue = event.target.value;
-                                  setDraft((prev) => ({
-                                    ...prev,
-                                    headers: prev.headers.map((item, i) =>
-                                      i === idx ? { ...item, value: nextValue } : item,
-                                    ),
-                                  }));
-                                }}
-                              />
-                              <label className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
-                                <input
-                                  type="checkbox"
-                                  checked={row.sensitive}
-                                  onChange={(event) => {
-                                    const checked = event.target.checked;
-                                    setDraft((prev) => ({
-                                      ...prev,
-                                      headers: prev.headers.map((item, i) =>
-                                        i === idx
-                                          ? {
-                                              ...item,
-                                              sensitive: checked,
-                                              ...(checked ? {} : { valueRedacted: false }),
-                                            }
-                                          : item,
-                                      ),
-                                    }));
-                                  }}
-                                />
-                                {uiText("Secret", undefined, undefined, uiLocale)}
-                              </label>
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={uiText("Remove header", undefined, undefined, uiLocale)}
-                                onClick={() =>
-                                  setDraft((prev) => ({
-                                    ...prev,
-                                    headers: prev.headers.filter((_, i) => i !== idx),
-                                  }))
-                                }
-                              >
-                                <Trash2Icon className="size-3.5" />
-                              </Button>
-                            </div>
-                          ))}
-                        </div>
+                                    : uiText("Local stdio", undefined, undefined, uiLocale)}
+                                </span>
+                              </>
+                            ) : (
+                              <span>
+                                {uiText(
+                                  "Setup · {count, plural, one {# server} other {# servers}} detected",
+                                  { count: smartParsed.drafts.length },
+                                  undefined,
+                                  uiLocale,
+                                )}
+                              </span>
+                            )}
+                          </div>
+                        ) : null}
                       </div>
-                    ) : (
-                      <div className="space-y-3">
-                        {!draft.id ? (
+
+                      {smartParsed?.kind === "json" && smartParsed.drafts.length === 1 ? (
+                        <div className="rounded-lg bg-muted/45 px-3 py-2 text-xs break-all text-muted-foreground">
+                          {draft.transport === "http" ? (
+                            <>
+                              <GlobeIcon className="mr-2 inline size-3.5" />
+                              {new URL(draft.url).host}
+                            </>
+                          ) : (
+                            <>
+                              <TerminalIcon className="mr-2 inline size-3.5" />
+                              {draft.command}
+                            </>
+                          )}
+                        </div>
+                      ) : null}
+                      {smartParsed?.kind === "json" && smartParsed.drafts.length > 1 ? (
+                        <ul className="divide-y divide-border-subtle rounded-lg border border-border-subtle bg-muted/30">
+                          {smartParsed.drafts.map((item, index) => (
+                            <li
+                              key={item.name}
+                              className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                            >
+                              <span className="font-medium text-foreground">{item.name}</span>
+                              <span className="truncate font-mono text-2xs text-muted-foreground">
+                                {importStatus[index] === "saved"
+                                  ? uiText("Saved", undefined, undefined, uiLocale)
+                                  : importStatus[index] === "unconfirmed"
+                                    ? uiText("Unconfirmed", undefined, undefined, uiLocale)
+                                    : hasImportResults
+                                      ? uiText("Not attempted", undefined, undefined, uiLocale)
+                                      : item.transport === "http"
+                                        ? new URL(item.url).host
+                                        : item.command}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+
+                      {smartParsed &&
+                      (smartParsed.kind === "http" ||
+                        smartParsed.kind === "stdio" ||
+                        (smartParsed.kind === "json" && smartParsed.drafts.length === 1)) ? (
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-medium text-foreground" htmlFor="mcp-name">
+                            {uiText("Server name", undefined, undefined, uiLocale)}
+                          </label>
+                          <Input
+                            id="mcp-name"
+                            placeholder={uiText(
+                              "my-server",
+                              undefined,
+                              "example MCP server name",
+                              uiLocale,
+                            )}
+                            value={draft.name}
+                            onChange={(event) => {
+                              setNameEdited(true);
+                              setDraft((prev) => ({ ...prev, name: event.target.value }));
+                            }}
+                          />
+                        </div>
+                      ) : null}
+
+                      {!showAdvanced &&
+                      smartParsed?.kind === "http" &&
+                      draft.authMode === "headers" &&
+                      draft.headers.length > 0 ? (
+                        <div className="space-y-1.5">
+                          <label
+                            className="text-xs font-medium text-foreground"
+                            htmlFor="mcp-quick-auth"
+                          >
+                            {uiText("Authorization header", undefined, undefined, uiLocale)}
+                          </label>
+                          <Input
+                            id="mcp-quick-auth"
+                            type="password"
+                            className="font-mono text-xs"
+                            placeholder={uiText(
+                              "Bearer ...",
+                              undefined,
+                              "HTTP header value",
+                              uiLocale,
+                            )}
+                            value={draft.headers[0]?.value ?? ""}
+                            onChange={(event) => {
+                              const nextValue = event.target.value;
+                              setDraft((prev) => ({
+                                ...prev,
+                                headers: prev.headers.map((item, i) =>
+                                  i === 0 ? { ...item, value: nextValue } : item,
+                                ),
+                              }));
+                            }}
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-medium text-foreground" htmlFor="mcp-name">
+                          {uiText("Server name", undefined, undefined, uiLocale)}
+                        </label>
+                        <Input
+                          id="mcp-name"
+                          placeholder={uiText(
+                            "my-server",
+                            undefined,
+                            "example MCP server name",
+                            uiLocale,
+                          )}
+                          value={draft.name}
+                          onChange={(event) =>
+                            setDraft((prev) => ({ ...prev, name: event.target.value }))
+                          }
+                        />
+                      </div>
+                      {draft.transport === "http" ? (
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-medium text-foreground" htmlFor="mcp-url">
+                            {uiText("Endpoint URL", undefined, undefined, uiLocale)}
+                          </label>
+                          <Input
+                            id="mcp-url"
+                            placeholder="https://mcp.example.com/mcp"
+                            value={draft.url}
+                            onChange={(event) =>
+                              setDraft((prev) => ({ ...prev, url: event.target.value }))
+                            }
+                          />
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          <div className="space-y-1.5">
+                            <label
+                              className="text-xs font-medium text-foreground"
+                              htmlFor="mcp-command"
+                            >
+                              {uiText("Command", undefined, undefined, uiLocale)}
+                            </label>
+                            <Input
+                              id="mcp-command"
+                              placeholder={uiText("npx", undefined, "example command", uiLocale)}
+                              className="font-mono text-xs"
+                              value={draft.command}
+                              onChange={(event) =>
+                                setDraft((prev) => ({ ...prev, command: event.target.value }))
+                              }
+                            />
+                          </div>
                           <div className="space-y-1.5">
                             <label
                               className="text-xs font-medium text-foreground"
@@ -1589,156 +1537,53 @@ export function GlobalMcpSettings() {
                               id="mcp-args"
                               rows={3}
                               className="font-mono text-xs"
+                              placeholder={uiText(
+                                "-y\n@modelcontextprotocol/server-filesystem",
+                                undefined,
+                                "example stdio args",
+                                uiLocale,
+                              )}
                               value={draft.argsText}
                               onChange={(event) =>
                                 setDraft((prev) => ({ ...prev, argsText: event.target.value }))
                               }
                             />
                           </div>
-                        ) : null}
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-medium text-foreground">
-                              {uiText("Environment variables", undefined, undefined, uiLocale)}
-                            </span>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              onClick={() =>
-                                setDraft((prev) => ({
-                                  ...prev,
-                                  env: [
-                                    ...prev.env,
-                                    {
-                                      id: `e-${Date.now()}-${prev.env.length}`,
-                                      name: "",
-                                      value: "",
-                                      sensitive: true,
-                                    },
-                                  ],
-                                }))
-                              }
-                            >
-                              <PlusIcon className="size-3" />
-                              {uiText("Add variable", undefined, undefined, uiLocale)}
-                            </Button>
-                          </div>
-                          {draft.env.map((row, idx) => (
-                            <div key={row.id} className="flex items-center gap-1.5">
-                              <Input
-                                placeholder={uiText(
-                                  "API_TOKEN",
-                                  undefined,
-                                  "example env var",
-                                  uiLocale,
-                                )}
-                                className="w-36 font-mono text-xs"
-                                value={row.name}
-                                onChange={(event) => {
-                                  const nextName = event.target.value;
-                                  setDraft((prev) => ({
-                                    ...prev,
-                                    env: prev.env.map((item, i) =>
-                                      i === idx
-                                        ? {
-                                            ...item,
-                                            name: nextName,
-                                            sensitive: item.valueRedacted
-                                              ? true
-                                              : looksSensitiveKey(nextName) || item.sensitive,
-                                          }
-                                        : item,
-                                    ),
-                                  }));
-                                }}
-                              />
-                              <Input
-                                type={row.sensitive ? "password" : "text"}
-                                placeholder={
-                                  row.valueRedacted
-                                    ? uiText(
-                                        "Saved (leave blank to keep)",
-                                        undefined,
-                                        undefined,
-                                        uiLocale,
-                                      )
-                                    : uiText("Value", undefined, undefined, uiLocale)
-                                }
-                                className="flex-1 font-mono text-xs"
-                                value={row.value}
-                                onChange={(event) => {
-                                  const nextValue = event.target.value;
-                                  setDraft((prev) => ({
-                                    ...prev,
-                                    env: prev.env.map((item, i) =>
-                                      i === idx ? { ...item, value: nextValue } : item,
-                                    ),
-                                  }));
-                                }}
-                              />
-                              <label className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
-                                <input
-                                  type="checkbox"
-                                  checked={row.sensitive}
-                                  onChange={(event) => {
-                                    const checked = event.target.checked;
-                                    setDraft((prev) => ({
-                                      ...prev,
-                                      env: prev.env.map((item, i) =>
-                                        i === idx
-                                          ? {
-                                              ...item,
-                                              sensitive: checked,
-                                              ...(checked ? {} : { valueRedacted: false }),
-                                            }
-                                          : item,
-                                      ),
-                                    }));
-                                  }}
-                                />
-                                {uiText("Secret", undefined, undefined, uiLocale)}
-                              </label>
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={uiText(
-                                  "Remove variable",
-                                  undefined,
-                                  undefined,
-                                  uiLocale,
-                                )}
-                                onClick={() =>
-                                  setDraft((prev) => ({
-                                    ...prev,
-                                    env: prev.env.filter((_, i) => i !== idx),
-                                  }))
-                                }
-                              >
-                                <Trash2Icon className="size-3.5" />
-                              </Button>
-                            </div>
-                          ))}
                         </div>
-                      </div>
-                    )
-                  ) : null}
+                      )}
+                    </div>
+                  )}
 
                   <div className="space-y-1.5 border-t border-border-subtle pt-3">
                     <span className="text-xs font-medium text-foreground">
                       {uiText("Enabled providers", undefined, undefined, uiLocale)}
                     </span>
-                    <div className="flex flex-wrap gap-3">
+                    {draft.id && (
+                      <label className="flex items-center justify-between gap-3 py-1.5 text-xs">
+                        {uiText(
+                          "Enable this server for all chats on the selected providers",
+                          undefined,
+                          undefined,
+                          uiLocale,
+                        )}
+                        <Switch
+                          checked={draft.enabled}
+                          disabled={saving}
+                          onCheckedChange={(enabled) => setDraft((prev) => ({ ...prev, enabled }))}
+                        />
+                      </label>
+                    )}
+                    <div className="flex flex-wrap gap-1.5">
                       {GLOBAL_MCP_PROVIDER_KINDS.map((kind) => {
                         const checked = !draft.disabledProviders.includes(kind);
                         return (
                           <label
                             key={kind}
-                            className="flex items-center gap-1.5 text-xs text-foreground"
+                            className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle px-2 py-1.5 text-xs text-muted-foreground has-checked:border-primary/40 has-checked:bg-primary/10 has-checked:text-foreground"
                           >
                             <input
                               type="checkbox"
+                              className="size-3 accent-primary"
                               checked={checked}
                               onChange={(event) => {
                                 const nextChecked = event.target.checked;
@@ -1756,49 +1601,481 @@ export function GlobalMcpSettings() {
                       })}
                     </div>
                   </div>
-                </div>
-              ) : null}
-            </div>
-
-            {editorError ? (
-              <p role="alert" className="text-xs text-destructive-foreground">
-                {editorError}
-              </p>
-            ) : null}
-          </DialogPanel>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={saving}
-              onClick={() => setEditorOpen(false)}
-            >
-              {uiText("Cancel", undefined, undefined, uiLocale)}
-            </Button>
-            <Button
-              type="button"
-              disabled={saving || (!draft.id && smartParsed?.kind === "empty")}
-              onClick={() => void handleSave()}
-            >
-              {saving ? <Spinner className="size-3.5" /> : <PlugIcon className="size-3.5" />}
-              {draft.id
-                ? uiText("Save", undefined, undefined, uiLocale)
-                : smartParsed?.kind === "json" && smartParsed.drafts.length > 1
-                  ? uiText(
-                      "Import {count} servers",
-                      { count: smartParsed.drafts.length },
+                  <p className="text-xs text-muted-foreground">
+                    {uiText(
+                      "Applies to new sessions across all chats on the selected providers.",
+                      undefined,
                       undefined,
                       uiLocale,
-                    )
-                  : smartParsed?.kind === "http" &&
-                      draft.authMode === "oauth" &&
-                      probeState.status === "done" &&
-                      probeState.url === smartParsed.url &&
-                      probeState.result.oauthDetected
-                    ? uiText("Add & sign in", undefined, undefined, uiLocale)
-                    : uiText("Add server", undefined, undefined, uiLocale)}
-            </Button>
-          </DialogFooter>
+                    )}
+                  </p>
+                  {/* Collapsible Advanced options */}
+                  <div className="border-t border-border-subtle pt-2.5">
+                    <button
+                      type="button"
+                      className="flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                      aria-expanded={showAdvanced}
+                      onClick={() => setShowAdvanced((prev) => !prev)}
+                    >
+                      {showAdvanced ? (
+                        <ChevronDownIcon className="size-3.5" />
+                      ) : (
+                        <ChevronRightIcon className="size-3.5" />
+                      )}
+                      {uiText("Advanced", undefined, undefined, uiLocale)}
+                    </button>
+
+                    {showAdvanced ? (
+                      <div className="mt-3 space-y-4">
+                        {!(smartParsed?.kind === "json" && smartParsed.drafts.length > 1) ? (
+                          draft.transport === "http" ? (
+                            <div className="space-y-3">
+                              <div className="space-y-1.5">
+                                <span className="text-xs font-medium text-foreground">
+                                  {uiText("Authentication", undefined, undefined, uiLocale)}
+                                </span>
+                                <div className="inline-flex w-full rounded-lg bg-muted p-0.5">
+                                  {(
+                                    [
+                                      [
+                                        "oauth",
+                                        uiText("OAuth 2.1", undefined, undefined, uiLocale),
+                                      ],
+                                      [
+                                        "headers",
+                                        uiText("API key / Headers", undefined, undefined, uiLocale),
+                                      ],
+                                      ["none", uiText("None", undefined, undefined, uiLocale)],
+                                    ] as const
+                                  ).map(([mode, label]) => (
+                                    <button
+                                      key={mode}
+                                      type="button"
+                                      className={
+                                        draft.authMode === mode
+                                          ? "flex-1 rounded-md bg-background px-2.5 py-1 text-xs font-medium text-foreground shadow-xs"
+                                          : "flex-1 rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground"
+                                      }
+                                      onClick={() => {
+                                        setAuthEdited(true);
+                                        setDraft((prev) => ({ ...prev, authMode: mode }));
+                                      }}
+                                    >
+                                      {label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              {draft.authMode === "oauth" ? (
+                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                  <div className="space-y-1">
+                                    <label
+                                      className="text-xs text-muted-foreground"
+                                      htmlFor="mcp-oauth-client-id"
+                                    >
+                                      {uiText(
+                                        "OAuth client ID (optional)",
+                                        undefined,
+                                        undefined,
+                                        uiLocale,
+                                      )}
+                                    </label>
+                                    <Input
+                                      id="mcp-oauth-client-id"
+                                      placeholder={uiText(
+                                        "Auto (Dynamic registration)",
+                                        undefined,
+                                        undefined,
+                                        uiLocale,
+                                      )}
+                                      value={draft.oauthClientId}
+                                      onChange={(event) =>
+                                        setDraft((prev) => ({
+                                          ...prev,
+                                          oauthClientId: event.target.value,
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                  <div className="space-y-1">
+                                    <label
+                                      className="text-xs text-muted-foreground"
+                                      htmlFor="mcp-oauth-scope"
+                                    >
+                                      {uiText(
+                                        "OAuth scope (optional)",
+                                        undefined,
+                                        undefined,
+                                        uiLocale,
+                                      )}
+                                    </label>
+                                    <Input
+                                      id="mcp-oauth-scope"
+                                      placeholder={uiText(
+                                        "Auto-discovered",
+                                        undefined,
+                                        undefined,
+                                        uiLocale,
+                                      )}
+                                      value={draft.oauthScope}
+                                      onChange={(event) =>
+                                        setDraft((prev) => ({
+                                          ...prev,
+                                          oauthScope: event.target.value,
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                </div>
+                              ) : null}
+
+                              <div className="space-y-2">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-xs font-medium text-foreground">
+                                    {uiText("HTTP headers", undefined, undefined, uiLocale)}
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="outline"
+                                    onClick={() =>
+                                      setDraft((prev) => ({
+                                        ...prev,
+                                        headers: [
+                                          ...prev.headers,
+                                          {
+                                            id: `h-${Date.now()}-${prev.headers.length}`,
+                                            name:
+                                              prev.headers.length === 0 &&
+                                              prev.authMode === "headers"
+                                                ? "Authorization"
+                                                : "",
+                                            value: "",
+                                            sensitive: true,
+                                          },
+                                        ],
+                                      }))
+                                    }
+                                  >
+                                    <PlusIcon className="size-3" />
+                                    {uiText("Add header", undefined, undefined, uiLocale)}
+                                  </Button>
+                                </div>
+                                {draft.headers.map((row, idx) => (
+                                  <div key={row.id} className="flex items-center gap-1.5">
+                                    <Input
+                                      placeholder={uiText(
+                                        "Authorization",
+                                        undefined,
+                                        "HTTP header name",
+                                        uiLocale,
+                                      )}
+                                      className="w-36 font-mono text-xs"
+                                      value={row.name}
+                                      onChange={(event) => {
+                                        const nextName = event.target.value;
+                                        setDraft((prev) => ({
+                                          ...prev,
+                                          headers: prev.headers.map((item, i) =>
+                                            i === idx
+                                              ? {
+                                                  ...item,
+                                                  name: nextName,
+                                                  sensitive: item.valueRedacted
+                                                    ? true
+                                                    : looksSensitiveKey(nextName) || item.sensitive,
+                                                }
+                                              : item,
+                                          ),
+                                        }));
+                                      }}
+                                    />
+                                    <Input
+                                      type={row.sensitive ? "password" : "text"}
+                                      placeholder={
+                                        row.valueRedacted
+                                          ? uiText(
+                                              "Saved (leave blank to keep)",
+                                              undefined,
+                                              undefined,
+                                              uiLocale,
+                                            )
+                                          : uiText(
+                                              "Bearer ...",
+                                              undefined,
+                                              "HTTP header value",
+                                              uiLocale,
+                                            )
+                                      }
+                                      className="flex-1 font-mono text-xs"
+                                      value={row.value}
+                                      onChange={(event) => {
+                                        const nextValue = event.target.value;
+                                        setDraft((prev) => ({
+                                          ...prev,
+                                          headers: prev.headers.map((item, i) =>
+                                            i === idx ? { ...item, value: nextValue } : item,
+                                          ),
+                                        }));
+                                      }}
+                                    />
+                                    <label className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
+                                      <input
+                                        type="checkbox"
+                                        checked={row.sensitive}
+                                        onChange={(event) => {
+                                          const checked = event.target.checked;
+                                          setDraft((prev) => ({
+                                            ...prev,
+                                            headers: prev.headers.map((item, i) =>
+                                              i === idx
+                                                ? {
+                                                    ...item,
+                                                    sensitive: checked,
+                                                    ...(checked ? {} : { valueRedacted: false }),
+                                                  }
+                                                : item,
+                                            ),
+                                          }));
+                                        }}
+                                      />
+                                      {uiText("Secret", undefined, undefined, uiLocale)}
+                                    </label>
+                                    <Button
+                                      type="button"
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      aria-label={uiText(
+                                        "Remove header",
+                                        undefined,
+                                        undefined,
+                                        uiLocale,
+                                      )}
+                                      onClick={() =>
+                                        setDraft((prev) => ({
+                                          ...prev,
+                                          headers: prev.headers.filter((_, i) => i !== idx),
+                                        }))
+                                      }
+                                    >
+                                      <Trash2Icon className="size-3.5" />
+                                    </Button>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="space-y-3">
+                              {!draft.id ? (
+                                <div className="space-y-1.5">
+                                  <label
+                                    className="text-xs font-medium text-foreground"
+                                    htmlFor="mcp-args"
+                                  >
+                                    {uiText(
+                                      "Arguments (one per line or JSON array)",
+                                      undefined,
+                                      undefined,
+                                      uiLocale,
+                                    )}
+                                  </label>
+                                  <Textarea
+                                    id="mcp-args"
+                                    rows={3}
+                                    className="font-mono text-xs"
+                                    value={draft.argsText}
+                                    onChange={(event) =>
+                                      setDraft((prev) => ({
+                                        ...prev,
+                                        argsText: event.target.value,
+                                      }))
+                                    }
+                                  />
+                                </div>
+                              ) : null}
+                              <div className="space-y-2">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-xs font-medium text-foreground">
+                                    {uiText(
+                                      "Environment variables",
+                                      undefined,
+                                      undefined,
+                                      uiLocale,
+                                    )}
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="outline"
+                                    onClick={() =>
+                                      setDraft((prev) => ({
+                                        ...prev,
+                                        env: [
+                                          ...prev.env,
+                                          {
+                                            id: `e-${Date.now()}-${prev.env.length}`,
+                                            name: "",
+                                            value: "",
+                                            sensitive: true,
+                                          },
+                                        ],
+                                      }))
+                                    }
+                                  >
+                                    <PlusIcon className="size-3" />
+                                    {uiText("Add variable", undefined, undefined, uiLocale)}
+                                  </Button>
+                                </div>
+                                {draft.env.map((row, idx) => (
+                                  <div key={row.id} className="flex items-center gap-1.5">
+                                    <Input
+                                      placeholder={uiText(
+                                        "API_TOKEN",
+                                        undefined,
+                                        "example env var",
+                                        uiLocale,
+                                      )}
+                                      className="w-36 font-mono text-xs"
+                                      value={row.name}
+                                      onChange={(event) => {
+                                        const nextName = event.target.value;
+                                        setDraft((prev) => ({
+                                          ...prev,
+                                          env: prev.env.map((item, i) =>
+                                            i === idx
+                                              ? {
+                                                  ...item,
+                                                  name: nextName,
+                                                  sensitive: item.valueRedacted
+                                                    ? true
+                                                    : looksSensitiveKey(nextName) || item.sensitive,
+                                                }
+                                              : item,
+                                          ),
+                                        }));
+                                      }}
+                                    />
+                                    <Input
+                                      type={row.sensitive ? "password" : "text"}
+                                      placeholder={
+                                        row.valueRedacted
+                                          ? uiText(
+                                              "Saved (leave blank to keep)",
+                                              undefined,
+                                              undefined,
+                                              uiLocale,
+                                            )
+                                          : uiText("Value", undefined, undefined, uiLocale)
+                                      }
+                                      className="flex-1 font-mono text-xs"
+                                      value={row.value}
+                                      onChange={(event) => {
+                                        const nextValue = event.target.value;
+                                        setDraft((prev) => ({
+                                          ...prev,
+                                          env: prev.env.map((item, i) =>
+                                            i === idx ? { ...item, value: nextValue } : item,
+                                          ),
+                                        }));
+                                      }}
+                                    />
+                                    <label className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
+                                      <input
+                                        type="checkbox"
+                                        checked={row.sensitive}
+                                        onChange={(event) => {
+                                          const checked = event.target.checked;
+                                          setDraft((prev) => ({
+                                            ...prev,
+                                            env: prev.env.map((item, i) =>
+                                              i === idx
+                                                ? {
+                                                    ...item,
+                                                    sensitive: checked,
+                                                    ...(checked ? {} : { valueRedacted: false }),
+                                                  }
+                                                : item,
+                                            ),
+                                          }));
+                                        }}
+                                      />
+                                      {uiText("Secret", undefined, undefined, uiLocale)}
+                                    </label>
+                                    <Button
+                                      type="button"
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      aria-label={uiText(
+                                        "Remove variable",
+                                        undefined,
+                                        undefined,
+                                        uiLocale,
+                                      )}
+                                      onClick={() =>
+                                        setDraft((prev) => ({
+                                          ...prev,
+                                          env: prev.env.filter((_, i) => i !== idx),
+                                        }))
+                                      }
+                                    >
+                                      <Trash2Icon className="size-3.5" />
+                                    </Button>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                </fieldset>
+                {editorError ? (
+                  <p role="alert" className="text-xs text-destructive-foreground">
+                    {editorError}
+                  </p>
+                ) : null}
+              </DialogPanel>
+              <DialogFooter>
+                <Button type="button" variant="outline" disabled={saving} onClick={closeEditor}>
+                  {hasImportResults
+                    ? uiText("Done", undefined, undefined, uiLocale)
+                    : uiText("Cancel", undefined, undefined, uiLocale)}
+                </Button>
+                {!hasImportResults ? (
+                  <Button
+                    type="button"
+                    disabled={
+                      saving ||
+                      !canManage ||
+                      (!draft.id &&
+                        (smartParsed?.kind === "empty" || smartParsed?.kind === "invalid"))
+                    }
+                    onClick={() => void handleSave()}
+                  >
+                    {saving ? <Spinner className="size-3.5" /> : <PlugIcon className="size-3.5" />}
+                    {draft.id
+                      ? uiText("Save", undefined, undefined, uiLocale)
+                      : smartParsed?.kind === "json" && smartParsed.drafts.length > 1
+                        ? uiText(
+                            "Import {count} servers",
+                            { count: smartParsed.drafts.length },
+                            undefined,
+                            uiLocale,
+                          )
+                        : smartParsed?.kind === "http" &&
+                            draft.authMode === "oauth" &&
+                            probeState.status === "done" &&
+                            probeState.url === smartParsed.url &&
+                            probeState.result.oauthDetected
+                          ? uiText("Add & sign in", undefined, undefined, uiLocale)
+                          : uiText("Add server", undefined, undefined, uiLocale)}
+                  </Button>
+                ) : null}
+              </DialogFooter>
+            </>
+          )}
         </DialogPopup>
       </Dialog>
 
@@ -1895,6 +2172,6 @@ export function GlobalMcpSettings() {
           </DialogFooter>
         </DialogPopup>
       </Dialog>
-    </SettingsPageContainer>
+    </>
   );
 }

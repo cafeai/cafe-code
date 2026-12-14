@@ -1,0 +1,91 @@
+{
+  "styles": [
+    {
+      "target": "composer",
+      "state": "reasoning",
+      "edge": {
+        "side": "top",
+        "size": 3,
+        "color": "#a78bfa"
+      }
+    },
+    {
+      "target": "composer",
+      "state": "tool",
+      "edge": {
+        "side": "top",
+        "size": 3,
+        "color": "#38bdf8"
+      }
+    },
+    {
+      "target": "composer",
+      "state": "completed",
+      "edge": {
+        "side": "top",
+        "size": 3,
+        "color": "#22c58b"
+      }
+    },
+    {
+      "target": "composer",
+      "state": "error",
+      "edge": {
+        "side": "top",
+        "size": 3,
+        "color": "#f4606c"
+      }
+    },
+    {
+      "target": "composer",
+      "state": "question",
+      "edge": {
+        "side": "top",
+        "size": 3,
+        "color": "#e382e3"
+      }
+    },
+    {
+      "target": "composer",
+      "state": "approval",
+      "edge": {
+        "side": "top",
+        "size": 3,
+        "color": "#ffab40"
+      }
+    },
+    {
+      "target": "composer",
+      "state": "quotaWarning",
+      "border": "#e3b341"
+    },
+    {
+      "target": "usage",
+      "state": "quotaWarning",
+      "edge": {
+        "side": "left",
+        "size": 3,
+        "color": "#e3b341"
+      }
+    }
+  ],
+  "art": [
+    {
+      "id": "check",
+      "width": 16,
+      "height": 16,
+      "paths": [["none", "M2 8L6 12L14 4", "#22c58b", 2]]
+    }
+  ],
+  "layers": [
+    {
+      "target": "composer",
+      "state": "completed",
+      "art": "check",
+      "anchor": "top-right",
+      "x": -20,
+      "y": 16,
+      "size": 16
+    }
+  ]
+}

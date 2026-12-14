@@ -435,6 +435,12 @@ the existing compiler or Vite's own background preprocessing. Real Vite fixtures
 transitive loading, cycles, changed-source failure and owned server retirement;
 native/full qualification remains required.
 
+## Install cache and browser fixture checks
+
+The CI and release build jobs restore the Yarn archive directory under the runner's temporary folder. Each immutable install and staged native packaging step uses the same explicit `YARN_GLOBAL_FOLDER`. Only its `cache` subdirectory is stored alongside Turbo. The release publishing job stays independent. The new cache namespace starts cold. To check a warm run, compare identical hosts, lockfiles and cache keys, then inspect Yarn's own package transfer and fetch-phase duration. The cache action's hit label alone cannot establish reuse. In three prior Windows jobs a reported hit still left 997 packages to download.
+
+The quota fixtures reuse a single mounted report while changing width or theme. Keep native scrolling, keyboard, reset, provider and account isolation checks. The rejected-message journey now verifies both editor readiness and the failed row before editing or deleting it. The original Windows timeout did not identify the blocked operation. A subsequent macOS trace reached the enabled check after an empty contenteditable fill. Use a single Backspace at a verified end caret and check the stored draft alongside the control. The account form test closes Advanced before submitting once and checks the saved advanced values. Neither trace establishes the cause of every prior timeout. The persisted standalone follow-up and rejected-message cases use essential history because their assertions concern delivery, not older messages. The changes leave the test deadlines, platform matrix, worker counts and release gates intact.
+
 ## Work reduction, not reduced coverage
 
 ChatView feature suites contain their actual journeys instead of importing one
