@@ -141,7 +141,8 @@ import Migration0116 from "./Migrations/116_ThreadReadState.ts";
 import Migration0117 from "./Migrations/117_NotificationLedger.ts";
 import Migration0118 from "./Migrations/118_CodexPostTurnPercent.ts";
 import Migration0119 from "./Migrations/119_SubagentLifecycleSourceIndex.ts";
-import Migration0120 from "./Migrations/120_TurnBoundaryCheckpointsBackfill.ts";
+import Migration0120 from "./Migrations/120_StreamingAssistantRecovery.ts";
+import Migration0121 from "./Migrations/121_TurnBoundaryCheckpointsBackfill.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -277,7 +278,8 @@ export const migrationEntries = [
   [117, "NotificationLedger", Migration0117],
   [118, "CodexPostTurnPercent", Migration0118],
   [119, "SubagentLifecycleSourceIndex", Migration0119],
-  [120, "TurnBoundaryCheckpointsBackfill", Migration0120],
+  [120, "StreamingAssistantRecovery", Migration0120],
+  [121, "TurnBoundaryCheckpointsBackfill", Migration0121],
 ] as const;
 
 export const makeMigrationLoader = (

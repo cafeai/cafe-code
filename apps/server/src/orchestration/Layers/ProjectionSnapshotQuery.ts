@@ -17,6 +17,7 @@ import {
   OrchestrationThreadActivity,
   OrchestrationThreadTurnActivityPageInput,
   OrchestrationThreadTurnSubagentDetailInput,
+  OrchestrationThreadTurnWorkLogPresenceInput,
   OrchestrationThreadActivityCursor,
   EarlierWorkLogExcludedActivityIds,
   EarlierWorkLogExcludedOperations,
@@ -121,6 +122,7 @@ import {
   type ProjectionLegacyCodexSteerCandidate,
   type ProjectionSnapshotCounts,
   type ProjectionThreadCheckpointContext,
+  type ProjectionThreadCheckpointWorkspace,
   type ProjectionSnapshotQueryShape,
   type ProjectionUnsettledCodexSteerIntentEvent,
 } from "../Services/ProjectionSnapshotQuery.ts";
@@ -763,17 +765,20 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
    * unconfirmed agent heads until qualified evidence renews it. That is unknown
    * presentation, never provider termination or native-control permission.
    */
-  const liveWorkBindingCtes = (
-    threadId: typeof ThreadId.Encoded | null,
-    detail = false,
-    activeOnly = false,
-  ) => sql`
+  const liveWorkBindingCtes = (threadId: typeof ThreadId.Encoded | null, detail = false) => sql`
     current_live_work AS MATERIALIZED (
+      -- Only active work needs an independent lookup. On detail reads the
+      -- exact session must drive the three-column active range even when most
+      -- of a long runtime's tool and task slots have already finished.
       SELECT work.* FROM projection_thread_sessions AS sessions
-      JOIN projection_live_work AS work
+      ${
+        detail
+          ? sql`CROSS JOIN projection_live_work AS work INDEXED BY idx_projection_live_work_active`
+          : sql`JOIN projection_live_work AS work`
+      }
         ON work.thread_id = sessions.thread_id AND work.runtime_id = sessions.subagent_runtime_id
       WHERE sessions.status NOT IN ('stopped', 'error')
-        AND ${activeOnly ? sql`work.active = 1` : sql`1 = 1`}
+        AND work.active = 1
         AND ${threadId === null ? sql`1 = 1` : sql`sessions.thread_id = ${threadId}`}
     ),
     known_native_agent_bindings AS MATERIALIZED (
@@ -782,6 +787,10 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       -- but cannot hydrate a start, count active work or emit an unknown hint.
       SELECT binding.thread_id, binding.runtime_id, binding.work_id,
         binding.turn_id, binding.activity_id,
+        -- Reuse the exact head witness qualified below, including a terminal
+        -- that no longer repeats the native child descriptor. Only detail
+        -- needs this pointer and only source_current=1 can expose it.
+        ${detail ? sql`owning_activity.activity_id AS owning_activity_id,` : sql``}
         CASE WHEN binding.valid != 1 OR owning_activity.activity_id IS NULL THEN 0
           WHEN owning_head.active = 1 OR ${
             detail
@@ -833,8 +842,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         ON anchor.thread_id = work.thread_id AND anchor.runtime_id = work.runtime_id
           AND anchor.work_id = work.work_id AND work.lane = 'task' AND work.is_agent = 1
       WHERE anchor.activity_id IS NULL OR
-        ((anchor.source_current = 1 OR (anchor.source_current = 2 AND work.active = 0))
-          AND COALESCE(anchor.turn_id, '') = work.turn_id)
+        (anchor.source_current = 1 AND COALESCE(anchor.turn_id, '') = work.turn_id)
     )`;
   const listLiveWorkRows = SqlSchema.findAll({
     Request: Schema.NullOr(ThreadId),
@@ -846,7 +854,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       unconfirmedAgentIds: Schema.fromJsonString(Schema.Array(Schema.String)),
     }),
     execute: (threadId) => sql`
-      WITH ${liveWorkBindingCtes(threadId, false, true)}
+      WITH ${liveWorkBindingCtes(threadId)}
       SELECT sessions.thread_id AS "threadId", sessions.subagent_runtime_id AS "runtimeId",
         SUM(CASE WHEN work.is_agent = 0 AND work.active = 1 THEN 1 ELSE 0 END) AS "taskCount",
         SUM(CASE WHEN work.is_agent = 1 AND work.active = 1 THEN 1 ELSE 0 END) AS "agentCount",
@@ -1234,10 +1242,13 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
 
   // Reuse the indexed durable input association without rewriting canonical
   // message.turnId or deriving ownership from chronology. A same-ID newer
-  // submission cannot borrow an earlier turn's outcome.
+  // submission cannot borrow an earlier turn's outcome. The requested_at
+  // index looks attractive for ORDER BY but walks newer, unrelated turns for
+  // each user message. Seek the exact (chat, input) first, then order only
+  // matching retries. This applies to both full and windowed snapshots.
   const originatingTurnSql = sql`
     (SELECT json_object('turnId', owner.turn_id, 'state', owner.state)
-     FROM projection_turns owner
+     FROM projection_turns owner INDEXED BY idx_projection_turns_thread_pending_message
      WHERE messages.role = 'user'
        AND owner.thread_id = messages.thread_id
        AND owner.pending_message_id = messages.message_id
@@ -2321,8 +2332,27 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         -- The projected acceptance is the narrow outer owner. In particular,
         -- do not let a mature thread's event stream drive the correlated
         -- processing lookup repeatedly before its exact command-id probe.
+        -- Authenticate the intent by its primary key first. Only a later
+        -- event can witness acceptance, so the stream search can seek past
+        -- the entire pre-intent history. Keep every matching later witness
+        -- and the independent stop/interrupt time comparisons above.
+        CROSS JOIN orchestration_events AS accepted_intent
+          ON ${acceptedIntentIdentityPredicate}
+          AND accepted_intent.aggregate_kind = 'thread'
+          AND accepted_intent.stream_id = accepted.thread_id
+          AND accepted_intent.event_type IN (
+            'thread.turn-start-requested',
+            'thread.turn-steer-requested'
+          )
+          AND accepted_intent.actor_kind IN ('client', 'server')
+          AND json_extract(accepted_intent.payload_json, '$.threadId') = accepted.thread_id
+          AND json_extract(accepted_intent.payload_json, '$.messageId') =
+            json_extract(accepted.payload_json, '$.messageId')
+          AND json_extract(accepted_intent.payload_json, '$.createdAt') =
+            accepted_intent.occurred_at
         CROSS JOIN orchestration_events AS accepted_event
           ON ${acceptedEventIdentityPredicate}
+          AND accepted_event.sequence > accepted_intent.sequence
           AND accepted_event.aggregate_kind = 'thread'
           AND accepted_event.stream_id = accepted.thread_id
           AND accepted_event.event_type = 'thread.activity-appended'
@@ -2340,21 +2370,6 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             accepted_event.payload_json,
             '$.activity.payload.clientCorrelationId'
           ) IS json_extract(accepted.payload_json, '$.clientCorrelationId')
-        CROSS JOIN orchestration_events AS accepted_intent
-          ON ${acceptedIntentIdentityPredicate}
-          AND accepted_intent.sequence < accepted_event.sequence
-          AND accepted_intent.aggregate_kind = 'thread'
-          AND accepted_intent.stream_id = accepted.thread_id
-          AND accepted_intent.event_type IN (
-            'thread.turn-start-requested',
-            'thread.turn-steer-requested'
-          )
-          AND accepted_intent.actor_kind IN ('client', 'server')
-          AND json_extract(accepted_intent.payload_json, '$.threadId') = accepted.thread_id
-          AND json_extract(accepted_intent.payload_json, '$.messageId') =
-            json_extract(accepted.payload_json, '$.messageId')
-          AND json_extract(accepted_intent.payload_json, '$.createdAt') =
-            accepted_intent.occurred_at
         CROSS JOIN projection_thread_messages AS message
           ON message.thread_id = accepted.thread_id
           AND message.message_id = json_extract(accepted.payload_json, '$.messageId')
@@ -2751,30 +2766,30 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
-  const listThreadMessageRowsByThread = SqlSchema.findAll({
+  // Read the exact newest window in reverse index order. Returning the rows
+  // this way avoids a second SQLite sort carrying message and attachment
+  // bodies. The detail reader restores chronological order before deduplication.
+  const listNewestThreadMessageRows = SqlSchema.findAll({
     Request: ThreadIdLookupInput,
     Result: ProjectionThreadMessageDbRowSchema,
     execute: ({ threadId }) =>
       sql`
-        SELECT *
-        FROM (
-          SELECT
-            message_id AS "messageId",
-            thread_id AS "threadId",
-            turn_id AS "turnId",
-            role,
-            text,
-            attachments_json AS "attachments",
-            is_streaming AS "isStreaming",
-            created_at AS "createdAt",
-            updated_at AS "updatedAt",
-            ${originatingTurnSql} AS "originatingTurn"
-          FROM projection_thread_messages messages
-          WHERE thread_id = ${threadId}
-          ORDER BY created_at DESC, message_id DESC
-          LIMIT ${THREAD_DETAIL_MESSAGE_LIMIT}
-        )
-        ORDER BY "createdAt" ASC, "messageId" ASC
+        SELECT
+          message_id AS "messageId",
+          thread_id AS "threadId",
+          turn_id AS "turnId",
+          role,
+          text,
+          attachments_json AS "attachments",
+          is_streaming AS "isStreaming",
+          created_at AS "createdAt",
+          updated_at AS "updatedAt",
+          ${originatingTurnSql} AS "originatingTurn"
+        FROM projection_thread_messages AS messages
+          INDEXED BY idx_projection_thread_messages_thread_created_id
+        WHERE thread_id = ${threadId}
+        ORDER BY created_at DESC, message_id DESC
+        LIMIT ${THREAD_DETAIL_MESSAGE_LIMIT}
       `,
   });
 
@@ -3383,17 +3398,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           -- source_current=1 already means a checked active owner or one of
           -- these selected identities. Inactive unselected metadata is state2
           -- and cannot expand the payload set or masquerade as a live start.
-          SELECT * FROM native_agent_start_anchors
-        ),
-        retained_native_agent_owning_head_ids AS (
-          -- A selected owner may already be completed, or its latest terminal
-          -- may omit repeated subagent metadata. Its exact one-per-slot head
-          -- must accompany the start so the start cannot revive that owner.
-          SELECT work.activity_id FROM retained_native_agent_start_anchors AS anchor
-          CROSS JOIN current_live_work AS work
-          WHERE work.thread_id = anchor.thread_id AND work.runtime_id = anchor.runtime_id
-            AND work.turn_id = COALESCE(anchor.turn_id, '')
-            AND work.lane = 'task' AND work.work_id = anchor.work_id
+          SELECT activity_id, owning_activity_id FROM native_agent_start_anchors
         ),
         retained_activity_ids AS (
           SELECT activity_id
@@ -3414,7 +3419,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           UNION
           SELECT activity_id FROM retained_native_agent_start_anchors
           UNION
-          SELECT activity_id FROM retained_native_agent_owning_head_ids
+          -- Keep a selected start and its head together so an old start
+          -- cannot revive completed work outside the ordinary activity tail.
+          SELECT owning_activity_id FROM retained_native_agent_start_anchors
           UNION
           SELECT activity_id
           FROM latest_task_plan_activity_id
@@ -3570,6 +3577,33 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           AND ${activityBeforePredicate(before)}
           AND ${excludedActivityPredicate(excludeActivityIds, turnId, excludeTurnStartAck, excludeOperations)}
           AND ${historicalWorkLogActivityPredicate}
+      `,
+  });
+
+  // A historical batch has at most 256 turns. Drive the lookup from those
+  // exact candidates so SQLite can seek the (thread_id, turn_id) index and
+  // stop at the first displayable row for each. Grouping the activity table
+  // would have to inspect every matching row even in a very long turn.
+  // Bind both values in each pair. Returning only the position keeps opaque
+  // ids out of the result and lets the caller restore order without a sort.
+  const listHistoricalWorkLogPositions = SqlSchema.findAll({
+    Request: OrchestrationThreadTurnWorkLogPresenceInput,
+    Result: Schema.Struct({ turnIndex: NonNegativeInt }),
+    execute: ({ threadId, turnIds }) =>
+      sql`
+        WITH requested(turn_index, requested_turn_id) AS (
+          VALUES ${sql.csv(turnIds.map((id, index) => sql`(${index}, ${id})`))}
+        )
+        SELECT requested.turn_index AS "turnIndex"
+        FROM requested
+        WHERE EXISTS (
+          SELECT 1
+          FROM projection_thread_activities
+          WHERE thread_id = ${threadId}
+            AND turn_id = requested.requested_turn_id
+            AND ${historicalWorkLogActivityPredicate}
+          LIMIT 1
+        )
       `,
   });
 
@@ -3745,6 +3779,49 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
+  // Both a baseline and the full history must ignore partially projected
+  // checkpoints. A completed turn alone is not a checkpoint. Conversely a
+  // provider placeholder with its own completion timestamp still counts.
+  const completeCheckpoint = sql`
+    checkpoint_turn_count IS NOT NULL
+    AND checkpoint_ref IS NOT NULL
+    AND checkpoint_status IS NOT NULL
+    AND checkpoint_files_json IS NOT NULL
+    AND COALESCE(checkpoint_completed_at, completed_at) IS NOT NULL
+  `;
+
+  const getThreadCheckpointBaselineRow = SqlSchema.findOneOption({
+    Request: ThreadIdLookupInput,
+    Result: Schema.Struct({
+      threadId: ThreadId,
+      projectId: ProjectId,
+      worktreePath: Schema.NullOr(Schema.String),
+      currentTurnCount: NonNegativeInt,
+    }),
+    execute: ({ threadId }) =>
+      sql`
+        SELECT
+          threads.thread_id AS "threadId",
+          threads.project_id AS "projectId",
+          threads.worktree_path AS "worktreePath",
+          -- Walk the (thread_id, checkpoint_turn_count) index backwards
+          -- and stop on the first qualifying row. Only the count crosses
+          -- the SQLite worker boundary, even for very large file lists.
+          COALESCE((
+            SELECT checkpoint_turn_count FROM projection_turns
+            WHERE thread_id = threads.thread_id AND ${completeCheckpoint}
+            ORDER BY checkpoint_turn_count DESC
+            LIMIT 1
+          ), 0) AS "currentTurnCount"
+        FROM projection_threads AS threads
+        WHERE threads.thread_id = ${threadId}
+          AND threads.deleted_at IS NULL
+          AND threads.archived_at IS NULL
+          AND threads.project_id IS NOT NULL
+        LIMIT 1
+      `,
+  });
+
   const listCheckpointRowsByThread = SqlSchema.findAll({
     Request: ThreadIdLookupInput,
     Result: ProjectionCheckpointDbRowSchema,
@@ -3761,11 +3838,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           COALESCE(checkpoint_completed_at, completed_at) AS "completedAt"
         FROM projection_turns
         WHERE thread_id = ${threadId}
-          AND checkpoint_turn_count IS NOT NULL
-          AND checkpoint_ref IS NOT NULL
-          AND checkpoint_status IS NOT NULL
-          AND checkpoint_files_json IS NOT NULL
-          AND COALESCE(checkpoint_completed_at, completed_at) IS NOT NULL
+          AND ${completeCheckpoint}
         ORDER BY checkpoint_turn_count ASC
       `,
   });
@@ -4941,10 +5014,23 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         Effect.map(Option.map((row) => row.threadId)),
       );
 
-  const getThreadCheckpointContext: ProjectionSnapshotQueryShape["getThreadCheckpointContext"] = (
-    threadId,
-    checkpointTurnId,
-  ) =>
+  const getThreadCheckpointBaseline: NonNullable<
+    ProjectionSnapshotQueryShape["getThreadCheckpointBaseline"]
+  > = (threadId) =>
+    getThreadCheckpointBaselineRow({ threadId }).pipe(
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "ProjectionSnapshotQuery.getThreadCheckpointBaseline:query",
+          "ProjectionSnapshotQuery.getThreadCheckpointBaseline:decodeRow",
+        ),
+      ),
+    );
+
+  // Keep one interpretation of the workspace and the exact-turn retirement
+  // and eligibility witnesses for both pre-turn baselines and full diffs.
+  const getThreadCheckpointWorkspace: NonNullable<
+    ProjectionSnapshotQueryShape["getThreadCheckpointWorkspace"]
+  > = (threadId, checkpointTurnId) =>
     Effect.gen(function* () {
       const threadRow = yield* getThreadCheckpointContextThreadRow({
         threadId,
@@ -4958,17 +5044,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         ),
       );
       if (Option.isNone(threadRow)) {
-        return Option.none<ProjectionThreadCheckpointContext>();
+        return Option.none<ProjectionThreadCheckpointWorkspace>();
       }
-
-      const checkpointRows = yield* listCheckpointRowsByThread({ threadId }).pipe(
-        Effect.mapError(
-          toPersistenceSqlOrDecodeError(
-            "ProjectionSnapshotQuery.getThreadCheckpointContext:listCheckpoints:query",
-            "ProjectionSnapshotQuery.getThreadCheckpointContext:listCheckpoints:decodeRows",
-          ),
-        ),
-      );
 
       return Option.some({
         threadId: threadRow.value.threadId,
@@ -4992,6 +5069,30 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               },
             }
           : {}),
+      });
+    });
+
+  const getThreadCheckpointContext: ProjectionSnapshotQueryShape["getThreadCheckpointContext"] = (
+    threadId,
+    checkpointTurnId,
+  ) =>
+    Effect.gen(function* () {
+      const workspace = yield* getThreadCheckpointWorkspace(threadId, checkpointTurnId);
+      if (Option.isNone(workspace)) {
+        return Option.none<ProjectionThreadCheckpointContext>();
+      }
+
+      const checkpointRows = yield* listCheckpointRowsByThread({ threadId }).pipe(
+        Effect.mapError(
+          toPersistenceSqlOrDecodeError(
+            "ProjectionSnapshotQuery.getThreadCheckpointContext:listCheckpoints:query",
+            "ProjectionSnapshotQuery.getThreadCheckpointContext:listCheckpoints:decodeRows",
+          ),
+        ),
+      );
+
+      return Option.some({
+        ...workspace.value,
         checkpoints: checkpointRows.map((row): OrchestrationCheckpointSummary => ({
           turnId: row.turnId,
           checkpointTurnCount: row.checkpointTurnCount,
@@ -5682,10 +5783,32 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
   const getThreadTurnWorkLogPresence: ProjectionSnapshotQueryShape["getThreadTurnWorkLogPresence"] =
     (input) =>
       Effect.gen(function* () {
-        // Preserve request order while eliminating duplicate lookups. Each
-        // EXISTS query is turn-scoped and can stop at the first displayable
-        // row, unlike the full COUNT used only after explicit expansion.
+        // First occurrence wins, independently of SQLite row order. An
+        // earlier-work cursor and its exclusions belong to the exact turn
+        // being read, so keep those on the filtered lookup below.
         const uniqueTurnIds = [...new Set(input.turnIds)];
+        const lookupError = toPersistenceSqlOrDecodeError(
+          "ProjectionSnapshotQuery.getThreadTurnWorkLogPresence:query",
+          "ProjectionSnapshotQuery.getThreadTurnWorkLogPresence:decodeRow",
+        );
+        if (
+          uniqueTurnIds.length > 1 &&
+          input.before === undefined &&
+          input.excludeActivityIds === undefined &&
+          input.excludeOperations === undefined &&
+          input.excludeTurnStartAck === undefined
+        ) {
+          const positions = yield* listHistoricalWorkLogPositions({
+            threadId: input.threadId,
+            turnIds: uniqueTurnIds,
+          }).pipe(Effect.mapError(lookupError));
+          const present = new Set(positions.map((row) => row.turnIndex));
+          return {
+            threadId: input.threadId,
+            turnIdsWithWorkLog: uniqueTurnIds.filter((_, index) => present.has(index)),
+          };
+        }
+
         const presenceRows = yield* Effect.forEach(uniqueTurnIds, (turnId) =>
           findThreadTurnWorkLogPresence({
             threadId: input.threadId,
@@ -5701,12 +5824,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               ? {}
               : { excludeTurnStartAck: input.excludeTurnStartAck }),
           }).pipe(
-            Effect.mapError(
-              toPersistenceSqlOrDecodeError(
-                "ProjectionSnapshotQuery.getThreadTurnWorkLogPresence:query",
-                "ProjectionSnapshotQuery.getThreadTurnWorkLogPresence:decodeRow",
-              ),
-            ),
+            Effect.mapError(lookupError),
             Effect.map((row) => ({ turnId, hasWorkLog: row.hasWorkLog > 0 })),
           ),
         );
@@ -5751,7 +5869,10 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             ),
           ),
         ),
-        listThreadMessageRowsByThread({ threadId }).pipe(
+        listNewestThreadMessageRows({ threadId }).pipe(
+          // Invert both keys together, including SQLite's exact binary ID
+          // tie-break. Snapshot duplicate selection keeps the first occurrence.
+          Effect.map((rows) => rows.toReversed()),
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
               "ProjectionSnapshotQuery.getThreadDetailById:listMessages:query",
@@ -6214,7 +6335,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         )
           return true;
         return yield* sql<{ active: number }>`
-        WITH ${liveWorkBindingCtes(null, false, true)}
+        WITH ${liveWorkBindingCtes(null)}
         SELECT EXISTS (SELECT 1 FROM current_live_work_heads WHERE active = 1) AS active
       `.pipe(
           Effect.map((rows) => rows[0]?.active === 1),
@@ -6279,6 +6400,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         ),
       ),
     getFirstActiveThreadIdByProjectId,
+    getThreadCheckpointBaseline,
+    getThreadCheckpointWorkspace,
     getThreadCheckpointContext,
     getThreadShellById,
     getThreadRuntimeShellById,

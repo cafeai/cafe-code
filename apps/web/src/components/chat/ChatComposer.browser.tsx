@@ -1876,17 +1876,34 @@ describe("provider-specific composer menu actions", () => {
       expect(largePng.size).toBeGreaterThan(3.5 * 1024 * 1024);
 
       setThreadError.mockClear();
-      attachFiles([largePng]);
-      await owner.observe("assertion", () =>
-        vi.waitFor(() => {
-          const images = useComposerDraftStore.getState().getComposerDraft(geminiRef)?.images ?? [];
-          expect(images).toHaveLength(1);
-          expect(images[0]?.mimeType).toBe("image/webp");
-          expect(images[0]?.name).toBe("retina-shot.webp");
-          expect(images[0]?.sizeBytes).toBeLessThanOrEqual(3.5 * 1024 * 1024);
-          expect(setThreadError).toHaveBeenLastCalledWith(geminiThread.id, null);
-        }),
+      // commitComposerFiles reports the result after updating the draft, on
+      // success AND on validation failure. Observe that exact submission before
+      // dispatch instead of racing a polling interval against native WebP work.
+      // Keep the original test deadline and release the observer on retirement.
+      await owner.observe(
+        "assertion",
+        () =>
+          new Promise<void>((resolve, reject) => {
+            const onAbort = () => reject(new Error("Composer attachment fixture retired."));
+            context.signal.addEventListener("abort", onAbort, { once: true });
+            setThreadError.mockImplementationOnce(() => {
+              context.signal.removeEventListener("abort", onAbort);
+              resolve();
+            });
+            try {
+              attachFiles([largePng]);
+            } catch (error) {
+              context.signal.removeEventListener("abort", onAbort);
+              reject(error);
+            }
+          }),
       );
+      const images = useComposerDraftStore.getState().getComposerDraft(geminiRef)?.images ?? [];
+      expect(images).toHaveLength(1);
+      expect(images[0]?.mimeType).toBe("image/webp");
+      expect(images[0]?.name).toBe("retina-shot.webp");
+      expect(images[0]?.sizeBytes).toBeLessThanOrEqual(3.5 * 1024 * 1024);
+      expect(setThreadError).toHaveBeenLastCalledWith(geminiThread.id, null);
 
       // 3. Unoptimizable >5 MiB image on Axiom reports Axiom's 5MB limit.
       const axiomThread = {

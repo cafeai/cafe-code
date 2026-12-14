@@ -77,12 +77,20 @@ export interface ProjectionThreadQuestionContext extends OrchestrationThreadShel
   readonly pendingRequestRetentionTruncated: boolean;
 }
 
-export interface ProjectionThreadCheckpointContext {
+/** Identity and highest complete checkpoint at the start of a baseline attempt.
+ * A standalone thread cannot supply a checkpoint workspace. */
+export interface ProjectionThreadCheckpointBaseline {
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly worktreePath: string | null;
+  readonly currentTurnCount: number;
+}
+
+export interface ProjectionThreadCheckpointWorkspace {
   readonly threadId: ThreadId;
   readonly projectId: ProjectId | null;
   readonly workspaceRoot: string | null;
   readonly worktreePath: string | null;
-  readonly checkpoints: ReadonlyArray<OrchestrationCheckpointSummary>;
   /** Private, durable provenance boundary; historical summaries stay readable. */
   readonly workspaceFence?: {
     readonly invalidThroughTurnCount: number;
@@ -91,6 +99,10 @@ export interface ProjectionThreadCheckpointContext {
     readonly retiredTurn?: boolean;
     readonly eligibleTurn?: boolean;
   };
+}
+
+export interface ProjectionThreadCheckpointContext extends ProjectionThreadCheckpointWorkspace {
+  readonly checkpoints: ReadonlyArray<OrchestrationCheckpointSummary>;
 }
 
 /**
@@ -356,6 +368,19 @@ export interface ProjectionSnapshotQueryShape {
   readonly getFirstActiveThreadIdByProjectId: (
     projectId: ProjectId,
   ) => Effect.Effect<Option.Option<ThreadId>, ProjectionRepositoryError>;
+
+  /** A baseline needs the highest eligible count, without the checkpoint files
+   * or the rest of the transcript. Narrow service doubles can use full detail. */
+  readonly getThreadCheckpointBaseline?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<ProjectionThreadCheckpointBaseline>, ProjectionRepositoryError>;
+
+  /** Re-read the current workspace and its turn fences after resolving the
+   * checkpoint directory. Full context provides the same evidence for doubles. */
+  readonly getThreadCheckpointWorkspace?: (
+    threadId: ThreadId,
+    checkpointTurnId?: TurnId,
+  ) => Effect.Effect<Option.Option<ProjectionThreadCheckpointWorkspace>, ProjectionRepositoryError>;
 
   /**
    * Read the checkpoint context needed to resolve a single thread diff.
