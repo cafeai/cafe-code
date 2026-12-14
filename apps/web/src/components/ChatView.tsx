@@ -1,5 +1,5 @@
 import { VisualLayers, useVisualSignals } from "~/renderPlugins/useRenderSlot";
-import { deriveTurnActivity } from "~/renderPlugins/turnActivity";
+import { deriveTurnActivity, useCompactionPulse } from "~/renderPlugins/turnActivity";
 import { useQuotaWarning } from "~/renderPlugins/quotaWarning";
 import { visualState } from "~/renderPlugins/visualState";
 import { useUiLocale, useUiPresentation } from "~/i18n";
@@ -9877,6 +9877,19 @@ export default function ChatView(props: ChatViewProps) {
     ],
   );
 
+  // Share the composer's current-turn stream check with the theme host. A
+  // dangling assistant item from a prior turn must never animate this turn.
+  const streamingReply = useMemo(
+    () =>
+      timelineMessages.some(
+        (message) =>
+          message.role === "assistant" &&
+          message.streaming &&
+          message.turnId === activeLatestTurn?.turnId,
+      ),
+    [timelineMessages, activeLatestTurn?.turnId],
+  );
+
   const chatActivity = useMemo(
     () =>
       uiPresentation.deriveChatActivityPresentation({
@@ -9887,12 +9900,7 @@ export default function ChatView(props: ChatViewProps) {
         running: isWorking,
         preparing: isPreparingWorktree,
         connecting: isComposerConnecting,
-        streaming: timelineMessages.some(
-          (message) =>
-            message.role === "assistant" &&
-            message.streaming &&
-            message.turnId === activeLatestTurn?.turnId,
-        ),
+        streaming: streamingReply,
         approvalCount: pendingApprovals.length,
         questionCount: pendingUserInputs.filter((question) => question.isBlocking).length,
       }),
@@ -9904,7 +9912,7 @@ export default function ChatView(props: ChatViewProps) {
       isWorking,
       isPreparingWorktree,
       isComposerConnecting,
-      timelineMessages,
+      streamingReply,
       pendingApprovals.length,
       pendingUserInputs,
       uiPresentation,
@@ -9927,9 +9935,25 @@ export default function ChatView(props: ChatViewProps) {
         workLogEntries,
         turnId: visualTurnId,
         runtimeId: subagentRuntimeId,
-        running: requestedSignals.has("tool") || requestedSignals.has("reasoning"),
+        running:
+          requestedSignals.has("tool") ||
+          requestedSignals.has("reasoning") ||
+          requestedSignals.has("compacting") ||
+          requestedSignals.has("resting") ||
+          requestedSignals.has("responding"),
       }),
     [threadActivities, workLogEntries, visualTurnId, subagentRuntimeId, requestedSignals],
+  );
+
+  const compactionPulse = useCompactionPulse(
+    threadActivities,
+    routeThreadKey,
+    requestedSignals.has("compacting") &&
+      (visualTurnId !== null ||
+        (!isWorking && !isComposerConnecting && activeThread?.session?.status === "ready"))
+      ? visualTurnId
+      : undefined,
+    subagentRuntimeId,
   );
 
   const shouldRenderPlanSidebar = planSidebarOpen && hasPlanSidebarContent;
@@ -10139,13 +10163,31 @@ export default function ChatView(props: ChatViewProps) {
   });
   const paneVisualState = visualState(requestedSignals, {
     ...turnActivity,
+    compacting: turnActivity.compacting || compactionPulse,
+    connecting: isComposerConnecting,
+    responding: visualTurnId !== null && streamingReply,
+    // A queued follow-up and an unresolved receipt for a previous turn are
+    // not live steering. Reuse only this pane's in-flight composer dispatches.
+    steering:
+      requestedSignals.has("steering") &&
+      visualTurnId !== null &&
+      steeringFollowUpViewItems.some((item) => {
+        const pending = pendingSteerDispatchByMessageId[item.id];
+        return (
+          pending?.environmentId === environmentId &&
+          pending.turnId === visualTurnId &&
+          pending.providerInstanceId === (activeThread?.session?.providerInstanceId ?? null) &&
+          pending.subagentRuntimeId === (subagentRuntimeId ?? null)
+        );
+      }),
+    subagents: (chatActivity?.agentCount ?? 0) > 0,
     quotaWarning,
     approval: pendingApprovals.length > 0,
     question: pendingUserInputs.length > 0,
     turnState: activeLatestTurn?.state,
     settled: latestTurnSettled,
     busy: isWorking || codexRecovery !== null,
-    backgroundWork: !!chatActivity && (chatActivity.taskCount > 0 || chatActivity.agentCount > 0),
+    backgroundWork: (chatActivity?.taskCount ?? 0) > 0,
     hasError:
       !!activeThread?.error ||
       activeThread?.session?.status === "error" ||

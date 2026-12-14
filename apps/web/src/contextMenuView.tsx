@@ -13,6 +13,7 @@ import {
   LayoutPanelLeft,
   Maximize2,
   PanelLeftClose,
+  PanelRightOpen,
   Pencil,
   Pin,
   RotateCcw,
@@ -63,6 +64,7 @@ function decoration(id: string): { icon: LucideIcon; group: string } {
     return { icon: X, group: "tabs" };
   if (id === "split-right") return { icon: SquareSplitHorizontal, group: "layout" };
   if (id === "split-bottom") return { icon: SquareSplitVertical, group: "layout" };
+  if (id === "move-right-new-group") return { icon: PanelRightOpen, group: "layout" };
   if (id.startsWith("move")) return { icon: FolderInput, group: "layout" };
   if (id === "focus") return { icon: Maximize2, group: "layout" };
   if (id === "session-rail") return { icon: Pin, group: "layout" };

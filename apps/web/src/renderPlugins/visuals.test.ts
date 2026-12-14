@@ -4,6 +4,7 @@ import {
   parseRenderPlugin,
   readPluginLibrary,
   reviewRenderPluginFile,
+  simulationRuns,
 } from "@cafecode/shared/renderPlugins";
 import { readFile } from "node:fs/promises";
 import { compileVisuals } from "./visuals";
@@ -49,6 +50,14 @@ describe("visual contributions", () => {
   });
   it("accepts new signals in styles, layers and matching previews alongside original rules", () => {
     for (const state of [
+      "connecting",
+      "responding",
+      "compacting",
+      "resting",
+      "steering",
+      "subagents",
+      "background",
+      "stopped",
       "approval",
       "question",
       "reasoning",
@@ -92,6 +101,14 @@ describe("visual contributions", () => {
         parseRenderPlugin(source({ styles: [{ ...send, target: "sidebar", state }] })),
       ).toBeNull();
     }
+  });
+
+  it("simulates detached tasks and interruptions without starting a foreground prompt", () => {
+    expect(simulationRuns("prompt")).toBe(true);
+    expect(simulationRuns("compacting")).toBe(true);
+    expect(simulationRuns("connecting")).toBe(false);
+    expect(simulationRuns("background")).toBe(false);
+    expect(simulationRuns("stopped")).toBe(false);
   });
 
   it("keeps named artwork local to its plugin and only generates host-owned image URLs", () => {

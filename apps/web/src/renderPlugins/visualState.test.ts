@@ -12,6 +12,12 @@ const requested = new Set<VisualSignal>([
   "quotaWarning",
 ]);
 const settled = {
+  connecting: false,
+  responding: false,
+  compacting: false,
+  resting: false,
+  steering: false,
+  subagents: false,
   approval: false,
   question: false,
   reasoning: false,
@@ -47,9 +53,47 @@ describe("pane visual signals", () => {
     );
   });
 
+  it("separates a stopped reply from an error, reconnect and continuing child work", () => {
+    const flags = new Set<VisualSignal>([
+      "connecting",
+      "subagents",
+      "background",
+      "completed",
+      "stopped",
+      "error",
+    ]);
+    const interrupted = { ...settled, turnState: "interrupted" } as const;
+    expect(visualState(flags, interrupted)).toBe("stopped");
+    expect(visualState(flags, { ...interrupted, hasError: true })).toBe("error");
+    expect(visualState(flags, { ...interrupted, settled: false })).toBeUndefined();
+    expect(visualState(flags, { ...interrupted, busy: true, connecting: true })).toBe("connecting");
+    expect(visualState(flags, { ...settled, subagents: true })).toBe("subagents");
+    expect(visualState(flags, { ...settled, backgroundWork: true })).toBe("background");
+    expect(visualState(flags, { ...settled, subagents: true, backgroundWork: true })).toBe(
+      "subagents background",
+    );
+  });
+
+  it("does not let lingering text streams mask provider pauses or steering", () => {
+    const flags = new Set<VisualSignal>(["steering", "responding", "compacting", "resting"]);
+    const active = {
+      ...settled,
+      busy: true,
+      turnState: "running",
+      settled: false,
+      responding: true,
+      steering: true,
+    } as const;
+    expect(visualState(flags, active)).toBe("steering responding");
+    expect(visualState(flags, { ...active, compacting: true })).toBe("steering compacting");
+    expect(visualState(flags, { ...active, resting: true })).toBe("steering resting");
+  });
+
   it("clears a result on dispatch, excludes an ordinary stop and waits for live work", () => {
     expect(visualState(requested, settled)).toBe("completed");
     expect(visualState(requested, { ...settled, settled: false })).toBeUndefined();
+    expect(visualState(requested, { ...settled, compacting: true })).toBeUndefined();
+    expect(visualState(requested, { ...settled, connecting: true })).toBeUndefined();
     expect(visualState(requested, { ...settled, backgroundWork: true })).toBeUndefined();
     expect(visualState(requested, { ...settled, turnState: "interrupted" })).toBeUndefined();
     expect(visualState(requested, { ...settled, turnState: undefined })).toBeUndefined();

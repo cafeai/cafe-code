@@ -57,6 +57,14 @@ const local = { scheme: optional(mode) };
 // decoder and retain their original bytes. An author can only name a finite
 // host observation, never supply a selector or inspect its underlying data.
 const signals = [
+  "connecting",
+  "responding",
+  "compacting",
+  "resting",
+  "steering",
+  "subagents",
+  "background",
+  "stopped",
   "approval",
   "question",
   "reasoning",
@@ -245,7 +253,19 @@ export const previewFrameTargets = {
 } as const;
 
 export function simulationRuns(simulation: CardPreview["cards"][number]["simulate"]) {
-  return simulation !== "completed" && simulation !== "error" && simulation !== "quotaWarning";
+  // Detached work can outlive the prompt. Preview that case, and keep the
+  // companion asleep before connection and for settled turn outcomes.
+  switch (simulation) {
+    case "connecting":
+    case "background":
+    case "stopped":
+    case "completed":
+    case "error":
+    case "quotaWarning":
+      return false;
+    default:
+      return true;
+  }
 }
 
 export function validPreview(

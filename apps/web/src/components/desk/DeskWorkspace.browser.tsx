@@ -1804,6 +1804,39 @@ describe("Desk workspace navigation chrome", () => {
     }
   });
 
+  it("creates a right-hand group from the clicked tab, even when another tab is active", async (context) => {
+    const fixture = createScopedBrowserRender(context);
+    restoreFixture = fixture;
+    for (const id of ["one", "two", "three"]) {
+      useDeskStore.getState().dispatch({ type: "open", target: target(id) });
+    }
+    const screen = await fixture.render(
+      <SidebarProvider defaultOpen={false}>
+        <DeskWorkspace />
+      </SidebarProvider>,
+    );
+    const openMenu = (name: string) =>
+      fixture.run(() => screen.getByRole("tab", { name, exact: true }).click({ button: "right" }));
+
+    await openMenu("Chat three");
+    expect(mocks.showMenu.mock.calls[0]?.[0]).toContainEqual(
+      expect.objectContaining({ id: "move-right-new-group", disabled: true }),
+    );
+    mocks.showMenu.mockResolvedValueOnce("move-right-new-group");
+    await openMenu("Chat one");
+    expect(mocks.showMenu.mock.calls[1]?.[0]).toContainEqual({
+      id: "move-right-new-group",
+      label: "New group from tabs to the right",
+      disabled: false,
+    });
+    await expect.element(screen.getByRole("region", { name: "Group 2 chat group" })).toBeVisible();
+    const desk = useDeskStore.getState().desk;
+    expect(desk.groups.g1?.tabs).toEqual([key("one")]);
+    expect(desk.groups.g2?.tabs).toEqual([key("two"), key("three")]);
+    expect(desk.groups.g2?.activeTabKey).toBe(key("three"));
+    expect(desk.closed).toEqual([]);
+  });
+
   it("provides context close-right, close-others, close-all and reopen without chat mutations", async () => {
     const { screen, host, cleanup } = await setup();
     try {
@@ -2043,36 +2076,44 @@ describe("Desk workspace navigation chrome", () => {
     },
   );
 
-  it.each(["close-group", "others", "right", "split-right", "move-g2", "merge-g2", "swap-g2"])(
-    "rejects delayed %s after the clicked tab changes group ownership",
-    async (choice) => {
-      const { screen, cleanup } = await setup();
-      try {
-        useDeskStore.getState().dispatch({
-          type: "split",
-          tabKey: key("three"),
-          targetGroupId: "g1",
-          edge: "right",
-        });
-        await expect
-          .element(screen.getByRole("region", { name: "Group 2 chat group" }))
-          .toBeVisible();
-        const finish = deferMenu();
-        await screen.getByRole("tab", { name: "Chat one", exact: true }).click({ button: "right" });
-        useDeskStore
-          .getState()
-          .dispatch({ type: "move", tabKey: key("one"), groupId: "g2", index: 1 });
-        await vi.waitFor(() => expect(mocks.params.threadId).toBe("one"));
-        const moved = useDeskStore.getState().desk;
-        await finish(choice);
-        expect(useDeskStore.getState().desk).toBe(moved);
-        expect(moved.groups.g1?.tabs).toEqual([key("two")]);
-        expect(moved.groups.g2?.tabs).toEqual([key("three"), key("one")]);
-      } finally {
-        await cleanup();
-      }
-    },
-  );
+  it.each([
+    "close-group",
+    "others",
+    "right",
+    "split-right",
+    "move-right-new-group",
+    "move-g2",
+    "merge-g2",
+    "swap-g2",
+  ])("rejects delayed %s after the clicked tab changes group ownership", async (choice) => {
+    const { screen, cleanup } = await setup();
+    try {
+      useDeskStore.getState().dispatch({
+        type: "split",
+        tabKey: key("three"),
+        targetGroupId: "g1",
+        edge: "right",
+      });
+      await expect
+        .element(screen.getByRole("region", { name: "Group 2 chat group" }))
+        .toBeVisible();
+      const finish = deferMenu();
+      await screen.getByRole("tab", { name: "Chat one", exact: true }).click({ button: "right" });
+      // Keep a tab to its right so a stale relative command would actually
+      // change the new pane if the original menu binding were lost.
+      useDeskStore
+        .getState()
+        .dispatch({ type: "move", tabKey: key("one"), groupId: "g2", index: 0 });
+      await vi.waitFor(() => expect(mocks.params.threadId).toBe("one"));
+      const moved = useDeskStore.getState().desk;
+      await finish(choice);
+      expect(useDeskStore.getState().desk).toBe(moved);
+      expect(moved.groups.g1?.tabs).toEqual([key("two")]);
+      expect(moved.groups.g2?.tabs).toEqual([key("one"), key("three")]);
+    } finally {
+      await cleanup();
+    }
+  });
 
   it("retires an older menu while allowing its same-layout successor to act", async () => {
     const { screen, cleanup } = await setup();

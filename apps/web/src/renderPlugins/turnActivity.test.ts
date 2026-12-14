@@ -1,11 +1,11 @@
 import { EventId, TurnId, type OrchestrationThreadActivity } from "@cafecode/contracts";
 import { describe, expect, it } from "vitest";
 import { deriveWorkLogEntries } from "../session-logic";
-import { deriveTurnActivity } from "./turnActivity";
+import { compactionBoundary, compactionPulseMs, deriveTurnActivity } from "./turnActivity";
 
 const turnId = TurnId.make("current");
 const runtimeId = "00000000-0000-4000-8000-000000000001";
-const quiet = { reasoning: false, tool: false };
+const quiet = { reasoning: false, tool: false, compacting: false, resting: false };
 
 function event(kind: string, sequence: number, payload: unknown): OrchestrationThreadActivity {
   return {
@@ -50,7 +50,7 @@ function signals(activities: OrchestrationThreadActivity[], running = true) {
 describe("theme turn activity", () => {
   it("publishes independent flags only while the matching turn is active", () => {
     const active = [event("reasoning.summary", 1, summary), event("tool.started", 2, command)];
-    expect(signals(active)).toEqual({ reasoning: true, tool: true });
+    expect(signals(active)).toEqual({ ...quiet, reasoning: true, tool: true });
     expect(signals(active, false)).toEqual(quiet);
     const old = TurnId.make("old");
     expect(
@@ -101,11 +101,75 @@ describe("theme turn activity", () => {
     );
   });
 
-  it("keeps rests, detached work, invalid and terminal updates out of the tool state", () => {
+  it("tracks native rests and compaction independently of ordinary tools", () => {
+    const sleep = { ...command, itemId: "pause", itemType: "sleep" };
+    const compact = { ...command, itemId: "compact", itemType: "context_compaction" };
+    const first = event("tool.started", 1, sleep);
+    const second = event("tool.started", 2, compact);
+    const done = event("tool.completed", 3, sleep);
+    expect(signals([first])).toEqual({ ...quiet, resting: true });
+    expect(signals([second, first, done])).toEqual({ ...quiet, compacting: true });
+    expect(signals([second, event("tool.updated", 4, command)])).toEqual({
+      ...quiet,
+      compacting: true,
+      tool: true,
+    });
+    expect(signals([first, second], false)).toEqual(quiet);
+    expect(signals([first, second, done, event("tool.completed", 4, compact)])).toEqual(quiet);
+    expect(
+      signals([
+        event("tool.started", 1, { ...sleep, taskOwner: { type: "child", id: "other" } }),
+        event("tool.started", 2, { ...compact, nativeWorkRuntimeId: "retired" }),
+      ]),
+    ).toEqual(quiet);
+  });
+
+  it("recognizes only fresh native boundaries in the matching scope", () => {
+    const payload = { itemId: "compact", itemType: "context_compaction" };
+    const manual = { ...event("tool.started", 1, payload), turnId: null };
+    const boundary = event("context-compaction", 2, { state: "compacted" });
+    const rows = [manual, boundary];
+    expect(compactionBoundary(rows, null, runtimeId)).toBe(manual);
+    expect(compactionBoundary(rows, turnId, runtimeId)).toBe(boundary);
+    expect(compactionBoundary([manual], turnId, runtimeId)).toBeUndefined();
+    for (const other of [
+      { ...manual, kind: "provider.compaction.requested" },
+      { ...manual, payload: { ...payload, nativeWorkRuntimeId: "replaced" } },
+      { ...manual, payload: { ...payload, taskOwner: { type: "child", id: "other" } } },
+      { ...manual, kind: "tool.completed", payload: { ...payload, status: "failed" } },
+      boundary,
+    ]) {
+      expect(compactionBoundary([other], null, runtimeId)).toBeUndefined();
+    }
+  });
+
+  it("bounds a completion-only pulse to newly observed boundaries in the same live pane", () => {
+    const current = {
+      id: "notice",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      pane: "chat",
+      turnId,
+      runtimeId,
+    };
+    const before = { ...current, id: undefined, createdAt: undefined };
+    const at = Date.parse(current.createdAt);
+    expect(compactionPulseMs(before, current, at + 200)).toBe(1800);
+    for (const previous of [
+      null,
+      current,
+      { ...before, pane: "another" },
+      { ...before, turnId: TurnId.make("old") },
+      { ...before, runtimeId: "retired" },
+    ])
+      expect(compactionPulseMs(previous, current, at)).toBe(0);
+    expect(compactionPulseMs(before, current, at + 2000)).toBe(0);
+    expect(compactionPulseMs(before, current, at - 1)).toBe(0);
+    expect(compactionPulseMs(before, null, at)).toBe(0);
+  });
+
+  it("keeps detached work, invalid and terminal updates out of the tool state", () => {
     for (const patch of [
       { taskOwner: { type: "unknown" } },
-      { itemType: "sleep" },
-      { itemType: "context_compaction" },
       { itemType: "unknown" },
       { itemId: "" },
       { status: "declined" },

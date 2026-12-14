@@ -44,6 +44,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ChatPaneContext, isChatSendInFlight } from "../../chatPaneContext";
 import { useDeskStore } from "../../deskStore";
 import {
+  canSplitDeskGroup,
   deskGroupIds,
   deskGroupForTab,
   deskTabKey,
@@ -1098,6 +1099,7 @@ export default function DeskWorkspace() {
         { type: "closeRight", tabKey: key },
         group.tabs.at(-1) === key,
       );
+      const canSplit = canSplitDeskGroup(current, group);
       for (const edge of ["right", "bottom"] as const)
         item(
           `split-${edge}`,
@@ -1105,8 +1107,14 @@ export default function DeskWorkspace() {
             ? uiText("Split right", undefined, undefined, uiLocale)
             : uiText("Split below", undefined, undefined, uiLocale),
           { type: "split", tabKey: key, targetGroupId: groupId, edge },
-          groupIds.length >= 4 || group.tabs.length < 2,
+          !canSplit,
         );
+      item(
+        "move-right-new-group",
+        uiText("New group from tabs to the right", undefined, undefined, uiLocale),
+        { type: "moveRightToNewGroup", tabKey: key },
+        !canSplit || group.tabs.at(-1) === key,
+      );
       for (const otherId of groupIds)
         if (otherId !== groupId)
           item(

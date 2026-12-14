@@ -543,10 +543,10 @@
     "message": "Actions",
     "locations": [
       "apps/web/src/components/CommandPalette.logic.ts:364",
-      "apps/web/src/contextMenuView.tsx:233",
       "apps/web/src/contextMenuView.tsx:235",
-      "apps/web/src/contextMenuView.tsx:238",
-      "apps/web/src/contextMenuView.tsx:428"
+      "apps/web/src/contextMenuView.tsx:237",
+      "apps/web/src/contextMenuView.tsx:240",
+      "apps/web/src/contextMenuView.tsx:430"
     ]
   },
   "Actions are project-scoped commands you can run from the top bar or keybindings.": {
@@ -1515,7 +1515,7 @@
       "apps/web/src/components/CommandPalette.tsx:1589",
       "apps/web/src/components/CommandPalette.tsx:1817",
       "apps/web/src/components/OnboardingScreen.tsx:805",
-      "apps/web/src/contextMenuView.tsx:223"
+      "apps/web/src/contextMenuView.tsx:225"
     ]
   },
   "Back to Atrium": {
@@ -2092,7 +2092,7 @@
       "apps/web/src/components/settings/SavedEnvironmentsSettings.tsx:635",
       "apps/web/src/components/settings/TwoFactorManagementRow.tsx:274",
       "apps/web/src/components/visualizations/VisualizationCard.tsx:999",
-      "apps/web/src/contextMenuView.tsx:284",
+      "apps/web/src/contextMenuView.tsx:286",
       "apps/web/src/environments/relay/entry.tsx:894",
       "apps/web/src/hooks/useRenameChat.tsx:112"
     ]
@@ -2211,7 +2211,7 @@
   },
   "Chat groups": {
     "message": "Chat groups",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1468"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1476"]
   },
   "Chat history": {
     "message": "Chat history",
@@ -2814,11 +2814,11 @@
   },
   "Close all tabs": {
     "message": "Close all tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1136"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1144"]
   },
   "Close all tabs in group": {
     "message": "Close all tabs in group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1130"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1138"]
   },
   "Close an open tab and try again.": {
     "message": "Close an open tab and try again.",
@@ -2845,7 +2845,7 @@
   },
   "Close other tabs": {
     "message": "Close other tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1091"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1092"]
   },
   "Close plan sidebar": {
     "message": "Close plan sidebar",
@@ -2855,26 +2855,26 @@
     "message": "Close tab",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:223",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1085"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1086"
     ]
   },
   "Close tab (chat keeps running)": {
     "message": "Close tab (chat keeps running)",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:447",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:473"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:474"
     ]
   },
   "Close tab {value0}": {
     "message": "Close tab {value0}",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:433",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:465"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:466"
     ]
   },
   "Close tabs to the right": {
     "message": "Close tabs to the right",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1097"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1098"]
   },
   "Close this account's Cafe chats before changing its native sign-in.": {
     "message": "Close this account's Cafe chats before changing its native sign-in.",
@@ -5740,9 +5740,9 @@
   "Enlarge the window to restore all groups": {
     "message": "Enlarge the window to restore all groups",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1489",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1503",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:712"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1497",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1511",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:713"
     ]
   },
   "Enlarge {alt}": {
@@ -6677,13 +6677,13 @@
   "Focus group": {
     "message": "Focus group",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1189",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:713"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1197",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:714"
     ]
   },
   "Focus {value0}": {
     "message": "Focus {value0}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:706"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:707"]
   },
   "Follow-up created.": {
     "message": "Follow-up created.",
@@ -7041,7 +7041,7 @@
     "message": "Group name",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:547",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1588"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1596"
     ]
   },
   "Group projects": {
@@ -7058,7 +7058,7 @@
   },
   "Groups organize open chats without moving their projects.": {
     "message": "Groups organize open chats without moving their projects.",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1564"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1572"]
   },
   "HEAD": {
     "message": "HEAD",
@@ -7652,7 +7652,7 @@
   },
   "Keep open": {
     "message": "Keep open",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1075"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1076"]
   },
   "Keep schedule": {
     "message": "Keep schedule",
@@ -8262,7 +8262,7 @@
   },
   "Merge into {group}": {
     "message": "Merge into {group}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1158"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1166"]
   },
   "Mermaid diagram": {
     "message": "Mermaid diagram",
@@ -8477,7 +8477,7 @@
   },
   "Move tab to {group}": {
     "message": "Move tab to {group}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1114"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1122"]
   },
   "Move to Trash": {
     "message": "Move to Trash",
@@ -8515,8 +8515,8 @@
   "Move {value0} group": {
     "message": "Move {value0} group",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:355",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:356"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:356",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:357"
     ]
   },
   "Move {value0} up": {
@@ -8720,6 +8720,10 @@
       "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:435",
       "apps/web/src/components/chat/ScheduledFollowups.tsx:639"
     ]
+  },
+  "New group from tabs to the right": {
+    "message": "New group from tabs to the right",
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1114"]
   },
   "New model": {
     "message": "New model",
@@ -9528,7 +9532,7 @@
   },
   "Open a chat": {
     "message": "Open a chat",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1396"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1404"]
   },
   "Open a file from this command": {
     "message": "Open a file from this command",
@@ -9637,7 +9641,7 @@
   },
   "Open tabs": {
     "message": "Open tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1608"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1616"]
   },
   "Open the Cafe Code releases page in your browser to install the DMG.": {
     "message": "Open the Cafe Code releases page in your browser to install the DMG.",
@@ -10209,7 +10213,7 @@
   },
   "Pin session information": {
     "message": "Pin session information",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1198"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1206"]
   },
   "Plain text": {
     "message": "Plain text",
@@ -11154,7 +11158,7 @@
   "Refresh": {
     "message": "Refresh",
     "locations": [
-      "apps/web/src/components/ChatView.tsx:10420",
+      "apps/web/src/components/ChatView.tsx:10462",
       "apps/web/src/components/OnboardingScreen.tsx:410",
       "apps/web/src/components/chat/AxiomMcpControl.tsx:170",
       "apps/web/src/components/sidebar/SidebarDevBadge.tsx:102"
@@ -11489,12 +11493,12 @@
     "message": "Rename chat…",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:219",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1081"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1082"
     ]
   },
   "Rename group": {
     "message": "Rename group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:680"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:681"]
   },
   "Rename group (F2)": {
     "message": "Rename group (F2)",
@@ -11506,7 +11510,7 @@
   },
   "Rename group…": {
     "message": "Rename group…",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1152"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1160"]
   },
   "Rename project": {
     "message": "Rename project",
@@ -11517,7 +11521,7 @@
   },
   "Rename tab group": {
     "message": "Rename tab group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1562"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1570"]
   },
   "Rename {value0}": {
     "message": "Rename {value0}",
@@ -11533,8 +11537,8 @@
   "Reopen closed tab": {
     "message": "Reopen closed tab",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1142",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1401"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1150",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1409"
     ]
   },
   "Reorder {value0}": {
@@ -11729,7 +11733,7 @@
   },
   "Resize chat groups": {
     "message": "Resize chat groups",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:828"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:829"]
   },
   "Resolve unsent messages before sending more. Your draft is still here.": {
     "message": "Resolve unsent messages before sending more. Your draft is still here.",
@@ -11841,9 +11845,9 @@
   "Restore all groups": {
     "message": "Restore all groups",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1188",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:705",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:711"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1196",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:706",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:712"
     ]
   },
   "Restore group": {
@@ -11852,7 +11856,7 @@
   },
   "Restore layout": {
     "message": "Restore layout",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1498"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1506"]
   },
   "Restore protected connection checks?": {
     "message": "Restore protected connection checks?",
@@ -12229,7 +12233,7 @@
       "apps/web/src/components/chat/ProposedPlanCard.tsx:286",
       "apps/web/src/components/chat/SubagentConcurrencyControl.tsx:292",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:422",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1594",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1602",
       "apps/web/src/components/settings/AgentsSettings.tsx:485",
       "apps/web/src/components/settings/ConnectionsSettings.tsx:1396",
       "apps/web/src/components/settings/GlobalMcpSettings.tsx:2059",
@@ -12575,11 +12579,11 @@
   },
   "Search open tabs": {
     "message": "Search open tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1614"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1622"]
   },
   "Search open tabs…": {
     "message": "Search open tabs…",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1148"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1156"]
   },
   "Search or create a Git ref.": {
     "message": "Search or create a Git ref.",
@@ -12683,7 +12687,7 @@
   },
   "Select a chat in this group.": {
     "message": "Select a chat in this group.",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1610"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1618"]
   },
   "Select a provider and model.": {
     "message": "Select a provider and model.",
@@ -13543,11 +13547,11 @@
   },
   "Split below": {
     "message": "Split below",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1106"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1108"]
   },
   "Split right": {
     "message": "Split right",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1105"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1107"]
   },
   "Stage: {stage}": {
     "message": "Stage: {stage}",
@@ -13934,7 +13938,7 @@
   },
   "Swap with {group}": {
     "message": "Swap with {group}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1172"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1180"]
   },
   "Switch": {
     "message": "Switch",
@@ -13988,7 +13992,7 @@
   },
   "Tab actions": {
     "message": "Tab actions",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:743"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:744"]
   },
   "Tab bar": {
     "message": "Tab bar",
@@ -15734,7 +15738,7 @@
   },
   "Unpin session information": {
     "message": "Unpin session information",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1197"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1205"]
   },
   "Unpriced": {
     "message": "Unpriced",
@@ -16412,7 +16416,7 @@
   },
   "Visualization history could not refresh.": {
     "message": "Visualization history could not refresh.",
-    "locations": ["apps/web/src/components/ChatView.tsx:10412"]
+    "locations": ["apps/web/src/components/ChatView.tsx:10454"]
   },
   "Visualization unavailable.": {
     "message": "Visualization unavailable.",
@@ -18886,7 +18890,7 @@
   },
   "{value0} chat group": {
     "message": "{value0} chat group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:776"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:777"]
   },
   "{value0} chats generating": {
     "message": "{value0} chats generating",
@@ -18967,7 +18971,7 @@
   },
   "{value0} tab actions": {
     "message": "{value0} tab actions",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:727"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:728"]
   },
   "{value0} tab group": {
     "message": "{value0} tab group",
@@ -18975,7 +18979,7 @@
   },
   "{value0} tabs": {
     "message": "{value0} tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:569"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:570"]
   },
   "{value0} waiting on you. Everything else is moving on its own.": {
     "message": "{value0} waiting on you. Everything else is moving on its own.",

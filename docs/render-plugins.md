@@ -126,6 +126,14 @@ border when work finishes.
 
 | State          | When it applies in the current chat                                                                                                                           |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connecting`   | Cafe is connecting to the provider for this chat.                                                                                                             |
+| `responding`   | The current turn is streaming an assistant reply.                                                                                                             |
+| `compacting`   | Context compaction is in progress. Providers that only announce completion can trigger a short pulse.                                                         |
+| `resting`      | The active turn is waiting on a provider sleep operation.                                                                                                     |
+| `steering`     | A message is pending delivery to the running turn.                                                                                                            |
+| `subagents`    | This chat has active subagents.                                                                                                                               |
+| `background`   | A provider task is running in the background, even if the foreground reply has ended.                                                                         |
+| `stopped`      | The latest turn was interrupted without an error.                                                                                                             |
 | `approval`     | An approval request is still open.                                                                                                                            |
 | `question`     | A user question is pending, including a nonblocking one.                                                                                                      |
 | `reasoning`    | The provider reports a public reasoning summary in progress on the active turn.                                                                               |
@@ -161,10 +169,10 @@ Set `preview` in the manifest to a path such as `preview.json`. This file uses `
 `accent` and 1–4 `cards`. Give each card a unique `id`, `title`, `surface`
 (`chat`, `rail` or `panel`) and 1–6 `blocks`. Use `simulate` set to `prompt`
 to add Play and Stop controls for a reactive card. To preview a specific
-state, set `simulate` to one of the seven state names above, such as
+state, set `simulate` to one of the state names above, such as
 `"approval"`. Include a matching style or layer and a block that shows its
-target. Play also turns on `running` for approval, question, reasoning and
-tool previews. Completion, error and quota previews stay idle. The activity
+target. Play also turns on `running` except for connection, detached
+background work, stop, completion, error and quota previews. The activity
 block shows its `running` label while playing. Each card owns its simulated
 state and slider values. Play never sends a prompt or checks an account.
 
