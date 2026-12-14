@@ -250,6 +250,7 @@ describe("ProviderCommandReactor", () => {
     readonly beforeCodexRecoveryAcceptedDispatch?: Effect.Effect<void>;
     readonly beforeTurnConfigurationDispatch?: Effect.Effect<void>;
     readonly providerDisplayNames?: ReadonlyMap<string, string>;
+    readonly providerContinuationKeys?: ReadonlyMap<string, string>;
     readonly testClock?: TestClock.TestClock;
     readonly standalone?: boolean;
     readonly subagentConcurrency?: boolean | "unknown";
@@ -705,9 +706,10 @@ describe("ProviderCommandReactor", () => {
           continuationIdentity: {
             driverKind,
             continuationKey:
-              driverKind === ProviderDriverKind.make("codex")
+              input?.providerContinuationKeys?.get(raw) ??
+              (driverKind === ProviderDriverKind.make("codex")
                 ? "codex:home:/shared-codex"
-                : `${driverKind}:instance:${instanceId}`,
+                : `${driverKind}:instance:${instanceId}`),
           },
         });
       },
@@ -15983,5 +15985,415 @@ describe("ProviderCommandReactor", () => {
       });
       expect(harness.sendTurn.mock.calls[1]?.[0]?.input).toBe(`Continue ${driver} natively`);
     }
+  });
+
+  it("opens a fresh Gemini session with visible context for a legacy stopped binding when native home toggles", async () => {
+    const geminiSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("gemini"),
+      model: "gemini-pro-orchestrator-neon",
+    };
+    const continuationKeys = new Map<string, string>([
+      [
+        "gemini",
+        "gemini:instance:gemini:home:f6f318134c88f28b952348aa82bb2f67c88444382071c0027c7df5fc6f111111",
+      ],
+    ]);
+    const harness = await createHarness({
+      distinctNativeTurns: true,
+      threadModelSelection: geminiSelection,
+      providerContinuationKeys: continuationKeys,
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+
+    const firstTurn = harness.observeNextProviderTurn(asMessageId("msg-legacy-home-1"), {
+      opening: true,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-legacy-home-turn-1"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-legacy-home-1"),
+          role: "user",
+          text: "Remember this before toggling to shared home",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: now,
+      }),
+    );
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await firstTurn.waitForRunning();
+    await harness.markThreadReady(threadId, "2026-01-01T00:01:00.000Z", firstTurn);
+
+    // Pre-fix stopped Gemini binding with legacy nativeHomeScope and no continuationKey in runtimePayload.
+    harness.runtimeSessions.splice(0, harness.runtimeSessions.length);
+    harness.durableProviderBindings.push({
+      threadId,
+      provider: ProviderDriverKind.make("gemini"),
+      providerInstanceId: ProviderInstanceId.make("gemini"),
+      adapterKey: "gemini",
+      runtimeMode: "full-access",
+      status: "stopped",
+      lastSeenAt: "2026-01-01T00:01:00.000Z",
+      resumeCursor: {
+        version: 1,
+        instanceId: ProviderInstanceId.make("gemini"),
+        threadId,
+        cwd: "/tmp/provider-project",
+        sessionId: "legacy-private-gemini-session",
+        nativeHomeScope: "f6f318134c88f28b952348aa82bb2f67c88444382071c0027c7df5fc6f111111",
+      },
+      runtimePayload: { cwd: "/tmp/provider-project" },
+    });
+
+    // Flip same instance to shared home.
+    continuationKeys.set("gemini", "gemini:instance:gemini");
+
+    const secondTurn = harness.observeNextProviderTurn(asMessageId("msg-legacy-home-2"), {
+      opening: true,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-legacy-home-turn-2"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-legacy-home-2"),
+          role: "user",
+          text: "Continue after toggling home",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:02:00.000Z",
+      }),
+    );
+
+    await waitFor(() => harness.startSession.mock.calls.length === 2);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    await secondTurn.waitForRunning();
+    expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
+      threadId,
+      providerInstanceId: ProviderInstanceId.make("gemini"),
+      resumeCursor: null,
+    });
+    const secondInput = harness.sendTurn.mock.calls[1]?.[0]?.input ?? "";
+    expect(secondInput).toContain("You are taking over an existing Cafe Code chat");
+    expect(secondInput).toContain("User:\nRemember this before toggling to shared home");
+    expect(secondInput).toContain("Current user request:\nContinue after toggling home");
+  });
+
+  it("opens a fresh session with visible context when same-instance continuationKey changes for Gemini or Codex", async () => {
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+
+    for (const driver of ["gemini", "codex"] as const) {
+      const selection: ModelSelection = {
+        instanceId: ProviderInstanceId.make(driver),
+        model: driver === "gemini" ? "gemini-pro-orchestrator-neon" : "gpt-5-codex",
+      };
+      const privateKey = `${driver}:home:/private`;
+      const sharedKey = `${driver}:home:/shared`;
+      const continuationKeys = new Map<string, string>([[driver, privateKey]]);
+      const harness = await createHarness({
+        distinctNativeTurns: true,
+        threadModelSelection: selection,
+        providerContinuationKeys: continuationKeys,
+      });
+
+      const firstTurn = harness.observeNextProviderTurn(asMessageId(`msg-${driver}-key-1`), {
+        opening: true,
+      });
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-${driver}-key-turn-1`),
+          threadId,
+          message: {
+            messageId: asMessageId(`msg-${driver}-key-1`),
+            role: "user",
+            text: `Initial ${driver} message in private home`,
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          createdAt: now,
+        }),
+      );
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      await firstTurn.waitForRunning();
+      await harness.markThreadReady(threadId, "2026-01-01T00:01:00.000Z", firstTurn);
+
+      harness.runtimeSessions.splice(0, harness.runtimeSessions.length);
+      harness.durableProviderBindings.push({
+        threadId,
+        provider: ProviderDriverKind.make(driver),
+        providerInstanceId: ProviderInstanceId.make(driver),
+        adapterKey: driver,
+        runtimeMode: "full-access",
+        status: "stopped",
+        lastSeenAt: "2026-01-01T00:01:00.000Z",
+        resumeCursor: { opaque: `${driver}-private-cursor` },
+        runtimePayload: { cwd: "/tmp/provider-project", continuationKey: privateKey },
+      });
+
+      continuationKeys.set(driver, sharedKey);
+
+      const secondTurn = harness.observeNextProviderTurn(asMessageId(`msg-${driver}-key-2`), {
+        opening: true,
+      });
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-${driver}-key-turn-2`),
+          threadId,
+          message: {
+            messageId: asMessageId(`msg-${driver}-key-2`),
+            role: "user",
+            text: `Continue ${driver} in shared home`,
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          createdAt: "2026-01-01T00:02:00.000Z",
+        }),
+      );
+      await waitFor(() => harness.startSession.mock.calls.length === 2);
+      await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+      await secondTurn.waitForRunning();
+      expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
+        threadId,
+        providerInstanceId: ProviderInstanceId.make(driver),
+        resumeCursor: null,
+      });
+      const secondInput = harness.sendTurn.mock.calls[1]?.[0]?.input ?? "";
+      expect(secondInput).toContain("You are taking over an existing Cafe Code chat");
+      expect(secondInput).toContain(`User:\nInitial ${driver} message in private home`);
+      expect(secondInput).toContain(`Current user request:\nContinue ${driver} in shared home`);
+    }
+  });
+
+  it("retains same-instance continuation context bootstrap across a failed sendTurn retry and consumes it on success", async () => {
+    const geminiSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("gemini"),
+      model: "gemini-pro-orchestrator-neon",
+    };
+    const continuationKeys = new Map<string, string>([
+      ["gemini", "gemini:instance:gemini:home:private"],
+    ]);
+    const harness = await createHarness({
+      distinctNativeTurns: true,
+      threadModelSelection: geminiSelection,
+      providerContinuationKeys: continuationKeys,
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+
+    const firstTurn = harness.observeNextProviderTurn(asMessageId("msg-home-retry-1"), {
+      opening: true,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-home-retry-turn-1"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-home-retry-1"),
+          role: "user",
+          text: "Context before home change",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: now,
+      }),
+    );
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await firstTurn.waitForRunning();
+    await harness.markThreadReady(threadId, "2026-01-01T00:01:00.000Z", firstTurn);
+
+    harness.runtimeSessions.splice(0, harness.runtimeSessions.length);
+    harness.durableProviderBindings.push({
+      threadId,
+      provider: ProviderDriverKind.make("gemini"),
+      providerInstanceId: ProviderInstanceId.make("gemini"),
+      adapterKey: "gemini",
+      runtimeMode: "full-access",
+      status: "stopped",
+      lastSeenAt: "2026-01-01T00:01:00.000Z",
+      resumeCursor: { opaque: "private-cursor" },
+      runtimePayload: {
+        cwd: "/tmp/provider-project",
+        continuationKey: "gemini:instance:gemini:home:private",
+      },
+    });
+    continuationKeys.set("gemini", "gemini:instance:gemini");
+
+    harness.sendTurn.mockImplementationOnce(() =>
+      Effect.fail(
+        new ProviderAdapterRequestError({
+          provider: "gemini",
+          method: "session/prompt",
+          detail: "transient failure",
+        }),
+      ),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-home-retry-turn-2a"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-home-retry-2a"),
+          role: "user",
+          text: "Failed send in shared home",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:02:00.000Z",
+      }),
+    );
+    await waitFor(
+      async () =>
+        (await harness.readThreadDetail(threadId))?.activities.some(
+          (activity) => activity.kind === "provider.turn.start.failed",
+        ) === true,
+    );
+    await harness.drain();
+    expect(harness.startSession).toHaveBeenCalledTimes(2);
+    expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({ resumeCursor: null });
+
+    const retryTurn = harness.observeNextProviderTurn(asMessageId("msg-home-retry-2b"));
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-home-retry-turn-2b"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-home-retry-2b"),
+          role: "user",
+          text: "Retry send in shared home",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:03:00.000Z",
+      }),
+    );
+    await waitFor(() => harness.sendTurn.mock.calls.length === 3);
+    await retryTurn.waitForRunning();
+    expect(harness.startSession).toHaveBeenCalledTimes(2);
+    const retryInput = harness.sendTurn.mock.calls[2]?.[0]?.input ?? "";
+    expect(retryInput).toContain("You are taking over an existing Cafe Code chat");
+    expect(retryInput).toContain("User:\nContext before home change");
+    expect(retryInput).toContain("Current user request:\nRetry send in shared home");
+    await harness.markThreadReady(threadId, "2026-01-01T00:04:00.000Z", retryTurn);
+
+    const thirdTurn = harness.observeNextProviderTurn(asMessageId("msg-home-retry-3"));
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-home-retry-turn-3"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-home-retry-3"),
+          role: "user",
+          text: "Follow up after bootstrap consumed",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:05:00.000Z",
+      }),
+    );
+    await waitFor(() => harness.sendTurn.mock.calls.length === 4);
+    await thirdTurn.waitForRunning();
+    expect(harness.sendTurn.mock.calls[3]?.[0]?.input).toBe("Follow up after bootstrap consumed");
+  });
+
+  it("resumes the original session without bootstrap when a home toggle round-trips before sending", async () => {
+    const geminiSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("gemini"),
+      model: "gemini-pro-orchestrator-neon",
+    };
+    const privateKey = "gemini:instance:gemini:home:private";
+    const continuationKeys = new Map<string, string>([["gemini", privateKey]]);
+    const harness = await createHarness({
+      distinctNativeTurns: true,
+      threadModelSelection: geminiSelection,
+      providerContinuationKeys: continuationKeys,
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+
+    const firstTurn = harness.observeNextProviderTurn(asMessageId("msg-roundtrip-home-1"), {
+      opening: true,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-roundtrip-home-turn-1"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-roundtrip-home-1"),
+          role: "user",
+          text: "First message in private home",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: now,
+      }),
+    );
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await firstTurn.waitForRunning();
+    await harness.markThreadReady(threadId, "2026-01-01T00:01:00.000Z", firstTurn);
+
+    harness.runtimeSessions.splice(0, harness.runtimeSessions.length);
+    harness.durableProviderBindings.push({
+      threadId,
+      provider: ProviderDriverKind.make("gemini"),
+      providerInstanceId: ProviderInstanceId.make("gemini"),
+      adapterKey: "gemini",
+      runtimeMode: "full-access",
+      status: "stopped",
+      lastSeenAt: "2026-01-01T00:01:00.000Z",
+      resumeCursor: { opaque: "private-cursor" },
+      runtimePayload: { cwd: "/tmp/provider-project", continuationKey: privateKey },
+    });
+
+    // Flip private -> shared, then back to private without sending in between.
+    continuationKeys.set("gemini", "gemini:instance:gemini");
+    continuationKeys.set("gemini", privateKey);
+
+    const secondTurn = harness.observeNextProviderTurn(asMessageId("msg-roundtrip-home-2"), {
+      opening: true,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-roundtrip-home-turn-2"),
+        threadId,
+        message: {
+          messageId: asMessageId("msg-roundtrip-home-2"),
+          role: "user",
+          text: "Back in original home",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:02:00.000Z",
+      }),
+    );
+    await waitFor(() => harness.startSession.mock.calls.length === 2);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    await secondTurn.waitForRunning();
+    expect(harness.startSession.mock.calls[1]?.[1]).not.toHaveProperty("resumeCursor", null);
+    expect(harness.sendTurn.mock.calls[1]?.[0]?.input).toBe("Back in original home");
   });
 });

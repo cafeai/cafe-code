@@ -60,16 +60,17 @@ function mergeRuntimePayload(
   // its older/unsupported adapter omits the additive field. Remove only this
   // owner's saved policy; absence stays unknown rather than becoming known null,
   // and unrelated payload fields retain their existing merge semantics.
-  let prior =
-    ownerChanged &&
-    isRecord(existing) &&
-    (!isRecord(next) || next.maxConcurrentSubagents === undefined)
-      ? (() => {
-          const retained = { ...existing };
-          delete retained.maxConcurrentSubagents;
-          return retained;
-        })()
-      : existing;
+  let prior = existing;
+  if (ownerChanged && isRecord(prior)) {
+    const omitSubagentLimit = !isRecord(next) || next.maxConcurrentSubagents === undefined;
+    const omitContinuationKey = !isRecord(next) || next.continuationKey === undefined;
+    if (omitSubagentLimit || omitContinuationKey) {
+      const retained = { ...prior };
+      if (omitSubagentLimit) delete retained.maxConcurrentSubagents;
+      if (omitContinuationKey) delete retained.continuationKey;
+      prior = retained;
+    }
+  }
   // Complete admitted inventory can retire absent proof even for an unchanged
   // generation. Ordinary events also carry generation identity, so identity
   // alone is not the complete-observation discriminator. Only an actual owner

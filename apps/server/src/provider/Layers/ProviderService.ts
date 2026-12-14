@@ -106,6 +106,7 @@ import {
 import { getCodexRootTurnCompletion } from "../codexRootTurnCompletion.ts";
 import { projectProviderEventForOperationalLog } from "../providerUserInputLogProjection.ts";
 import { matchesSubagentPolicySession } from "../subagentPolicyContinuation.ts";
+import { isPersistedBindingContinuationMismatch } from "../providerContinuation.ts";
 import { normalizeClaudeSubagentHistoryRoot } from "../claudeSubagentHistoryRoot.ts";
 import {
   ProviderSessionDirectory,
@@ -461,6 +462,7 @@ function toRuntimePayloadFromSession(
   runtimeOwnerHeartbeatAt: string,
   extra?: {
     readonly modelSelection?: unknown;
+    readonly continuationKey?: string | undefined;
     readonly lastRuntimeEvent?: string;
     readonly lastRuntimeEventAt?: string;
   },
@@ -498,6 +500,7 @@ function toRuntimePayloadFromSession(
       ? { codexAutoCompactTokenLimit: session.codexAutoCompactTokenLimit }
       : {}),
     ...(extra?.modelSelection !== undefined ? { modelSelection: extra.modelSelection } : {}),
+    ...(extra?.continuationKey !== undefined ? { continuationKey: extra.continuationKey } : {}),
     ...(extra?.lastRuntimeEvent !== undefined ? { lastRuntimeEvent: extra.lastRuntimeEvent } : {}),
     ...(extra?.lastRuntimeEventAt !== undefined
       ? { lastRuntimeEventAt: extra.lastRuntimeEventAt }
@@ -904,6 +907,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     threadId: ThreadId,
     extra?: {
       readonly modelSelection?: unknown;
+      readonly continuationKey?: string | undefined;
       readonly lastRuntimeEvent?: string;
       readonly lastRuntimeEventAt?: string;
       readonly resumeCursor?: unknown | null;
@@ -1691,6 +1695,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     });
     return yield* Effect.gen(function* () {
       const adapter = yield* registry.getByInstance(bindingInstanceId);
+      const instanceInfo = yield* registry.getInstanceInfo(bindingInstanceId);
       const hasResumeCursor =
         input.binding.resumeCursor !== null && input.binding.resumeCursor !== undefined;
       const hasActiveSession = yield* adapter.hasSession(input.binding.threadId);
@@ -1703,6 +1708,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           yield* upsertSessionBinding(
             { ...existing, providerInstanceId: bindingInstanceId },
             input.binding.threadId,
+            { continuationKey: instanceInfo.continuationIdentity.continuationKey },
           );
           return { adapter, session: existing } as const;
         }
@@ -1743,6 +1749,18 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         return yield* toValidationError(
           input.operation,
           `Cannot recover thread '${input.binding.threadId}' because no provider resume state is persisted.`,
+        );
+      }
+      if (
+        hasResumeCursor &&
+        isPersistedBindingContinuationMismatch({
+          binding: input.binding,
+          desiredContinuationKey: instanceInfo.continuationIdentity.continuationKey,
+        })
+      ) {
+        return yield* toValidationError(
+          input.operation,
+          "The persisted provider session belongs to a different native provider home. Send a new message to continue this chat in the current provider home.",
         );
       }
 
@@ -1836,9 +1854,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       yield* upsertSessionBinding(
         { ...resumed, providerInstanceId: bindingInstanceId },
         input.binding.threadId,
-        usedRejectedResumeCursorRecovery && resumed.resumeCursor === undefined
-          ? { resumeCursor: null }
-          : undefined,
+        {
+          continuationKey: instanceInfo.continuationIdentity.continuationKey,
+          ...(usedRejectedResumeCursorRecovery && resumed.resumeCursor === undefined
+            ? { resumeCursor: null }
+            : {}),
+        },
       );
       return { adapter, session: resumed } as const;
     }).pipe(
@@ -2022,14 +2043,20 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           );
         }
         const persistedBinding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+        const persistedBindingMatchesContinuation =
+          persistedBinding?.providerInstanceId === resolvedInstanceId &&
+          !isPersistedBindingContinuationMismatch({
+            binding: persistedBinding,
+            desiredContinuationKey: instanceInfo.continuationIdentity.continuationKey,
+          });
         // Explicit null requests a fresh native session for this instance (e.g.
         // after moving a workspace-bound chat). Only omission may recover the
-        // same instance's persisted resume cursor.
+        // same instance's persisted resume cursor when its native home matches.
         const explicitFreshSession = input.resumeCursor === null;
         const effectiveResumeCursor = explicitFreshSession
           ? undefined
           : (input.resumeCursor ??
-            (persistedBinding?.providerInstanceId === resolvedInstanceId
+            (persistedBindingMatchesContinuation
               ? (persistedBinding.resumeCursor ?? undefined)
               : undefined));
         const effectiveCwd =
@@ -2069,8 +2096,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
             ? "cleared"
             : input.resumeCursor !== undefined
               ? "request"
-              : effectiveResumeCursor !== undefined &&
-                  persistedBinding?.providerInstanceId === resolvedInstanceId
+              : effectiveResumeCursor !== undefined && persistedBindingMatchesContinuation
                 ? "persisted"
                 : "none",
           "provider.resume_cursor.present": effectiveResumeCursor !== undefined,
@@ -2161,7 +2187,10 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         const usedRejectedResumeCursorRecovery = yield* Ref.get(recoveredFromRejectedResumeCursor);
         yield* upsertSessionBinding(sessionWithInstance, threadId, {
           modelSelection: input.modelSelection,
-          ...((usedRejectedResumeCursorRecovery || explicitFreshSession) &&
+          continuationKey: instanceInfo.continuationIdentity.continuationKey,
+          ...((usedRejectedResumeCursorRecovery ||
+            explicitFreshSession ||
+            (input.resumeCursor === undefined && !persistedBindingMatchesContinuation)) &&
           sessionWithInstance.resumeCursor === undefined
             ? { resumeCursor: null }
             : {}),
@@ -2391,6 +2420,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         ...adapterFork,
         providerInstanceId: routed.instanceId,
       } satisfies ProviderSessionForkResult;
+      const instanceInfo = yield* registry.getInstanceInfo(routed.instanceId);
       const forkedAt = yield* nowIso;
       yield* directory.upsert({
         threadId: fork.targetThreadId,
@@ -2410,6 +2440,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           model: fork.model ?? null,
           modelSelection: fork.modelSelection ?? null,
           interactionMode: fork.interactionMode ?? null,
+          continuationKey: instanceInfo.continuationIdentity.continuationKey,
           ...(fork.maxConcurrentSubagents !== undefined
             ? { maxConcurrentSubagents: fork.maxConcurrentSubagents }
             : {}),

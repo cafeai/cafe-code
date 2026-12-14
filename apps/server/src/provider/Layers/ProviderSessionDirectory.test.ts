@@ -952,4 +952,84 @@ it.layer(makeDirectoryLayer(SqlitePersistenceTest))("ProviderSessionDirectoryLiv
         false,
       );
     }));
+
+  it("retains continuationKey across same-owner partial writes and clears it on owner change", () =>
+    Effect.gen(function* () {
+      const directory = yield* ProviderSessionDirectory;
+      const threadId = ThreadId.make("thread-continuation-key-owner");
+      const codex = ProviderDriverKind.make("codex");
+      const gemini = ProviderDriverKind.make("gemini");
+      const codexAccountA = ProviderInstanceId.make("codex-a");
+      const codexAccountB = ProviderInstanceId.make("codex-b");
+      const geminiAccount = ProviderInstanceId.make("gemini");
+      const readPayload = () =>
+        directory
+          .getBinding(threadId)
+          .pipe(Effect.map((binding) => Option.getOrThrow(binding).runtimePayload));
+
+      yield* directory.upsert({
+        threadId,
+        provider: codex,
+        providerInstanceId: codexAccountA,
+        runtimePayload: {
+          cwd: "synthetic-root",
+          continuationKey: "codex:home:/private-a",
+        },
+      });
+      yield* directory.upsert({
+        threadId,
+        provider: codex,
+        providerInstanceId: codexAccountA,
+        status: "stopped",
+        runtimePayload: { activeTurnId: null },
+      });
+      assert.deepEqual(yield* readPayload(), {
+        cwd: "synthetic-root",
+        continuationKey: "codex:home:/private-a",
+        activeTurnId: null,
+      });
+
+      yield* directory.upsert({
+        threadId,
+        provider: codex,
+        providerInstanceId: codexAccountA,
+        runtimePayload: { continuationKey: "codex:home:/shared" },
+      });
+      assert.deepEqual(yield* readPayload(), {
+        cwd: "synthetic-root",
+        continuationKey: "codex:home:/shared",
+        activeTurnId: null,
+      });
+
+      // Same-driver owner change clears old continuationKey even when maxConcurrentSubagents is supplied.
+      yield* directory.upsert({
+        threadId,
+        provider: codex,
+        providerInstanceId: codexAccountB,
+        runtimePayload: { maxConcurrentSubagents: 4 },
+      });
+      assert.deepEqual(yield* readPayload(), {
+        cwd: "synthetic-root",
+        activeTurnId: null,
+        maxConcurrentSubagents: 4,
+      });
+
+      // Restore continuationKey then switch driver without supplying continuationKey.
+      yield* directory.upsert({
+        threadId,
+        provider: codex,
+        providerInstanceId: codexAccountB,
+        runtimePayload: { continuationKey: "codex:home:/private-b" },
+      });
+      yield* directory.upsert({
+        threadId,
+        provider: gemini,
+        providerInstanceId: geminiAccount,
+        runtimePayload: { activeTurnId: null },
+      });
+      assert.deepEqual(yield* readPayload(), {
+        cwd: "synthetic-root",
+        activeTurnId: null,
+      });
+    }));
 });

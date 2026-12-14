@@ -128,6 +128,7 @@ import {
   composeProviderContinuationBootstrapInput,
   ProviderContinuationInputTooLargeError,
 } from "../providerContinuationBootstrap.ts";
+import { isPersistedBindingContinuationMismatch } from "../../provider/providerContinuation.ts";
 import {
   isScheduledFollowUpAuthorized,
   verifyScheduledFollowUpDispatch,
@@ -761,14 +762,15 @@ const make = Effect.gen(function* () {
 
   const threadModelSelections = new Map<string, ModelSelection>();
   // Retains visible-context bootstrap intent after opening a fresh session for
-  // a moved workspace-bound chat until an accepted non-steer turn consumes it,
-  // so a transient sendTurn failure or control-only materialization never drops
-  // prior conversation context on retry.
-  const pendingWorkspaceContextBootstraps = new Map<
+  // a moved workspace-bound chat or a same-instance native-home change until an
+  // accepted non-steer turn consumes it, so a transient sendTurn failure or
+  // control-only materialization never drops prior conversation context on retry.
+  const pendingSessionContextBootstraps = new Map<
     ThreadId,
     {
       readonly providerInstanceId: ProviderInstanceId;
-      readonly cwd: string;
+      readonly continuationKey: string;
+      readonly cwd: string | undefined;
     }
   >();
 
@@ -2081,35 +2083,48 @@ const make = Effect.gen(function* () {
         ? yield* resolveStandaloneTurnWorkspace(thread.id)
         : workspaceDirectories.cwd;
     const effectiveAdditionalDirectories = workspaceDirectories.additionalDirectories;
-    const persistedBindingForWorkspaceCheck =
-      isWorkspaceBoundResumeDriver(desiredDriverKind) &&
+    const persistedBindingForFreshSessionCheck =
       !providerResumeIdentityChanged &&
       (activeSession === undefined ||
         activeSession.providerInstanceId !== desiredInstanceId ||
-        activeSession.cwd === undefined)
+        (isWorkspaceBoundResumeDriver(desiredDriverKind) && activeSession.cwd === undefined))
         ? Option.getOrUndefined(yield* providerSessionDirectory.getBinding(threadId))
         : undefined;
+    const sameInstancePersistedBinding =
+      persistedBindingForFreshSessionCheck !== undefined &&
+      persistedBindingForFreshSessionCheck.providerInstanceId === desiredInstanceId
+        ? persistedBindingForFreshSessionCheck
+        : undefined;
+    const sameInstanceContinuationChanged =
+      sameInstancePersistedBinding !== undefined &&
+      isPersistedBindingContinuationMismatch({
+        binding: sameInstancePersistedBinding,
+        desiredContinuationKey: desiredInfo.continuationIdentity.continuationKey,
+      });
     const priorSameInstanceCwd =
       activeSession !== undefined &&
       activeSession.providerInstanceId === desiredInstanceId &&
       activeSession.cwd !== undefined
         ? activeSession.cwd
-        : persistedBindingForWorkspaceCheck !== undefined &&
-            persistedBindingForWorkspaceCheck.providerInstanceId === desiredInstanceId
-          ? readPersistedBindingCwd(persistedBindingForWorkspaceCheck)
+        : sameInstancePersistedBinding !== undefined
+          ? readPersistedBindingCwd(sameInstancePersistedBinding)
           : undefined;
     const workspaceChangeRequiresFreshSession =
       isWorkspaceBoundResumeDriver(desiredDriverKind) &&
       !providerResumeIdentityChanged &&
+      !sameInstanceContinuationChanged &&
       effectiveCwd !== undefined &&
       priorSameInstanceCwd !== undefined &&
       effectiveCwd !== priorSameInstanceCwd;
-    const existingPendingWorkspaceBootstrap = pendingWorkspaceContextBootstraps.get(threadId);
-    const hasMatchingPendingWorkspaceBootstrap =
-      effectiveCwd !== undefined &&
-      existingPendingWorkspaceBootstrap !== undefined &&
-      existingPendingWorkspaceBootstrap.providerInstanceId === desiredInstanceId &&
-      existingPendingWorkspaceBootstrap.cwd === effectiveCwd;
+    const freshSessionRequiredForSameInstance =
+      sameInstanceContinuationChanged || workspaceChangeRequiresFreshSession;
+    const existingPendingSessionBootstrap = pendingSessionContextBootstraps.get(threadId);
+    const hasMatchingPendingSessionBootstrap =
+      existingPendingSessionBootstrap !== undefined &&
+      existingPendingSessionBootstrap.providerInstanceId === desiredInstanceId &&
+      existingPendingSessionBootstrap.continuationKey ===
+        desiredInfo.continuationIdentity.continuationKey &&
+      existingPendingSessionBootstrap.cwd === effectiveCwd;
     const hasPriorVisibleMessagesForSession =
       options?.hasPriorVisibleMessages ??
       thread.messages.some(
@@ -2118,7 +2133,7 @@ const make = Effect.gen(function* () {
           (entry.text.trim().length > 0 || (entry.attachments?.length ?? 0) > 0),
       );
     const workspaceContextBootstrap =
-      (workspaceChangeRequiresFreshSession || hasMatchingPendingWorkspaceBootstrap) &&
+      (freshSessionRequiredForSameInstance || hasMatchingPendingSessionBootstrap) &&
       hasPriorVisibleMessagesForSession;
     if (options?.forbidWorkspaceContextBootstrap === true && workspaceContextBootstrap) {
       return yield* new ProviderAdapterRequestError({
@@ -2129,17 +2144,18 @@ const make = Effect.gen(function* () {
       });
     }
     const recordPendingWorkspaceContextBootstrap = () => {
-      if (workspaceChangeRequiresFreshSession && effectiveCwd !== undefined) {
+      if (freshSessionRequiredForSameInstance) {
         if (hasPriorVisibleMessagesForSession) {
-          pendingWorkspaceContextBootstraps.set(threadId, {
+          pendingSessionContextBootstraps.set(threadId, {
             providerInstanceId: desiredInstanceId,
+            continuationKey: desiredInfo.continuationIdentity.continuationKey,
             cwd: effectiveCwd,
           });
         } else {
-          pendingWorkspaceContextBootstraps.delete(threadId);
+          pendingSessionContextBootstraps.delete(threadId);
         }
       } else if (providerResumeIdentityChanged) {
-        pendingWorkspaceContextBootstraps.delete(threadId);
+        pendingSessionContextBootstraps.delete(threadId);
       }
     };
     // Goal controls, startup adoption and runtime-mode changes are not new
@@ -2414,6 +2430,7 @@ const make = Effect.gen(function* () {
         !additionalDirectoriesChanged &&
         !instanceChanged &&
         !providerResumeIdentityChanged &&
+        !freshSessionRequiredForSameInstance &&
         !shouldRestartForModelChange &&
         !shouldRestartForModelSelectionChange &&
         (!sessionPolicyChanged || sessionPolicyPending)
@@ -2488,7 +2505,7 @@ const make = Effect.gen(function* () {
       // workspace-bound chat keeps Cafe's durable thread history and starts a
       // fresh provider session. Explicit null prevents ProviderService from
       // re-injecting the same instance's stale persisted cursor on a move.
-      const resumeCursor = workspaceChangeRequiresFreshSession
+      const resumeCursor = freshSessionRequiredForSameInstance
         ? null
         : shouldRestartForModelChange || providerResumeIdentityChanged
           ? undefined
@@ -2511,6 +2528,7 @@ const make = Effect.gen(function* () {
         desiredCwd: effectiveCwd,
         cwdChanged,
         workspaceChangeRequiresFreshSession,
+        sameInstanceContinuationChanged,
         previousAdditionalDirectories: activeSession?.additionalDirectories ?? [],
         desiredAdditionalDirectories: effectiveAdditionalDirectories,
         additionalDirectoriesChanged,
@@ -2569,7 +2587,7 @@ const make = Effect.gen(function* () {
     }
 
     const startedSession = yield* startProviderSession(
-      workspaceChangeRequiresFreshSession ? { resumeCursor: null } : undefined,
+      freshSessionRequiredForSameInstance ? { resumeCursor: null } : undefined,
     );
     recordPendingWorkspaceContextBootstrap();
     yield* bindSessionToThread(startedSession);
@@ -2955,7 +2973,7 @@ const make = Effect.gen(function* () {
       turn.clientCorrelationId !== undefined ||
       turn.turnId === prepared.activeTurnId;
     if (!steeredExistingTurn) {
-      pendingWorkspaceContextBootstraps.delete(prepared.request.threadId);
+      pendingSessionContextBootstraps.delete(prepared.request.threadId);
     }
     if (prepared.copiedContextBootstrap && !steeredExistingTurn) {
       const acceptedAt = DateTime.formatIso(yield* DateTime.now);
@@ -8199,7 +8217,7 @@ const make = Effect.gen(function* () {
           event.payload.branch !== undefined ||
           event.payload.worktreePath !== undefined));
     if (event.type === "thread.archived" || event.type === "thread.deleted") {
-      pendingWorkspaceContextBootstraps.delete(event.payload.threadId);
+      pendingSessionContextBootstraps.delete(event.payload.threadId);
     }
     if (isExplicitControl && "threadId" in event.payload) {
       const submission = transientRecoverySubmissions.get(event.payload.threadId);

@@ -3,6 +3,7 @@ import * as ProviderJsonSchema from "effect/Schema";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type {
   ProviderApprovalDecision,
@@ -23,6 +24,7 @@ import {
   ApprovalRequestId,
   CommandId,
   EventId,
+  GeminiSettings,
   MessageId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -43,6 +45,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
@@ -52,6 +55,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import {
   ProviderAdapterProcessError,
@@ -80,8 +84,12 @@ import type { ProviderSessionRuntimeRepositoryError } from "../../persistence/Er
 import { ProviderSessionRuntimeRepository } from "../../persistence/Services/ProviderSessionRuntime.ts";
 import { SqlitePersistenceTest } from "../../persistence/Sqlite.test.fixture.ts";
 import { makeSqlitePersistenceLive } from "../../persistence/Layers/Sqlite.ts";
+import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { makeAdapterRegistryMock } from "../testUtils/providerAdapterRegistryMock.ts";
+import { makeGeminiAdapter } from "./GeminiAdapter.ts";
+import { geminiPrivateHomeScope } from "../acp/GeminiAcpRuntime.ts";
+import { readPersistedBindingContinuationKey } from "../providerContinuation.ts";
 import { normalizeClaudeSubagentHistoryRoot } from "../claudeSubagentHistoryRoot.ts";
 import { PROVIDER_RUNTIME_OWNER_HEARTBEAT_INTERVAL_MS } from "../providerRuntimeOwnerEvidence.ts";
 
@@ -7680,6 +7688,329 @@ it.effect(
         assert.equal(reapIdleSession.mock.calls.length, 2);
         const stoppedBinding = Option.getOrThrow(yield* directory.getBinding(threadId));
         assert.equal(stoppedBinding.status, "stopped");
+      }).pipe(Effect.provide(providerLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const geminiAcpFixture = fileURLToPath(
+  new URL("../testUtils/geminiAcpFixture.cjs", import.meta.url),
+);
+
+function readNativeHomeScope(cursor: unknown): unknown {
+  return cursor !== null &&
+    typeof cursor === "object" &&
+    !Array.isArray(cursor) &&
+    "nativeHomeScope" in cursor
+    ? cursor.nativeHomeScope
+    : undefined;
+}
+
+it.live(
+  "refuses foreign-home recovery and replaces stale cursors cleanly across Gemini native-home toggles",
+  () =>
+    Effect.gen(function* () {
+      const native = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ServerConfig;
+      const privateHome = yield* fs.makeTempDirectoryScoped({
+        prefix: "cafecode-provider-service-gemini-home-",
+      });
+      const privateScope = geminiPrivateHomeScope(privateHome)!;
+      const geminiInstanceId = ProviderInstanceId.make("gemini");
+      const geminiDriver = ProviderDriverKind.make("gemini");
+      const privateContinuationKey = `gemini:instance:gemini:home:${privateScope}`;
+      const sharedContinuationKey = "gemini:instance:gemini";
+
+      const fixtureSpawner = ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand" || command.command !== process.execPath) {
+          return native.spawn(command);
+        }
+        return native.spawn(
+          ChildProcess.make(process.execPath, [geminiAcpFixture, ...command.args], {
+            ...command.options,
+            env: {
+              ...command.options.env,
+              CAFE_GEMINI_FIXTURE_NATIVE_VERSION: "1.5.16",
+            },
+          }),
+        );
+      });
+
+      const settings = ProviderJsonSchema.decodeUnknownSync(GeminiSettings)({
+        enabled: true,
+        binaryPath: process.execPath,
+      });
+      const privateAdapter = yield* makeGeminiAdapter(settings, {
+        instanceId: geminiInstanceId,
+        nativeHome: privateHome,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixtureSpawner));
+      const sharedAdapter = yield* makeGeminiAdapter(settings, {
+        instanceId: geminiInstanceId,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fixtureSpawner));
+
+      let activeMode: "private" | "shared" = "private";
+      const currentOwner = () =>
+        activeMode === "private"
+          ? { adapter: privateAdapter, continuationKey: privateContinuationKey }
+          : { adapter: sharedAdapter, continuationKey: sharedContinuationKey };
+
+      const baseRegistry = makeAdapterRegistryMock({
+        [geminiDriver]: privateAdapter,
+      });
+      const registry: ProviderAdapterRegistryShape = {
+        ...baseRegistry,
+        getByInstance: (instanceId) =>
+          instanceId === geminiInstanceId
+            ? Effect.succeed(currentOwner().adapter)
+            : baseRegistry.getByInstance(instanceId),
+        getInstanceInfo: (instanceId) =>
+          instanceId === geminiInstanceId
+            ? Effect.succeed({
+                instanceId: geminiInstanceId,
+                driverKind: geminiDriver,
+                displayName: "Gemini",
+                enabled: true,
+                continuationIdentity: {
+                  driverKind: geminiDriver,
+                  continuationKey: currentOwner().continuationKey,
+                },
+              })
+            : baseRegistry.getInstanceInfo(instanceId),
+        listInstances: () => Effect.succeed([geminiInstanceId]),
+      };
+
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provide(runtimeRepositoryLayer),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provideMerge(directoryLayer),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+
+        const threadId = asThreadId("thread-gemini-home-toggle");
+        const startedPrivate = yield* provider.startSession(threadId, {
+          provider: geminiDriver,
+          providerInstanceId: geminiInstanceId,
+          threadId,
+          cwd: config.cwd,
+          runtimeMode: "full-access",
+          interactionMode: "gemini-bypass",
+        });
+        assert.equal(
+          readPersistedBindingContinuationKey(
+            Option.getOrThrow(yield* directory.getBinding(threadId)).runtimePayload,
+          ),
+          privateContinuationKey,
+        );
+        assert.equal(readNativeHomeScope(startedPrivate.resumeCursor), privateScope);
+
+        // Toggle same instance to shared home and simulate the stopped runtime boundary.
+        yield* provider.stopSession({ threadId });
+        activeMode = "shared";
+
+        // Recovery-based operations must refuse rather than opening an empty foreign-home session.
+        const readFailure = yield* Effect.flip(provider.readThread!({ threadId }));
+        assert.instanceOf(readFailure, ProviderValidationError);
+        assert.include(readFailure.issue, "different native provider home");
+        assert.equal(yield* sharedAdapter.hasSession(threadId), false);
+
+        // Explicit foreign resumeCursor must still be rejected by GeminiAdapter.
+        const explicitForeignFailure = yield* Effect.flip(
+          provider.startSession(threadId, {
+            provider: geminiDriver,
+            providerInstanceId: geminiInstanceId,
+            threadId,
+            cwd: config.cwd,
+            runtimeMode: "full-access",
+            interactionMode: "gemini-bypass",
+            resumeCursor: startedPrivate.resumeCursor,
+          }),
+        );
+        assert.instanceOf(explicitForeignFailure, ProviderAdapterValidationError);
+        assert.include(explicitForeignFailure.issue, "another native provider home");
+
+        // Fresh start (resumeCursor: null) opens cleanly in shared home and updates cursor + key.
+        const startedShared = yield* provider.startSession(threadId, {
+          provider: geminiDriver,
+          providerInstanceId: geminiInstanceId,
+          threadId,
+          cwd: config.cwd,
+          runtimeMode: "full-access",
+          interactionMode: "gemini-bypass",
+          resumeCursor: null,
+        });
+        assert.isUndefined(readNativeHomeScope(startedShared.resumeCursor));
+        const sharedBinding = Option.getOrThrow(yield* directory.getBinding(threadId));
+        assert.equal(
+          readPersistedBindingContinuationKey(sharedBinding.runtimePayload),
+          sharedContinuationKey,
+        );
+
+        // Reverse toggle (shared -> private) with omitted resumeCursor ignores the stale shared cursor.
+        yield* provider.stopSession({ threadId });
+        activeMode = "private";
+        const readReverseFailure = yield* Effect.flip(provider.readThread!({ threadId }));
+        assert.instanceOf(readReverseFailure, ProviderValidationError);
+        assert.include(readReverseFailure.issue, "different native provider home");
+
+        const reopenedPrivate = yield* provider.startSession(threadId, {
+          provider: geminiDriver,
+          providerInstanceId: geminiInstanceId,
+          threadId,
+          cwd: config.cwd,
+          runtimeMode: "full-access",
+          interactionMode: "gemini-bypass",
+        });
+        assert.equal(readNativeHomeScope(reopenedPrivate.resumeCursor), privateScope);
+
+        // Pre-fix legacy Gemini binding (nativeHomeScope without runtimePayload.continuationKey).
+        const legacyThreadId = asThreadId("thread-gemini-legacy-home-toggle");
+        yield* directory.upsert({
+          threadId: legacyThreadId,
+          provider: geminiDriver,
+          providerInstanceId: geminiInstanceId,
+          status: "stopped",
+          resumeCursor: {
+            version: 1,
+            instanceId: geminiInstanceId,
+            threadId: legacyThreadId,
+            cwd: config.cwd,
+            sessionId: "legacy-private-session",
+            nativeHomeScope: privateScope,
+          },
+          runtimePayload: {
+            cwd: config.cwd,
+            interactionMode: "gemini-bypass",
+          },
+        });
+        activeMode = "shared";
+        const legacyReadFailure = yield* Effect.flip(
+          provider.readThread!({ threadId: legacyThreadId }),
+        );
+        assert.instanceOf(legacyReadFailure, ProviderValidationError);
+        assert.include(legacyReadFailure.issue, "different native provider home");
+
+        const legacyRecovered = yield* provider.startSession(legacyThreadId, {
+          provider: geminiDriver,
+          providerInstanceId: geminiInstanceId,
+          threadId: legacyThreadId,
+          cwd: config.cwd,
+          runtimeMode: "full-access",
+          interactionMode: "gemini-bypass",
+        });
+        assert.isUndefined(readNativeHomeScope(legacyRecovered.resumeCursor));
+        assert.equal(
+          readPersistedBindingContinuationKey(
+            Option.getOrThrow(yield* directory.getBinding(legacyThreadId)).runtimePayload,
+          ),
+          sharedContinuationKey,
+        );
+      }).pipe(Effect.provide(providerLayer));
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), {
+          prefix: "cafecode-provider-service-gemini-test-",
+        }).pipe(Layer.provideMerge(NodeServices.layer)),
+      ),
+    ),
+);
+
+it.effect(
+  "persists continuationKey across stop, reloads on new home, and clears stale cursor when fresh session omits one",
+  () =>
+    Effect.gen(function* () {
+      let continuationKey = "claude:home:/private";
+      let returnUndefinedCursor = false;
+      const claude = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
+      const startSession = vi.fn((input: ProviderSessionStartInput) =>
+        claude.adapter
+          .startSession(input)
+          .pipe(
+            Effect.map((session) =>
+              returnUndefinedCursor ? { ...session, resumeCursor: undefined } : session,
+            ),
+          ),
+      );
+      const baseRegistry = makeAdapterRegistryMock({
+        [CLAUDE_AGENT_DRIVER]: { ...claude.adapter, startSession },
+      });
+      const registry: ProviderAdapterRegistryShape = {
+        ...baseRegistry,
+        getInstanceInfo: (instanceId) =>
+          instanceId === claudeAgentInstanceId
+            ? Effect.succeed({
+                instanceId,
+                driverKind: CLAUDE_AGENT_DRIVER,
+                displayName: undefined,
+                enabled: true,
+                continuationIdentity: {
+                  driverKind: CLAUDE_AGENT_DRIVER,
+                  continuationKey,
+                },
+              })
+            : baseRegistry.getInstanceInfo(instanceId),
+      };
+      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+        Layer.provide(SqlitePersistenceTest),
+      );
+      const directoryLayer = ProviderSessionDirectoryLive.pipe(
+        Layer.provide(runtimeRepositoryLayer),
+      );
+      const providerLayer = makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provideMerge(directoryLayer),
+        Layer.provide(defaultServerSettingsLayer),
+        Layer.provide(Layer.succeed(ProviderEventLoggers, NoOpProviderEventLoggers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-claude-continuation-key");
+
+        yield* provider.startSession(threadId, {
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+        yield* provider.stopSession({ threadId });
+
+        const stopped = Option.getOrThrow(yield* directory.getBinding(threadId));
+        assert.equal(
+          readPersistedBindingContinuationKey(stopped.runtimePayload),
+          "claude:home:/private",
+        );
+        assert.deepEqual(stopped.resumeCursor, { resume: CLAUDE_HISTORY_ROOT });
+
+        continuationKey = "claude:home:/shared";
+        returnUndefinedCursor = true;
+
+        yield* provider.startSession(threadId, {
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+
+        assert.isUndefined(startSession.mock.calls[1]?.[0].resumeCursor);
+        const refreshed = Option.getOrThrow(yield* directory.getBinding(threadId));
+        assert.equal(refreshed.resumeCursor, null);
+        assert.equal(
+          readPersistedBindingContinuationKey(refreshed.runtimePayload),
+          "claude:home:/shared",
+        );
       }).pipe(Effect.provide(providerLayer));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
