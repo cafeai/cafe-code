@@ -30,6 +30,12 @@ export default Effect.gen(function* () {
     WHERE turn_id IS NOT NULL
       AND checkpoint_turn_count IS NULL
       AND state IN ('completed', 'error')
+      -- Permanent deletion can precede projection cleanup. Those rows must
+      -- stay untouched: even a metadata update would abort the whole upgrade.
+      AND NOT EXISTS (
+        SELECT 1 FROM hard_deleted_threads AS retired
+        WHERE retired.thread_id = projection_turns.thread_id
+      )
     ORDER BY thread_id ASC, COALESCE(completed_at, started_at, requested_at) ASC, row_id ASC, turn_id ASC
   `;
 

@@ -171,3 +171,44 @@ it.effect(
       expect(yield* runMigrations({ toMigrationInclusive: 121 })).toEqual([]);
     }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
 );
+
+it.effect(
+  "skips permanently retired chats with residual turn rows without blocking other upgrades",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 120 });
+
+      // A deletion can durably retire a chat before all its projections have
+      // been removed. Reproduce that ordering with the real write guards active.
+      const at = "2026-12-14T00:00:00.000Z";
+      yield* sql`
+        INSERT INTO projection_turns
+          (thread_id, turn_id, state, requested_at, checkpoint_files_json)
+        VALUES ('retired','same-turn','completed',${at},'[]'),
+               ('retired','failed-turn','error',${at},'[]'),
+               ('surviving','same-turn','completed',${at},'[]')
+      `;
+      yield* sql`INSERT INTO hard_deleted_threads(thread_id, deleted_at) VALUES ('retired', ${at})`;
+
+      expect(yield* runMigrations({ toMigrationInclusive: 121 })).toEqual([
+        [121, "TurnBoundaryCheckpointsBackfill"],
+      ]);
+      expect(
+        yield* sql`
+          SELECT thread_id, checkpoint_turn_count, checkpoint_ref
+          FROM projection_turns ORDER BY row_id
+        `,
+      ).toEqual([
+        { thread_id: "retired", checkpoint_turn_count: null, checkpoint_ref: null },
+        { thread_id: "retired", checkpoint_turn_count: null, checkpoint_ref: null },
+        { thread_id: "surviving", checkpoint_turn_count: 1, checkpoint_ref: "turn:surviving:1" },
+      ]);
+      // A migration must not make a retired chat writable to finish the upgrade.
+      const blocked = yield* Effect.exit(sql`
+        UPDATE projection_turns SET checkpoint_turn_count = 2
+        WHERE thread_id = 'retired' AND turn_id = 'same-turn'
+      `);
+      expect(blocked._tag).toBe("Failure");
+    }).pipe(Effect.provide(TestSqliteClient.layerMemory())),
+);
