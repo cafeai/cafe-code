@@ -765,7 +765,68 @@ export const EarlierWorkLogExcludedOperations = Schema.Array(WorkLogOperationIde
   Schema.isMaxLength(THREAD_TURN_ACTIVITY_PAGE_MAX_LIMIT),
 );
 
+// Lexical SQL comparisons only preserve instant order for one canonical UTC
+// spelling. Reject impossible dates too, including leap-day normalization.
+const WorkLogTimestamp = Schema.String.check(
+  Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+  Schema.makeFilter((value) => {
+    const time = Date.parse(value);
+    return Number.isFinite(time) && DateTime.formatIso(DateTime.makeUnsafe(time)) === value;
+  }),
+);
+
+/** A half-open interval within one exact turn. Null leaves that end open. */
+export const WorkLogRange = Schema.Struct({
+  startAt: Schema.NullOr(WorkLogTimestamp),
+  endAt: Schema.NullOr(WorkLogTimestamp),
+}).check(
+  Schema.makeFilter(({ startAt, endAt }) => startAt === null || endAt === null || startAt < endAt),
+);
+export type WorkLogRange = typeof WorkLogRange.Type;
+
+export const WORK_LOG_RANGE_MAX_COUNT = 24;
+export const WORK_LOG_PREVIEW_LIMIT = 6;
+export const WORK_LOG_PREVIEW_LABEL_MAX_LENGTH = 160;
+
+// Collapsed disclosures carry only bounded public text. A public summary's
+// item id lets the reader omit one already rendered inline. No payload,
+// private diagnostic or command input belongs on this path.
+export const WorkLogPreviewItem = Schema.Struct({
+  id: OrchestrationThreadActivityCursor.fields.activityId,
+  createdAt: WorkLogTimestamp,
+  kind: Schema.String.check(
+    Schema.isMaxLength(128),
+    Schema.isPattern(/^[^\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+$/u),
+  ),
+  operationId: Schema.optional(WorkLogOperationIdentity.fields.id),
+  failed: Schema.Boolean,
+  label: Schema.String.check(
+    Schema.isMaxLength(WORK_LOG_PREVIEW_LABEL_MAX_LENGTH),
+    Schema.isPattern(/^[^\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+$/u),
+  ),
+}).check(
+  Schema.makeFilter((item) => item.operationId === undefined || item.kind === "reasoning.summary"),
+);
+export type WorkLogPreviewItem = typeof WorkLogPreviewItem.Type;
+
+const WorkLogRangeLookup = Schema.Struct({ turnId: TurnId, workRange: WorkLogRange });
+export const WorkLogRangeSummary = Schema.Struct({
+  ...WorkLogRangeLookup.fields,
+  totalCount: NonNegativeInt,
+  failedCount: NonNegativeInt,
+  preview: Schema.Array(WorkLogPreviewItem).check(Schema.isMaxLength(WORK_LOG_PREVIEW_LIMIT)),
+}).check(
+  Schema.makeFilter(
+    ({ totalCount, failedCount, preview }) =>
+      failedCount <= totalCount && preview.length <= totalCount,
+  ),
+);
+export type WorkLogRangeSummary = typeof WorkLogRangeSummary.Type;
+
 export const OrchestrationThreadTurnActivityPageInput = Schema.Struct({
+  // Range offsets count logical operations backwards from the newest row.
+  // They never combine with a sequence cursor or its exclusions.
+  workRange: Schema.optional(WorkLogRange),
   threadId: ThreadId,
   turnId: TurnId,
   offset: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
@@ -781,6 +842,7 @@ export const OrchestrationThreadTurnActivityPageInput = Schema.Struct({
 }).check(
   Schema.makeFilter(
     (input) =>
+      (input.workRange === undefined || input.before === undefined) &&
       (input.before === undefined || input.offset === 0) &&
       (input.excludeActivityIds === undefined || input.before !== undefined) &&
       (input.excludeOperations === undefined || input.before !== undefined) &&
@@ -797,13 +859,28 @@ export const OrchestrationThreadTurnActivityPage = Schema.Struct({
   limit: PositiveInt,
   totalCount: NonNegativeInt,
   activities: Schema.Array(OrchestrationThreadActivity),
+  workRange: Schema.optional(WorkLogRange),
+  failedCount: Schema.optional(NonNegativeInt),
   // Echo the exact consumed bound so a newer renderer can detect a saved
   // server which silently ignored its additive cursor field.
   before: Schema.optional(OrchestrationThreadActivityCursor),
   excludeActivityIds: Schema.optional(EarlierWorkLogExcludedActivityIds),
   excludeOperations: Schema.optional(EarlierWorkLogExcludedOperations),
   excludeTurnStartAck: Schema.optional(Schema.Boolean),
-});
+}).check(
+  Schema.makeFilter((page) =>
+    page.workRange === undefined
+      ? page.failedCount === undefined
+      : page.before === undefined &&
+        page.excludeActivityIds === undefined &&
+        page.excludeOperations === undefined &&
+        page.excludeTurnStartAck === undefined &&
+        page.failedCount !== undefined &&
+        page.failedCount <= page.totalCount &&
+        page.limit <= THREAD_TURN_ACTIVITY_PAGE_MAX_LIMIT &&
+        page.activities.length <= page.limit,
+  ),
+);
 export type OrchestrationThreadTurnActivityPage = typeof OrchestrationThreadTurnActivityPage.Type;
 
 /**
@@ -1139,6 +1216,14 @@ export type OrchestrationThreadActivityDiagnosticResult =
 
 export const OrchestrationThreadTurnWorkLogPresenceInput = Schema.Struct({
   threadId: ThreadId,
+  // One turn can span several message boundaries. Preserve request order
+  // independently from the original deduplicated turn-level presence list.
+  workRanges: Schema.optional(
+    Schema.Array(WorkLogRangeLookup).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(WORK_LOG_RANGE_MAX_COUNT),
+    ),
+  ),
   turnIds: Schema.Array(TurnId).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(THREAD_TURN_WORK_LOG_PRESENCE_MAX_TURNS),
@@ -1150,6 +1235,9 @@ export const OrchestrationThreadTurnWorkLogPresenceInput = Schema.Struct({
 }).check(
   Schema.makeFilter(
     (input) =>
+      (input.workRanges === undefined ||
+        (input.before === undefined &&
+          input.workRanges.every(({ turnId }) => input.turnIds.includes(turnId)))) &&
       (input.before === undefined || input.turnIds.length === 1) &&
       (input.excludeActivityIds === undefined || input.before !== undefined) &&
       (input.excludeOperations === undefined || input.before !== undefined) &&
@@ -1161,6 +1249,12 @@ export type OrchestrationThreadTurnWorkLogPresenceInput =
 
 export const OrchestrationThreadTurnWorkLogPresenceResult = Schema.Struct({
   threadId: ThreadId,
+  // An older server can silently discard an additive request field. Advertise
+  // range support even on ordinary presence probes before switching readers.
+  workRangeVersion: Schema.optional(Schema.Literal(1)),
+  workSummaries: Schema.optional(
+    Schema.Array(WorkLogRangeSummary).check(Schema.isMaxLength(WORK_LOG_RANGE_MAX_COUNT)),
+  ),
   turnIdsWithWorkLog: Schema.Array(TurnId).check(
     Schema.isMaxLength(THREAD_TURN_WORK_LOG_PRESENCE_MAX_TURNS),
   ),

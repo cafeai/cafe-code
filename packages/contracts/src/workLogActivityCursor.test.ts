@@ -198,3 +198,43 @@ describe("bounded earlier work-log contracts", () => {
     ).toThrow();
   });
 });
+
+describe("message-bounded work-log requests", () => {
+  const workRange = { startAt: before.createdAt, endAt: "2026-10-11T00:00:02.000Z" };
+  const range = { turnId: request.turnId, workRange };
+  const batch = { threadId: request.threadId, turnIds: [request.turnId], workRanges: [range] };
+
+  it("keeps offset and range echoes independent of sequence cursors and exclusions", () => {
+    const input = decodePageInput({ ...request, offset: 5, workRange });
+    const page = { ...input, totalCount: 5, failedCount: 2, activities: [] };
+    expect(decodePage(page)).toEqual(page);
+    expect(() => decodePage({ ...page, failedCount: 6 })).toThrow();
+    expect(decodePresence(batch)).toEqual(batch);
+    for (const mixed of [
+      { before },
+      { excludeOperations: [] },
+      { excludeActivityIds: [] },
+      { excludeTurnStartAck: false },
+    ]) {
+      expect(() => decodePageInput({ ...request, workRange, ...mixed })).toThrow();
+      expect(() => decodePresence({ ...batch, ...mixed })).toThrow();
+    }
+  });
+
+  it("rejects invalid range dates, oversized batches and undeclared turns", () => {
+    for (const startAt of [
+      "2026-02-30T00:00:00.000Z",
+      "2026-10-11",
+      workRange.endAt,
+      "2026-10-12T00:00:00.000Z",
+    ]) {
+      expect(() => decodePageInput({ ...request, workRange: { ...workRange, startAt } })).toThrow();
+    }
+    expect(() => decodePresence({ ...batch, turnIds: ["other"] })).toThrow();
+    expect(() => decodePresence({ ...batch, workRanges: [] })).toThrow();
+    expect(() => decodePresence({ ...batch, workRanges: Array(25).fill(range) })).toThrow();
+    expect(decodePresence({ ...batch, workRanges: Array(24).fill(range) }).workRanges).toHaveLength(
+      24,
+    );
+  });
+});

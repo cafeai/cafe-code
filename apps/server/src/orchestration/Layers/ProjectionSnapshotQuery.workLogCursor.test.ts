@@ -62,7 +62,11 @@ it.layer(fixtureLayer)("historical work-log presence", (it) => {
           ('foreign-work','other-chat',${foreign},'tool','tool.completed','Work','{}',4,${at})`;
       const turnIds = [first, hidden, foreign, second, missing, first];
       const batch = yield* query.getThreadTurnWorkLogPresence({ threadId, turnIds });
-      assert.deepStrictEqual(batch, { threadId, turnIdsWithWorkLog: [first, second] });
+      assert.deepStrictEqual(batch, {
+        threadId,
+        workRangeVersion: 1,
+        turnIdsWithWorkLog: [first, second],
+      });
       const individual = yield* Effect.forEach([...new Set(turnIds)], (id) =>
         query.getThreadTurnWorkLogPresence({ threadId, turnIds: [id] }),
       );
@@ -82,6 +86,7 @@ it.layer(fixtureLayer)("historical work-log presence", (it) => {
         before,
         excludeOperations,
       });
+      assert.equal(earlier.workRangeVersion, 1);
       assert.deepStrictEqual(earlier.turnIdsWithWorkLog, []);
       const filtered = yield* query.getThreadTurnWorkLogPresence({
         threadId,
@@ -874,5 +879,195 @@ it.layer(fixtureLayer)("earlier current-turn work-log pages", (it) => {
         );
       }
     }),
+  );
+});
+
+it.layer(fixtureLayer)("chronological work log blocks", (it) => {
+  it.effect("counts the same exact logical operations on previews and newest-first pages", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const query = yield* ProjectionSnapshotQuery;
+      const turnId = TurnId.make("range-turn");
+      const missing = TurnId.make("empty-range-turn");
+      const workRange = { startAt: timestamp(1), endAt: timestamp(9) };
+      const first = { startAt: null, endAt: timestamp(1) };
+      const next = { startAt: timestamp(9), endAt: null };
+      const summary = (status: string) =>
+        encodeJsonString({
+          provider: "claudeAgent",
+          summaryVersion: 1,
+          itemId: "shared",
+          detail: "private-detail",
+          streamKind: "reasoning_summary_text",
+          truncated: false,
+          status,
+        });
+      // Deliberately invert sequence and time. Only the latest lifecycle row
+      // in this interval wins. A matching id in the next interval cannot erase
+      // this one, and a public summary never borrows a tool's identity.
+      yield* sql`INSERT INTO projection_thread_activities
+        (activity_id,thread_id,turn_id,tone,kind,summary,payload_json,sequence,created_at)
+        VALUES
+          ('range-before',${threadId},${turnId},'info','task.completed','Before','{}',1,${timestamp(0)}),
+          ('range-start',${threadId},${turnId},'tool','tool.completed','Boundary','{}',99,${timestamp(1)}),
+          ('range-tool-old',${threadId},${turnId},'error','tool.updated','Old','{"itemId":"other","data":{"toolCallId":" shared "}}',98,${timestamp(1)}),
+          ('range-summary-old',${threadId},${turnId},'error','reasoning.summary','Thinking',${summary("failed")},90,${timestamp(2)}),
+          ('range-plain-a',${threadId},${turnId},'info','tool.updated','Unidentified','{}',NULL,${timestamp(3)}),
+          ('range-plain-b',${threadId},${turnId},'info','tool.updated','Unidentified','{}',3,${timestamp(3)}),
+          ('range-tool',${threadId},${turnId},'tool','task.completed','Tool','{"workLogToolCallId":"shared","status":"failed"}',4,${timestamp(4)}),
+          ('range-summary',${threadId},${turnId},'info','reasoning.summary','Thinking',${summary("completed")},5,${timestamp(5)}),
+          ('range-command',${threadId},${turnId},'tool','tool.completed','Command','{"itemType":"command_execution","data":{"exitCode":1,"command":"private-command"}}',6,${timestamp(6)}),
+          ('range-error',${threadId},${turnId},'error','runtime.error','private-diagnostic','{}',7,${timestamp(7)}),
+          ('range-final',${threadId},${turnId},'info','task.completed',${"Final\n\u202e" + "🫖".repeat(160)},'{"taskId":"shared"}',8,${timestamp(8)}),
+          ('range-hidden',${threadId},${turnId},'info','task.completed','Subagent','{"subagent":{}}',8,${timestamp(8)}),
+          ('range-foreign',${threadId},'other','tool','tool.completed','Other','{}',8,${timestamp(8)}),
+          ('range-foreign-thread','other',${turnId},'tool','tool.completed','Other','{}',8,${timestamp(8)}),
+          ('range-end',${threadId},${turnId},'tool','tool.completed','Next','{"itemId":"shared"}',9,${timestamp(9)})`;
+      const result = yield* query.getThreadTurnWorkLogPresence({
+        threadId,
+        turnIds: [missing, turnId],
+        workRanges: [
+          { turnId, workRange },
+          { turnId: missing, workRange },
+          { turnId, workRange: first },
+          { turnId, workRange: next },
+        ],
+      });
+      assert.equal(result.workRangeVersion, 1);
+      assert.deepStrictEqual(result.turnIdsWithWorkLog, [turnId]);
+      assert.deepStrictEqual(
+        result.workSummaries?.map(({ totalCount, failedCount }) => [totalCount, failedCount]),
+        [
+          [8, 3],
+          [0, 0],
+          [1, 0],
+          [1, 0],
+        ],
+      );
+      const preview = result.workSummaries![0]!.preview;
+      assert.deepStrictEqual(
+        preview.map((entry) => entry.id),
+        [
+          "range-plain-b",
+          "range-tool",
+          "range-summary",
+          "range-command",
+          "range-error",
+          "range-final",
+        ],
+      );
+      assert.deepStrictEqual(
+        preview.map((entry) => entry.failed),
+        [false, true, false, true, true, false],
+      );
+      assert.deepStrictEqual(
+        preview.flatMap((entry) => entry.operationId ?? []),
+        ["shared"],
+      );
+      assert.isFalse(encodeJsonString(result).includes("private-"));
+      assert.isAtMost(preview[5]!.label.length, 160);
+      assert.isFalse(/[\p{Cc}\p{Bidi_Control}\p{Cs}]/u.test(preview[5]!.label));
+
+      const load = (offset: number) =>
+        query.getThreadTurnActivityPage({
+          threadId,
+          turnId,
+          workRange,
+          offset,
+          limit: 3,
+        });
+      for (const [offset, expected] of [
+        [0, ["range-command", "range-error", "range-final"]],
+        [3, ["range-plain-b", "range-tool", "range-summary"]],
+        [6, ["range-start", "range-plain-a"]],
+        [9, []],
+      ] as const) {
+        const page = yield* load(offset);
+        assert.deepStrictEqual(page.workRange, workRange);
+        assert.equal(page.failedCount, 3);
+        assert.equal(page.totalCount, 8);
+        assert.deepStrictEqual(
+          page.activities.map((row) => row.id),
+          expected.map((id) => EventId.make(id)),
+        );
+      }
+    }),
+  );
+
+  it.effect("keeps invalid native ids separate even when a matching legacy item id exists", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const query = yield* ProjectionSnapshotQuery;
+      const turnId = TurnId.make("range-identity");
+      // An invalid nonblank explicit id must not silently borrow itemId.
+      // The final pair is exactly at the UTF-16 limit and therefore folds.
+      for (const [index, toolCallId] of [
+        "bad\u0000id",
+        "bad\u202eid",
+        "🫖".repeat(2049),
+        "🫖".repeat(2048),
+      ].entries()) {
+        const payload = encodeJsonString({ itemId: "legacy", data: { toolCallId } });
+        yield* sql`INSERT INTO projection_thread_activities
+          (activity_id,thread_id,turn_id,tone,kind,summary,payload_json,sequence,created_at)
+          VALUES
+            (${"range-id-start-" + index},${threadId},${turnId},'tool','tool.updated','Tool',${payload},1,${timestamp(1)}),
+            (${"range-id-end-" + index},${threadId},${turnId},'tool','tool.completed','Tool',${payload},2,${timestamp(2)})`;
+      }
+      const page = yield* query.getThreadTurnActivityPage({
+        threadId,
+        turnId,
+        workRange: { startAt: null, endAt: null },
+        offset: 0,
+        limit: 8,
+      });
+      assert.equal(page.totalCount, 7);
+      assert.deepStrictEqual(
+        page.activities.map(({ id }) => id),
+        [
+          "range-id-start-0",
+          "range-id-start-1",
+          "range-id-start-2",
+          "range-id-end-0",
+          "range-id-end-1",
+          "range-id-end-2",
+          "range-id-end-3",
+        ],
+      );
+    }),
+  );
+
+  it.effect(
+    "suppresses only an exact Codex start receipt with validated settings across blocks",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const query = yield* ProjectionSnapshotQuery;
+        const turnId = TurnId.make("range-ack");
+        const workRange = { startAt: timestamp(2), endAt: null };
+        const page = () =>
+          query.getThreadTurnActivityPage({ threadId, turnId, workRange, offset: 0, limit: 6 });
+        yield* sql`INSERT INTO projection_thread_activities
+        (activity_id,thread_id,turn_id,tone,kind,summary,payload_json,sequence,created_at)
+        VALUES
+          ('range-config',${threadId},${turnId},'info','provider.turn.configuration','Settings','{"turnConfiguration":{"provider":"codex"}}',1,${timestamp(1)}),
+          ('range-ack',${threadId},${turnId},'info','task.progress','ACK','{"taskId":"codex-turn-start:range-ack"}',2,${timestamp(2)}),
+          ('range-other-ack',${threadId},${turnId},'info','task.progress','Other','{"taskId":"codex-turn-start:other"}',3,${timestamp(3)})`;
+        assert.equal((yield* page()).totalCount, 2);
+        yield* sql`UPDATE projection_thread_activities SET payload_json = ${encodeJsonString({
+          turnConfiguration: {
+            version: 1,
+            provider: "codex",
+            providerInstanceId: "codex",
+            providerDisplayName: "Codex",
+            runtimeMode: "full-access",
+            settingsSource: "submitted",
+          },
+        })} WHERE activity_id = 'range-config'`;
+        assert.deepStrictEqual(
+          (yield* page()).activities.map(({ id }) => id),
+          ["range-other-ack"],
+        );
+      }),
   );
 });

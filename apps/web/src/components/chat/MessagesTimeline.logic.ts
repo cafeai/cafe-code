@@ -8,7 +8,7 @@ import {
   type WorkLogEntry,
 } from "../../session-logic";
 import { type ChatMessage, type ProposedPlan } from "../../types";
-import { type MessageId, type TurnId } from "@cafecode/contracts";
+import { type MessageId, type TurnId, type WorkLogRangeSummary } from "@cafecode/contracts";
 import { isTerminalSubagentStatus, type SubagentRuntimeContext } from "../../subagent-activity";
 import type { VisualizationTimelineEntry } from "@cafecode/contracts/visualizationApi";
 import { repairAcpAssistantMarkdown } from "../../lib/acpAssistantMarkdown";
@@ -37,6 +37,7 @@ export type MessagesTimelineRow =
       id: string;
       createdAt: string;
       groupedEntries: WorkLogEntry[];
+      workSummary?: WorkLogRangeSummary;
     }
   | {
       kind: "historical-work";
@@ -751,7 +752,10 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       );
 
     case "work":
-      return Equal.equals(a.groupedEntries, (b as typeof a).groupedEntries);
+      return (
+        a.workSummary === (b as typeof a).workSummary &&
+        Equal.equals(a.groupedEntries, (b as typeof a).groupedEntries)
+      );
 
     case "historical-work": {
       const bh = b as typeof a;

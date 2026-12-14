@@ -107,6 +107,7 @@ import {
   type PersistedUnsettledCodexSteerIntent,
 } from "../codexSteerIntentLedger.ts";
 import { enrichLegacyActivityOrder } from "../legacyActivityOrder.ts";
+import { makeWorkLogRangeQuery } from "../workLogRangeQuery.ts";
 import {
   hydrateSubagentLifecycleForThread,
   hydrateSubagentLifecyclePage,
@@ -370,6 +371,8 @@ const CodexSteerAcceptedBarrierCandidateRowSchema = Schema.Struct({
   recoveryObserved: NonNegativeInt,
 });
 const ThreadTurnActivityPageLookupInput = OrchestrationThreadTurnActivityPageInput;
+const decodeRangePage = Schema.decodeUnknownEffect(ThreadTurnActivityPageLookupInput);
+const decodeRangePresence = Schema.decodeUnknownEffect(OrchestrationThreadTurnWorkLogPresenceInput);
 const ThreadTurnLookupInput = Schema.Struct({
   threadId: ThreadId,
   turnId: TurnId,
@@ -3515,6 +3518,21 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
   // alike. In particular, a configuration retained before the raw tail must
   // not create a disclosure whose reader then removes its only duplicate.
   // Bind the values as SQL parameters inside the existing thread/turn range.
+  const trimCharacters = sql.unsafe(ecmaTrimCharacters);
+  const itemId = sql`CASE WHEN json_type(payload_json, '$.itemId') = 'text'
+    THEN trim(json_extract(payload_json, '$.itemId'), ${trimCharacters}) END`;
+  const toolId = sql`COALESCE(NULLIF(CASE
+    WHEN json_type(payload_json, '$.data.toolCallId') = 'text'
+    THEN trim(json_extract(payload_json, '$.data.toolCallId'), ${trimCharacters}) END, ''), ${itemId})`;
+  const taskToolId = sql`CASE WHEN json_type(payload_json, '$.workLogToolCallId') = 'text'
+    THEN trim(json_extract(payload_json, '$.workLogToolCallId'), ${trimCharacters}) END`;
+  const workLogRanges = makeWorkLogRangeQuery(sql, {
+    historicalWorkLogActivityPredicate,
+    itemId,
+    toolId,
+    taskToolId,
+  });
+
   const excludedActivityPredicate = (
     ids: ReadonlyArray<string> | undefined,
     turnId: string,
@@ -3530,14 +3548,6 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     // Match readWorkLogOperationIdentity: a nonblank explicit toolCallId wins
     // over itemId, with the exact ECMAScript trim set. Invalid/nonmatching ids
     // cannot borrow a valid fallback's exclusion or hide unidentified work.
-    const trimCharacters = sql.unsafe(ecmaTrimCharacters);
-    const itemId = sql`CASE WHEN json_type(payload_json, '$.itemId') = 'text'
-      THEN trim(json_extract(payload_json, '$.itemId'), ${trimCharacters}) END`;
-    const toolId = sql`COALESCE(NULLIF(CASE
-      WHEN json_type(payload_json, '$.data.toolCallId') = 'text'
-      THEN trim(json_extract(payload_json, '$.data.toolCallId'), ${trimCharacters}) END, ''), ${itemId})`;
-    const taskToolId = sql`CASE WHEN json_type(payload_json, '$.workLogToolCallId') = 'text'
-      THEN trim(json_extract(payload_json, '$.workLogToolCallId'), ${trimCharacters}) END`;
     return sql.and([
       ids?.length ? sql`activity_id NOT IN ${sql.in(ids)}` : sql`1 = 1`,
       tools?.length
@@ -3557,6 +3567,24 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         : sql`1 = 1`,
     ]);
   };
+
+  // Only explicitly opened pages resolve their bounded selected ids to full
+  // payloads. Keep the exact owner checks on this second lookup as well.
+  const listWorkRangeActivities = SqlSchema.findAll({
+    Request: Schema.Struct({
+      threadId: ThreadId,
+      turnId: TurnId,
+      ids: Schema.Array(ProjectionThreadActivity.fields.activityId),
+    }),
+    Result: ProjectionThreadActivityDbRowSchema,
+    execute: ({ threadId, turnId, ids }) => sql`
+      SELECT activity_id AS "activityId", thread_id AS "threadId", turn_id AS "turnId",
+        tone, kind, summary, payload_json AS "payload", sequence, created_at AS "createdAt"
+      FROM projection_thread_activities INDEXED BY sqlite_autoindex_projection_thread_activities_1
+      WHERE activity_id IN ${sql.in(ids)} AND thread_id = ${threadId} AND turn_id = ${turnId}
+      ORDER BY created_at, sequence, activity_id
+    `,
+  });
 
   const countThreadActivityRowsByTurn = SqlSchema.findOne({
     Request: ThreadTurnActivityPageLookupInput,
@@ -5725,6 +5753,45 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     sql
       .withTransaction(
         Effect.gen(function* () {
+          if (input.workRange !== undefined) {
+            const rangeError = toPersistenceSqlOrDecodeError(
+              "ProjectionSnapshotQuery.getThreadTurnActivityPage:range:query",
+              "ProjectionSnapshotQuery.getThreadTurnActivityPage:range:decode",
+            );
+            // Recheck the public request before deriving any internal query.
+            // Ambiguous cursor/range requests must not select a wider history.
+            yield* decodeRangePage(input).pipe(Effect.mapError(rangeError));
+            const { threadId, turnId, workRange, offset, limit } = input;
+            const excludeStartAck = yield* workLogRanges.hasCodexConfiguration(threadId, turnId);
+            const { totalCount, failedCount, ids } = yield* workLogRanges
+              .page({
+                threadId,
+                turnId,
+                workRange,
+                offset,
+                limit,
+                excludeStartAck,
+              })
+              .pipe(Effect.mapError(rangeError));
+            const rows =
+              ids.length === 0
+                ? []
+                : yield* listWorkRangeActivities({
+                    threadId,
+                    turnId,
+                    ids,
+                  }).pipe(Effect.mapError(rangeError));
+            return {
+              threadId,
+              turnId,
+              workRange,
+              offset,
+              limit,
+              totalCount,
+              failedCount,
+              activities: rows.map(mapActivityRow),
+            };
+          }
           const [countRow, activityRows] = yield* Effect.all([
             countThreadActivityRowsByTurn(input).pipe(
               Effect.mapError(
@@ -5791,6 +5858,50 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           "ProjectionSnapshotQuery.getThreadTurnWorkLogPresence:query",
           "ProjectionSnapshotQuery.getThreadTurnWorkLogPresence:decodeRow",
         );
+        if (input.workRanges !== undefined) {
+          yield* decodeRangePresence(input).pipe(Effect.mapError(lookupError));
+          const { threadId, workRanges } = input;
+          // Preserve request order even when one turn contributes several
+          // blocks. A single read transaction keeps the batch coherent, and
+          // sequential admission limits temporary SQL work to one range.
+          const workSummaries = yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                const configured = new Map<TurnId, boolean>();
+                return yield* Effect.forEach(
+                  workRanges,
+                  ({ turnId, workRange }) =>
+                    Effect.gen(function* () {
+                      let excludeStartAck = configured.get(turnId);
+                      if (excludeStartAck === undefined) {
+                        excludeStartAck = yield* workLogRanges.hasCodexConfiguration(
+                          threadId,
+                          turnId,
+                        );
+                        configured.set(turnId, excludeStartAck);
+                      }
+                      return yield* workLogRanges.summary({
+                        threadId,
+                        turnId,
+                        workRange,
+                        excludeStartAck,
+                      });
+                    }),
+                  { concurrency: 1 },
+                );
+              }),
+            )
+            .pipe(Effect.mapError(lookupError));
+          const present = new Set(
+            workSummaries.filter((entry) => entry.totalCount > 0).map((entry) => entry.turnId),
+          );
+          return {
+            threadId,
+            workRangeVersion: 1 as const,
+            workSummaries,
+            turnIdsWithWorkLog: uniqueTurnIds.filter((turnId) => present.has(turnId)),
+          };
+        }
         if (
           uniqueTurnIds.length > 1 &&
           input.before === undefined &&
@@ -5805,6 +5916,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           const present = new Set(positions.map((row) => row.turnIndex));
           return {
             threadId: input.threadId,
+            workRangeVersion: 1 as const,
             turnIdsWithWorkLog: uniqueTurnIds.filter((_, index) => present.has(index)),
           };
         }
@@ -5831,6 +5943,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
 
         return {
           threadId: input.threadId,
+          workRangeVersion: 1 as const,
           turnIdsWithWorkLog: presenceRows.flatMap(({ turnId, hasWorkLog }) =>
             hasWorkLog ? [turnId] : [],
           ),

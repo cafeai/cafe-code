@@ -86,8 +86,10 @@ export function useHistoricalWorkLogPresence(input: {
   readonly historyRevision?: string | undefined;
 }): {
   readonly summaries: HistoricalWorkLogSummaries | undefined;
+  readonly rangeSupport: boolean | undefined;
   readonly recordPresence: (turnId: TurnId, hasWorkLog: boolean) => void;
 } {
+  const [capability, setCapability] = useState<{ scope: string; supported: boolean }>();
   const scopeKey = `${input.environmentId}\u0000${input.threadId ?? ""}`;
   // Read metadata at request creation, without making streamed summary object
   // identities a dependency. Only the bounded work witness below restarts RPCs.
@@ -328,6 +330,8 @@ export function useHistoricalWorkLogPresence(input: {
               result.turnIdsWithWorkLog.some((turnId) => !turnIds.includes(turnId))
             )
               throw new Error("Invalid history presence scope");
+            if (!cancelled)
+              setCapability({ scope: scopeKey, supported: result.workRangeVersion === 1 });
             const presentTurnIds = new Set(result.turnIdsWithWorkLog);
             publish(turnIds, presentTurnIds);
             for (const turnId of turnIds) unresolved.delete(turnId);
@@ -341,6 +345,8 @@ export function useHistoricalWorkLogPresence(input: {
               result.turnIdsWithWorkLog.some((id) => id !== turnId)
             )
               throw new Error("Invalid earlier presence scope");
+            if (!cancelled)
+              setCapability({ scope: scopeKey, supported: result.workRangeVersion === 1 });
             publish([turnId], new Set(result.turnIdsWithWorkLog));
             unresolved.delete(turnId);
           }
@@ -401,5 +407,9 @@ export function useHistoricalWorkLogPresence(input: {
     [scopeKey],
   );
 
-  return { summaries: visibleSummaries, recordPresence };
+  return {
+    summaries: visibleSummaries,
+    recordPresence,
+    rangeSupport: capability?.scope === scopeKey ? capability.supported : undefined,
+  };
 }

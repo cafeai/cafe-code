@@ -115,6 +115,8 @@ export const PROVIDER_OPTIONS: Array<{
 ];
 
 export interface WorkLogEntry {
+  /** Content-free failure evidence survives lifecycle folding and collapsed cards. */
+  failed?: boolean;
   id: string;
   turnId?: TurnId | null;
   createdAt: string;
@@ -1002,6 +1004,7 @@ export function deriveWorkLogEntries(
       ...entry
     }) => ({
       ...entry,
+      ...(operationStatus === "failed" ? { failed: true } : {}),
       ...(cafeMcpTool
         ? {
             cafeMcp: {
@@ -1560,6 +1563,11 @@ function toDerivedWorkLogEntry(
           ? "info"
           : activity.tone,
     activityKind: activity.kind,
+    ...(payload?.itemType === "command_execution" &&
+    typeof asRecord(payload.data)?.exitCode === "number" &&
+    asRecord(payload.data)?.exitCode !== 0
+      ? { failed: true }
+      : {}),
     ...((activity.kind === "tool.completed" || activity.kind === "task.completed") &&
     Number.isFinite(Date.parse(activity.createdAt))
       ? { operationCompletedAt: activity.createdAt }

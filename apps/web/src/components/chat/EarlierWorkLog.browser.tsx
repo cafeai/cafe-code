@@ -10,6 +10,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   TurnId,
+  WORK_LOG_PREVIEW_LIMIT,
   type EnvironmentApi,
   type OrchestrationEvent,
   type OrchestrationThread,
@@ -17,7 +18,9 @@ import {
   type OrchestrationThreadActivityCursor,
   type OrchestrationThreadTurnActivityPageInput,
   type OrchestrationThreadTurnWorkLogPresenceInput,
+  type OrchestrationThreadTurnWorkLogPresenceResult,
   type WorkLogOperationIdentity,
+  type WorkLogRange,
 } from "@cafecode/contracts";
 import { isExcludedWorkLogOperation } from "@cafecode/shared/providerWorkLog";
 import { getUiLocale, setUiLocale, uiText } from "@cafecode/shared/i18n";
@@ -40,6 +43,7 @@ import {
 import { applyOrchestrationEvents, selectThreadByRef, syncServerThreadDetail } from "../../store";
 import { MessagesTimeline } from "./MessagesTimeline";
 import { createChatViewFixtureRetirement } from "../chatViewFixtureRetirement.test.fixture";
+import { createScopedBrowserRender } from "../scopedRender.browser.fixture";
 
 // Keep the real timeline, store reducer, derivation, controls and browser input.
 // The virtualizer has separate real-list coverage; this deterministic shell
@@ -89,19 +93,20 @@ function toolActivity(
   label: string,
   itemId: string,
   kind: "tool.updated" | "tool.completed" = "tool.completed",
+  failed = false,
 ): OrchestrationThreadActivity {
   return {
     id: EventId.make(`${itemId}:${sequence}`),
     turnId: TURN_ID,
     sequence,
     createdAt: time(sequence),
-    tone: "tool",
+    tone: failed ? "error" : "tool",
     kind,
     summary: label,
     payload: {
       itemId,
       itemType: "command_execution",
-      status: kind === "tool.completed" ? "completed" : "inProgress",
+      status: failed ? "failed" : kind === "tool.completed" ? "completed" : "inProgress",
       title: label,
       data:
         provider === "claudeAgent"
@@ -155,8 +160,6 @@ function fixture(
   historicalTurnCount = 0,
   retainConfiguration = false,
 ) {
-  const environmentId = EnvironmentId.make(`earlier-work-${owner}`);
-  const threadId = ThreadId.make(`earlier-work-${provider}-${owner}`);
   const old = Array.from({ length: oldCount }, (_, index) =>
     toolActivity(
       provider,
@@ -202,7 +205,21 @@ function fixture(
         },
       ]
     : [];
-  const allActivities = [...configuration, ...old, ...hidden, ...recent];
+  return seedFixture(provider, owner, old, [...configuration, ...old, ...hidden, ...recent], {
+    historicalTurnCount,
+  });
+}
+
+/** The fake server keeps every receipt while the real store retains its bounded tail. */
+function seedFixture(
+  provider: Provider,
+  owner: string,
+  old: OrchestrationThreadActivity[],
+  allActivities: OrchestrationThreadActivity[],
+  { historicalTurnCount = 0, messageTimes = [0, 2, 4, 6, 8] },
+) {
+  const environmentId = EnvironmentId.make(`earlier-work-${owner}`);
+  const threadId = ThreadId.make(`earlier-work-${provider}-${owner}`);
   const thread: OrchestrationThread = {
     id: threadId,
     projectId: null,
@@ -213,7 +230,7 @@ function fixture(
     branch: null,
     worktreePath: null,
     createdAt: time(0),
-    updatedAt: time(recentSequence + 1),
+    updatedAt: allActivities.at(-1)?.createdAt ?? time(0),
     archivedAt: null,
     deletedAt: null,
     messages: [
@@ -226,14 +243,14 @@ function fixture(
         createdAt: time(index - historicalTurnCount - 1),
         updatedAt: time(index - historicalTurnCount - 1),
       })),
-      ...Array.from({ length: 5 }, (_, index) => ({
+      ...messageTimes.map((sequence, index) => ({
         id: MessageId.make(`${owner}-message-${index}`),
         role: index === 0 ? ("user" as const) : ("assistant" as const),
         text: `Synthetic ${owner} message ${index}`,
         turnId: TURN_ID,
         streaming: false,
-        createdAt: time(index * 2),
-        updatedAt: time(index * 2),
+        createdAt: time(sequence),
+        updatedAt: time(sequence),
       })),
     ],
     proposedPlans: [],
@@ -274,6 +291,11 @@ function fixture(
     if (!selected) throw new Error("Synthetic thread fixture unavailable");
     return selected;
   };
+  const append = (activity: OrchestrationThreadActivity) => {
+    allActivities.push(activity);
+    state = applyOrchestrationEvents(state, [eventFor(threadId, activity)], environmentId);
+    return activity.id;
+  };
   return {
     provider,
     environmentId,
@@ -281,15 +303,13 @@ function fixture(
     old,
     allActivities,
     readThread,
+    append,
     appendHistoricalCommand: (turnId: TurnId) => {
       const sequence = Math.max(...allActivities.map((activity) => activity.sequence ?? 0)) + 1;
-      const activity = {
+      return append({
         ...toolActivity(provider, sequence, "Late historical command", "late-historical-command"),
         turnId,
-      };
-      allActivities.push(activity);
-      state = applyOrchestrationEvents(state, [eventFor(threadId, activity)], environmentId);
-      return activity.id;
+      });
     },
     appendContexts: (count: number) => {
       const first = Math.max(...allActivities.map((activity) => activity.sequence ?? 0)) + 1;
@@ -320,9 +340,10 @@ function precedes(
   );
 }
 
-function installApi(data: Fixture) {
+function installApi(data: Fixture, mode: "legacy" | "ranges" = "legacy") {
   const eligibleActivities = (input: {
     turnId: TurnId;
+    workRange?: WorkLogRange | undefined;
     before?: OrchestrationThreadActivityCursor | undefined;
     excludeActivityIds?: ReadonlyArray<EventId> | undefined;
     excludeOperations?: ReadonlyArray<WorkLogOperationIdentity> | undefined;
@@ -331,6 +352,8 @@ function installApi(data: Fixture) {
     data.allActivities.filter(
       (activity) =>
         activity.turnId === input.turnId &&
+        (!input.workRange?.startAt || activity.createdAt >= input.workRange.startAt) &&
+        (!input.workRange?.endAt || activity.createdAt < input.workRange.endAt) &&
         (activity.kind.startsWith("tool.") ||
           activity.kind === "provider.turn.configuration" ||
           activity.kind === "task.progress") &&
@@ -346,9 +369,37 @@ function installApi(data: Fixture) {
         !isExcludedWorkLogOperation(activity, input.excludeOperations) &&
         !input.excludeActivityIds?.includes(activity.id),
     );
+  // Range fixtures have one receipt per command. Only their public summaries
+  // can travel with presence, even when all the older detail is available here.
+  const failures = (rows: OrchestrationThreadActivity[]) =>
+    rows.filter((row) => row.tone === "error").length;
   const getThreadTurnWorkLogPresence = vi.fn(
-    async (input: OrchestrationThreadTurnWorkLogPresenceInput) => ({
+    async (
+      input: OrchestrationThreadTurnWorkLogPresenceInput,
+    ): Promise<OrchestrationThreadTurnWorkLogPresenceResult> => ({
       threadId: data.threadId,
+      ...(mode === "ranges" ? { workRangeVersion: 1 as const } : {}),
+      ...(mode === "ranges" && input.workRanges
+        ? {
+            workSummaries: input.workRanges.map((lookup) => {
+              const rows = eligibleActivities(lookup);
+              return {
+                ...lookup,
+                totalCount: rows.length,
+                failedCount: failures(rows),
+                preview: rows
+                  .slice(-WORK_LOG_PREVIEW_LIMIT)
+                  .map(({ id, createdAt, kind, tone, summary }) => ({
+                    id,
+                    createdAt,
+                    kind,
+                    failed: tone === "error",
+                    label: summary,
+                  })),
+              };
+            }),
+          }
+        : {}),
       turnIdsWithWorkLog: input.turnIds.filter(
         (turnId) => eligibleActivities({ ...input, turnId }).length > 0,
       ),
@@ -356,15 +407,20 @@ function installApi(data: Fixture) {
   );
   const validPage = (input: OrchestrationThreadTurnActivityPageInput) => {
     const eligible = eligibleActivities(input);
+    // Range offsets skip newest operations but each response remains chronological.
+    const end = Math.max(0, eligible.length - input.offset);
     return {
       threadId: data.threadId,
       turnId: input.turnId,
       offset: input.offset,
       limit: input.limit,
       totalCount: eligible.length,
-      activities: input.before
-        ? eligible.slice(-input.limit)
-        : eligible.slice(input.offset, input.offset + input.limit),
+      activities: input.workRange
+        ? eligible.slice(Math.max(0, end - input.limit), end)
+        : input.before
+          ? eligible.slice(-input.limit)
+          : eligible.slice(input.offset, input.offset + input.limit),
+      ...(input.workRange ? { workRange: input.workRange, failedCount: failures(eligible) } : {}),
       ...(input.before ? { before: input.before } : {}),
       ...(input.excludeActivityIds ? { excludeActivityIds: input.excludeActivityIds } : {}),
       ...(input.excludeOperations ? { excludeOperations: input.excludeOperations } : {}),
@@ -439,15 +495,15 @@ function commandRows(label: string) {
   );
 }
 
-const ownerSwitchRetirement = createChatViewFixtureRetirement();
+const fixtureRetirement = createChatViewFixtureRetirement();
 beforeEach(async () => {
-  ownerSwitchRetirement.assertIdle();
+  fixtureRetirement.assertIdle();
   await page.viewport(1000, 800);
 });
 afterEach(async () => {
-  // Join the exact selected-owner journey before API/media resets can expose
+  // Join the exact scoped journey before API/media resets can expose
   // a replacement target to its still-pending native input or page reply.
-  await ownerSwitchRetirement.retire();
+  await fixtureRetirement.retire();
   __resetEnvironmentApiOverridesForTests();
   applyInterfaceScalePercent(100);
   document.documentElement.classList.remove("dark");
@@ -455,6 +511,117 @@ afterEach(async () => {
 });
 
 describe("Earlier work in a retained current turn", () => {
+  it("keeps Show 85 more and the hidden failure above the reply as new commands arrive below it", async (context) => {
+    const owner = createScopedBrowserRender(context);
+    fixtureRetirement.admit(owner.cleanup);
+    // Exactly fill the live window. Appending one more command below the
+    // assistant reply evicts the sole failure from the upper 91 commands.
+    const upper = Array.from({ length: 91 }, (_, i) =>
+      toolActivity(
+        "claudeAgent",
+        i + 1,
+        `Upper ${i + 1}`,
+        `upper-${i + 1}`,
+        "tool.completed",
+        i === 0,
+      ),
+    );
+    const lower = (n: number) => toolActivity("claudeAgent", 492 + n, `Lower ${n}`, `lower-${n}`);
+    const data = seedFixture(
+      "claudeAgent",
+      "split",
+      upper,
+      [
+        ...upper,
+        ...Array.from({ length: 401 }, (_, i) => contextActivity(92 + i)),
+        ...Array.from({ length: 8 }, (_, i) => lower(i + 1)),
+      ],
+      { messageTimes: [0, 92] },
+    );
+    const api = installApi(data, "ranges");
+    const upperRange = { startAt: null, endAt: time(92) };
+    const showUpper = page.getByRole("button", { name: "Show 85 more", exact: true });
+    const showLower = page.getByRole("button", { name: "Show 3 more", exact: true });
+    const screen = await owner.render(<TimelineFixture data={data} />);
+    const refresh = () =>
+      owner.run(() => screen.rerender(<TimelineFixture data={data} thread={data.readThread()} />));
+    await owner.run(() => expect.element(showUpper).toBeVisible());
+    await owner.run(() =>
+      expect.element(page.getByRole("button", { name: "Show 2 more", exact: true })).toBeVisible(),
+    );
+    expect(data.readThread().activities).toHaveLength(500);
+    expect(data.readThread().activities[0]?.id).toBe(upper[0]!.id);
+    data.append(lower(9));
+    expect(data.readThread().activities[0]?.id).toBe(upper[1]!.id);
+    await refresh();
+
+    const checkCards = () =>
+      owner.run(() =>
+        vi.waitFor(() => {
+          const cards = document.querySelectorAll('[data-work-log="true"]');
+          expect(cards).toHaveLength(2);
+          const divider = page.getByText("Synthetic split message 1", { exact: true }).element();
+          expect(
+            cards[0]!.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING,
+          ).toBeTruthy();
+          expect(
+            cards[1]!.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_PRECEDING,
+          ).toBeTruthy();
+          expect(cards[0]!.contains(showUpper.element())).toBe(true);
+          expect(cards[1]!.contains(showLower.element())).toBe(true);
+          expect(cards[0]!.textContent?.match(/Upper \d+/g)).toEqual(
+            upper.slice(-6).map((row) => row.summary),
+          );
+          expect(cards[1]!.textContent).toContain("Lower 9");
+          expect(cards[0]!.querySelector('[data-work-log-failures="true"]')).toBeVisible();
+          expect(cards[1]!.querySelector('[data-work-log-failures="true"]')).toBeNull();
+          expect(page.getByRole("button", { name: /^Earlier work/ }).elements()).toHaveLength(0);
+        }),
+      );
+    await checkCards();
+    expect(
+      api.getThreadTurnWorkLogPresence.mock.calls.flatMap(([input]) => input.workRanges ?? []),
+    ).toContainEqual({ turnId: TURN_ID, workRange: upperRange });
+
+    // Evict the other 90 commands too. The server preview must now recreate
+    // the entire card in its original position without fetching any details.
+    data.appendContexts(90);
+    expect(data.readThread().activities[0]?.sequence).toBe(92);
+    await refresh();
+    await checkCards();
+    expect(api.getThreadTurnActivityPage).not.toHaveBeenCalled();
+    expect(commandRows("Upper 91")).toHaveLength(0);
+
+    // The first explicit click hydrates only the newest 50 upper commands.
+    // A second click prepends the missing prefix, including the evicted failure.
+    await owner.run(() => showUpper.click());
+    const earlier = page.getByRole("button", { name: /^Load earlier/ });
+    await owner.run(() => vi.waitFor(() => expect(commandRows("Upper 42")).toHaveLength(1)));
+    await owner.run(() => expect.element(earlier).toBeEnabled());
+    await owner.run(() =>
+      expect.element(page.getByRole("button", { name: /^Expand all/ })).toBeVisible(),
+    );
+    expect(commandRows("Upper 41")).toHaveLength(0);
+    expect(api.getThreadTurnActivityPage).toHaveBeenCalledTimes(1);
+    await owner.run(() => earlier.click());
+    await owner.run(() => vi.waitFor(() => expect(commandRows("Upper 1")).toHaveLength(1)));
+    expect(api.getThreadTurnActivityPage.mock.calls.map(([input]) => input)).toEqual(
+      [0, 50].map((offset) => ({
+        threadId: data.threadId,
+        turnId: TURN_ID,
+        workRange: upperRange,
+        offset,
+        limit: 50,
+      })),
+    );
+    expect(
+      [...document.querySelectorAll('button[aria-label^="Inspect command: Upper "]')].map(
+        (button) => button.getAttribute("aria-label"),
+      ),
+    ).toEqual(upper.map((row) => `Inspect command: ${row.summary}`));
+    await owner.run(() => expect.element(showLower).toBeVisible());
+  });
+
   it.each(["claudeAgent", "codex"] as const)(
     "omits duplicate %s snapshots before expansion and reveals work after the complete operation leaves the window",
     async (provider) => {
@@ -1063,7 +1230,7 @@ describe("Earlier work in a retained current turn", () => {
       failurePhase ??= phase;
       void cleanup().catch(() => undefined);
     };
-    ownerSwitchRetirement.admit(cleanup);
+    fixtureRetirement.admit(cleanup);
     context.onTestFinished(cleanup);
     context.onTestFailed(() => {
       failurePhase ??= phase;

@@ -3,7 +3,7 @@
 Decision status: Accepted within the authorized Work log repair
 Implementation status: Complete; final delivery gates tracked in plan149
 Created: 2026-10-11 13:14:45 JST (UTC+0900)
-Last updated: 2026-10-18 (UTC)
+Last updated: 2026-12-14 (JST)
 
 ## Context
 
@@ -14,7 +14,34 @@ became inaccessible when evicted even though their messages remained visible.
 Eagerly expanding snapshots would increase ingestion, reconnect and rendering
 cost for mature chats without fixing the history boundary.
 
-## Decision
+## Inline history on range-capable servers
+
+The live window still holds 500 ordinary activities. Its leading edge can
+advance while a reader is looking at an earlier command. Each card now belongs
+to the preceding message in the same turn so eviction can replace the live
+rows with a saved preview in that position. An assistant update separates
+the commands above it from the ones below it. If the server lacks range
+support, the transcript lacks a reliable anchor, or a range cannot be verified,
+the cursor reader described below remains available.
+
+The presence query accepts up to 24 chronological ranges at a time. Each
+range is scoped to one chat and turn. Inclusive starts and exclusive ends use
+canonical UTC timestamps from the displayed timeline after message repair.
+Unbounded ends stay inside the exact turn. Each response echoes the bounds,
+the logical count, failure count and up to six short labels. A tool's latest
+receipt wins within a range by admitted operation identity. Identical labels
+alone never merge commands. Private diagnostic content stays behind its
+existing separate inspection path.
+
+Expanding a card reveals up to 50 entries. Load earlier fetches older entries
+in the same card. Expand all uses sequential batches for groups up to 1,000
+entries. Larger groups retain a moving window of at most 1,000 rows with a
+Recent action. Pagination verifies scope and order, correcting a shifted
+offset at most once before offering a manual retry. The mounted timeline
+remembers expanded cards and reading positions without holding evicted command
+payloads. History never enters the live store or changes provider controls.
+
+## Cursor fallback and original decision
 
 Keep the shared500 limit. Derive one presence-proven Earlier work disclosure
 for a full latest-turn window, alongside existing previous-turn Work logs.

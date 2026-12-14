@@ -545,7 +545,12 @@ export interface ProjectionSnapshotQueryShape {
   ) => Effect.Effect<Option.Option<OrchestrationThreadDetailSnapshot>, ProjectionRepositoryError>;
 
   /**
-   * Read a bounded page of raw persisted activity for one turn.
+   * Read a bounded page of persisted activity for one turn.
+   *
+   * With a workRange, offsets count from the newest logical operation in
+   * that message interval. Results display oldest first, with failures and
+   * total counts from the same SQLite transaction. Legacy offset and cursor
+   * readers retain their original raw-event pagination.
    *
    * Thread detail snapshots intentionally carry only the recent activity cap.
    * Historical work-log rows use this query to hydrate older turn activity on
@@ -563,9 +568,9 @@ export interface ProjectionSnapshotQueryShape {
   /**
    * Test whether bounded historical/current turns contain displayable work-log rows.
    *
-   * This is deliberately an existence query rather than a count/page query so
-   * scrolling through a long conversation does not scan every activity in a
-   * multi-hour turn merely to decide whether a collapsed row should exist.
+   * Ordinary discovery uses indexed existence probes. Explicit workRanges
+   * request a smaller ordered batch of counts and lightweight public previews
+   * for displayed message intervals. Full payloads stay behind page reads.
    * A singleton `before` tuple narrows current-turn discovery to omitted older
    * activity; it is ordering data, never provider or sibling-turn authority.
    */

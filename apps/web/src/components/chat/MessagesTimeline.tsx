@@ -155,6 +155,14 @@ import {
   type TimelineScrollDebugEventInput,
   type TimelineScrollDebugListState,
 } from "./timelineScrollDebug";
+import { useInlineWorkLog } from "./useInlineWorkLog";
+import { workAnchorTurnId, workPreview } from "./inlineWorkLog";
+import { mergeWorkLogRangeEntries } from "./WorkLogRangeReader.logic";
+import {
+  createWorkLogBookmark,
+  useWorkLogRangeReader,
+  type WorkLogBookmark,
+} from "./useWorkLogRangeReader";
 import { useHistoricalWorkLogPresence } from "./useHistoricalWorkLogPresence";
 import {
   activityCursor,
@@ -200,6 +208,8 @@ interface TimelineRowSharedState {
   skills: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">>;
   activeThreadId: ThreadId | null;
   activeThreadEnvironmentId: EnvironmentId;
+  visitWorkTurn: (turnId: TurnId) => void;
+  expandedWork: Map<string, WorkLogBookmark>;
   onHistoricalWorkLogPresenceResolved: (turnId: TurnId, hasWorkLog: boolean) => void;
   /** Known primary prose only; older unloaded history remains independently readable. */
   primarySummaryKeys: ReadonlySet<string>;
@@ -506,6 +516,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   );
   const chatCopyFormat = useSettings((settings) => settings.chatCopyFormat);
   const {
+    rangeSupport,
     summaries: visibleHistoricalWorkLogSummariesByTurnId,
     recordPresence: recordHistoricalWorkLogPresence,
   } = useHistoricalWorkLogPresence({
@@ -545,7 +556,20 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       automaticRecoveryTurnId,
     ],
   );
-  const rows = useStableRows(rawRows);
+  const {
+    rows: positionedRows,
+    visit: visitWorkTurn,
+    expanded: expandedWork,
+  } = useInlineWorkLog({
+    rows: rawRows,
+    environmentId: activeThreadEnvironmentId,
+    threadId: activeThreadId,
+    rangeSupport,
+    windowTurn: historicalWorkLogSummariesByTurnId
+      ? [...historicalWorkLogSummariesByTurnId.values()].find((summary) => summary.before)?.turnId
+      : undefined,
+  });
+  const rows = useStableRows(positionedRows);
   // One stable, deliberately mutable tracker per mounted timeline (the
   // timeline remounts per chat). Tracking runs during render so a
   // live-appended row knows it is new on its first mount; it is idempotent for
@@ -1658,6 +1682,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       skills,
       activeThreadId,
       activeThreadEnvironmentId,
+      visitWorkTurn,
+      expandedWork,
       onHistoricalWorkLogPresenceResolved: recordHistoricalWorkLogPresence,
       primarySummaryKeys,
       activeProvider,
@@ -1690,6 +1716,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       skills,
       activeThreadId,
       activeThreadEnvironmentId,
+      visitWorkTurn,
+      expandedWork,
       recordHistoricalWorkLogPresence,
       primarySummaryKeys,
       activeProvider,
@@ -1992,6 +2020,12 @@ function hasActiveTextSelection(): boolean {
 
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
   const entering = useTimelineRowEntrance(row.id);
+  const { visitWorkTurn, activeThreadEnvironmentId, activeThreadId } = use(TimelineRowCtx);
+  const anchorTurn = workAnchorTurnId(row);
+  // Only mounted turns need count/preview metadata. Virtualized rows do not hydrate command payloads.
+  useEffect(() => {
+    if (anchorTurn) visitWorkTurn(anchorTurn);
+  }, [anchorTurn, visitWorkTurn]);
   return (
     <div
       className={cn(
@@ -2011,7 +2045,12 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       data-message-id={row.kind === "message" ? row.message.id : undefined}
       data-message-role={row.kind === "message" ? row.message.role : undefined}
     >
-      {row.kind === "work" ? <WorkGroupSection groupedEntries={row.groupedEntries} /> : null}
+      {row.kind === "work" ? (
+        <WorkGroupSection
+          key={JSON.stringify([activeThreadEnvironmentId, activeThreadId, row.id])}
+          row={row}
+        />
+      ) : null}
       {row.kind === "historical-work" ? (
         row.summary.before ? (
           <EarlierWorkLogSection row={row} />
@@ -4302,6 +4341,7 @@ const WORK_LOG_FOLLOW_THRESHOLD_PX = 32;
  * viewport after they scroll upward to inspect an older command.
  */
 const IntentAwareWorkLogList = memo(function IntentAwareWorkLogList(props: {
+  readonly bookmark?: WorkLogBookmark | undefined;
   readonly entries: ReadonlyArray<WorkLogEntry>;
   readonly scrollable: boolean;
   readonly entering?: boolean;
@@ -4310,9 +4350,29 @@ const IntentAwareWorkLogList = memo(function IntentAwareWorkLogList(props: {
   const uiLocale = useUiLocale();
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const [following, setFollowing] = useState(true);
+  const [following, setFollowing] = useState(() => !props.bookmark?.readPosition());
   const [newEntries, setNewEntries] = useState(0);
   const priorLastIdRef = useRef<string | null>(null);
+  // CSS scroll anchoring differs across Electron and WebKit. Retain the
+  // visible command's actual offset while a prepended batch changes height.
+  const readingAnchor = useRef<{ id: string; top: number } | null>(
+    props.bookmark?.readPosition() ?? null,
+  );
+  const rememberAnchor = (node: HTMLDivElement) => {
+    const top = node.getBoundingClientRect().top;
+    let lo = 0;
+    let hi = node.children.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (node.children[mid]!.getBoundingClientRect().bottom <= top) lo = mid + 1;
+      else hi = mid;
+    }
+    const child = node.children[lo];
+    readingAnchor.current =
+      child instanceof HTMLElement && child.dataset.workEntryId
+        ? { id: child.dataset.workEntryId, top: child.getBoundingClientRect().top - top }
+        : null;
+  };
   const lastId = props.entries.at(-1)?.id ?? null;
 
   useLayoutEffect(() => {
@@ -4323,14 +4383,24 @@ const IntentAwareWorkLogList = memo(function IntentAwareWorkLogList(props: {
     if (following) {
       scroller.scrollTop = scroller.scrollHeight;
       setNewEntries(0);
-    } else if (changed) {
-      setNewEntries((count) => count + 1);
+    } else {
+      const anchor = readingAnchor.current;
+      if (anchor) {
+        const child = Array.from(scroller.children).find(
+          (item) => item instanceof HTMLElement && item.dataset.workEntryId === anchor.id,
+        );
+        if (child)
+          scroller.scrollTop +=
+            child.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchor.top;
+      }
+      if (changed) setNewEntries((count) => count + 1);
     }
-  }, [following, lastId, props.entries.length, props.scrollable]);
+  }, [following, lastId, props.entries, props.scrollable]);
 
   const jumpToLatest = () => {
     const scroller = scrollerRef.current;
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    props.bookmark?.savePosition(null);
     setFollowing(true);
     setNewEntries(0);
   };
@@ -4345,21 +4415,23 @@ const IntentAwareWorkLogList = memo(function IntentAwareWorkLogList(props: {
             "max-h-[min(22rem,45vh)] overflow-y-auto overscroll-contain pr-1 [scrollbar-gutter:stable]",
         )}
         data-work-log-scroll={props.scrollable ? "true" : undefined}
+        style={props.scrollable ? { overflowAnchor: "none" } : undefined}
         onScroll={(event) => {
           if (!props.scrollable) return;
           const node = event.currentTarget;
           const atBottom =
             node.scrollHeight - node.scrollTop - node.clientHeight <= WORK_LOG_FOLLOW_THRESHOLD_PX;
+          if (!atBottom) rememberAnchor(node);
+          else readingAnchor.current = null;
+          props.bookmark?.savePosition(readingAnchor.current);
           setFollowing(atBottom);
           if (atBottom) setNewEntries(0);
         }}
       >
         {props.entries.map((workEntry) => (
-          <OrdinaryWorkEntryRow
-            key={`work-row:${workEntry.id}`}
-            workEntry={workEntry}
-            workspaceRoot={props.workspaceRoot}
-          />
+          <div key={`work-row:${workEntry.id}`} data-work-entry-id={workEntry.id}>
+            <OrdinaryWorkEntryRow workEntry={workEntry} workspaceRoot={props.workspaceRoot} />
+          </div>
         ))}
       </div>
       {newEntries > 0 ? (
@@ -4378,34 +4450,77 @@ const IntentAwareWorkLogList = memo(function IntentAwareWorkLogList(props: {
 });
 
 const WorkGroupSection = memo(function WorkGroupSection({
-  groupedEntries,
+  row,
 }: {
-  groupedEntries: Extract<MessagesTimelineRow, { kind: "work" }>["groupedEntries"];
+  row: Extract<MessagesTimelineRow, { kind: "work" }>;
 }) {
   const uiLocale = useUiLocale();
-
-  const { workspaceRoot } = use(TimelineRowCtx);
-  const [isExpanded, setIsExpanded] = useState(false);
-  const ordinaryEntries = groupedEntries.filter((entry) => !entry.subagent);
+  const {
+    workspaceRoot,
+    activeThreadId,
+    activeThreadEnvironmentId,
+    expandedWork,
+    primarySummaryKeys,
+  } = use(TimelineRowCtx);
+  const { groupedEntries, workSummary: summary } = row;
+  const [isExpanded, setIsExpanded] = useState(() => expandedWork.has(row.id));
+  const [bookmark] = useState<WorkLogBookmark>(
+    () => expandedWork.get(row.id) ?? createWorkLogBookmark(),
+  );
+  const ordinaryEntries = useMemo(
+    () =>
+      summary
+        ? mergeWorkLogRangeEntries([], groupedEntries, summary.turnId)
+        : groupedEntries.filter((entry) => !entry.subagent),
+    [groupedEntries, summary],
+  );
   const subagentEntries = groupedEntries.filter(
     (entry): entry is SubagentRosterEntry => entry.subagent !== undefined,
   );
-  const hasOverflow = ordinaryEntries.length > MAX_VISIBLE_WORK_LOG_ENTRIES;
-  const visibleEntries =
-    hasOverflow && !isExpanded
-      ? ordinaryEntries.slice(-MAX_VISIBLE_WORK_LOG_ENTRIES)
-      : ordinaryEntries;
-  const hiddenCount = ordinaryEntries.length - visibleEntries.length;
-  const onlyToolEntries = ordinaryEntries.every((entry) => entry.tone === "tool");
-  const showHeader = hasOverflow || !onlyToolEntries;
+  const preview = workPreview(summary, ordinaryEntries, primarySummaryKeys);
+  const reader = useWorkLogRangeReader({
+    bookmark,
+    owner: row.id,
+    environmentId: activeThreadEnvironmentId,
+    threadId: activeThreadId,
+    turnId: summary?.turnId,
+    range: summary?.workRange,
+    liveEntries: ordinaryEntries,
+    summaryCount: summary ? Math.max(summary.totalCount, preview.total) : undefined,
+    expanded: isExpanded,
+  });
+  // The local row can lose a prefix between the live snapshot and the
+  // metadata receipt. Preserve only the last displayed count while waiting,
+  // never deleted payloads or commands from a previous owner.
+  const lastId = preview.entries.at(-1)?.id ?? "";
+  const [prior, setPrior] = useState({
+    total: preview.total,
+    failed: preview.failed,
+    last: lastId,
+  });
+  const hold = !summary && prior.last === lastId && prior.total > preview.total;
+  const total = hold ? prior.total : preview.total;
+  const failures = hold ? prior.failed : preview.failed;
+  if (prior.total !== total || prior.failed !== failures || prior.last !== lastId) {
+    setPrior({ total, failed: failures, last: lastId });
+  }
+  const hiddenCount = Math.max(0, total - preview.entries.length);
+  const expandable = hiddenCount > 0 || (summary && ordinaryEntries.length < total) || isExpanded;
+  const expandedEntries = isExpanded
+    ? withoutPrimarySummaries(reader.entries, primarySummaryKeys)
+    : [];
+  const visibleEntries = isExpanded && expandedEntries.length ? expandedEntries : preview.entries;
+  const onlyToolEntries = preview.entries.every((entry) => entry.tone === "tool");
+  const showHeader = expandable || !onlyToolEntries || failures > 0;
   const groupLabel = onlyToolEntries
     ? uiText("Tool calls", undefined, undefined, uiLocale)
     : uiText("Work log", undefined, undefined, uiLocale);
-
+  const control =
+    "focus-ring rounded-sm text-2xs text-subtle-foreground transition-colors hover:text-foreground disabled:opacity-60";
   return (
     <div className="space-y-2" data-turn-activity-groups="true">
       <SubagentGroupSection entries={subagentEntries} />
-      {ordinaryEntries.length > 0 ? (
+      {total > 0 ? (
         <section
           className="rounded-xl border border-border-subtle bg-card px-2 py-1.5"
           data-work-log="true"
@@ -4414,22 +4529,44 @@ const WorkGroupSection = memo(function WorkGroupSection({
           <CornerSparkles />
           <VisualLayers target="toolCard" />
           {showHeader ? (
-            // The count is shown only where rows are hidden ("Show N more").
-            <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-0.5">
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 <p className="text-2xs font-medium text-subtle-foreground">{groupLabel}</p>
+                {expandable ? (
+                  <span className="text-2xs tabular-nums text-muted-foreground">
+                    {uiFormatNumber(total, {}, uiLocale)}
+                  </span>
+                ) : null}
                 <ProviderWorkLogErrorIndicator entries={ordinaryEntries} />
+                {failures >
+                ordinaryEntries.filter(
+                  (entry) => entry.providerDiagnostic?.summary.status === "error",
+                ).length ? (
+                  <span
+                    className="inline-flex items-center gap-1 text-2xs text-destructive-foreground"
+                    data-work-log-failures="true"
+                  >
+                    <CircleAlertIcon className="size-3" aria-hidden="true" />
+                    {uiText("{count} failed", { count: failures }, undefined, uiLocale)}
+                  </span>
+                ) : null}
               </div>
-              {hasOverflow ? (
+              {expandable ? (
                 <button
                   type="button"
-                  className="focus-ring inline-flex items-center gap-1 rounded-sm text-2xs text-subtle-foreground transition-colors duration-(--duration-fast) hover:text-foreground"
+                  className={cn(control, "inline-flex items-center gap-1")}
                   aria-expanded={isExpanded}
-                  onClick={() => setIsExpanded((value) => !value)}
+                  onClick={() => {
+                    if (isExpanded) expandedWork.delete(row.id);
+                    else expandedWork.set(row.id, bookmark);
+                    setIsExpanded(!isExpanded);
+                  }}
                 >
                   {isExpanded
                     ? uiText("Show less", undefined, undefined, uiLocale)
-                    : uiText("Show {value0} more", { value0: hiddenCount }, undefined, uiLocale)}
+                    : hiddenCount
+                      ? uiText("Show {value0} more", { value0: hiddenCount }, undefined, uiLocale)
+                      : uiText("Show details", undefined, undefined, uiLocale)}
                   <ChevronRightIcon
                     aria-hidden="true"
                     className={cn(
@@ -4441,11 +4578,45 @@ const WorkGroupSection = memo(function WorkGroupSection({
               ) : null}
             </div>
           ) : null}
+          {isExpanded && (reader.loading || reader.hasOlder || reader.error || reader.truncated) ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-0.5 pb-1.5 text-2xs text-subtle-foreground">
+              {reader.error ? (
+                <>
+                  <span role="status">
+                    {uiText("Could not load work history.", undefined, undefined, uiLocale)}
+                  </span>
+                  <button type="button" className={control} onClick={reader.retry}>
+                    {uiText("Retry", undefined, undefined, uiLocale)}
+                  </button>
+                </>
+              ) : reader.loading ? (
+                <span role="status">{uiText("Loading…", undefined, undefined, uiLocale)}</span>
+              ) : (
+                <>
+                  {reader.hasOlder ? (
+                    <button type="button" className={control} onClick={reader.loadEarlier}>
+                      {uiText("Load earlier", undefined, undefined, uiLocale)}
+                    </button>
+                  ) : null}
+                  {reader.canExpandAll ? (
+                    <button type="button" className={control} onClick={reader.expandAll}>
+                      {uiText("Expand all", undefined, undefined, uiLocale)}
+                    </button>
+                  ) : null}
+                </>
+              )}
+              {reader.truncated ? (
+                <button type="button" className={control} onClick={reader.showRecent}>
+                  {uiText("Recent", undefined, undefined, uiLocale)}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           <IntentAwareWorkLogList
-            // Re-key on expand so the revealed history rises in once.
             key={isExpanded ? "expanded" : "collapsed"}
+            bookmark={isExpanded ? bookmark : undefined}
             entries={visibleEntries}
-            scrollable={hasOverflow && isExpanded}
+            scrollable={isExpanded && visibleEntries.length > MAX_VISIBLE_WORK_LOG_ENTRIES}
             entering={isExpanded}
             workspaceRoot={workspaceRoot}
           />
