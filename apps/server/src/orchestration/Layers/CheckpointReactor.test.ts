@@ -1307,6 +1307,72 @@ describe("CheckpointReactor", () => {
     expect(gitShowFileAtRef(harness.cwd, postMoveRef, "README.md")).toBe("v3\n");
   });
 
+  it("captures the highest qualifying checkpoint without reading the transcript or file lists", async () => {
+    const harness = await createHarness({ seedFilesystemCheckpoints: false });
+    const threadId = ThreadId.make("thread-1");
+    const observedAt = "2026-01-01T00:00:00.000Z";
+    // A placeholder can predate native completion. Higher incomplete rows
+    // and another chat's valid checkpoint must not change the baseline ref.
+    await Effect.runPromise(harness.sql`
+      INSERT INTO projection_turns (
+        thread_id, turn_id, state, requested_at, completed_at, checkpoint_completed_at,
+        checkpoint_turn_count, checkpoint_ref, checkpoint_status, checkpoint_files_json
+      ) VALUES
+        (${threadId}, 'legacy', 'completed', ${observedAt}, ${observedAt}, NULL, 1, 'ref-1', 'ready', '[]'),
+        (${threadId}, 'placeholder', 'running', ${observedAt}, NULL, ${observedAt}, 3, 'provider-diff:3', 'missing', '[]'),
+        (${threadId}, 'no-time', 'running', ${observedAt}, NULL, NULL, 4, 'ref-4', 'ready', '[]'),
+        (${threadId}, 'no-ref', 'completed', ${observedAt}, ${observedAt}, NULL, 5, NULL, 'ready', '[]'),
+        (${threadId}, 'no-status', 'completed', ${observedAt}, ${observedAt}, NULL, 6, 'ref-6', NULL, '[]'),
+        ('other-thread', 'foreign', 'completed', ${observedAt}, ${observedAt}, NULL, 7, 'ref-7', 'ready', '[]')
+    `);
+
+    const detail = vi.spyOn(harness.snapshotQuery, "getThreadDetailById");
+    const history = vi.spyOn(harness.snapshotQuery, "getThreadCheckpointContext");
+    harness.provider.emit({
+      type: "turn.started",
+      eventId: EventId.make("evt-start-focus"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      turnId: asTurnId("next-turn"),
+      createdAt: observedAt,
+    });
+    await waitForGitRefExists(harness.cwd, checkpointRefForThreadTurn(threadId, 3));
+    await harness.drain();
+    expect(detail).not.toHaveBeenCalled();
+    expect(history).not.toHaveBeenCalled();
+  });
+
+  it("excludes archived, deleted and detached chats from pre-turn baselines", async () => {
+    const harness = await createHarness({
+      initializeRepository: false,
+      seedFilesystemCheckpoints: false,
+    });
+    const threadId = ThreadId.make("thread-1");
+    const read = harness.snapshotQuery.getThreadCheckpointBaseline;
+    if (!read) throw new Error("Missing baseline projection");
+    expect(await Effect.runPromise(read(threadId))).toMatchObject({
+      _tag: "Some",
+      value: { threadId, currentTurnCount: 0 },
+    });
+
+    const at = "2026-01-01T00:00:00.000Z";
+    await Effect.runPromise(harness.sql`
+      UPDATE projection_threads SET archived_at = ${at} WHERE thread_id = ${threadId}
+    `);
+    expect((await Effect.runPromise(read(threadId)))._tag).toBe("None");
+    await Effect.runPromise(harness.sql`
+      UPDATE projection_threads SET archived_at = NULL, deleted_at = ${at}
+      WHERE thread_id = ${threadId}
+    `);
+    expect((await Effect.runPromise(read(threadId)))._tag).toBe("None");
+    // A leftover worktree path cannot authorize a standalone Git operation.
+    await Effect.runPromise(harness.sql`
+      UPDATE projection_threads SET deleted_at = NULL, project_id = NULL
+      WHERE thread_id = ${threadId}
+    `);
+    expect((await Effect.runPromise(read(threadId)))._tag).toBe("None");
+  });
+
   it("captures pre-turn baseline on turn.started and post-turn checkpoint on turn.completed", async () => {
     const harness = await createHarness({ seedFilesystemCheckpoints: false });
     const createdAt = "2026-01-01T00:00:00.000Z";
@@ -2005,6 +2071,10 @@ describe("CheckpointReactor", () => {
       threadWorktreePath: null,
     });
 
+    // Both the submitted message and the turn request can independently
+    // trigger a baseline check. Neither needs the display projection.
+    const detail = vi.spyOn(harness.snapshotQuery, "getThreadDetailById");
+    const history = vi.spyOn(harness.snapshotQuery, "getThreadCheckpointContext");
     await Effect.runPromise(
       harness.engine.dispatch({
         type: "thread.turn.start",
@@ -2033,6 +2103,9 @@ describe("CheckpointReactor", () => {
         "README.md",
       ),
     ).toBe("v1\n");
+    await harness.drain();
+    expect(detail).not.toHaveBeenCalled();
+    expect(history).not.toHaveBeenCalled();
   });
 
   it("captures turn completion checkpoint from project workspace root when provider session cwd is unavailable", async () => {

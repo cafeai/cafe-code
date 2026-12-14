@@ -40,8 +40,9 @@ const asEventId = (value: string): EventId => EventId.make(value);
 const asCheckpointRef = (value: string): CheckpointRef => CheckpointRef.make(value);
 const codexClientCorrelationId = `cafe-steer-v1:${"a".repeat(64)}`;
 
-function captureThreadActivityStatements(sql: SqlClient.SqlClient) {
-  const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+function captureThreadDetailStatements(sql: SqlClient.SqlClient) {
+  const activityStatements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+  const messageStatements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
   const observed = new Proxy(sql, {
     apply(target, thisArg, argumentsList) {
       const statement = Reflect.apply(
@@ -50,11 +51,12 @@ function captureThreadActivityStatements(sql: SqlClient.SqlClient) {
         argumentsList,
       ) as Statement.Statement<unknown>;
       const compiled = statement.compile();
-      if (/WITH recent_activity_ids AS/u.test(compiled[0])) statements.push(compiled);
+      if (/WITH recent_activity_ids AS/u.test(compiled[0])) activityStatements.push(compiled);
+      if (/FROM projection_thread_messages\b/u.test(compiled[0])) messageStatements.push(compiled);
       return statement;
     },
   });
-  return { sql: observed, statements };
+  return { sql: observed, activityStatements, messageStatements };
 }
 
 function captureCodexSteerEvidenceStatements(sql: SqlClient.SqlClient) {
@@ -3234,6 +3236,14 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           /SEARCH accepted USING INDEX .*\(thread_id=\? AND turn_id=\? AND kind=\?\)/u,
           `legacy recovery must select its supplied thread/turn acceptance range:\n${legacyPlanText}`,
         );
+        // An old chat can contain a very large pre-intent event history.
+        // Both the direct intent probe and the *lower bound* on the witness
+        // search matter. A stream index by itself still visits that history.
+        assert.match(legacyPlanText, /SEARCH accepted_intent USING INTEGER PRIMARY KEY/u);
+        assert.match(
+          legacyPlanText,
+          /SEARCH accepted_event USING INDEX idx_orch_events_stream_sequence \(aggregate_kind=\? AND stream_id=\? AND sequence>\?\)/u,
+        );
         const legacyProcessingRange = legacyPlan.findIndex((row) =>
           row.detail.includes(
             "SEARCH processing USING INDEX idx_projection_thread_activities_thread_turn_kind_created_id",
@@ -4544,10 +4554,11 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
     }),
   );
 
-  it.effect("caps thread detail messages to the latest server-side window", () =>
+  it.effect("opens long chats by indexed message window and current active work", () =>
     Effect.gen(function* () {
-      const snapshotQuery = yield* ProjectionSnapshotQuery;
       const sql = yield* SqlClient.SqlClient;
+      const repositoryIdentityResolver = yield* RepositoryIdentityResolver;
+      const threadId = ThreadId.make("thread-message-cap");
 
       yield* sql`DELETE FROM projection_thread_messages`;
       yield* sql`DELETE FROM projection_projects`;
@@ -4637,21 +4648,122 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           printf('message-%04d', index_value),
           'thread-message-cap',
           NULL,
-          'assistant',
+          CASE WHEN index_value % 2 = 0 THEN 'user' ELSE 'assistant' END,
           printf('message %04d', index_value),
           0,
-          printf('2026-04-05T%02d:%02d:%02d.000Z', index_value / 3600, (index_value / 60) % 60, index_value % 60),
-          printf('2026-04-05T%02d:%02d:%02d.000Z', index_value / 3600, (index_value / 60) % 60, index_value % 60)
+          -- IDs 4 through 7 share the cutoff timestamp. Reverse insertion
+          -- order so ordering only by the clock or rowid loses the tie.
+          printf('2026-04-05T00:%02d:%02d.000Z', index_value / 240, (index_value / 4) % 60),
+          printf('2026-04-05T00:%02d:%02d.000Z', index_value / 240, (index_value / 4) % 60)
         FROM message_numbers
+        ORDER BY index_value DESC
       `;
 
-      const detail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-message-cap"));
-      assert.equal(detail._tag, "Some");
-      if (detail._tag === "Some") {
-        assert.equal(detail.value.messages.length, THREAD_DETAIL_MESSAGE_LIMIT);
-        assert.equal(detail.value.messages[0]?.id, "message-0006");
-        assert.equal(detail.value.messages.at(-1)?.id, "message-2005");
-      }
+      // Match alternating messages to distinct turns. A time-ordered lookup
+      // would revisit all later turns for each earlier input in this window.
+      yield* sql`
+        INSERT INTO projection_turns
+          (thread_id, turn_id, pending_message_id, state, requested_at, completed_at, checkpoint_files_json)
+        SELECT thread_id, 'turn-' || message_id, message_id, 'completed', updated_at, updated_at, '[]'
+        FROM projection_thread_messages WHERE thread_id = ${threadId} AND role = 'user'
+      `;
+
+      // Both active tools predate the tail. Only one belongs to the current
+      // runtime. Numerous finished slots in that runtime must neither be
+      // materialized for the live lookup nor widen the ordinary activity tail.
+      const runtime = "123e4567-e89b-42d3-a456-426614174003";
+      const foreign = "123e4567-e89b-42d3-a456-426614174004";
+      const at = "2026-04-05T00:00:00.000Z";
+      yield* sql`
+        INSERT INTO projection_thread_sessions (
+          thread_id, status, provider_name, provider_instance_id, subagent_runtime_id,
+          runtime_mode, active_turn_id, last_error, updated_at
+        ) VALUES (${threadId}, 'ready', 'codex', 'codex', ${runtime}, 'full-access', NULL, NULL, ${at})
+      `;
+      yield* sql`
+        WITH RECURSIVE slots(n) AS (
+          SELECT 1 UNION ALL SELECT n + 1 FROM slots WHERE n < ${2 * THREAD_DETAIL_ACTIVITY_LIMIT}
+        )
+        INSERT INTO projection_thread_activities (
+          activity_id, thread_id, turn_id, tone, kind, summary, payload_json, sequence, created_at
+        )
+        SELECT 'window-tool-' || n, ${threadId}, 'window-turn', 'tool',
+          CASE WHEN n <= 2 THEN 'tool.started' ELSE 'tool.completed' END, 'Tool',
+          json_object('itemId', 'tool-' || n, 'nativeWorkRuntimeId',
+            CASE WHEN n = 2 THEN ${foreign} ELSE ${runtime} END), n, ${at}
+        FROM slots
+      `;
+      yield* sql`
+        INSERT INTO projection_live_work (
+          thread_id, runtime_id, turn_id, lane, work_id, is_agent, active, sequence, created_at, activity_id
+        )
+        SELECT thread_id, json_extract(payload_json, '$.nativeWorkRuntimeId'), turn_id, 'tool',
+          json_extract(payload_json, '$.itemId'), 0, kind = 'tool.started', sequence, created_at, activity_id
+        FROM projection_thread_activities WHERE thread_id = ${threadId}
+      `;
+      yield* sql`ANALYZE projection_live_work`;
+      yield* sql`ANALYZE projection_thread_messages`;
+
+      // Inspect the statements actually issued by a cold subscription, with
+      // the same bindings and statistics as the behavioral assertions.
+      const observed = captureThreadDetailStatements(sql);
+      const capturedLayer = Layer.fresh(OrchestrationProjectionSnapshotQueryLive).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(SqlClient.SqlClient, observed.sql),
+            Layer.succeed(RepositoryIdentityResolver, repositoryIdentityResolver),
+          ),
+        ),
+      );
+      const detail = yield* Effect.gen(function* () {
+        const query = yield* ProjectionSnapshotQuery;
+        return Option.getOrThrow(yield* query.getThreadDetailSnapshotById(threadId)).thread;
+      }).pipe(Effect.provide(capturedLayer));
+      assert.deepEqual(
+        detail.messages.map((message) => message.id),
+        Array.from(
+          { length: THREAD_DETAIL_MESSAGE_LIMIT },
+          (_, index) => `message-${String(index + 6).padStart(4, "0")}`,
+        ),
+      );
+      assert.deepEqual(detail.messages[0]?.originatingTurn, {
+        turnId: "turn-message-0006",
+        state: "completed",
+      });
+      assert.isUndefined(detail.messages[1]?.originatingTurn);
+      assert.lengthOf(detail.activities, THREAD_DETAIL_ACTIVITY_LIMIT + 1);
+      assert.equal(detail.activities[0]?.id, "window-tool-1");
+      assert.equal(detail.activities[1]?.sequence, THREAD_DETAIL_ACTIVITY_LIMIT + 1);
+
+      const [messageQuery, messageParams] = observed.messageStatements[0]!;
+      const messages = yield* sql.unsafe<{ readonly parent: number; readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${messageQuery}`,
+        messageParams,
+      );
+      // An originating-turn subquery can order its own small set of witnesses.
+      // The outer message window must never sort full text and attachments.
+      const outerPlan = messages
+        .filter((row) => row.parent === 0)
+        .map((row) => row.detail)
+        .join("\n");
+      assert.match(
+        outerPlan,
+        /SEARCH messages USING INDEX idx_projection_thread_messages_thread_created_id \(thread_id=\?\)/u,
+      );
+      assert.notMatch(outerPlan, /USE TEMP B-TREE/u);
+      assert.match(
+        messages.map((row) => row.detail).join("\n"),
+        /SEARCH owner USING INDEX idx_projection_turns_thread_pending_message \(thread_id=\? AND pending_message_id=\?\)/u,
+      );
+      const [activityQuery, activityParams] = observed.activityStatements[0]!;
+      const activities = yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${activityQuery}`,
+        activityParams,
+      );
+      assert.match(
+        activities.map((row) => row.detail).join("\n"),
+        /SEARCH work USING INDEX idx_projection_live_work_active \(thread_id=\? AND runtime_id=\? AND active=\?\)/u,
+      );
     }),
   );
 
@@ -5062,7 +5174,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           'tool', 'tool.completed', 'Child activity', '{}', index_value + 100,
           '2026-10-10T00:00:03.000Z' FROM numbers
       `;
-      const captured = captureThreadActivityStatements(sql);
+      const captured = captureThreadDetailStatements(sql);
       const repositoryIdentityResolver = yield* RepositoryIdentityResolver;
       const capturedLayer = Layer.fresh(OrchestrationProjectionSnapshotQueryLive).pipe(
         Layer.provide(
@@ -5103,7 +5215,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           }
         }
       }
-      const statement = captured.statements.at(-1)!;
+      const statement = captured.activityStatements.at(-1)!;
       const plan = yield* sql.unsafe<{ readonly detail: string }>(
         `EXPLAIN QUERY PLAN ${statement[0]}`,
         statement[1],
@@ -5827,7 +5939,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       `;
       yield* sql`ANALYZE projection_thread_activities`;
 
-      const observed = captureThreadActivityStatements(sql);
+      const observed = captureThreadDetailStatements(sql);
       const capturedSnapshotLayer = Layer.fresh(OrchestrationProjectionSnapshotQueryLive).pipe(
         Layer.provide(
           Layer.mergeAll(
@@ -5841,8 +5953,8 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         return yield* capturedSnapshotQuery.getThreadDetailById(threadId);
       }).pipe(Effect.provide(capturedSnapshotLayer));
       assert.equal(detail._tag, "Some");
-      assert.equal(observed.statements.length, 1);
-      const [activityQuery, activityParameters] = observed.statements[0]!;
+      assert.equal(observed.activityStatements.length, 1);
+      const [activityQuery, activityParameters] = observed.activityStatements[0]!;
       const queryPlan = yield* sql.unsafe<{ readonly detail: string }>(
         `EXPLAIN QUERY PLAN ${activityQuery}`,
         activityParameters,

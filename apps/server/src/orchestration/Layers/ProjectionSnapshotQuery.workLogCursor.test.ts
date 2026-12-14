@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import {
   EventId,
+  THREAD_TURN_WORK_LOG_PRESENCE_MAX_TURNS,
   ThreadId,
   TurnId,
   type OrchestrationThreadActivityCursor,
@@ -37,6 +38,119 @@ const fixtureLayer = OrchestrationProjectionSnapshotQueryLive.pipe(
   Layer.provideMerge(SqlitePersistenceTest),
   Layer.provideMerge(NodeServices.layer),
 );
+
+it.layer(fixtureLayer)("historical work-log presence", (it) => {
+  it.effect("matches individual turns in first-request order and preserves cursor exclusions", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const query = yield* ProjectionSnapshotQuery;
+      const first = TurnId.make("z-'quoted'-作業");
+      const second = TurnId.make("a-second");
+      const hidden = TurnId.make("hidden");
+      const foreign = TurnId.make("foreign-only");
+      const missing = TurnId.make("missing");
+      const at = timestamp(1);
+      // Insert in a different order from the request. A second matching row
+      // and a repeated candidate must each still produce just one disclosure.
+      yield* sql`INSERT INTO projection_thread_activities
+        (activity_id,thread_id,turn_id,tone,kind,summary,payload_json,sequence,created_at)
+        VALUES
+          ('second-work',${threadId},${second},'tool','tool.completed','Work','{}',1,${at}),
+          ('first-work',${threadId},${first},'tool','tool.completed','Work','{"itemId":"inline"}',2,${at}),
+          ('later-work',${threadId},${first},'tool','tool.completed','Work','{}',5,${at}),
+          ('hidden-work',${threadId},${hidden},'tool','tool.completed','Hidden','{"detail":"ExitPlanMode: done"}',3,${at}),
+          ('foreign-work','other-chat',${foreign},'tool','tool.completed','Work','{}',4,${at})`;
+      const turnIds = [first, hidden, foreign, second, missing, first];
+      const batch = yield* query.getThreadTurnWorkLogPresence({ threadId, turnIds });
+      assert.deepStrictEqual(batch, { threadId, turnIdsWithWorkLog: [first, second] });
+      const individual = yield* Effect.forEach([...new Set(turnIds)], (id) =>
+        query.getThreadTurnWorkLogPresence({ threadId, turnIds: [id] }),
+      );
+      assert.deepStrictEqual(
+        batch.turnIdsWithWorkLog,
+        individual.flatMap((result) => result.turnIdsWithWorkLog),
+      );
+
+      // The public cursor is a singleton. Direct projection readers can also
+      // pass multiple turns. Neither may bypass the immutable upper bound or
+      // resurrect the only earlier operation after its exact exclusion.
+      const before = cursor(4, "cut");
+      const excludeOperations: WorkLogOperationIdentity[] = [{ kind: "tool", id: "inline" }];
+      const earlier = yield* query.getThreadTurnWorkLogPresence({
+        threadId,
+        turnIds: [first],
+        before,
+        excludeOperations,
+      });
+      assert.deepStrictEqual(earlier.turnIdsWithWorkLog, []);
+      const filtered = yield* query.getThreadTurnWorkLogPresence({
+        threadId,
+        turnIds,
+        before,
+        excludeOperations,
+      });
+      assert.deepStrictEqual(filtered.turnIdsWithWorkLog, [second]);
+    }),
+  );
+
+  it.effect("uses one indexed statement at the batch ceiling and refuses a larger lookup", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // Capture the actual statement and its parameters so the plan assertion
+      // covers the deployed visibility predicate and maximum candidate count.
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      const observed = new Proxy(sql, {
+        apply(target, thisArg, args) {
+          const statement = Reflect.apply(target, thisArg, args) as Statement.Statement<unknown>;
+          const compiled = statement.compile();
+          if (compiled[0].includes("FROM projection_thread_activities")) statements.push(compiled);
+          return statement;
+        },
+      });
+      const query = yield* Effect.service(ProjectionSnapshotQuery).pipe(
+        Effect.provide(
+          Layer.fresh(OrchestrationProjectionSnapshotQueryLive).pipe(
+            Layer.provide(Layer.succeed(SqlClient.SqlClient, observed)),
+          ),
+        ),
+      );
+      const turnIds = Array.from({ length: THREAD_TURN_WORK_LOG_PRESENCE_MAX_TURNS }, (_, index) =>
+        TurnId.make(`bounded-${index}`),
+      );
+      const last = turnIds.at(-1)!;
+      yield* sql`INSERT INTO projection_thread_activities
+        (activity_id,thread_id,turn_id,tone,kind,summary,payload_json,sequence,created_at)
+        VALUES ('boundary-work',${threadId},${last},'tool','tool.completed','Work','{}',1,${timestamp(1)})`;
+      const batch = yield* query.getThreadTurnWorkLogPresence({ threadId, turnIds });
+      assert.deepStrictEqual(batch.turnIdsWithWorkLog, [last]);
+      assert.equal(statements.length, 1);
+      const [statement, parameters] = statements[0]!;
+      const plan = yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${statement}`,
+        parameters,
+      );
+      const details = plan.map((row) => row.detail).join("\n");
+      assert.isTrue(
+        plan.some((row) =>
+          /SEARCH projection_thread_activities USING (?:COVERING )?INDEX .+ \(thread_id=\? AND turn_id=\?/u.test(
+            row.detail,
+          ),
+        ),
+        details,
+      );
+      assert.isFalse(/SCAN projection_thread_activities/u.test(details), details);
+
+      const rejected = yield* query
+        .getThreadTurnWorkLogPresence({
+          threadId,
+          turnIds: [...turnIds, TurnId.make("one-too-many")],
+        })
+        .pipe(Effect.flip);
+      assert.equal(rejected._tag, "PersistenceDecodeError");
+      assert.equal(statements.length, 1);
+    }),
+  );
+});
 
 it.layer(fixtureLayer)("earlier current-turn work-log pages", (it) => {
   it.effect(

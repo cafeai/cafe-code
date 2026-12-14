@@ -38,7 +38,10 @@ import {
 } from "../../provider/Errors.ts";
 import { CheckpointReactor, type CheckpointReactorShape } from "../Services/CheckpointReactor.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
-import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
+import {
+  ProjectionSnapshotQuery,
+  type ProjectionSnapshotQueryShape,
+} from "../Services/ProjectionSnapshotQuery.ts";
 import { RuntimeReceiptBus } from "../Services/RuntimeReceiptBus.ts";
 import { ProviderRuntimeIngestionService } from "../Services/ProviderRuntimeIngestion.ts";
 import { makeConversationRewindStore } from "../../persistence/Layers/ConversationRewinds.ts";
@@ -182,10 +185,37 @@ const make = Effect.gen(function* () {
       }),
     );
   };
-  const resolveWorkspaceFence = (threadId: ThreadId, checkpointTurnId?: TurnId) =>
-    projectionSnapshotQuery
-      .getThreadCheckpointContext(threadId, checkpointTurnId)
-      .pipe(Effect.map((context) => Option.getOrUndefined(context)?.workspaceFence));
+  // A baseline uses only the current checkpoint number. Keep the second,
+  // independent workspace observation after session and filesystem resolution:
+  // an earlier observation cannot prove the turn still belongs to that workspace.
+  // Narrow service doubles without the focused readers retain the full reads.
+  const readCheckpointWorkspace: NonNullable<
+    ProjectionSnapshotQueryShape["getThreadCheckpointWorkspace"]
+  > =
+    projectionSnapshotQuery.getThreadCheckpointWorkspace ??
+    projectionSnapshotQuery.getThreadCheckpointContext;
+  const readCheckpointBaseline: NonNullable<
+    ProjectionSnapshotQueryShape["getThreadCheckpointBaseline"]
+  > =
+    projectionSnapshotQuery.getThreadCheckpointBaseline ??
+    ((threadId) =>
+      projectionSnapshotQuery.getThreadDetailById(threadId).pipe(
+        Effect.map(
+          Option.flatMap((thread) =>
+            thread.projectId === null
+              ? Option.none()
+              : Option.some({
+                  threadId: thread.id,
+                  projectId: thread.projectId,
+                  worktreePath: thread.worktreePath,
+                  currentTurnCount: thread.checkpoints.reduce(
+                    (count, checkpoint) => Math.max(count, checkpoint.checkpointTurnCount),
+                    0,
+                  ),
+                }),
+          ),
+        ),
+      ));
   const cleanupScope = yield* Effect.acquireRelease(Scope.make(), (scope) =>
     Scope.close(scope, Exit.void),
   );
@@ -864,14 +894,14 @@ const make = Effect.gen(function* () {
         return;
       }
 
-      const thread = yield* resolveThreadDetail(event.threadId);
+      const thread = Option.getOrUndefined(yield* readCheckpointBaseline(event.threadId));
       if (!thread) {
         return;
       }
 
       const projects = yield* resolveThreadProjects(thread.projectId);
       const checkpointCwd = yield* resolveCheckpointCwd({
-        threadId: thread.id,
+        threadId: thread.threadId,
         thread,
         projects,
         preferSessionRuntime: false,
@@ -880,7 +910,7 @@ const make = Effect.gen(function* () {
         return;
       }
 
-      const context = yield* projectionSnapshotQuery.getThreadCheckpointContext(thread.id, turnId);
+      const context = yield* readCheckpointWorkspace(thread.threadId, turnId);
       if (Option.isNone(context)) {
         return;
       }
@@ -897,12 +927,9 @@ const make = Effect.gen(function* () {
       ) {
         return;
       }
-      const currentTurnCount = thread.checkpoints.reduce(
-        (maxTurnCount, checkpoint) => Math.max(maxTurnCount, checkpoint.checkpointTurnCount),
-        0,
-      );
+      const { currentTurnCount } = thread;
       const baselineCheckpointRef = checkpointRefForThreadTurn(
-        thread.id,
+        thread.threadId,
         currentTurnCount,
         workspaceFence?.associationSequence,
       );
@@ -920,7 +947,7 @@ const make = Effect.gen(function* () {
       });
       yield* receiptBus.publish({
         type: "checkpoint.baseline.captured",
-        threadId: thread.id,
+        threadId: thread.threadId,
         checkpointTurnCount: currentTurnCount,
         checkpointRef: baselineCheckpointRef,
         createdAt: event.createdAt,
@@ -996,7 +1023,7 @@ const make = Effect.gen(function* () {
     }
 
     const threadId = event.payload.threadId;
-    const thread = yield* resolveThreadDetail(threadId);
+    const thread = Option.getOrUndefined(yield* readCheckpointBaseline(threadId));
     if (!thread) {
       return;
     }
@@ -1012,11 +1039,10 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    const currentTurnCount = thread.checkpoints.reduce(
-      (maxTurnCount, checkpoint) => Math.max(maxTurnCount, checkpoint.checkpointTurnCount),
-      0,
-    );
-    const workspaceFence = yield* resolveWorkspaceFence(threadId);
+    const { currentTurnCount } = thread;
+    const workspaceFence = Option.getOrUndefined(
+      yield* readCheckpointWorkspace(threadId),
+    )?.workspaceFence;
     if (workspaceFence && event.sequence < workspaceFence.associationSequence) {
       return;
     }
