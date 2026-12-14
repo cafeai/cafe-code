@@ -752,7 +752,6 @@ describe("composerDraftStore environment cleanup", () => {
           interactionMode: "default",
           branch: null,
           worktreePath: null,
-          envMode: "local",
         },
         [staleThreadKey]: {
           threadId: staleThreadId,
@@ -764,7 +763,6 @@ describe("composerDraftStore environment cleanup", () => {
           interactionMode: "default",
           branch: null,
           worktreePath: null,
-          envMode: "local",
         },
       },
       logicalProjectDraftThreadKeyByLogicalProjectKey: {
@@ -843,7 +841,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       runtimeMode: "full-access",
       branch: null,
       worktreePath: null,
-      envMode: "local",
     });
     expect(store.getDraftSessionByProjectRef(projectRef)?.draftId).toBe(draftId);
     store.createStandaloneDraftSession(
@@ -876,7 +873,6 @@ describe("composerDraftStore project draft thread mapping", () => {
     store.setDraftThreadContext(draftId, {
       branch: "main",
       worktreePath: "/unrelated",
-      envMode: "worktree",
     });
     store.setDraftThreadContext(draftId, { projectRef: otherProjectRef });
     expect(store.getDraftSession(draftId)).toMatchObject({
@@ -884,7 +880,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       logicalProjectKey: null,
       branch: null,
       worktreePath: null,
-      envMode: "local",
     });
     expect(
       selectStandaloneDraftSessions(useComposerDraftStore.getState(), OTHER_TEST_ENVIRONMENT_ID),
@@ -962,7 +957,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       logicalProjectKey: null,
       branch: null,
       worktreePath: null,
-      envMode: "local",
       promotedTo: null,
     });
     expect(store.getDraftSessionByProjectRef(projectRef)).toBeNull();
@@ -989,7 +983,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       logicalProjectKey: scopedProjectKey(projectRef),
       branch: "feature/test",
       worktreePath: "/tmp/worktree-test",
-      envMode: "worktree",
       runtimeMode: "full-access",
       interactionMode: "default",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -1000,7 +993,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       logicalProjectKey: scopedProjectKey(projectRef),
       branch: "feature/test",
       worktreePath: "/tmp/worktree-test",
-      envMode: "worktree",
       runtimeMode: "full-access",
       interactionMode: "default",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -1298,7 +1290,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       projectId,
       branch: "feature/next",
       worktreePath: "/tmp/feature-next",
-      envMode: "worktree",
     });
   });
 
@@ -1323,26 +1314,22 @@ describe("composerDraftStore project draft thread mapping", () => {
       projectId,
       branch: "main",
       worktreePath: "/tmp/main-worktree",
-      envMode: "worktree",
     });
   });
 
-  it("preserves worktree env mode without a worktree path", () => {
+  it("ignores undefined branch and worktree updates without clearing values", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectRef, draftId, {
       threadId,
       branch: "feature/base",
       worktreePath: null,
-      envMode: "worktree",
     });
     const runtimeUndefinedOptions = {
       branch: undefined,
       worktreePath: undefined,
-      envMode: undefined,
     } as unknown as {
       branch?: string | null;
       worktreePath?: string | null;
-      envMode?: "local" | "worktree";
     };
     store.setProjectDraftThreadId(projectRef, draftId, runtimeUndefinedOptions);
 
@@ -1351,7 +1338,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       projectId,
       branch: "feature/base",
       worktreePath: null,
-      envMode: "worktree",
     });
   });
 
@@ -1361,7 +1347,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       threadId,
       branch: "feature/local-only",
       worktreePath: "/tmp/local-worktree",
-      envMode: "worktree",
     });
 
     store.setLogicalProjectDraftThreadId(scopedProjectKey(projectRef), remoteProjectRef, draftId, {
@@ -1373,7 +1358,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       projectId,
       branch: null,
       worktreePath: null,
-      envMode: "local",
     });
   });
 
@@ -1397,7 +1381,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       threadId,
       branch: "feature/local-only",
       worktreePath: "/tmp/local-worktree",
-      envMode: "worktree",
     });
 
     store.setDraftThreadContext(draftId, {
@@ -1409,7 +1392,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       projectId,
       branch: null,
       worktreePath: null,
-      envMode: "local",
     });
   });
 });

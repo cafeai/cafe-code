@@ -722,6 +722,63 @@ describe("Thread delete and group restore invariants", () => {
           }),
         ),
       ).rejects.toThrow(`limit (${MAX_SERVER_FOLLOW_UPS_PER_THREAD}) reached`);
+
+      const pausedEnqueue = await Effect.runPromise(
+        decideOrchestrationCommand({
+          command: {
+            type: "thread.follow-up.enqueue",
+            commandId: CommandId.make("cmd-enqueue-paused"),
+            threadId,
+            itemId: FollowUpQueueItemId.make("item-paused"),
+            promptText: "Saved draft while paused",
+            attachments: [],
+            modelSelection: { instanceId, model: "gpt-6-astra" },
+            runtimeMode: "full-access",
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            pauseQueue: true,
+            createdAt: now,
+          },
+          readModel,
+        }),
+      );
+      const pausedEvent = expectSingleEvent(pausedEnqueue, "thread.follow-up-enqueued");
+      expect(pausedEvent.payload.pauseQueue).toBe(true);
+
+      await expect(
+        Effect.runPromise(
+          decideOrchestrationCommand({
+            command: {
+              type: "thread.follow-up.enqueue",
+              commandId: CommandId.make("cmd-enqueue-conflict"),
+              threadId,
+              itemId: FollowUpQueueItemId.make("item-conflict"),
+              promptText: "Conflict",
+              attachments: [],
+              modelSelection: { instanceId, model: "gpt-6-astra" },
+              runtimeMode: "full-access",
+              interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+              pauseQueue: true,
+              resumeQueue: true,
+              createdAt: now,
+            },
+            readModel,
+          }),
+        ),
+      ).rejects.toThrow("Cannot pause and resume");
+
+      const standaloneRevert = await Effect.runPromise(
+        decideOrchestrationCommand({
+          command: {
+            type: "thread.checkpoint.revert",
+            commandId: CommandId.make("cmd-revert-standalone"),
+            threadId,
+            turnCount: 0,
+            createdAt: now,
+          },
+          readModel: idleReadModel({ projectId: null }),
+        }),
+      );
+      expectSingleEvent(standaloneRevert, "thread.checkpoint-revert-requested");
     });
 
     it("updates revision and clears blocks, rejects stale revision, and emits idempotent no-ops for remove/clear/resume", async () => {

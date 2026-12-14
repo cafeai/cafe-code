@@ -17,7 +17,6 @@ function createContext(overrides: Partial<ChatThreadActionContext> = {}): ChatTh
     activeDraftThread: null,
     activeThread: undefined,
     defaultProjectRef: scopeProjectRef(ENVIRONMENT_ID, FALLBACK_PROJECT_ID),
-    defaultThreadEnvMode: "local",
     handleNewThread: async () => {},
     ...overrides,
   };
@@ -32,7 +31,6 @@ describe("chatThreadActions", () => {
           projectId: PROJECT_ID,
           branch: "feature/refactor",
           worktreePath: "/tmp/worktree",
-          envMode: "worktree",
         },
       }),
     );
@@ -60,7 +58,6 @@ describe("chatThreadActions", () => {
           projectId: PROJECT_ID,
           branch: "feature/refactor",
           worktreePath: "/tmp/worktree",
-          envMode: "worktree",
         },
         handleNewThread,
       }),
@@ -70,25 +67,21 @@ describe("chatThreadActions", () => {
     expect(handleNewThread).toHaveBeenCalledWith(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), {
       branch: "feature/refactor",
       worktreePath: "/tmp/worktree",
-      envMode: "worktree",
     });
   });
 
-  it("starts a local thread with the configured default env mode", async () => {
+  it("starts a local thread without inherited worktree context", async () => {
     const handleNewThread = vi.fn<ChatThreadActionContext["handleNewThread"]>(async () => {});
 
     const didStart = await startNewLocalThreadFromContext(
       createContext({
         defaultProjectRef: scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID),
-        defaultThreadEnvMode: "worktree",
         handleNewThread,
       }),
     );
 
     expect(didStart).toBe(true);
-    expect(handleNewThread).toHaveBeenCalledWith(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), {
-      envMode: "worktree",
-    });
+    expect(handleNewThread).toHaveBeenCalledWith(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID));
   });
 
   it("does not start a thread when there is no project context", async () => {

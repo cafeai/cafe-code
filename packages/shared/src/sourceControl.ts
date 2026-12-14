@@ -1,6 +1,5 @@
 import type {
   SourceControlCloneProtocol,
-  SourceControlProviderInfo,
   SourceControlProviderKind,
   SourceControlRepositoryCloneUrls,
 } from "@cafecode/contracts";
@@ -24,137 +23,37 @@ export function selectSourceControlCloneUrl(
   return requestedSsh ? urls.sshUrl : urls.url;
 }
 
-export interface ChangeRequestPresentation {
-  readonly icon: "github" | "gitlab" | "azure-devops" | "bitbucket" | "change-request";
-  readonly providerName: string;
-  readonly shortName: string;
-  readonly longName: string;
-  readonly pluralLongName: string;
-  readonly providerLongName: string;
-  readonly checkoutCommandExample?: string;
-  readonly urlExample: string;
-}
+/**
+ * Normalize a git remote URL into a stable comparison key.
+ */
+export function normalizeGitRemoteUrl(value: string): string {
+  const normalized = value
+    .trim()
+    .replace(/\/+$/g, "")
+    .replace(/\.git$/i, "")
+    .toLowerCase();
 
-export interface ChangeRequestTerminology {
-  readonly shortLabel: string;
-  readonly singular: string;
-}
-
-export const DEFAULT_CHANGE_REQUEST_TERMINOLOGY: ChangeRequestTerminology = {
-  shortLabel: "PR",
-  singular: "pull request",
-};
-
-const GITHUB_CHANGE_REQUEST_PRESENTATION: ChangeRequestPresentation = {
-  icon: "github",
-  providerName: "GitHub",
-  shortName: "PR",
-  longName: "pull request",
-  pluralLongName: "pull requests",
-  providerLongName: "GitHub pull request",
-  checkoutCommandExample: "gh pr checkout 123",
-  urlExample: "https://github.com/owner/repo/pull/42",
-};
-
-const GITLAB_CHANGE_REQUEST_PRESENTATION: ChangeRequestPresentation = {
-  icon: "gitlab",
-  providerName: "GitLab",
-  shortName: "MR",
-  longName: "merge request",
-  pluralLongName: "merge requests",
-  providerLongName: "GitLab merge request",
-  checkoutCommandExample: "glab mr checkout 123",
-  urlExample: "https://gitlab.com/group/project/-/merge_requests/42",
-};
-
-const AZURE_DEVOPS_CHANGE_REQUEST_PRESENTATION: ChangeRequestPresentation = {
-  icon: "azure-devops",
-  providerName: "Azure DevOps",
-  shortName: "PR",
-  longName: "pull request",
-  pluralLongName: "pull requests",
-  providerLongName: "Azure DevOps pull request",
-  checkoutCommandExample: "az repos pr checkout --id 123",
-  urlExample: "https://dev.azure.com/org/project/_git/repo/pullrequest/42",
-};
-
-const BITBUCKET_CHANGE_REQUEST_PRESENTATION: ChangeRequestPresentation = {
-  icon: "bitbucket",
-  providerName: "Bitbucket",
-  shortName: "PR",
-  longName: "pull request",
-  pluralLongName: "pull requests",
-  providerLongName: "Bitbucket pull request",
-  urlExample: "https://bitbucket.org/workspace/repo/pull-requests/42",
-};
-
-const GENERIC_CHANGE_REQUEST_PRESENTATION: ChangeRequestPresentation = {
-  icon: "change-request",
-  providerName: "source control",
-  shortName: "change request",
-  longName: "change request",
-  pluralLongName: "change requests",
-  providerLongName: "change request",
-  urlExample: "#42",
-};
-
-export function resolveChangeRequestPresentation(
-  provider: SourceControlProviderInfo | null | undefined,
-): ChangeRequestPresentation {
-  switch (provider?.kind) {
-    case "github":
-    case undefined:
-      return GITHUB_CHANGE_REQUEST_PRESENTATION;
-    case "gitlab":
-      return GITLAB_CHANGE_REQUEST_PRESENTATION;
-    case "azure-devops":
-      return AZURE_DEVOPS_CHANGE_REQUEST_PRESENTATION;
-    case "bitbucket":
-      return BITBUCKET_CHANGE_REQUEST_PRESENTATION;
-    case "unknown":
-      return GENERIC_CHANGE_REQUEST_PRESENTATION;
-  }
-}
-
-export function resolveChangeRequestPresentationForKind(
-  kind: SourceControlProviderKind,
-): ChangeRequestPresentation {
-  return resolveChangeRequestPresentation({ kind, name: "", baseUrl: "" });
-}
-
-export function formatChangeRequestAction(
-  verb: "View" | "Create",
-  presentation: ChangeRequestPresentation,
-): string {
-  return `${verb} ${presentation.shortName}`;
-}
-
-export function formatCreateChangeRequestPhrase(presentation: ChangeRequestPresentation): string {
-  return `create ${presentation.shortName}`;
-}
-
-export function getChangeRequestTerminology(
-  provider: SourceControlProviderInfo | null | undefined,
-): ChangeRequestTerminology {
-  if (!provider) {
-    return DEFAULT_CHANGE_REQUEST_TERMINOLOGY;
+  if (/^(?:ssh|https?|git):\/\//i.test(normalized)) {
+    try {
+      const url = new URL(normalized);
+      const repositoryPath = url.pathname
+        .split("/")
+        .filter((segment) => segment.length > 0)
+        .join("/");
+      if (url.hostname && repositoryPath.includes("/")) {
+        return `${url.hostname}/${repositoryPath}`;
+      }
+    } catch {
+      return normalized;
+    }
   }
 
-  const presentation = resolveChangeRequestPresentation(provider);
-  return {
-    shortLabel: presentation.shortName,
-    singular: presentation.longName,
-  };
-}
+  const scpStyleHostAndPath = /^git@([^:/\s]+)[:/]([^/\s]+(?:\/[^/\s]+)+)$/i.exec(normalized);
+  if (scpStyleHostAndPath?.[1] && scpStyleHostAndPath[2]) {
+    return `${scpStyleHostAndPath[1]}/${scpStyleHostAndPath[2]}`;
+  }
 
-export function getChangeRequestTerminologyForKind(
-  kind: SourceControlProviderKind,
-): ChangeRequestTerminology {
-  const presentation = resolveChangeRequestPresentationForKind(kind);
-  return {
-    shortLabel: presentation.shortName,
-    singular: presentation.longName,
-  };
+  return normalized;
 }
 
 function parseRemoteHost(remoteUrl: string): string | null {
@@ -179,10 +78,6 @@ function parseRemoteHost(remoteUrl: string): string | null {
   }
 }
 
-function toBaseUrl(host: string): string {
-  return `https://${host}`;
-}
-
 function isGitHubHost(host: string): boolean {
   return host === "github.com" || host.includes("github");
 }
@@ -199,49 +94,17 @@ function isBitbucketHost(host: string): boolean {
   return host === "bitbucket.org" || host.includes("bitbucket");
 }
 
-export function detectSourceControlProviderFromRemoteUrl(
+export function detectSourceControlProviderKindFromRemoteUrl(
   remoteUrl: string,
-): SourceControlProviderInfo | null {
+): SourceControlProviderKind | null {
   const host = parseRemoteHost(remoteUrl);
   if (!host) {
     return null;
   }
 
-  if (isGitHubHost(host)) {
-    return {
-      kind: "github",
-      name: host === "github.com" ? "GitHub" : "GitHub Self-Hosted",
-      baseUrl: toBaseUrl(host),
-    };
-  }
-
-  if (isGitLabHost(host)) {
-    return {
-      kind: "gitlab",
-      name: host === "gitlab.com" ? "GitLab" : "GitLab Self-Hosted",
-      baseUrl: toBaseUrl(host),
-    };
-  }
-
-  if (isAzureDevOpsHost(host)) {
-    return {
-      kind: "azure-devops",
-      name: "Azure DevOps",
-      baseUrl: toBaseUrl(host),
-    };
-  }
-
-  if (isBitbucketHost(host)) {
-    return {
-      kind: "bitbucket",
-      name: host === "bitbucket.org" ? "Bitbucket" : "Bitbucket Self-Hosted",
-      baseUrl: toBaseUrl(host),
-    };
-  }
-
-  return {
-    kind: "unknown",
-    name: host,
-    baseUrl: toBaseUrl(host),
-  };
+  if (isGitHubHost(host)) return "github";
+  if (isGitLabHost(host)) return "gitlab";
+  if (isAzureDevOpsHost(host)) return "azure-devops";
+  if (isBitbucketHost(host)) return "bitbucket";
+  return "unknown";
 }

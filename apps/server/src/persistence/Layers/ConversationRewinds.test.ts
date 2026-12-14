@@ -592,4 +592,64 @@ describe("ConversationRewinds", () => {
         }).pipe(Effect.provide(makeSqlitePersistenceLive(dbPath)), Effect.scoped);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "reserves, commits, and finishes a cold/stopped rewind only when runtime has no active turn or runtime id",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = makeConversationRewindStore(sql);
+        const completionCommandId = "cold-rewind-completion";
+        const { subagentRuntimeId: _omitRuntimeId, ...coldBase } = original;
+        const coldOriginal: ProviderSession = { ...coldBase, status: "closed" };
+
+        yield* sql`
+          INSERT INTO provider_session_runtime
+            (thread_id,provider_name,provider_instance_id,adapter_key,runtime_mode,status,last_seen_at,
+              resume_cursor_json,runtime_payload_json)
+          VALUES (${identity.threadId},${coldOriginal.provider},${coldOriginal.providerInstanceId!},'adapter',
+            ${coldOriginal.runtimeMode},'stopped',${timestamp},${encodeFixtureJson(coldOriginal.resumeCursor)},
+            ${encodeFixtureJson({ subagentRuntimeId: null, activeTurnId: null })})
+        `;
+        yield* writeEvent(sql, { sequence: 1 });
+
+        assert.isTrue(yield* store.reserve(prepareInput, coldOriginal));
+        const reserved = yield* store.read(identity.threadId);
+        assert.equal(reserved?.runtimeId, "stopped:cold");
+        assert.equal(reserved?.phase, "preparing");
+        assert.isTrue(yield* store.prepared(identity, candidate));
+        assert.isTrue(yield* store.commit(identity));
+        yield* writeEvent(sql, {
+          sequence: 2,
+          eventType: "thread.reverted",
+          commandId: completionCommandId,
+          turnCount: 1,
+        });
+        yield* sql`
+          INSERT INTO orchestration_command_receipts
+            (command_id,aggregate_kind,aggregate_id,accepted_at,result_sequence,status)
+          VALUES (${completionCommandId},'thread',${identity.threadId},${timestamp},2,'accepted')
+        `;
+        assert.isTrue(
+          yield* store.finish({ ...identity, outcome: "committed", completionCommandId }),
+        );
+
+        // Must refuse cold reservation when runtime is running or has an activeTurnId.
+        const activeThread = ThreadId.make("cold-active-refusal");
+        yield* sql`
+          INSERT INTO provider_session_runtime
+            (thread_id,provider_name,provider_instance_id,adapter_key,runtime_mode,status,last_seen_at,
+              resume_cursor_json,runtime_payload_json)
+          VALUES (${activeThread},${coldOriginal.provider},${coldOriginal.providerInstanceId!},'adapter',
+            ${coldOriginal.runtimeMode},'running',${timestamp},${encodeFixtureJson(coldOriginal.resumeCursor)},
+            ${encodeFixtureJson({ subagentRuntimeId: null, activeTurnId: "turn-live" })})
+        `;
+        assert.isFalse(
+          yield* store.reserve(
+            { ...prepareInput, threadId: activeThread, expectedControlSequence: 0 },
+            { ...coldOriginal, threadId: activeThread },
+          ),
+        );
+      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+  );
 });

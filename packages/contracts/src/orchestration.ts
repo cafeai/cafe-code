@@ -1362,16 +1362,8 @@ const ThreadTurnStartBootstrapCreateThread = Schema.Struct({
   createdAt: IsoDateTime,
 });
 
-const ThreadTurnStartBootstrapPrepareWorktree = Schema.Struct({
-  projectCwd: TrimmedNonEmptyString,
-  baseBranch: TrimmedNonEmptyString,
-  branch: Schema.optional(TrimmedNonEmptyString),
-});
-
 const ThreadTurnStartBootstrap = Schema.Struct({
   createThread: Schema.optional(ThreadTurnStartBootstrapCreateThread),
-  prepareWorktree: Schema.optional(ThreadTurnStartBootstrapPrepareWorktree),
-  runSetupScript: Schema.optional(Schema.Boolean),
 });
 
 export type ThreadTurnStartBootstrap = typeof ThreadTurnStartBootstrap.Type;
@@ -1722,6 +1714,7 @@ export const ClientThreadFollowUpEnqueueCommand = Schema.Struct({
   blockedCode: Schema.optional(Schema.NullOr(FollowUpQueueBlockedCode)),
   blockedReason: Schema.optional(Schema.NullOr(Schema.String)),
   resumeQueue: Schema.optional(Schema.Boolean),
+  pauseQueue: Schema.optional(Schema.Boolean),
   createdAt: IsoDateTime,
 });
 
@@ -1734,6 +1727,7 @@ export const ThreadFollowUpEnqueueCommand = Schema.Struct({
   blockedCode: Schema.optional(Schema.NullOr(FollowUpQueueBlockedCode)),
   blockedReason: Schema.optional(Schema.NullOr(Schema.String)),
   resumeQueue: Schema.optional(Schema.Boolean),
+  pauseQueue: Schema.optional(Schema.Boolean),
   createdAt: IsoDateTime,
 });
 
@@ -2537,6 +2531,7 @@ export const ThreadFollowUpEnqueuedPayload = Schema.Struct({
   threadId: ThreadId,
   item: OrchestrationQueuedFollowUp,
   resumeQueue: Schema.optional(Schema.Boolean),
+  pauseQueue: Schema.optional(Schema.Boolean),
 });
 
 export const ThreadFollowUpUpdatedPayload = Schema.Struct({

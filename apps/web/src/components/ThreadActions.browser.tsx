@@ -29,9 +29,7 @@ const mocks = vi.hoisted(() => ({
   newStandaloneChat: vi.fn<() => Promise<void>>(),
   readApi: vi.fn(),
   hardDelete: vi.fn<(input: { threadId: string }) => Promise<{ deleted: boolean }>>(),
-  removeWorktree: vi.fn<(input: { cwd: string; path: string; force: boolean }) => Promise<void>>(),
   project: null as { id: string; environmentId: string; cwd: string } | null,
-  orphanedWorktreePath: null as string | null,
   workspace: { environmentId: "fixture" },
   desk: { revision: 0 },
   summaryUnavailable: false,
@@ -145,11 +143,6 @@ vi.mock("./Sidebar.logic", () => ({ getFallbackThreadIdAfterDelete: () => mocks.
 vi.mock("../localApi", () => ({
   readLocalApi: () => ({ dialogs: { confirm: mocks.confirm } }),
 }));
-vi.mock("../worktreeCleanup", () => ({
-  getOrphanedWorktreePathForThread: () => mocks.orphanedWorktreePath,
-  formatWorktreePathForDisplay: (path: string) => path,
-}));
-vi.mock("../lib/gitReactQuery", () => ({ invalidateGitQueries: vi.fn() }));
 vi.mock("../lib/archivedThreadsState", () => ({
   refreshArchivedThreadsForEnvironment: mocks.refreshArchived,
 }));
@@ -306,12 +299,9 @@ beforeEach(async () => {
   mocks.newThread.mockReset().mockResolvedValue(undefined);
   mocks.newStandaloneChat.mockReset().mockResolvedValue(undefined);
   mocks.hardDelete.mockReset().mockResolvedValue({ deleted: true });
-  mocks.removeWorktree.mockReset().mockResolvedValue(undefined);
   mocks.project = null;
-  mocks.orphanedWorktreePath = null;
   mocks.readApi.mockReset().mockReturnValue({
     orchestration: { dispatchCommand: mocks.dispatch, hardDeleteThread: mocks.hardDelete },
-    vcs: { removeWorktree: mocks.removeWorktree },
   });
   mocks.workspace = { environmentId: "fixture" };
   mocks.desk = { revision: 0 };
@@ -459,25 +449,24 @@ describe("delete action acknowledgement boundaries", () => {
         mocks.threads[0]!.projectId = "project-a";
         mocks.threads[0]!.worktreePath = "/synthetic/delete-worktree";
         mocks.project = { id: "project-a", environmentId: "fixture", cwd: "/synthetic/project" };
-        mocks.orphanedWorktreePath = "/synthetic/delete-worktree";
         const error = new Error("Synthetic post-ACK navigation refusal");
         if (navigationFailure === "rejects") mocks.router.navigate.mockRejectedValueOnce(error);
         else
           mocks.router.navigate.mockImplementationOnce(() => {
             throw error;
           });
-        mocks.removeWorktree.mockImplementationOnce(cleanup.start);
+        mocks.hardDelete.mockImplementationOnce(async () => {
+          await cleanup.start();
+          return { deleted: true };
+        });
 
         // This is the public two-action composition after Desk's separately
         // covered permanent-delete consent. Both actions are real; only their
-        // transport, VCS and presentation boundaries use synthetic services.
+        // transport and presentation boundaries use synthetic services.
         const operation = fixture.run(async () => {
           await actions.deleteThread(target);
           await actions.hardDeleteThread(target, { confirm: false });
         });
-        // A pre-fix navigation rejection settles the real action immediately.
-        // Do not await an entry promise that that failing action cannot reach.
-        // No timeout/retry or invented VCS completion is introduced here.
         const boundary = await Promise.race([
           cleanup.entered.then(() => "cleanup-entered" as const),
           operation.then(
@@ -486,7 +475,6 @@ describe("delete action acknowledgement boundaries", () => {
           ),
         ]);
         expect(boundary).toBe("cleanup-entered");
-        expect(mocks.hardDelete).not.toHaveBeenCalled();
         cleanup.release();
         await operation;
 
@@ -494,12 +482,7 @@ describe("delete action acknowledgement boundaries", () => {
           expect.objectContaining({ type: "thread.delete", threadId: target.threadId }),
         );
         expect(mocks.router.navigate).toHaveBeenCalledOnce();
-        expect(mocks.confirm).toHaveBeenCalledOnce();
-        expect(mocks.removeWorktree).toHaveBeenCalledExactlyOnceWith({
-          cwd: "/synthetic/project",
-          path: "/synthetic/delete-worktree",
-          force: true,
-        });
+        expect(mocks.confirm).not.toHaveBeenCalled();
         expect(mocks.hardDelete).toHaveBeenCalledExactlyOnceWith({ threadId: target.threadId });
         expect(mocks.clear).toHaveBeenCalledWith(target);
         expect(mocks.refreshDeleted).toHaveBeenCalledWith(target.environmentId);
@@ -521,7 +504,6 @@ describe("delete action acknowledgement boundaries", () => {
         mocks.threads.push({ ...mocks.threads[0]!, environmentId: "other" });
         const otherApi = {
           orchestration: { dispatchCommand: mocks.dispatch, hardDeleteThread: mocks.hardDelete },
-          vcs: { removeWorktree: mocks.removeWorktree },
         };
         mocks.readApi.mockImplementation((environmentId: string) =>
           environmentId === "other" ? otherApi : undefined,
@@ -548,7 +530,6 @@ describe("delete action acknowledgement boundaries", () => {
         ).rejects.toThrow();
         expect(mocks.dispatch).not.toHaveBeenCalled();
         expect(mocks.hardDelete).not.toHaveBeenCalled();
-        expect(mocks.removeWorktree).not.toHaveBeenCalled();
         expect(mocks.router.navigate).not.toHaveBeenCalled();
         expect(mocks.confirm).not.toHaveBeenCalled();
         expect(mocks.clear).not.toHaveBeenCalled();
@@ -644,25 +625,6 @@ describe("archive and Trash Undo", () => {
         ["thread.restore", "b"],
       ]);
       expect(mocks.toast).toHaveBeenCalledOnce();
-    } finally {
-      await fixture.cleanup();
-    }
-  });
-
-  it("still asks about an orphaned worktree, then offers Undo for the chat", async (context) => {
-    const fixture = createDeleteActionFixture(context);
-    const { actions } = await fixture.mount();
-    try {
-      mocks.threads[0]!.projectId = "project-a";
-      mocks.threads[0]!.worktreePath = "/synthetic/trash-worktree";
-      mocks.project = { id: "project-a", environmentId: "fixture", cwd: "/synthetic/project" };
-      mocks.orphanedWorktreePath = "/synthetic/trash-worktree";
-      mocks.confirm.mockResolvedValueOnce(false);
-      await fixture.run(() => actions.moveThreadToTrash(target));
-      expect(mocks.confirm).toHaveBeenCalledOnce();
-      expect(mocks.confirm.mock.calls[0]?.[0]).toContain("/synthetic/trash-worktree");
-      expect(mocks.removeWorktree).not.toHaveBeenCalled();
-      expect(undoToast().title).toBe("Chat moved to Trash");
     } finally {
       await fixture.cleanup();
     }

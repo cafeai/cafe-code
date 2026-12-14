@@ -212,11 +212,7 @@ const makeFixture = (
               streamEvents: Stream.never,
             },
             textGeneration: {
-              generateCommitMessage: () => unexpected("generateCommitMessage"),
-              generatePrContent: () => unexpected("generatePrContent"),
-              generateBranchName: () => unexpected("generateBranchName"),
               generateThreadTitle: () => unexpected("generateThreadTitle"),
-              generateThreadMetadata: () => unexpected("generateThreadMetadata"),
             },
           };
         }),

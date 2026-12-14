@@ -5007,8 +5007,13 @@ it.layer(Layer.fresh(makeProjectionPipelinePrefixedTestLayer("t3-follow-up-pipel
             causationEventId: null,
             correlationId: null,
             metadata: {},
-            payload: { threadId, item: baseItem(item2Id, 1, [imgShared.attachment]) },
+            payload: {
+              threadId,
+              item: baseItem(item2Id, 1, [imgShared.attachment]),
+              pauseQueue: true,
+            },
           });
+          assert.equal((yield* readThreadFollowUpState(sql, threadId)).paused, true);
 
           // Update item1 replacing imgA with imgB -> imgA is pruned from disk & commitments.
           yield* appendAndProject({

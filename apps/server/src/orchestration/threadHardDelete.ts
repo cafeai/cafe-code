@@ -2,14 +2,13 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { CheckpointRef, ThreadId } from "@cafecode/contracts";
+import { ThreadId } from "@cafecode/contracts";
 
 import {
   parseAttachmentIdFromRelativePath,
   parseThreadSegmentFromAttachmentId,
   toSafeThreadAttachmentSegment,
 } from "../attachmentStore.ts";
-import { CheckpointStore } from "../checkpointing/Services/CheckpointStore.ts";
 import { ServerConfig } from "../config.ts";
 import { getThreadSecretsStore } from "../secrets/store.ts";
 import { OrchestrationThreadHardDeleteError } from "./Errors.ts";
@@ -17,10 +16,6 @@ import { purgeProviderDaemonThreadPersistence } from "../providerDaemon/Provider
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import { purgeOwnedThreadGroups } from "../persistence/threadOrganization.ts";
 import { makeStandaloneWorkspaceStore } from "./standaloneWorkspace.ts";
-import {
-  checkpointRefForThreadTurn,
-  isThreadOwnedHiddenCheckpointRef,
-} from "../checkpointing/Utils.ts";
 
 export const deleteThreadAttachments = Effect.fn("deleteThreadAttachments")(function* (
   threadId: ThreadId,
@@ -62,80 +57,6 @@ export const deleteThreadAttachments = Effect.fn("deleteThreadAttachments")(func
       }),
     { concurrency: 1 },
   );
-});
-
-const loadThreadHardDeleteMetadata = Effect.fn("loadThreadHardDeleteMetadata")(function* (
-  threadId: ThreadId,
-) {
-  const sql = yield* SqlClient.SqlClient;
-  const [threadRow] = yield* sql<{
-    readonly worktreePath: string | null;
-    readonly workspaceRoot: string | null;
-  }>`
-    SELECT
-      thread.worktree_path AS "worktreePath",
-      project.workspace_root AS "workspaceRoot"
-    FROM projection_threads AS thread
-    LEFT JOIN projection_projects AS project
-      ON project.project_id = thread.project_id
-    WHERE thread.thread_id = ${threadId}
-    LIMIT 1
-  `;
-
-  const checkpointRows = yield* sql<{
-    readonly checkpointRef: string;
-    readonly turnCount: number;
-    readonly associationSequence: number | null;
-  }>`
-    SELECT DISTINCT turn.checkpoint_ref AS "checkpointRef",
-      turn.checkpoint_turn_count AS "turnCount", fence.association_sequence AS "associationSequence"
-    FROM projection_turns AS turn
-    LEFT JOIN thread_checkpoint_workspace_fences AS fence ON fence.thread_id = turn.thread_id
-    WHERE turn.thread_id = ${threadId}
-      AND turn.checkpoint_ref IS NOT NULL
-      -- Historical associations retain transcript metadata, not filesystem
-      -- authority in the current repository. Never clean their refs through a
-      -- destination cwd after a detach/move/reattach.
-      AND turn.checkpoint_turn_count > COALESCE(fence.invalid_through_turn_count, -1)
-  `;
-
-  return {
-    // A worktree is meaningful only while its canonical project exists.
-    cwd: threadRow?.workspaceRoot ? (threadRow.worktreePath ?? threadRow.workspaceRoot) : null,
-    checkpointRefs: checkpointRows
-      .filter(
-        (row) =>
-          isThreadOwnedHiddenCheckpointRef(threadId, row.checkpointRef) &&
-          (row.associationSequence === null ||
-            row.checkpointRef ===
-              checkpointRefForThreadTurn(threadId, row.turnCount, row.associationSequence)),
-      )
-      .map((row) => CheckpointRef.make(row.checkpointRef)),
-  };
-});
-
-const deleteThreadCheckpointRefs = Effect.fn("deleteThreadCheckpointRefs")(function* (
-  threadId: ThreadId,
-) {
-  const checkpointStore = yield* CheckpointStore;
-  const metadata = yield* loadThreadHardDeleteMetadata(threadId);
-  if (!metadata.cwd || metadata.checkpointRefs.length === 0) {
-    return;
-  }
-  yield* checkpointStore
-    .deleteCheckpointRefs({
-      cwd: metadata.cwd,
-      checkpointRefs: metadata.checkpointRefs,
-    })
-    .pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning("failed to delete thread checkpoint refs during hard delete", {
-          threadId,
-          cwd: metadata.cwd,
-          cause,
-        }),
-      ),
-    );
 });
 
 /**
@@ -341,7 +262,6 @@ export const hardDeleteThreadLocalData = Effect.fn("hardDeleteThreadLocalData")(
         detail: "hard-delete-persistence-failed",
       }),
   });
-  yield* deleteThreadCheckpointRefs(input.threadId);
   yield* deleteThreadAttachments(input.threadId);
   const standaloneWorkspaces = yield* makeStandaloneWorkspaceStore;
   yield* standaloneWorkspaces.remove(input.threadId);

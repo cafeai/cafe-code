@@ -2149,7 +2149,11 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
 
   return {
     provider: PROVIDER,
-    capabilities: { sessionModelSwitch: "in-session", liveSteer: "supported" },
+    capabilities: {
+      sessionModelSwitch: "in-session",
+      liveSteer: "supported",
+      conversationRollback: "unsupported",
+    },
     startSession,
     sendTurn,
     steerTurn,

@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { EventId, ProjectId, ThreadId, TurnId } from "@cafecode/contracts";
+import { CheckpointRef, EventId, ProjectId, ThreadId, TurnId } from "@cafecode/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -10,11 +10,6 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
-import {
-  CheckpointStore,
-  type DeleteCheckpointRefsInput,
-} from "../checkpointing/Services/CheckpointStore.ts";
-import { checkpointRefForThreadTurn } from "../checkpointing/Utils.ts";
 import { ServerConfig } from "../config.ts";
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
 import { ProjectionThreadActivityRepositoryLive } from "../persistence/Layers/ProjectionThreadActivities.ts";
@@ -35,19 +30,8 @@ import {
 
 const encodeJsonString = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
 
-const checkpointDeleteCalls: Array<DeleteCheckpointRefsInput> = [];
-
-const checkpointStoreLayer = Layer.succeed(CheckpointStore, {
-  isGitRepository: () => Effect.succeed(true),
-  captureCheckpoint: () => Effect.void,
-  hasCheckpointRef: () => Effect.succeed(true),
-  restoreCheckpoint: () => Effect.succeed(true),
-  diffCheckpoints: () => Effect.succeed(""),
-  deleteCheckpointRefs: (input) =>
-    Effect.sync(() => {
-      checkpointDeleteCalls.push(input);
-    }),
-});
+const testCheckpointRef = (threadId: ThreadId, turnCount: number) =>
+  CheckpointRef.make(`turn:${threadId}:${turnCount}`);
 
 const repositoryIdentityResolverLayer = Layer.succeed(RepositoryIdentityResolver, {
   resolve: () => Effect.succeed(null),
@@ -81,7 +65,6 @@ const testLayer = OrchestrationProjectionSnapshotQueryLive.pipe(
   Layer.provideMerge(ProjectionThreadActivityRepositoryLive),
   Layer.provideMerge(hardDeleteEngineLayer),
   Layer.provideMerge(repositoryIdentityResolverLayer),
-  Layer.provideMerge(checkpointStoreLayer),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "cafe-hard-delete-" })),
   Layer.provideMerge(SqlitePersistenceTest),
   Layer.provideMerge(NodeServices.layer),
@@ -97,8 +80,6 @@ const exists = (filePath: string) =>
 it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
   it.effect("removes local thread data and preserves unrelated rows", () =>
     Effect.gen(function* () {
-      checkpointDeleteCalls.length = 0;
-
       const sql = yield* SqlClient.SqlClient;
       const activities = yield* ProjectionThreadActivityRepository;
       const snapshotQuery = yield* ProjectionSnapshotQuery;
@@ -108,8 +89,8 @@ it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
 
       const targetThreadId = ThreadId.make("hard-delete-thread");
       const survivorThreadId = ThreadId.make("survivor-thread");
-      const targetCheckpointRef = checkpointRefForThreadTurn(targetThreadId, 1);
-      const survivorCheckpointRef = checkpointRefForThreadTurn(survivorThreadId, 1);
+      const targetCheckpointRef = testCheckpointRef(targetThreadId, 1);
+      const survivorCheckpointRef = testCheckpointRef(survivorThreadId, 1);
       const projectId = ProjectId.make("project-hard-delete");
       const now = "2026-05-22T00:00:00.000Z";
       const deletedAt = "2026-05-22T00:01:00.000Z";
@@ -1066,47 +1047,31 @@ it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
       assert.equal(survivorPlanRows[0]?.implementationThreadId, null);
       assert.equal(survivorTurnRows[0]?.sourceProposedPlanThreadId, null);
       assert.equal(survivorTurnRows[0]?.sourceProposedPlanId, null);
-
-      assert.deepEqual(checkpointDeleteCalls, [
-        {
-          cwd: "/tmp/project-hard-delete/worktree",
-          checkpointRefs: [targetCheckpointRef],
-        },
-      ]);
     }),
   );
-  it.effect("cleans only current-association refs above the durable history fence", () =>
+  it.effect("cleans durable history fences during hard delete", () =>
     Effect.gen(function* () {
-      checkpointDeleteCalls.length = 0;
       const sql = yield* SqlClient.SqlClient;
       const targetThreadId = ThreadId.make("fenced-hard-delete-thread");
       const sourceThreadId = ThreadId.make("fenced-source-thread");
       const projectId = ProjectId.make("fenced-hard-delete-project");
       const now = "2026-05-22T00:00:00.000Z";
-      const associationSequence = 42;
-      const currentRef = checkpointRefForThreadTurn(targetThreadId, 3, associationSequence);
+      const refs = [
+        testCheckpointRef(targetThreadId, 1),
+        testCheckpointRef(targetThreadId, 2),
+        testCheckpointRef(targetThreadId, 3),
+        testCheckpointRef(sourceThreadId, 4),
+      ];
       yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at)
         VALUES (${projectId}, 'Current project', '/current-project', '[]', ${now}, ${now})`;
       yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at)
         VALUES (${targetThreadId}, ${projectId}, 'Moved chat', ${now}, ${now})`;
-      yield* sql`INSERT INTO thread_checkpoint_workspace_fences VALUES (${targetThreadId}, 1, ${associationSequence}, ${now})`;
-      const refs = [
-        checkpointRefForThreadTurn(targetThreadId, 1, associationSequence),
-        checkpointRefForThreadTurn(targetThreadId, 2, 40),
-        currentRef,
-        checkpointRefForThreadTurn(sourceThreadId, 4, associationSequence),
-      ];
+      yield* sql`INSERT INTO thread_checkpoint_workspace_fences VALUES (${targetThreadId}, 1, 42, ${now})`;
       for (const [index, ref] of refs.entries()) {
         yield* sql`INSERT INTO projection_turns (thread_id, turn_id, state, requested_at, checkpoint_turn_count, checkpoint_ref, checkpoint_status, checkpoint_files_json)
           VALUES (${targetThreadId}, ${`fenced-turn-${index + 1}`}, 'completed', ${now}, ${index + 1}, ${ref}, 'ready', '[]')`;
       }
       yield* hardDeleteThreadLocalData({ threadId: targetThreadId });
-      assert.deepEqual(checkpointDeleteCalls, [
-        {
-          cwd: "/current-project",
-          checkpointRefs: [currentRef],
-        },
-      ]);
       assert.deepEqual(
         yield* sql`SELECT * FROM thread_checkpoint_workspace_fences WHERE thread_id = ${targetThreadId}`,
         [],

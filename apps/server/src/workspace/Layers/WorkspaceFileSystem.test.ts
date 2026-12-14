@@ -7,12 +7,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
-import { ServerConfig } from "../../config.ts";
-import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
-import * as VcsProcess from "../../vcs/VcsProcess.ts";
-import { WorkspaceEntries } from "../Services/WorkspaceEntries.ts";
 import { WorkspaceFileSystem } from "../Services/WorkspaceFileSystem.ts";
-import { WorkspaceEntriesLive } from "./WorkspaceEntries.ts";
 import { WorkspaceFileSystemLive } from "./WorkspaceFileSystem.ts";
 import { WorkspacePathsLive } from "./WorkspacePaths.ts";
 
@@ -33,21 +28,11 @@ function createSymlinkOrSkipOnWindowsPrivilegeError(target: string, linkPath: st
   }
 }
 
-const ProjectLayer = WorkspaceFileSystemLive.pipe(
-  Layer.provide(WorkspacePathsLive),
-  Layer.provide(WorkspaceEntriesLive.pipe(Layer.provide(WorkspacePathsLive))),
-);
+const ProjectLayer = WorkspaceFileSystemLive.pipe(Layer.provide(WorkspacePathsLive));
 
 const TestLayer = Layer.empty.pipe(
   Layer.provideMerge(ProjectLayer),
-  Layer.provideMerge(WorkspaceEntriesLive.pipe(Layer.provide(WorkspacePathsLive))),
   Layer.provideMerge(WorkspacePathsLive),
-  Layer.provideMerge(VcsDriverRegistry.layer.pipe(Layer.provide(VcsProcess.layer))),
-  Layer.provide(
-    ServerConfig.layerTest(process.cwd(), {
-      prefix: "t3-workspace-files-test-",
-    }),
-  ),
   Layer.provideMerge(NodeServices.layer),
 );
 
@@ -56,20 +41,6 @@ const makeTempDir = Effect.gen(function* () {
   return yield* fileSystem.makeTempDirectoryScoped({
     prefix: "t3code-workspace-files-",
   });
-});
-
-const writeTextFile = Effect.fn("writeTextFile")(function* (
-  cwd: string,
-  relativePath: string,
-  contents = "",
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const absolutePath = path.join(cwd, relativePath);
-  yield* fileSystem
-    .makeDirectory(path.dirname(absolutePath), { recursive: true })
-    .pipe(Effect.orDie);
-  yield* fileSystem.writeFileString(absolutePath, contents).pipe(Effect.orDie);
 });
 
 it.layer(TestLayer)("WorkspaceFileSystemLive", (it) => {
@@ -91,41 +62,6 @@ it.layer(TestLayer)("WorkspaceFileSystemLive", (it) => {
 
         expect(result).toEqual({ relativePath: "plans/effect-rpc.md" });
         expect(saved).toBe("# Plan\n");
-      }),
-    );
-
-    it.effect("invalidates workspace entry search cache after writes", () =>
-      Effect.gen(function* () {
-        const workspaceEntries = yield* WorkspaceEntries;
-        const workspaceFileSystem = yield* WorkspaceFileSystem;
-        const cwd = yield* makeTempDir;
-        yield* writeTextFile(cwd, "src/existing.ts", "export {};\n");
-
-        const beforeWrite = yield* workspaceEntries.search({
-          cwd,
-          query: "rpc",
-          limit: 10,
-        });
-        expect(beforeWrite).toEqual({
-          entries: [],
-          truncated: false,
-        });
-
-        yield* workspaceFileSystem.writeFile({
-          cwd,
-          relativePath: "plans/effect-rpc.md",
-          contents: "# Plan\n",
-        });
-
-        const afterWrite = yield* workspaceEntries.search({
-          cwd,
-          query: "rpc",
-          limit: 10,
-        });
-        expect(afterWrite.entries).toEqual(
-          expect.arrayContaining([expect.objectContaining({ path: "plans/effect-rpc.md" })]),
-        );
-        expect(afterWrite.truncated).toBe(false);
       }),
     );
 

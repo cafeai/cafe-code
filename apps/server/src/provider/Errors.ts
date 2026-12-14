@@ -4,7 +4,7 @@ import {
 } from "@cafecode/contracts";
 import * as Schema from "effect/Schema";
 
-import type { CheckpointServiceError } from "../checkpointing/Errors.ts";
+import type { CheckpointServiceError } from "../orchestration/rewindErrors.ts";
 
 /**
  * ProviderAdapterValidationError - Invalid adapter API input.

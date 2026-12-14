@@ -99,7 +99,6 @@ import {
   readSteerProcessingMessageId,
   restoreCanonicalRetryImages,
   resolveFollowUpQueuePhase,
-  resolveSendEnvMode,
   shouldResolvePendingSteerDispatch,
   shouldBackpressurePendingSteerDispatch,
   shouldPinTimelineToEndForLocalMessage,
@@ -124,7 +123,6 @@ describe("local draft error provenance", () => {
         interactionMode: "default" as const,
         branch: null,
         worktreePath: null,
-        envMode: "local" as const,
       };
       const before = structuredClone(draft);
       const thread = buildLocalDraftThread(
@@ -1514,17 +1512,6 @@ describe("readSteerProcessingMessageId", () => {
   });
 });
 
-describe("resolveSendEnvMode", () => {
-  it("keeps worktree mode for git repositories", () => {
-    expect(resolveSendEnvMode({ requestedEnvMode: "worktree", isGitRepo: true })).toBe("worktree");
-  });
-
-  it("forces local mode for non-git repositories", () => {
-    expect(resolveSendEnvMode({ requestedEnvMode: "worktree", isGitRepo: false })).toBe("local");
-    expect(resolveSendEnvMode({ requestedEnvMode: "local", isGitRepo: false })).toBe("local");
-  });
-});
-
 describe("shouldPinTimelineToEndForLocalMessage", () => {
   it("always pins local user submissions to the conversation tail", () => {
     expect(shouldPinTimelineToEndForLocalMessage()).toBe(true);
@@ -1973,7 +1960,6 @@ describe("hasServerAcknowledgedLocalDispatch", () => {
       hasServerAcknowledgedLocalDispatch({
         localDispatch: {
           startedAt: "2026-03-29T00:01:10.000Z",
-          preparingWorktree: false,
           latestTurnTurnId: completedLatestTurn.turnId,
           latestTurnRequestedAt: completedLatestTurn.requestedAt,
           latestTurnStartedAt: completedLatestTurn.startedAt,

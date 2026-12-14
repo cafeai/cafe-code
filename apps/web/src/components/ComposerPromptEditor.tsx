@@ -52,19 +52,14 @@ import {
   expandCollapsedComposerCursor,
   isCollapsedCursorAdjacentToInlineToken,
 } from "~/composer-logic";
-import {
-  selectionTouchesMentionBoundary,
-  splitPromptIntoComposerSegments,
-} from "~/composer-editor-mentions";
+import { splitPromptIntoComposerSegments } from "~/composer-editor-mentions";
 import { cn } from "~/lib/utils";
 import {
   ComposerCafeSecretHighlightPlugin,
   type CafeSecretHighlightTone,
 } from "./composerCafeSecretHighlight";
 import { ComposerCafeSecretNode } from "./composerCafeSecretNode";
-import { basenameOfPath, getVscodeIconUrlForEntry, inferEntryKindFromPath } from "~/vscode-icons";
 import {
-  COMPOSER_INLINE_CHIP_CLASS_NAME,
   COMPOSER_INLINE_CHIP_ICON_CLASS_NAME,
   COMPOSER_INLINE_CHIP_LABEL_CLASS_NAME,
   COMPOSER_INLINE_SKILL_CHIP_CLASS_NAME,
@@ -90,15 +85,6 @@ const SURROUND_SYMBOLS: [string, string][] = [
 const SURROUND_SYMBOLS_MAP = new Map<string, string>(SURROUND_SYMBOLS);
 const BACKTICK_SURROUND_CLOSE_SYMBOL = SURROUND_SYMBOLS_MAP.get("`") ?? null;
 
-type SerializedComposerMentionNode = Spread<
-  {
-    path: string;
-    type: "composer-mention";
-    version: 1;
-  },
-  SerializedLexicalNode
->;
-
 type SerializedComposerSkillNode = Spread<
   {
     skillName: string;
@@ -109,93 +95,6 @@ type SerializedComposerSkillNode = Spread<
   },
   SerializedLexicalNode
 >;
-
-function ComposerMentionDecorator(props: { path: string }) {
-  const theme = resolvedThemeFromDocument();
-  const chip = (
-    <span
-      className={COMPOSER_INLINE_CHIP_CLASS_NAME}
-      contentEditable={false}
-      spellCheck={false}
-      data-composer-mention-chip="true"
-    >
-      <img
-        alt=""
-        aria-hidden="true"
-        className={COMPOSER_INLINE_CHIP_ICON_CLASS_NAME}
-        loading="lazy"
-        src={getVscodeIconUrlForEntry(props.path, inferEntryKindFromPath(props.path), theme)}
-      />
-      <span className={COMPOSER_INLINE_CHIP_LABEL_CLASS_NAME}>{basenameOfPath(props.path)}</span>
-    </span>
-  );
-
-  return (
-    <Tooltip>
-      <TooltipTrigger render={chip} />
-      <TooltipPopup side="top" className="max-w-120 whitespace-normal leading-tight wrap-anywhere">
-        {props.path}
-      </TooltipPopup>
-    </Tooltip>
-  );
-}
-
-class ComposerMentionNode extends DecoratorNode<React.ReactElement> {
-  __path: string;
-
-  static override getType(): string {
-    return "composer-mention";
-  }
-
-  static override clone(node: ComposerMentionNode): ComposerMentionNode {
-    return new ComposerMentionNode(node.__path, node.__key);
-  }
-
-  static override importJSON(serializedNode: SerializedComposerMentionNode): ComposerMentionNode {
-    return $createComposerMentionNode(serializedNode.path).updateFromJSON(serializedNode);
-  }
-
-  constructor(path: string, key?: NodeKey) {
-    super(key);
-    const normalizedPath = path.startsWith("@") ? path.slice(1) : path;
-    this.__path = normalizedPath;
-  }
-
-  override exportJSON(): SerializedComposerMentionNode {
-    return {
-      ...super.exportJSON(),
-      path: this.__path,
-      type: "composer-mention",
-      version: 1,
-    };
-  }
-
-  override createDOM(): HTMLElement {
-    const dom = document.createElement("span");
-    dom.className = "inline-flex align-middle leading-none";
-    return dom;
-  }
-
-  override updateDOM(): false {
-    return false;
-  }
-
-  override getTextContent(): string {
-    return `@${this.__path}`;
-  }
-
-  override isInline(): true {
-    return true;
-  }
-
-  override decorate(): React.ReactElement {
-    return <ComposerMentionDecorator path={this.__path} />;
-  }
-}
-
-function $createComposerMentionNode(path: string): ComposerMentionNode {
-  return $applyNodeReplacement(new ComposerMentionNode(path));
-}
 
 function resolveSkillDescription(
   skill: Pick<ServerProviderSkill, "shortDescription" | "description">,
@@ -344,14 +243,10 @@ function $createComposerSkillNode(
   return $applyNodeReplacement(new ComposerSkillNode(skillName, skillLabel, skillDescription));
 }
 
-type ComposerInlineTokenNode = ComposerMentionNode | ComposerSkillNode;
+type ComposerInlineTokenNode = ComposerSkillNode;
 
 function isComposerInlineTokenNode(candidate: unknown): candidate is ComposerInlineTokenNode {
-  return candidate instanceof ComposerMentionNode || candidate instanceof ComposerSkillNode;
-}
-
-function resolvedThemeFromDocument(): "light" | "dark" {
-  return document.documentElement.classList.contains("dark") ? "dark" : "light";
+  return candidate instanceof ComposerSkillNode;
 }
 
 function skillSignature(skills: ReadonlyArray<ServerProviderSkill>): string {
@@ -724,10 +619,6 @@ function $setComposerEditorPrompt(
 
   const segments = splitPromptIntoComposerSegments(prompt);
   for (const segment of segments) {
-    if (segment.type === "mention") {
-      paragraph.append($createComposerMentionNode(segment.path));
-      continue;
-    }
     if (segment.type === "skill") {
       const metadata = skillMetadata.get(segment.name);
       paragraph.append(
@@ -1083,9 +974,6 @@ function ComposerSurroundSelectionPlugin(props: { skills: ReadonlyArray<ServerPr
             return null;
           }
           const value = $getRoot().getTextContent();
-          if (selectionTouchesMentionBoundary(value, range.start, range.end)) {
-            return null;
-          }
           return {
             value,
             expandedStart: range.start,
@@ -1152,11 +1040,6 @@ function ComposerSurroundSelectionPlugin(props: { skills: ReadonlyArray<ServerPr
           return;
         }
         const value = $getRoot().getTextContent();
-        if (selectionTouchesMentionBoundary(value, range.start, range.end)) {
-          pendingSurroundSelectionRef.current = null;
-          pendingDeadKeySelectionRef.current = null;
-          return;
-        }
         const snapshot = {
           value,
           expandedStart: range.start,
@@ -1639,7 +1522,7 @@ export function ComposerPromptEditor({
     () => ({
       namespace: "cafecode-composer-editor",
       editable: true,
-      nodes: [ComposerMentionNode, ComposerSkillNode, ComposerCafeSecretNode],
+      nodes: [ComposerSkillNode, ComposerCafeSecretNode],
       editorState: () => {
         $setComposerEditorPrompt(initialValueRef.current, initialSkillMetadataRef.current);
       },

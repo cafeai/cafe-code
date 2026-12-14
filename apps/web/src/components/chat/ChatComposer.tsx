@@ -18,7 +18,6 @@ import type {
   DictationTranscriptionModel,
   EnvironmentId,
   ModelSelection,
-  ProjectEntry,
   ProjectId,
   ProviderSkillsInput,
   ProviderCommandsInput,
@@ -55,8 +54,6 @@ import {
 import { flushSync } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useAutoAnimate } from "@formkit/auto-animate/react";
-import { useDebouncedValue } from "@tanstack/react-pacer";
-import { projectSearchEntriesQueryOptions } from "~/lib/projectReactQuery";
 import {
   clampCollapsedComposerCursor,
   type ComposerTrigger,
@@ -139,7 +136,6 @@ import { ComposerActivityStatus } from "./ComposerActivityStatus";
 import type { ChatActivityPresentation } from "./chatActivity";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 import { useRelayImageResource } from "../../environments/relay/media";
-import { basenameOfPath } from "../../vscode-icons";
 import { cn, newCommandId, randomUUID } from "~/lib/utils";
 import { MenuItem } from "../ui/menu";
 import { resolveShortcutCommand } from "../../keybindings";
@@ -204,7 +200,6 @@ function getIMAGE_SIZE_LIMIT_LABEL() {
   });
 }
 
-const COMPOSER_PATH_QUERY_DEBOUNCE_MS = 120;
 function getPENDING_ANSWER_PLACEHOLDER() {
   return uiText("Type an answer, or leave blank to use the selection");
 }
@@ -243,7 +238,6 @@ export function buildSubagentConcurrencyEditorKey(input: {
 // swaps the keyboard overlay action for the footer action without unmounting
 // the composer itself.
 const POST_SUBMIT_INTERRUPT_GUARD_MS = 500;
-const EMPTY_PROJECT_ENTRIES: ProjectEntry[] = [];
 const COMPOSER_FLOATING_LAYER_SELECTOR = [
   '[data-slot="popover-popup"]',
   '[data-slot="menu-popup"]',
@@ -281,7 +275,6 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   codexContextWindow?: CodexContextWindowPresentation | null;
   sessionRailVisible: boolean;
   onShowSessionRail?: () => void;
-  isPreparingWorktree: boolean;
   pendingAction: {
     questionIndex: number;
     isLastQuestion: boolean;
@@ -342,7 +335,6 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
         isQueueEditing={props.isQueueEditing ?? false}
         isConnecting={props.isConnecting}
         isEnvironmentUnavailable={props.isEnvironmentUnavailable}
-        isPreparingWorktree={props.isPreparingWorktree}
         hasSendableContent={props.hasSendableContent}
         postSubmitInterruptGuardActive={props.postSubmitInterruptGuardActive}
         preserveComposerFocusOnPointerDown={props.preserveComposerFocusOnPointerDown ?? false}
@@ -1016,7 +1008,6 @@ export interface ChatComposerProps extends ComposerInteractionCallbacks {
   stopInFlight?: boolean | undefined;
   isConnecting: boolean;
   isSendBusy: boolean;
-  isPreparingWorktree: boolean;
   environmentUnavailable: {
     readonly label: string;
     readonly connectionState: "connecting" | "disconnected" | "error";
@@ -1158,7 +1149,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     stopInFlight = false,
     isConnecting,
     isSendBusy,
-    isPreparingWorktree,
     environmentUnavailable,
     activePendingApproval,
     pendingApprovals,
@@ -1908,18 +1898,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedProviderEntry?.displayName ||
     selectedProviderStatus?.displayName?.trim() ||
     String(selectedProviderStatus?.instanceId ?? selectedProvider);
-  const composerPendingStatusLabel = isPreparingWorktree
-    ? uiText("Preparing worktree...", undefined, undefined, uiLocale)
-    : isSendBusy
-      ? uiText("Submitting prompt...", undefined, undefined, uiLocale)
-      : isConnecting
-        ? uiText(
-            "Starting {value0}...",
-            { value0: selectedProviderDisplayName },
-            undefined,
-            uiLocale,
-          )
-        : null;
+  const composerPendingStatusLabel = isSendBusy
+    ? uiText("Submitting prompt...", undefined, undefined, uiLocale)
+    : isConnecting
+      ? uiText("Starting {value0}...", { value0: selectedProviderDisplayName }, undefined, uiLocale)
+      : null;
 
   // ------------------------------------------------------------------
   // Derived: composer trigger / menu
@@ -1934,20 +1917,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               instanceId: selectedInstanceId,
               context: { kind: "thread", threadId: activeThreadId },
             }
-          : !isPreparingWorktree && skillsProjectId
+          : skillsProjectId
             ? {
                 instanceId: selectedInstanceId,
                 context: { kind: "project", projectId: skillsProjectId },
               }
             : null,
-    [
-      selectedProvider,
-      selectedInstanceId,
-      isServerThread,
-      activeThreadId,
-      skillsProjectId,
-      isPreparingWorktree,
-    ],
+    [selectedProvider, selectedInstanceId, isServerThread, activeThreadId, skillsProjectId],
   );
   const skillsScopeRevision =
     selectedProvider === "codex"
@@ -2043,37 +2019,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedProvider === "claudeAgent" || selectedProvider === "axiom"
       ? discoveredCommands.commands
       : (selectedProviderStatus?.slashCommands ?? []);
-  const pathTriggerQuery = composerTrigger?.kind === "path" ? composerTrigger.query : "";
-  const isPathTrigger = composerTriggerKind === "path";
-  const [debouncedPathQuery, composerPathQueryDebouncer] = useDebouncedValue(
-    pathTriggerQuery,
-    { wait: COMPOSER_PATH_QUERY_DEBOUNCE_MS },
-    (debouncerState) => ({ isPending: debouncerState.isPending }),
-  );
-  const effectivePathQuery = pathTriggerQuery.length > 0 ? debouncedPathQuery : "";
-  const workspaceEntriesQuery = useQuery(
-    projectSearchEntriesQueryOptions({
-      environmentId,
-      cwd: gitCwd,
-      query: effectivePathQuery,
-      enabled: isPathTrigger,
-      limit: 80,
-    }),
-  );
-  const workspaceEntries = workspaceEntriesQuery.data?.entries ?? EMPTY_PROJECT_ENTRIES;
 
   const composerMenuItems = useMemo<ComposerCommandItem[]>(() => {
     if (!composerTrigger) return [];
-    if (composerTrigger.kind === "path") {
-      return workspaceEntries.map((entry) => ({
-        id: `path:${entry.kind}:${entry.path}`,
-        type: "path",
-        path: entry.path,
-        pathKind: entry.kind,
-        label: basenameOfPath(entry.path),
-        description: entry.parentPath ?? "",
-      }));
-    }
     if (composerTrigger.kind === "slash-command") {
       const builtInSlashCommandItems = [
         {
@@ -2169,7 +2117,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedProviderStatus,
     selectedProviderCommands,
     selectedProviderSkills,
-    workspaceEntries,
     uiLocale,
   ]);
 
@@ -2237,13 +2184,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ) {
       return `running:${phase}:${recoveryStopAvailable}:${connectingStopAvailable}:${backgroundStopAvailable}:${composerSendState.hasSendableContent}:${postSubmitInterruptGuardActive}:dictation:${showComposerDictation}`;
     }
-    return `idle:${composerSendState.hasSendableContent}:${isSendBusy}:${isConnecting}:${isPreparingWorktree}:dictation:${showComposerDictation}`;
+    return `idle:${composerSendState.hasSendableContent}:${isSendBusy}:${isConnecting}:dictation:${showComposerDictation}`;
   }, [
     activePendingIsResponding,
     activePendingProgress,
     composerSendState.hasSendableContent,
     isConnecting,
-    isPreparingWorktree,
     isSendBusy,
     phase,
     recoveryStopAvailable,
@@ -2254,12 +2200,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     showComposerDictation,
   ]);
 
-  const isComposerMenuLoading =
-    (composerTriggerKind === "skill" && discoveredSkills.loading) ||
-    (composerTriggerKind === "path" &&
-      ((pathTriggerQuery.length > 0 && composerPathQueryDebouncer.state.isPending) ||
-        workspaceEntriesQuery.isLoading ||
-        workspaceEntriesQuery.isFetching));
+  const isComposerMenuLoading = composerTriggerKind === "skill" && discoveredSkills.loading;
   const composerMenuEmptyState = useMemo(() => {
     if (composerTriggerKind === "skill") {
       if (selectedProvider === "codex" && skillsInput === null)
@@ -2290,9 +2231,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         uiLocale,
       );
     }
-    return composerTriggerKind === "path"
-      ? uiText("No matching files or folders.", undefined, undefined, uiLocale)
-      : uiText("No matching command.", undefined, undefined, uiLocale);
+    return uiText("No matching command.", undefined, undefined, uiLocale);
   }, [composerTriggerKind, selectedProvider, discoveredSkills.status, skillsInput, uiLocale]);
 
   // ------------------------------------------------------------------
@@ -2782,24 +2721,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       });
       const { snapshot, trigger } = resolveActiveComposerTrigger();
       if (!trigger) return;
-      if (item.type === "path") {
-        const replacement = `@${item.path} `;
-        const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
-          snapshot.value,
-          trigger.rangeEnd,
-          replacement,
-        );
-        const applied = applyPromptReplacement(
-          trigger.rangeStart,
-          replacementRangeEnd,
-          replacement,
-          { expectedText: snapshot.value.slice(trigger.rangeStart, replacementRangeEnd) },
-        );
-        if (applied) {
-          setComposerHighlightedItemId(null);
-        }
-        return;
-      }
       if (item.type === "slash-command") {
         if (item.command === "model") {
           const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
@@ -4140,7 +4061,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       isSendBusy={isComposerPrimaryActionBusy}
                       isConnecting={isConnecting}
                       isEnvironmentUnavailable={environmentUnavailable !== null}
-                      isPreparingWorktree={false}
                       hasSendableContent={false}
                       postSubmitInterruptGuardActive={postSubmitInterruptGuardActive}
                       preserveComposerFocusOnPointerDown
@@ -4502,17 +4422,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           ? uiText("Ask for follow-up changes…", undefined, undefined, uiLocale)
                           : composerSkillsSupported
                             ? uiText(
-                                "Ask anything · @ files · $ skills · / commands",
+                                "Ask anything · $ skills · / commands",
                                 undefined,
                                 undefined,
                                 uiLocale,
                               )
-                            : uiText(
-                                "Ask anything · @ files · / commands",
-                                undefined,
-                                undefined,
-                                uiLocale,
-                              )
+                            : uiText("Ask anything · / commands", undefined, undefined, uiLocale)
                 }
                 disabled={composerEditorDisabled}
                 cafeSecretTone={cafeSecrets.issue ? "error" : "secret"}
@@ -4701,7 +4616,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   isQueueEditing={props.queueEditing ?? false}
                   isConnecting={isConnecting}
                   isEnvironmentUnavailable={environmentUnavailable !== null}
-                  isPreparingWorktree={isPreparingWorktree}
                   hasSendableContent={composerSendState.hasSendableContent}
                   postSubmitInterruptGuardActive={postSubmitInterruptGuardActive}
                   pendingStatusLabel={composerPendingStatusLabel}

@@ -3126,7 +3126,11 @@ function applyEnvironmentOrchestrationEvent(
           event.payload.item,
         ].toSorted(compareQueuedFollowUps);
         const paused =
-          event.payload.resumeQueue === true ? false : (thread.followUpQueuePaused ?? false);
+          event.payload.pauseQueue === true
+            ? true
+            : event.payload.resumeQueue === true
+              ? false
+              : (thread.followUpQueuePaused ?? false);
         const { queuedFollowUps: _q, followUpQueuePaused: _p, ...rest } = thread;
         return {
           ...rest,
@@ -3705,30 +3709,6 @@ export function removeEnvironmentState(state: AppState, environmentId: Environme
   };
 }
 
-export function setThreadBranch(
-  state: AppState,
-  threadRef: ScopedThreadRef,
-  branch: string | null,
-  worktreePath: string | null,
-): AppState {
-  const nextEnvironmentState = updateThreadState(
-    getStoredEnvironmentState(state, threadRef.environmentId),
-    threadRef.threadId,
-    (thread) => {
-      if (thread.projectId === null) return thread;
-      if (thread.branch === branch && thread.worktreePath === worktreePath) return thread;
-      const cwdChanged = thread.worktreePath !== worktreePath;
-      return {
-        ...thread,
-        branch,
-        worktreePath,
-        ...(cwdChanged ? { session: null } : {}),
-      };
-    },
-  );
-  return commitEnvironmentState(state, threadRef.environmentId, nextEnvironmentState);
-}
-
 interface AppStore extends AppState {
   setActiveEnvironmentId: (environmentId: EnvironmentId) => void;
   removeEnvironmentState: (environmentId: EnvironmentId) => void;
@@ -3749,11 +3729,6 @@ interface AppStore extends AppState {
   ) => void;
   applyShellEvent: (event: OrchestrationShellStreamEvent, environmentId: EnvironmentId) => void;
   setError: (threadRef: ScopedThreadRef, error: string | null) => void;
-  setThreadBranch: (
-    threadRef: ScopedThreadRef,
-    branch: string | null,
-    worktreePath: string | null,
-  ) => void;
 }
 
 export const useStore = create<AppStore>((set) => ({
@@ -3775,6 +3750,4 @@ export const useStore = create<AppStore>((set) => ({
   applyShellEvent: (event, environmentId) =>
     set((state) => applyShellEvent(state, event, environmentId)),
   setError: (threadRef, error) => set((state) => setError(state, threadRef, error)),
-  setThreadBranch: (threadRef, branch, worktreePath) =>
-    set((state) => setThreadBranch(state, threadRef, branch, worktreePath)),
 }));

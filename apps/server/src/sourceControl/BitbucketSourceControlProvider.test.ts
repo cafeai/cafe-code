@@ -12,117 +12,69 @@ function makeProvider(bitbucket: Partial<BitbucketApi.BitbucketApiShape>) {
   );
 }
 
-it.effect("maps Bitbucket PR summaries into provider-neutral change requests", () =>
+it.effect("looks up repository clone URLs via Bitbucket API", () =>
+  Effect.gen(function* () {
+    const expected = {
+      nameWithOwner: "cafeai/cafe-code",
+      url: "https://bitbucket.org/cafeai/cafe-code.git",
+      sshUrl: "git@bitbucket.org:cafeai/cafe-code.git",
+    };
+    const provider = yield* makeProvider({
+      getRepositoryCloneUrls: () => Effect.succeed(expected),
+    });
+
+    const result = yield* provider.getRepositoryCloneUrls({
+      cwd: "/repo",
+      repository: "cafeai/cafe-code",
+    });
+
+    assert.deepStrictEqual(result, expected);
+  }),
+);
+
+it.effect("maps Bitbucket API errors into SourceControlProviderError", () =>
   Effect.gen(function* () {
     const provider = yield* makeProvider({
-      getPullRequest: () =>
-        Effect.succeed({
-          number: 42,
-          title: "Add Bitbucket provider",
-          url: "https://bitbucket.org/cafeai/cafe-code/pull-requests/42",
-          baseRefName: "main",
-          headRefName: "feature/source-control",
-          state: "open",
-          updatedAt: Option.none(),
-          isCrossRepository: true,
-          headRepositoryNameWithOwner: "fork/t3code",
-          headRepositoryOwnerLogin: "fork",
+      getRepositoryCloneUrls: () =>
+        Effect.fail(
+          new BitbucketApi.BitbucketApiError({
+            operation: "getRepositoryCloneUrls",
+            detail: "Repository not found.",
+          }),
+        ),
+    });
+
+    const error = yield* provider
+      .getRepositoryCloneUrls({
+        cwd: "/repo",
+        repository: "cafeai/missing",
+      })
+      .pipe(Effect.flip);
+
+    assert.strictEqual(error.provider, "bitbucket");
+    assert.strictEqual(error.operation, "getRepositoryCloneUrls");
+    assert.strictEqual(error.detail, "Repository not found.");
+  }),
+);
+
+it.effect("builds discovery spec delegating auth probe to Bitbucket API", () =>
+  Effect.gen(function* () {
+    const discovery = yield* BitbucketSourceControlProvider.makeDiscovery().pipe(
+      Effect.provide(
+        Layer.mock(BitbucketApi.BitbucketApi)({
+          probeAuth: Effect.succeed({
+            status: "authenticated",
+            account: Option.some("bitbucket-user"),
+            host: Option.some("bitbucket.org"),
+            detail: Option.none(),
+          }),
         }),
-    });
+      ),
+    );
 
-    const changeRequest = yield* provider.getChangeRequest({
-      cwd: "/repo",
-      reference: "42",
-    });
-
-    assert.deepStrictEqual(changeRequest, {
-      provider: "bitbucket",
-      number: 42,
-      title: "Add Bitbucket provider",
-      url: "https://bitbucket.org/cafeai/cafe-code/pull-requests/42",
-      baseRefName: "main",
-      headRefName: "feature/source-control",
-      state: "open",
-      updatedAt: Option.none(),
-      isCrossRepository: true,
-      headRepositoryNameWithOwner: "fork/t3code",
-      headRepositoryOwnerLogin: "fork",
-    });
-  }),
-);
-
-it.effect("lists Bitbucket PRs through provider-neutral input names", () =>
-  Effect.gen(function* () {
-    let listInput: Parameters<BitbucketApi.BitbucketApiShape["listPullRequests"]>[0] | null = null;
-    const provider = yield* makeProvider({
-      listPullRequests: (input) => {
-        listInput = input;
-        return Effect.succeed([]);
-      },
-    });
-
-    yield* provider.listChangeRequests({
-      cwd: "/repo",
-      headSelector: "feature/provider",
-      state: "all",
-      limit: 10,
-    });
-
-    assert.deepStrictEqual(listInput, {
-      cwd: "/repo",
-      headSelector: "feature/provider",
-      state: "all",
-      limit: 10,
-    });
-  }),
-);
-
-it.effect("creates Bitbucket PRs through provider-neutral input names", () =>
-  Effect.gen(function* () {
-    let createInput: Parameters<BitbucketApi.BitbucketApiShape["createPullRequest"]>[0] | null =
-      null;
-    const provider = yield* makeProvider({
-      createPullRequest: (input) => {
-        createInput = input;
-        return Effect.void;
-      },
-    });
-
-    yield* provider.createChangeRequest({
-      cwd: "/repo",
-      baseRefName: "main",
-      headSelector: "owner:feature/provider",
-      title: "Provider PR",
-      bodyFile: "/tmp/body.md",
-    });
-
-    assert.deepStrictEqual(createInput, {
-      cwd: "/repo",
-      baseBranch: "main",
-      headSelector: "owner:feature/provider",
-      source: {
-        owner: "owner",
-        refName: "feature/provider",
-      },
-      title: "Provider PR",
-      bodyFile: "/tmp/body.md",
-    });
-  }),
-);
-
-it.effect("uses Bitbucket API repository detection for default branch lookup", () =>
-  Effect.gen(function* () {
-    let cwdInput: string | null = null;
-    const provider = yield* makeProvider({
-      getDefaultBranch: (input) => {
-        cwdInput = input.cwd;
-        return Effect.succeed("main");
-      },
-    });
-
-    const defaultBranch = yield* provider.getDefaultBranch({ cwd: "/repo" });
-
-    assert.strictEqual(defaultBranch, "main");
-    assert.strictEqual(cwdInput, "/repo");
+    assert.strictEqual(discovery.kind, "bitbucket");
+    const auth = yield* discovery.probeAuth;
+    assert.strictEqual(auth.status, "authenticated");
+    assert.deepStrictEqual(auth.account, Option.some("bitbucket-user"));
   }),
 );

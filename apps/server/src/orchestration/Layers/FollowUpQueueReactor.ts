@@ -441,6 +441,7 @@ const make = Effect.gen(function* () {
       case "thread.deleted":
         return null;
       case "thread.follow-up-enqueued":
+        return event.payload.pauseQueue === true ? null : event.payload.threadId;
       case "thread.follow-up-updated":
       case "thread.follow-up-resumed":
       case "thread.follow-up-removed":

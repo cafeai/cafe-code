@@ -1,10 +1,9 @@
 import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
-import type { EnvironmentId } from "@cafecode/contracts";
+import type { EnvironmentId, ProjectId } from "@cafecode/contracts";
 import { CloudIcon, MonitorIcon } from "lucide-react";
 import { memo, useMemo } from "react";
 
-import type { EnvironmentOption } from "./BranchToolbar.logic";
 import {
   Select,
   SelectGroup,
@@ -14,6 +13,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "./ui/select";
+
+export interface EnvironmentOption {
+  environmentId: EnvironmentId;
+  projectId: ProjectId;
+  label: string;
+  isPrimary: boolean;
+}
 
 interface BranchToolbarEnvironmentSelectorProps {
   envLocked: boolean;

@@ -6,8 +6,6 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { startNewLocalThreadFromContext } from "../lib/chatThreadActions";
 import { resolveShortcutCommand } from "../keybindings";
 import { useThreadSelectionStore } from "../threadSelectionStore";
-import { resolveSidebarNewThreadEnvMode } from "~/components/Sidebar.logic";
-import { useSettings } from "~/hooks/useSettings";
 import { useDeviceKeybindings } from "~/hooks/deviceKeybindingsState";
 import DeskWorkspace from "../components/desk/DeskWorkspace";
 import { ChatPaneRuntimeProvider } from "../chatPaneContext";
@@ -24,7 +22,6 @@ function ChatRouteGlobalShortcuts() {
     handleNewStandaloneChat,
   } = useHandleNewThread();
   const keybindings = useDeviceKeybindings();
-  const appSettings = useSettings();
 
   useEffect(() => {
     const onWindowKeyDown = (event: KeyboardEvent) => {
@@ -50,9 +47,6 @@ function ChatRouteGlobalShortcuts() {
           activeDraftThread,
           activeThread,
           defaultProjectRef,
-          defaultThreadEnvMode: resolveSidebarNewThreadEnvMode({
-            defaultEnvMode: appSettings.defaultThreadEnvMode,
-          }),
           handleNewThread,
         });
         return;
@@ -78,7 +72,6 @@ function ChatRouteGlobalShortcuts() {
     keybindings,
     defaultProjectRef,
     selectedThreadKeysSize,
-    appSettings.defaultThreadEnvMode,
   ]);
 
   return null;

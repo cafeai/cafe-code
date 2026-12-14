@@ -1689,11 +1689,11 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           yield* upsertFollowUpItem(sql, event.payload.threadId, event.payload.item).pipe(
             Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),
           );
-          if (event.payload.resumeQueue === true) {
+          if (event.payload.pauseQueue === true || event.payload.resumeQueue === true) {
             yield* setFollowUpQueuePaused(
               sql,
               event.payload.threadId,
-              false,
+              event.payload.pauseQueue === true,
               event.occurredAt,
             ).pipe(
               Effect.mapError(toPersistenceSqlError("ProjectionPipeline.applyThreadsProjection")),

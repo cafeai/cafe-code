@@ -7,13 +7,13 @@ import * as Path from "effect/Path";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
 import {
-  GitCommandError,
   SourceControlRepositoryError,
+  VcsProcessExitError,
   type SourceControlProviderError,
 } from "@cafecode/contracts";
 
 import { ServerConfig } from "../config.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import type * as SourceControlProvider from "./SourceControlProvider.ts";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "./SourceControlRepositoryService.ts";
@@ -27,26 +27,14 @@ const CLONE_URLS = {
 function makeProvider(
   overrides: Partial<SourceControlProvider.SourceControlProviderShape> = {},
 ): SourceControlProvider.SourceControlProviderShape {
-  const unsupported = (operation: string) =>
-    Effect.die(`unexpected provider operation ${operation}`) as Effect.Effect<
-      never,
-      SourceControlProviderError
-    >;
-
   return {
     kind: "github",
-    listChangeRequests: () => unsupported("listChangeRequests"),
-    getChangeRequest: () => unsupported("getChangeRequest"),
-    createChangeRequest: () => unsupported("createChangeRequest"),
     getRepositoryCloneUrls: () => Effect.succeed(CLONE_URLS),
-    createRepository: () => Effect.succeed(CLONE_URLS),
-    getDefaultBranch: () => Effect.succeed(null),
-    checkoutChangeRequest: () => unsupported("checkoutChangeRequest"),
     ...overrides,
   };
 }
 
-function processOutput(): GitVcsDriver.ExecuteGitResult {
+function processOutput(): VcsProcess.VcsProcessOutput {
   return {
     exitCode: ChildProcessSpawner.ExitCode(0),
     stdout: "",
@@ -58,7 +46,7 @@ function processOutput(): GitVcsDriver.ExecuteGitResult {
 
 function makeLayer(input: {
   readonly provider?: SourceControlProvider.SourceControlProviderShape;
-  readonly git?: Partial<GitVcsDriver.GitVcsDriverShape>;
+  readonly vcsProcess?: Partial<VcsProcess.VcsProcessShape>;
 }) {
   return SourceControlRepositoryService.layer.pipe(
     Layer.provide(
@@ -67,17 +55,9 @@ function makeLayer(input: {
       }),
     ),
     Layer.provide(
-      Layer.mock(GitVcsDriver.GitVcsDriver)({
-        execute: () => Effect.succeed(processOutput()),
-        ensureRemote: () => Effect.succeed("origin"),
-        pushCurrentBranch: () =>
-          Effect.succeed({
-            status: "pushed" as const,
-            branch: "feature/remote-v1",
-            upstreamBranch: "origin/feature/remote-v1",
-            setUpstream: true,
-          }),
-        ...input.git,
+      Layer.mock(VcsProcess.VcsProcess)({
+        run: () => Effect.succeed(processOutput()),
+        ...input.vcsProcess,
       }),
     ),
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-source-control-repos-" })),
@@ -148,8 +128,8 @@ for (const { protocol, repositoryInput, remoteUrl } of [
       }).pipe(
         Effect.provide(
           makeLayer({
-            git: {
-              execute: (input) =>
+            vcsProcess: {
+              run: (input) =>
                 Effect.sync(() => {
                   cloneCalls.push({ cwd: input.cwd, args: input.args });
                   return processOutput();
@@ -162,35 +142,32 @@ for (const { protocol, repositoryInput, remoteUrl } of [
   );
 }
 
-for (const { gitDetail, detail } of [
+for (const { stderrDetail, exitCode, detail } of [
   {
-    gitDetail:
-      "git clone git@github.com:octocat/t3code.git t3code failed: Cloning into 't3code'...\nHost key verification failed.\r\nfatal: Could not read from remote repository.",
+    stderrDetail:
+      "Cloning into 't3code'...\nHost key verification failed.\r\nfatal: Could not read from remote repository.",
+    exitCode: 128,
     detail:
       "SSH host key verification failed. Use an HTTPS clone URL, or verify the server's SSH host key in your terminal before retrying.",
   },
   {
-    gitDetail:
-      "git clone git@github.com:octocat/t3code.git t3code failed: fatal: Authentication failed",
+    stderrDetail: "fatal: Authentication failed",
+    exitCode: 128,
     detail: "fatal: Authentication failed",
   },
-  {
-    gitDetail: "git clone git@github.com:octocat/t3code.git t3code failed with code 128.",
-    detail: "git clone git@github.com:octocat/t3code.git t3code failed with code 128.",
-  },
-  { gitDetail: "git clone timed out.", detail: "git clone timed out." },
-]) {
+] as const) {
   it.effect(`reports clone failure: ${detail}`, () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const parent = yield* fs.makeTempDirectoryScoped({ prefix: "cafe-clone-failure-" });
-      const calls: GitVcsDriver.ExecuteGitInput[] = [];
-      const gitError = new GitCommandError({
+      const calls: VcsProcess.VcsProcessInput[] = [];
+      const vcsError = new VcsProcessExitError({
         operation: "SourceControlRepositoryService.cloneRepository",
         command: "git clone git@github.com:octocat/t3code.git t3code",
         cwd: parent,
-        detail: gitDetail,
+        exitCode,
+        detail: stderrDetail,
       });
       const provider = makeProvider({
         getRepositoryCloneUrls: () => Effect.die("unexpected lookup"),
@@ -209,8 +186,9 @@ for (const { gitDetail, detail } of [
         assert.instanceOf(error, SourceControlRepositoryError);
         assert.strictEqual(error.detail, detail);
         assert.strictEqual(error.provider, "github");
-        assert.strictEqual(error.cause, gitError);
+        assert.strictEqual(error.cause, vcsError);
         assert.strictEqual(calls.length, 1);
+        assert.strictEqual(calls[0]?.command, "git");
         assert.deepStrictEqual(calls[0]?.args, ["clone", CLONE_URLS.sshUrl, "t3code"]);
         assert.strictEqual(calls[0]?.allowNonZeroExit, undefined);
         assert.strictEqual(calls[0]?.env, undefined);
@@ -218,11 +196,11 @@ for (const { gitDetail, detail } of [
         Effect.provide(
           makeLayer({
             provider,
-            git: {
-              execute: (input) =>
+            vcsProcess: {
+              run: (input) =>
                 Effect.gen(function* () {
                   calls.push(input);
-                  return yield* gitError;
+                  return yield* vcsError;
                 }),
             },
           }),

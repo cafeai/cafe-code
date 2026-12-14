@@ -83,20 +83,6 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       uiText("clock, timestamp, 12-hour, 24-hour", undefined, "settings search keywords", locale),
   },
   {
-    id: "general.newChats",
-    path: "/settings/general",
-    kind: "setting",
-    title: (locale) => uiText("Start in", undefined, "new chat workspace", locale),
-    section: section.newChats,
-    keywords: (locale) =>
-      uiText(
-        "worktree, local, default workspace, new chats",
-        undefined,
-        "settings search keywords",
-        locale,
-      ),
-  },
-  {
     id: "general.defaultProjectFolder",
     path: "/settings/general",
     kind: "setting",
@@ -634,7 +620,7 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
     kind: "setting",
     title: (locale) => uiText("Version control", undefined, undefined, locale),
     keywords: (locale) =>
-      uiText("git, fetch interval", undefined, "settings search keywords", locale),
+      uiText("git, version control", undefined, "settings search keywords", locale),
   },
   {
     id: "sourceControl.providers",

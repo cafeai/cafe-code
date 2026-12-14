@@ -87,6 +87,11 @@ export interface ProviderAdapterCapabilities {
    * Missing is interpreted as unsupported for older/out-of-process adapters.
    */
   readonly sessionFork?: ProviderSessionForkSupport;
+  /**
+   * Declares whether the adapter supports conversation rollback.
+   * Missing is interpreted as unsupported for older/out-of-process adapters.
+   */
+  readonly conversationRollback?: "supported" | "unsupported";
 }
 
 export interface ProviderThreadTurnSnapshot {
@@ -103,6 +108,7 @@ export interface ProviderThreadSnapshot {
 export interface ProviderRewindBoundary {
   readonly firstRemovedTurnId: TurnId;
   readonly retainedTurnCount: number;
+  readonly coldSession?: ProviderSession;
 }
 
 /** Public transcript material extracted from a provider-owned child thread. */

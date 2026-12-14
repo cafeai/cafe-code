@@ -135,8 +135,6 @@ describe("standalone conversation contracts", () => {
     });
     if (command.type !== "thread.turn.start") throw new Error("Unexpected command type");
     expect(command.bootstrap?.createThread?.projectId).toBeNull();
-    expect(command.bootstrap?.prepareWorktree).toBeUndefined();
-    expect(command.bootstrap?.runSetupScript).toBeUndefined();
   });
 
   it("keeps standalone shell and full detail identities without a sentinel project", () => {

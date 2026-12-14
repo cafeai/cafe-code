@@ -3352,6 +3352,69 @@ describe("ClaudeAdapterLive", () => {
       assert.equal(harness.query.closeCalls, 0);
     }).pipe(Effect.provide(harness.layer));
   });
+
+  it.effect(
+    "prepares a cold/stopped rewind using boundary.coldSession and refuses mismatched or conflicting calls",
+    () => {
+      const harness = makeRewindHarness();
+      return Effect.gen(function* () {
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => rmSync(harness.homePath, { recursive: true, force: true })),
+        );
+        const adapter = yield* ClaudeAdapter;
+        const timestamp = "2026-10-04T00:00:00.000Z";
+        const coldSession: ProviderSession = {
+          provider: ProviderDriverKind.make("claudeAgent"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          threadId: THREAD_ID,
+          status: "closed",
+          runtimeMode: "approval-required",
+          cwd: harness.cwd,
+          resumeCursor: { resume: harness.sessionId, turnCount: 3 },
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        };
+
+        // Refuses mismatched turn counts without touching transcripts.
+        const mismatch = yield* adapter.prepareRollbackThread!(THREAD_ID, 1, {
+          firstRemovedTurnId: harness.third,
+          retainedTurnCount: 1,
+          coldSession,
+        }).pipe(Effect.exit);
+        assert.equal(mismatch._tag, "Failure");
+
+        // Succeeds cleanly without starting any live query.
+        const candidate = yield* adapter.prepareRollbackThread!(THREAD_ID, 1, {
+          firstRemovedTurnId: harness.third,
+          retainedTurnCount: 2,
+          coldSession,
+        });
+        assert.equal(harness.createInputs.length, 0);
+        assert.equal(candidate.status, "closed");
+        const cursor = candidate.resumeCursor as { resume: string; turnCount: number } | undefined;
+        assert.equal(cursor?.turnCount, 2);
+        assert.notEqual(cursor?.resume, harness.sessionId);
+        const candidateFile = path.join(harness.projectDirectory, `${cursor!.resume}.jsonl`);
+        assert.isTrue(existsSync(candidateFile));
+        assert.include(readFileSync(candidateFile, "utf8"), "kept in-turn steer");
+        assert.notInclude(readFileSync(candidateFile, "utf8"), "third prompt must disappear");
+
+        // Refuses boundary.coldSession when a live session is active for the same thread.
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          runtimeMode: "approval-required",
+          cwd: harness.cwd,
+          resumeCursor: { resume: harness.sessionId, turnCount: 3 },
+        });
+        const conflict = yield* adapter.prepareRollbackThread!(THREAD_ID, 1, {
+          firstRemovedTurnId: harness.third,
+          retainedTurnCount: 2,
+          coldSession,
+        }).pipe(Effect.exit);
+        assert.equal(conflict._tag, "Failure");
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
   it.effect(
     "binds child and session events to one query generation and replaces it only with a new query",
     () => {
@@ -14767,7 +14830,7 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
-  it.effect("maps Claude VCS changes and quietly accepts current host-only frames", () => {
+  it.effect("quietly accepts Claude VCS changes and current host-only frames", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const context = yield* Effect.context<never>();
@@ -14839,14 +14902,7 @@ describe("ClaudeAdapterLive", () => {
       yield* Effect.yieldNow;
 
       const vcsEvent = runtimeEvents.find((event) => event.type === "vcs.state.changed");
-      assert.equal(vcsEvent?.type, "vcs.state.changed");
-      if (vcsEvent?.type === "vcs.state.changed") {
-        assert.deepEqual(vcsEvent.payload, { kind: "commit", branch: "main" });
-        assert.equal(
-          (encodeProviderJsonString(vcsEvent.raw) ?? "").includes("/untrusted/provider/path"),
-          false,
-        );
-      }
+      assert.equal(vcsEvent, undefined);
 
       const publicationEvent = runtimeEvents.find(
         (event) =>

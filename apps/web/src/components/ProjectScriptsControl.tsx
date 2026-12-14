@@ -54,7 +54,6 @@ import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Menu, MenuItem, MenuPopup, MenuShortcut, MenuTrigger } from "./ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
-import { Switch } from "./ui/switch";
 import { Textarea } from "./ui/textarea";
 
 const SCRIPT_ICONS: Array<{ id: ProjectScriptIcon; label: string }> = [
@@ -147,7 +146,6 @@ export default function ProjectScriptsControl({
   const [command, setCommand] = useState("");
   const [icon, setIcon] = useState<ProjectScriptIcon>("play");
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
-  const [runOnWorktreeCreate, setRunOnWorktreeCreate] = useState(false);
   const [keybinding, setKeybinding] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -204,7 +202,7 @@ export default function ProjectScriptsControl({
         name: trimmedName,
         command: trimmedCommand,
         icon,
-        runOnWorktreeCreate,
+        runOnWorktreeCreate: false,
         keybinding: keybindingRule?.key ?? null,
       } satisfies NewProjectScriptInput;
       if (editingScriptId) {
@@ -229,7 +227,6 @@ export default function ProjectScriptsControl({
     setCommand("");
     setIcon("play");
     setIconPickerOpen(false);
-    setRunOnWorktreeCreate(false);
     setKeybinding("");
     setValidationError(null);
     setDialogOpen(true);
@@ -241,7 +238,6 @@ export default function ProjectScriptsControl({
     setCommand(script.command);
     setIcon(script.icon);
     setIconPickerOpen(false);
-    setRunOnWorktreeCreate(script.runOnWorktreeCreate);
     setKeybinding(keybindingValueForCommand(keybindings, commandForProjectScript(script.id)) ?? "");
     setValidationError(null);
     setDialogOpen(true);
@@ -295,11 +291,7 @@ export default function ProjectScriptsControl({
                     onClick={() => onRunScript(script)}
                   >
                     <ScriptIcon icon={script.icon} className="size-4" />
-                    <span className="truncate">
-                      {script.runOnWorktreeCreate
-                        ? uiText("{value0} (setup)", { value0: script.name }, undefined, uiLocale)
-                        : script.name}
-                    </span>
+                    <span className="truncate">{script.name}</span>
                     <span className="relative ms-auto flex h-6 min-w-6 items-center justify-end">
                       {shortcutLabel && (
                         <MenuShortcut className="ms-0 transition-opacity group-hover:opacity-0 group-focus-visible:opacity-0">
@@ -367,7 +359,6 @@ export default function ProjectScriptsControl({
           setName("");
           setCommand("");
           setIcon("play");
-          setRunOnWorktreeCreate(false);
           setKeybinding("");
           setValidationError(null);
         }}
@@ -475,15 +466,6 @@ export default function ProjectScriptsControl({
                   onChange={(event) => setCommand(event.target.value)}
                 />
               </div>
-              <label className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm">
-                <span>
-                  {uiText("Run automatically on worktree creation", undefined, undefined, uiLocale)}
-                </span>
-                <Switch
-                  checked={runOnWorktreeCreate}
-                  onCheckedChange={(checked) => setRunOnWorktreeCreate(Boolean(checked))}
-                />
-              </label>
               {validationError && <p className="text-sm text-destructive">{validationError}</p>}
             </form>
           </DialogPanel>

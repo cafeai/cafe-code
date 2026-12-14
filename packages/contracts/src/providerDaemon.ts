@@ -634,6 +634,7 @@ export const ProviderDaemonAdapterCapabilities = Schema.Struct({
   // Optional for compatibility with daemons built before provider-native
   // thread/session branching was exposed through Cafe.
   sessionFork: Schema.optional(Schema.Literals(["supported", "unsupported"])),
+  conversationRollback: Schema.optional(Schema.Literals(["supported", "unsupported"])),
 });
 export type ProviderDaemonAdapterCapabilities = typeof ProviderDaemonAdapterCapabilities.Type;
 

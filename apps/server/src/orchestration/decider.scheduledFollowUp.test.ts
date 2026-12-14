@@ -206,7 +206,23 @@ describe("scheduled follow-up idle-only admission", () => {
     ],
     ["permission escalation", { runtimeMode: "full-access" as const }],
     ["interaction override", { interactionMode: "plan" as const }],
-    ["workspace bootstrap", { bootstrap: { runSetupScript: true } }],
+    [
+      "workspace bootstrap",
+      {
+        bootstrap: {
+          createThread: {
+            projectId: null,
+            title: "Scheduled",
+            modelSelection,
+            runtimeMode: "full-access" as const,
+            interactionMode: "default" as const,
+            branch: null,
+            worktreePath: null,
+            createdAt: now,
+          },
+        },
+      },
+    ],
     ["concurrency mutation", { subagentLimits: { codex: 8 } }],
     ["context-window mutation", { codexContextWindowOverride: 500_000 }],
     [

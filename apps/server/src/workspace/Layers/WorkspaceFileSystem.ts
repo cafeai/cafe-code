@@ -9,7 +9,6 @@ import {
   WorkspaceFileSystemError,
   type WorkspaceFileSystemShape,
 } from "../Services/WorkspaceFileSystem.ts";
-import { WorkspaceEntries } from "../Services/WorkspaceEntries.ts";
 import { WorkspacePathOutsideRootError } from "../Services/WorkspacePaths.ts";
 import { WorkspacePaths } from "../Services/WorkspacePaths.ts";
 
@@ -29,7 +28,6 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths;
-  const workspaceEntries = yield* WorkspaceEntries;
 
   const realPathOrFileSystemError = Effect.fn("WorkspaceFileSystem.realPath")(function* (
     cwd: string,
@@ -181,7 +179,6 @@ export const makeWorkspaceFileSystem = Effect.gen(function* () {
           }),
       ),
     );
-    yield* workspaceEntries.invalidate(input.cwd);
     return { relativePath: target.relativePath };
   });
   return { writeFile } satisfies WorkspaceFileSystemShape;

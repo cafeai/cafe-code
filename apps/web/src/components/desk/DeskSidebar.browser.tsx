@@ -462,7 +462,6 @@ describe("Desk sidebar", () => {
           interactionMode: "default",
           branch: null,
           worktreePath: null,
-          envMode: "local",
           promotedTo: { environmentId, threadId: worker.id },
         },
       },

@@ -80,15 +80,10 @@ function createTestClient() {
       subscribeThread: vi.fn(() => () => undefined),
     },
     projects: {
-      searchEntries: vi.fn(async () => []),
       writeFile: vi.fn(async () => undefined),
     },
     shell: {
       openInEditor: vi.fn(async () => undefined),
-    },
-    git: {
-      resolvePullRequest: vi.fn(async () => undefined),
-      preparePullRequestThread: vi.fn(async () => undefined),
     },
   } as unknown as WsRpcClient;
 

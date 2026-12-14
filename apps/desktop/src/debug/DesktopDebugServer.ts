@@ -161,11 +161,6 @@ const DICTATION_ERROR_CODES = new Set([
 ]);
 const KNOWN_SLOW_VALIDATION_TARGETS = [
   {
-    target: "apps/server/src/git/GitManager.test.ts",
-    lastObservedDurationMs: 163_319,
-    note: "Slow full-suite target observed during detached-supervisor validation.",
-  },
-  {
     target: "apps/server/src/orchestration/Layers/CheckpointReactor.test.ts",
     lastObservedDurationMs: 104_792,
     note: "Slow full-suite target observed during detached-supervisor validation.",
@@ -173,11 +168,6 @@ const KNOWN_SLOW_VALIDATION_TARGETS = [
   {
     target: "integration/orchestrationEngine.integration.test.ts",
     lastObservedDurationMs: 90_876,
-    note: "Slow full-suite target observed during detached-supervisor validation.",
-  },
-  {
-    target: "apps/server/src/vcs/GitVcsDriverCore.test.ts",
-    lastObservedDurationMs: 38_629,
     note: "Slow full-suite target observed during detached-supervisor validation.",
   },
   {

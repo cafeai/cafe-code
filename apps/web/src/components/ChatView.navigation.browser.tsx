@@ -492,7 +492,7 @@ describe("ChatView full app (navigation)", () => {
     }
   });
 
-  it("creates a fresh worktree draft from an existing worktree thread when the default mode is worktree", async () => {
+  it("creates a fresh draft without worktree state when starting a new thread from an existing worktree thread", async () => {
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,
       snapshot: {
@@ -512,15 +512,6 @@ describe("ChatView full app (navigation)", () => {
             : thread,
         ),
       },
-      configureFixture: (nextFixture) => {
-        nextFixture.serverConfig = {
-          ...nextFixture.serverConfig,
-          settings: {
-            ...nextFixture.serverConfig.settings,
-            defaultThreadEnvMode: "worktree",
-          },
-        };
-      },
     });
 
     try {
@@ -538,7 +529,7 @@ describe("ChatView full app (navigation)", () => {
       const newDraftId = draftIdFromPath(newThreadPath);
 
       expect(useComposerDraftStore.getState().getDraftSession(newDraftId)).toMatchObject({
-        envMode: "worktree",
+        branch: null,
         worktreePath: null,
       });
     } finally {
@@ -2277,10 +2268,6 @@ describe("ChatView full app (navigation)", () => {
         configureFixture: (nextFixture) => {
           nextFixture.serverConfig = {
             ...nextFixture.serverConfig,
-            settings: {
-              ...nextFixture.serverConfig.settings,
-              defaultThreadEnvMode: "worktree",
-            },
             keybindings: [
               {
                 command: "commandPalette.toggle",
@@ -2355,10 +2342,6 @@ describe("ChatView full app (navigation)", () => {
       configureFixture: (nextFixture) => {
         nextFixture.serverConfig = {
           ...nextFixture.serverConfig,
-          settings: {
-            ...nextFixture.serverConfig.settings,
-            defaultThreadEnvMode: "worktree",
-          },
           keybindings: [
             {
               command: "commandPalette.toggle",
@@ -2402,7 +2385,7 @@ describe("ChatView full app (navigation)", () => {
       const nextDraftId = draftIdFromPath(nextPath);
       const draftThread = useComposerDraftStore.getState().getDraftSession(nextDraftId);
       expect(draftThread?.projectId).toBe(SECOND_PROJECT_ID);
-      expect(draftThread?.envMode).toBe("worktree");
+      expect(draftThread?.worktreePath).toBeNull();
     } finally {
       await mounted.cleanup();
     }

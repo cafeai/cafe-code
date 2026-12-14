@@ -68,13 +68,6 @@ locators.extend({
   },
 });
 
-vi.mock("../lib/gitStatusState", () => ({
-  useGitStatus: () => ({ data: null, error: null, cause: null, isPending: false }),
-  useGitStatuses: () => new Map(),
-  refreshGitStatus: () => Promise.resolve(null),
-  resetGitStatusStateForTests: () => undefined,
-}));
-
 const THREAD_ID = "thread-browser-test" as ThreadId;
 const THREAD_TITLE = "Browser test thread";
 const ARCHIVED_SECONDARY_THREAD_ID = "thread-secondary-project-archived" as ThreadId;
@@ -653,7 +646,6 @@ function setDraftThreadWithoutWorktree(): void {
         interactionMode: "default",
         branch: null,
         worktreePath: null,
-        envMode: "local",
       },
     },
     logicalProjectDraftThreadKeyByLogicalProjectKey: {
@@ -792,28 +784,6 @@ function resolveWsRpc(body: NormalizedWsRpcRequestBody): unknown {
           },
         },
       ],
-    };
-  }
-  if (tag === WS_METHODS.vcsListRefs) {
-    return {
-      isRepo: true,
-      hasPrimaryRemote: true,
-      nextCursor: null,
-      totalCount: 1,
-      refs: [
-        {
-          name: "main",
-          current: true,
-          isDefault: true,
-          worktreePath: null,
-        },
-      ],
-    };
-  }
-  if (tag === WS_METHODS.projectsSearchEntries) {
-    return {
-      entries: [],
-      truncated: false,
     };
   }
   if (tag === WS_METHODS.shellOpenInEditor) {

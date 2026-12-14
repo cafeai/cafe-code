@@ -299,7 +299,7 @@ it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGeneration", (it) => {
           {
             output: encodeJsonText({
               type: "result",
-              structured_output: { title: "Helper title", branch: "helper-branch" },
+              structured_output: { title: "Helper title" },
               modelUsage: {
                 "claude-haiku-4-5": {
                   inputTokens: 10,
@@ -314,7 +314,7 @@ it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGeneration", (it) => {
             stderr: exitCode === 1 ? "provider failed" : "",
           },
           (generation) =>
-            generation.generateThreadMetadata({
+            generation.generateThreadTitle({
               cwd: process.cwd(),
               message: "Task seed",
               modelSelection: createModelSelection(
@@ -372,8 +372,7 @@ it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGeneration", (it) => {
       {
         output: JSON.stringify({
           structured_output: {
-            subject: "Add important change",
-            body: "",
+            title: "Add important change",
           },
         }),
         argsMustContain: '--settings {"alwaysThinkingEnabled":false}',
@@ -381,11 +380,9 @@ it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGeneration", (it) => {
       },
       (textGeneration) =>
         Effect.gen(function* () {
-          const generated = yield* textGeneration.generateCommitMessage({
+          const generated = yield* textGeneration.generateThreadTitle({
             cwd: process.cwd(),
-            branch: "feature/claude-effect",
-            stagedSummary: "M README.md",
-            stagedPatch: "diff --git a/README.md b/README.md",
+            message: "Add important change",
             modelSelection: {
               ...createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-haiku-4-5", [
                 { id: "thinking", value: false },
@@ -394,7 +391,7 @@ it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGeneration", (it) => {
             },
           });
 
-          expect(generated.subject).toBe("Add important change");
+          expect(generated.title).toBe("Add important change");
         }),
     ),
   );
@@ -405,20 +402,15 @@ it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGeneration", (it) => {
         output: JSON.stringify({
           structured_output: {
             title: "Improve orchestration flow",
-            body: "Body",
           },
         }),
         argsMustContain: '--effort max --settings {"fastMode":true}',
       },
       (textGeneration) =>
         Effect.gen(function* () {
-          const generated = yield* textGeneration.generatePrContent({
+          const generated = yield* textGeneration.generateThreadTitle({
             cwd: process.cwd(),
-            baseBranch: "main",
-            headBranch: "feature/claude-effect",
-            commitSummary: "Improve orchestration",
-            diffSummary: "1 file changed",
-            diffPatch: "diff --git a/README.md b/README.md",
+            message: "Improve orchestration flow",
             modelSelection: {
               ...createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-opus-5", [
                 { id: "effort", value: "max" },
@@ -463,29 +455,6 @@ it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGeneration", (it) => {
         ),
     );
   }
-
-  it.effect("generates both first-turn labels from one Claude structured response", () =>
-    withFakeClaudeEnv(
-      {
-        output: JSON.stringify({
-          structured_output: { title: '  "Safer reconnect"  ', branch: "  Feat/Reconnect  " },
-        }),
-        stdinMustContain: "Return a JSON object with keys: title, branch.",
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateThreadMetadata({
-            cwd: process.cwd(),
-            message: "Improve reconnect reliability",
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("claudeAgent"),
-              model: "claude-sonnet-4-6",
-            },
-          });
-          expect(generated).toEqual({ title: "Safer reconnect", branch: "feat/reconnect" });
-        }),
-    ),
-  );
 
   it.effect("generates thread titles through the Claude provider", () =>
     withFakeClaudeEnv(

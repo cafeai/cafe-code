@@ -63,7 +63,6 @@ import {
 import { TextGenerationError } from "@cafecode/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { deriveServerPaths, ServerConfig } from "../../config.ts";
-import { GitWorkflowService, type GitWorkflowServiceShape } from "../../git/GitWorkflowService.ts";
 import { PersistenceSqlError } from "../../persistence/Errors.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
@@ -90,7 +89,6 @@ import {
 } from "../../providerDaemon/RemoteProviderService.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { TextGeneration, type TextGenerationShape } from "../../textGeneration/TextGeneration.ts";
-import { VcsStatusBroadcaster } from "../../vcs/VcsStatusBroadcaster.ts";
 import {
   buildCodexTransientFailureMarkerPayload,
   codexRecoveryConversationCommitment,
@@ -494,55 +492,10 @@ describe("ProviderCommandReactor", () => {
         }
       }),
     );
-    const renameBranch = vi.fn((input: unknown) =>
-      Effect.succeed({
-        branch:
-          typeof input === "object" &&
-          input !== null &&
-          "newBranch" in input &&
-          typeof input.newBranch === "string"
-            ? input.newBranch
-            : "renamed-branch",
-      }),
-    );
-    const refreshStatus = vi.fn((_: string) =>
-      Effect.succeed({
-        isRepo: true,
-        hasPrimaryRemote: true,
-        isDefaultRef: false,
-        refName: "renamed-branch",
-        hasWorkingTreeChanges: false,
-        workingTree: {
-          files: [],
-          insertions: 0,
-          deletions: 0,
-        },
-        hasUpstream: true,
-        aheadCount: 0,
-        behindCount: 0,
-        pr: null,
-      }),
-    );
-    const generateBranchName = vi.fn<TextGenerationShape["generateBranchName"]>((_) =>
-      Effect.fail(
-        new TextGenerationError({
-          operation: "generateBranchName",
-          detail: "disabled in test harness",
-        }),
-      ),
-    );
     const generateThreadTitle = vi.fn<TextGenerationShape["generateThreadTitle"]>((_) =>
       Effect.fail(
         new TextGenerationError({
           operation: "generateThreadTitle",
-          detail: "disabled in test harness",
-        }),
-      ),
-    );
-    const generateThreadMetadata = vi.fn<TextGenerationShape["generateThreadMetadata"]>((_) =>
-      Effect.fail(
-        new TextGenerationError({
-          operation: "generateThreadMetadata",
           detail: "disabled in test harness",
         }),
       ),
@@ -875,24 +828,8 @@ describe("ProviderCommandReactor", () => {
         }),
       ),
       Layer.provideMerge(
-        Layer.mock(GitWorkflowService)({
-          renameBranch,
-        } satisfies Partial<GitWorkflowServiceShape>),
-      ),
-      Layer.provideMerge(
-        Layer.succeed(VcsStatusBroadcaster, {
-          getStatus: () => Effect.die("getStatus should not be called in this test"),
-          refreshLocalStatus: () =>
-            Effect.die("refreshLocalStatus should not be called in this test"),
-          refreshStatus,
-          streamStatus: () => Stream.die("streamStatus should not be called in this test"),
-        }),
-      ),
-      Layer.provideMerge(
         Layer.mock(TextGeneration, {
-          generateBranchName,
           generateThreadTitle,
-          generateThreadMetadata,
         }),
       ),
       Layer.provideMerge(
@@ -1229,11 +1166,7 @@ describe("ProviderCommandReactor", () => {
       listSessions,
       getBinding,
       stopSession,
-      renameBranch,
-      refreshStatus,
-      generateBranchName,
       generateThreadTitle,
-      generateThreadMetadata,
       runtimeSessions,
       recoveryTransitions,
       durableProviderBindings,
@@ -1362,7 +1295,7 @@ describe("ProviderCommandReactor", () => {
           turn_id: "turn-1",
           attempt_at: expect.any(String),
         });
-        expect(harness.generateThreadMetadata).not.toHaveBeenCalled();
+        expect(harness.generateThreadTitle).not.toHaveBeenCalled();
       },
     );
 
@@ -4303,8 +4236,6 @@ describe("ProviderCommandReactor", () => {
     expect(fs.statSync(request.cwd).isDirectory()).toBe(true);
     expect((await harness.readModel()).projects).toEqual([]);
     expect((await harness.readThreadDetail(threadId))?.projectId).toBeNull();
-    expect(harness.renameBranch).not.toHaveBeenCalled();
-    expect(harness.generateBranchName).not.toHaveBeenCalled();
   });
 
   it.each(["detach", "revoke-roots"] as const)(
@@ -7630,7 +7561,6 @@ describe("ProviderCommandReactor", () => {
       operationId: command.commandId,
     });
     expect(harness.sendTurn).not.toHaveBeenCalled();
-    expect(harness.generateThreadMetadata).not.toHaveBeenCalled();
   });
 
   it("rejects compaction during active turns and for a different provider instance", async () => {
@@ -9721,229 +9651,40 @@ describe("ProviderCommandReactor", () => {
     expect(thread?.title).toBe("Reconnect spinner resume bug");
   });
 
-  it.each(metadataHelperSelectionCases)(
-    "generates a worktree branch name using $name for the first turn",
-    async ({ settingsOverride, expected }) => {
-      const harness = await createHarness(settingsOverride);
-      const now = "2026-01-01T00:00:00.000Z";
-
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.meta.update",
-          commandId: CommandId.make("cmd-thread-branch"),
-          threadId: ThreadId.make("thread-1"),
-          title: "Keep this custom title",
-          branch: "t3code/1234abcd",
-          worktreePath: "/tmp/provider-project-worktree",
-        }),
-      );
-
-      harness.generateBranchName.mockImplementation((input: unknown) =>
-        Effect.succeed({
-          branch:
-            typeof input === "object" &&
-            input !== null &&
-            "modelSelection" in input &&
-            typeof input.modelSelection === "object" &&
-            input.modelSelection !== null &&
-            "model" in input.modelSelection &&
-            typeof input.modelSelection.model === "string"
-              ? `feature/${input.modelSelection.model}`
-              : "feature/generated",
-        }),
-      );
-
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make("cmd-turn-start-branch-model"),
-          threadId: ThreadId.make("thread-1"),
-          message: {
-            messageId: asMessageId("user-message-branch-model"),
-            role: "user",
-            text: "Add a safer reconnect backoff.",
-            attachments: [],
-          },
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          runtimeMode: "full-access",
-          createdAt: now,
-        }),
-      );
-
-      await waitFor(() => harness.generateBranchName.mock.calls.length === 1);
-      await waitFor(() => harness.refreshStatus.mock.calls.length === 1);
-      expect(harness.generateBranchName.mock.calls[0]?.[0]).toMatchObject({
-        message: "Add a safer reconnect backoff.",
-      });
-      expect(harness.generateBranchName.mock.calls[0]?.[0].modelSelection).toEqual(expected);
-      expect(harness.refreshStatus.mock.calls[0]?.[0]).toBe("/tmp/provider-project-worktree");
-      // The branch write proves this detached metadata lane ran. Preserve a
-      // custom title without assuming that a separate main-turn send proves
-      // the title-eligibility guard has already been evaluated.
-      expect((await harness.readModel()).threads[0]?.title).toBe("Keep this custom title");
-      expect(harness.generateThreadTitle).not.toHaveBeenCalled();
-      expect(harness.generateThreadMetadata).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(metadataHelperSelectionCases)(
-    "generates and applies first-turn title and branch using $name with one deduplicated request",
-    async ({ settingsOverride, expected }) => {
-      const harness = await createHarness(settingsOverride);
-      harness.generateThreadMetadata.mockReturnValue(
-        Effect.succeed({ title: "Safer reconnect backoff", branch: "safer-reconnect" }),
-      );
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.meta.update",
-          commandId: CommandId.make("cmd-combined-metadata-setup"),
-          threadId: ThreadId.make("thread-1"),
-          title: "New thread",
-          branch: "t3code/1234abcd",
-          worktreePath: "/tmp/provider-project-worktree",
-        }),
-      );
-      const command = {
-        type: "thread.turn.start" as const,
-        commandId: CommandId.make("cmd-combined-metadata-turn"),
-        threadId: ThreadId.make("thread-1"),
-        message: {
-          messageId: asMessageId("combined-metadata-message"),
-          role: "user" as const,
-          text: "Add a safer reconnect backoff.",
-          attachments: [],
-        },
-        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-        runtimeMode: "full-access" as const,
-        createdAt: "2026-01-01T00:00:00.000Z",
-      };
-      await Effect.runPromise(harness.engine.dispatch(command));
-      await Effect.runPromise(harness.engine.dispatch(command));
-      await waitFor(() => harness.refreshStatus.mock.calls.length === 1);
-      await waitFor(
-        async () => (await harness.readModel()).threads[0]?.title === "Safer reconnect backoff",
-      );
-      // Metadata and main-turn delivery are independent fibers. Observing the
-      // label writes does not establish that the main provider send ran yet.
-      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
-      expect(harness.generateThreadMetadata).toHaveBeenCalledTimes(1);
-      expect(harness.generateThreadMetadata.mock.calls[0]?.[0]).toMatchObject({
-        cwd: "/tmp/provider-project-worktree",
-        message: "Add a safer reconnect backoff.",
-      });
-      expect(harness.generateThreadMetadata.mock.calls[0]?.[0].modelSelection).toEqual(expected);
-      expect(harness.generateBranchName).not.toHaveBeenCalled();
-      expect(harness.generateThreadTitle).not.toHaveBeenCalled();
-      expect(harness.renameBranch).toHaveBeenCalledTimes(1);
-      expect(harness.sendTurn).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it.each(["title", "branch", "rename-failure"] as const)(
-    "applies combined metadata independently after %s changes during generation",
-    async (changed) => {
-      const harness = await createHarness();
-      const generation = Effect.runSync(Deferred.make<{ title: string; branch: string }>());
-      harness.generateThreadMetadata.mockReturnValue(Deferred.await(generation));
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.meta.update",
-          commandId: CommandId.make("cmd-pending-metadata-setup"),
-          threadId: ThreadId.make("thread-1"),
-          title: "New thread",
-          branch: "t3code/1234abcd",
-          worktreePath: "/tmp/provider-project-worktree",
-        }),
-      );
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make("cmd-pending-metadata-turn"),
-          threadId: ThreadId.make("thread-1"),
-          message: {
-            messageId: asMessageId("pending-metadata-message"),
-            role: "user",
-            text: "Add a safer reconnect backoff.",
-            attachments: [],
-          },
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          runtimeMode: "full-access",
-          createdAt: "2026-01-01T00:00:00.000Z",
-        }),
-      );
-      await waitFor(() => harness.generateThreadMetadata.mock.calls.length === 1);
-      if (changed === "rename-failure") {
-        harness.renameBranch.mockReturnValue(Effect.die("Simulated Git rename failure"));
-      } else {
-        await Effect.runPromise(
-          harness.engine.dispatch({
-            type: "thread.meta.update",
-            commandId: CommandId.make("cmd-pending-metadata-user-edit"),
-            threadId: ThreadId.make("thread-1"),
-            ...(changed === "title" ? { title: "User title" } : { branch: "user-branch" }),
-          }),
-        );
-      }
-      await Effect.runPromise(
-        Deferred.succeed(generation, {
-          title: "Generated title",
-          branch: "generated-branch",
-        }),
-      );
-      if (changed === "title") {
-        await waitFor(() => harness.refreshStatus.mock.calls.length === 1);
-      } else {
-        await waitFor(
-          async () => (await harness.readModel()).threads[0]?.title === "Generated title",
-        );
-      }
-      const thread = (await harness.readModel()).threads[0];
-      expect(thread?.title).toBe(changed === "title" ? "User title" : "Generated title");
-      if (changed === "branch") {
-        expect(thread?.branch).toBe("user-branch");
-        expect(harness.renameBranch).not.toHaveBeenCalled();
-      }
-      expect(harness.generateBranchName).not.toHaveBeenCalled();
-      expect(harness.generateThreadTitle).not.toHaveBeenCalled();
-    },
-  );
-
-  it("keeps the main turn running when combined metadata generation fails without paid retries", async () => {
+  it("keeps the main turn running when title generation fails without paid retries", async () => {
     const logMessages: unknown[] = [];
     const harness = await createHarness({ logMessages });
-    const metadataFailureLog = "provider command reactor failed to generate first-turn metadata";
-    const releaseMetadata = Effect.runSync(Deferred.make<void>());
-    const metadataSettled = Effect.runSync(Deferred.make<void>());
-    harness.generateThreadMetadata.mockReturnValue(
-      Deferred.await(releaseMetadata).pipe(
+    const titleFailureLog = "provider command reactor failed to generate or rename thread title";
+    const releaseTitle = Effect.runSync(Deferred.make<void>());
+    const titleSettled = Effect.runSync(Deferred.make<void>());
+    harness.generateThreadTitle.mockReturnValue(
+      Deferred.await(releaseTitle).pipe(
         Effect.andThen(
           Effect.fail(
             new TextGenerationError({
-              operation: "generateThreadMetadata",
-              detail: "controlled metadata failure",
+              operation: "generateThreadTitle",
+              detail: "controlled title failure",
             }),
           ),
         ),
-        Effect.ensuring(Deferred.succeed(metadataSettled, undefined)),
+        Effect.ensuring(Deferred.succeed(titleSettled, undefined)),
       ),
     );
     await Effect.runPromise(
       harness.engine.dispatch({
         type: "thread.meta.update",
-        commandId: CommandId.make("cmd-failed-metadata-setup"),
+        commandId: CommandId.make("cmd-failed-title-setup"),
         threadId: ThreadId.make("thread-1"),
         title: "New thread",
-        branch: "t3code/1234abcd",
-        worktreePath: "/tmp/provider-project-worktree",
       }),
     );
     await Effect.runPromise(
       harness.engine.dispatch({
         type: "thread.turn.start",
-        commandId: CommandId.make("cmd-failed-metadata-turn"),
+        commandId: CommandId.make("cmd-failed-title-turn"),
         threadId: ThreadId.make("thread-1"),
         message: {
-          messageId: asMessageId("failed-metadata-message"),
+          messageId: asMessageId("failed-title-message"),
           role: "user",
           text: "Add a safer reconnect backoff.",
           attachments: [],
@@ -9953,44 +9694,31 @@ describe("ProviderCommandReactor", () => {
         createdAt: "2026-01-01T00:00:00.000Z",
       }),
     );
-    // Wait for each independent lane explicitly. A main-turn ACK must not be
-    // used as evidence that the detached metadata fiber has even started.
-    await waitFor(() => harness.generateThreadMetadata.mock.calls.length === 1);
+    await waitFor(() => harness.generateThreadTitle.mock.calls.length === 1);
     await waitFor(async () => {
       const thread = (await harness.readModel()).threads[0];
       return harness.sendTurn.mock.calls.length === 1 && thread?.session?.status === "running";
     });
-    expect(await Effect.runPromise(Deferred.isDone(metadataSettled))).toBe(false);
-    expect(harness.renameBranch).not.toHaveBeenCalled();
+    expect(await Effect.runPromise(Deferred.isDone(titleSettled))).toBe(false);
 
-    // The main turn has already reached Running while metadata is deliberately
-    // blocked. Release one known failure, then assert it neither retries paid
-    // helper work nor demotes that live turn before testing the next user send.
-    await Effect.runPromise(Deferred.succeed(releaseMetadata, undefined));
-    await Effect.runPromise(Deferred.await(metadataSettled));
-    // The helper effect's finalizer alone runs before its caller handles the
-    // failure. Observe that caller's fixed failure log too, so the assertions
-    // cannot race a not-yet-executed catch/fallback branch in the detached lane.
-    await waitFor(() => logMessages.includes(metadataFailureLog));
-    expect(harness.generateThreadMetadata).toHaveBeenCalledTimes(1);
-    expect(harness.generateBranchName).not.toHaveBeenCalled();
-    expect(harness.generateThreadTitle).not.toHaveBeenCalled();
-    expect(harness.renameBranch).not.toHaveBeenCalled();
+    await Effect.runPromise(Deferred.succeed(releaseTitle, undefined));
+    await Effect.runPromise(Deferred.await(titleSettled));
+    await waitFor(() => logMessages.includes(titleFailureLog));
+    expect(harness.generateThreadTitle).toHaveBeenCalledTimes(1);
     const thread = (await harness.readModel()).threads[0];
     expect(thread?.session?.status).toBe("running");
     expect(thread?.title).toBe("New thread");
-    expect(thread?.branch).toBe("t3code/1234abcd");
 
-    // Failure leaves both labels eligible, but a later user turn must still
+    // Failure leaves title eligible, but a later user turn must still
     // respect the first-message admission guard instead of retrying inference.
     await harness.markThreadReady();
     await Effect.runPromise(
       harness.engine.dispatch({
         type: "thread.turn.start",
-        commandId: CommandId.make("cmd-metadata-second-turn"),
+        commandId: CommandId.make("cmd-title-second-turn"),
         threadId: ThreadId.make("thread-1"),
         message: {
-          messageId: asMessageId("metadata-second-message"),
+          messageId: asMessageId("title-second-message"),
           role: "user",
           text: "Also check the reconnect timeout.",
           attachments: [],
@@ -10001,10 +9729,8 @@ describe("ProviderCommandReactor", () => {
       }),
     );
     await waitFor(() => harness.sendTurn.mock.calls.length === 2);
-    expect(harness.generateThreadMetadata).toHaveBeenCalledTimes(1);
-    expect(logMessages.filter((message) => message === metadataFailureLog)).toHaveLength(1);
-    expect(harness.generateBranchName).not.toHaveBeenCalled();
-    expect(harness.generateThreadTitle).not.toHaveBeenCalled();
+    expect(harness.generateThreadTitle).toHaveBeenCalledTimes(1);
+    expect(logMessages.filter((message) => message === titleFailureLog)).toHaveLength(1);
   });
 
   it("forwards provider model options through session start and turn send", async () => {
@@ -15220,89 +14946,6 @@ describe("ProviderCommandReactor", () => {
       turnId,
       state: "completed",
     });
-  });
-
-  it("skips worktree branch metadata update when thread moves mid-rename", async () => {
-    const harness = await createHarness();
-    const now = "2026-01-01T00:00:00.000Z";
-    const threadId = ThreadId.make("thread-1");
-    const renameEntered = Effect.runSync(Deferred.make<void>());
-    const releaseRename = Effect.runSync(Deferred.make<void>());
-
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "project.create",
-        commandId: CommandId.make("cmd-rename-race-project-2"),
-        projectId: asProjectId("project-2"),
-        title: "Destination Project",
-        workspaceRoot: "/tmp/provider-project-2",
-        defaultModelSelection: {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5-codex",
-        },
-        createdAt: now,
-      }),
-    );
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.meta.update",
-        commandId: CommandId.make("cmd-rename-race-setup"),
-        threadId,
-        title: "New thread",
-        branch: "t3code/1234abcd",
-        worktreePath: "/tmp/provider-project-worktree",
-      }),
-    );
-
-    harness.generateThreadMetadata.mockReturnValue(
-      Effect.succeed({ title: "Generated title", branch: "generated-branch" }),
-    );
-    harness.renameBranch.mockImplementation(() =>
-      Deferred.succeed(renameEntered, undefined).pipe(
-        Effect.andThen(Deferred.await(releaseRename)),
-        Effect.as({ branch: "t3code/generated-branch" }),
-      ),
-    );
-
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.turn.start",
-        commandId: CommandId.make("cmd-rename-race-turn"),
-        threadId,
-        message: {
-          messageId: asMessageId("msg-rename-race"),
-          role: "user",
-          text: "Start work in worktree",
-          attachments: [],
-        },
-        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-        runtimeMode: "full-access",
-        createdAt: now,
-      }),
-    );
-
-    await Effect.runPromise(Deferred.await(renameEntered));
-
-    // User moves the thread to project-2 while git renameBranch is still in flight.
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.meta.update",
-        commandId: CommandId.make("cmd-rename-race-move"),
-        threadId,
-        projectId: asProjectId("project-2"),
-      }),
-    );
-
-    await Effect.runPromise(Deferred.succeed(releaseRename, undefined));
-    // Title generation runs concurrently after generateThreadMetadata settles; wait for title or drain.
-    await waitFor(async () => (await harness.readModel()).threads[0]?.title === "Generated title");
-    await harness.drain();
-
-    const movedThread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
-    expect(movedThread?.projectId).toBe("project-2");
-    expect(movedThread?.branch).toBeNull();
-    expect(movedThread?.worktreePath).toBeNull();
-    expect(harness.refreshStatus).not.toHaveBeenCalled();
   });
 
   it("binds request epoch and pending_message_id when promoting a post-move steer to next turn", async () => {

@@ -21,7 +21,6 @@ const mocks = vi.hoisted(() => ({
   delete: vi.fn(),
   trash: vi.fn(),
   rename: vi.fn(),
-  gitStatus: vi.fn(),
   duplicate: vi.fn(),
   deleteGroup: vi.fn(),
   showMenu: vi.fn(),
@@ -64,10 +63,6 @@ vi.mock("../../hooks/useSettings", async () => {
     useUpdateSettings: () => ({ updateSettings: vi.fn() }),
   };
 });
-vi.mock("../../lib/gitStatusState", () => ({
-  useGitStatus: mocks.gitStatus,
-  resetGitStatusStateForTests: vi.fn(),
-}));
 
 const environmentId = EnvironmentId.make("large-sidebar-fixture");
 const LARGE_COUNT = 108;
@@ -176,7 +171,6 @@ beforeEach(async () => {
   mocks.delete.mockReset().mockResolvedValue(undefined);
   mocks.trash.mockReset().mockResolvedValue(undefined);
   mocks.rename.mockReset().mockResolvedValue(undefined);
-  mocks.gitStatus.mockReset().mockReturnValue({ data: null });
   mocks.duplicate.mockReset().mockResolvedValue(undefined);
   mocks.showMenu.mockReset().mockResolvedValue(undefined);
   mocks.copyText.mockReset().mockResolvedValue(undefined);

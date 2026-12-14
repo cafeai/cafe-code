@@ -1,7 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
+import { ChildProcessSpawner } from "effect/unstable/process";
 
 import * as GitLabCli from "./GitLabCli.ts";
 import * as GitLabSourceControlProvider from "./GitLabSourceControlProvider.ts";
@@ -12,98 +12,57 @@ function makeProvider(gitlab: Partial<GitLabCli.GitLabCliShape>) {
   );
 }
 
-it.effect("maps GitLab MR summaries into provider-neutral change requests", () =>
+it.effect("looks up repository clone URLs via GitLab CLI", () =>
   Effect.gen(function* () {
+    const expected = {
+      nameWithOwner: "cafeai/cafe-code",
+      url: "https://gitlab.com/cafeai/cafe-code",
+      sshUrl: "git@gitlab.com:cafeai/cafe-code.git",
+    };
     const provider = yield* makeProvider({
-      getMergeRequest: () =>
-        Effect.succeed({
-          number: 42,
-          title: "Add GitLab provider",
-          url: "https://gitlab.com/cafeai/cafe-code/-/merge_requests/42",
-          baseRefName: "main",
-          headRefName: "feature/source-control",
-          state: "open",
-          isCrossRepository: true,
-          headRepositoryNameWithOwner: "fork/t3code",
-          headRepositoryOwnerLogin: "fork",
-        }),
+      getRepositoryCloneUrls: () => Effect.succeed(expected),
     });
 
-    const changeRequest = yield* provider.getChangeRequest({
+    const result = yield* provider.getRepositoryCloneUrls({
       cwd: "/repo",
-      reference: "42",
+      repository: "cafeai/cafe-code",
     });
 
-    assert.deepStrictEqual(changeRequest, {
-      provider: "gitlab",
-      number: 42,
-      title: "Add GitLab provider",
-      url: "https://gitlab.com/cafeai/cafe-code/-/merge_requests/42",
-      baseRefName: "main",
-      headRefName: "feature/source-control",
-      state: "open",
-      updatedAt: Option.none(),
-      isCrossRepository: true,
-      headRepositoryNameWithOwner: "fork/t3code",
-      headRepositoryOwnerLogin: "fork",
-    });
+    assert.deepStrictEqual(result, expected);
   }),
 );
 
-it.effect("lists GitLab MRs through provider-neutral input names", () =>
+it.effect("maps GitLab CLI errors into SourceControlProviderError", () =>
   Effect.gen(function* () {
-    let listInput: Parameters<GitLabCli.GitLabCliShape["listMergeRequests"]>[0] | null = null;
     const provider = yield* makeProvider({
-      listMergeRequests: (input) => {
-        listInput = input;
-        return Effect.succeed([]);
-      },
+      getRepositoryCloneUrls: () =>
+        Effect.fail(
+          new GitLabCli.GitLabCliError({
+            operation: "getRepositoryCloneUrls",
+            detail: "Repository not found.",
+          }),
+        ),
     });
 
-    yield* provider.listChangeRequests({
-      cwd: "/repo",
-      headSelector: "feature/provider",
-      state: "all",
-      limit: 10,
-    });
+    const error = yield* provider
+      .getRepositoryCloneUrls({
+        cwd: "/repo",
+        repository: "cafeai/missing",
+      })
+      .pipe(Effect.flip);
 
-    assert.deepStrictEqual(listInput, {
-      cwd: "/repo",
-      headSelector: "feature/provider",
-      state: "all",
-      limit: 10,
-    });
+    assert.strictEqual(error.provider, "gitlab");
+    assert.strictEqual(error.operation, "getRepositoryCloneUrls");
+    assert.strictEqual(error.detail, "Repository not found.");
   }),
 );
 
-it.effect("creates GitLab MRs through provider-neutral input names", () =>
-  Effect.gen(function* () {
-    let createInput: Parameters<GitLabCli.GitLabCliShape["createMergeRequest"]>[0] | null = null;
-    const provider = yield* makeProvider({
-      createMergeRequest: (input) => {
-        createInput = input;
-        return Effect.void;
-      },
-    });
+it("parses unauthenticated GitLab CLI status", () => {
+  const auth = GitLabSourceControlProvider.discovery.parseAuth({
+    stdout: "",
+    stderr: "No token found for gitlab.com",
+    exitCode: ChildProcessSpawner.ExitCode(1),
+  });
 
-    yield* provider.createChangeRequest({
-      cwd: "/repo",
-      baseRefName: "main",
-      headSelector: "owner:feature/provider",
-      title: "Provider MR",
-      bodyFile: "/tmp/body.md",
-    });
-
-    assert.deepStrictEqual(createInput, {
-      cwd: "/repo",
-      baseBranch: "main",
-      headSelector: "owner:feature/provider",
-      source: {
-        owner: "owner",
-        refName: "feature/provider",
-      },
-      title: "Provider MR",
-      bodyFile: "/tmp/body.md",
-    });
-  }),
-);
+  assert.strictEqual(auth.status, "unauthenticated");
+});

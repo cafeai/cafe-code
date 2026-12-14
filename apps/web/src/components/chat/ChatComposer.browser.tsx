@@ -357,7 +357,6 @@ async function mountComposer(
     phase: "ready",
     isConnecting: false,
     isSendBusy: false,
-    isPreparingWorktree: false,
     environmentUnavailable: null,
     activePendingApproval: null,
     pendingApprovals: [],

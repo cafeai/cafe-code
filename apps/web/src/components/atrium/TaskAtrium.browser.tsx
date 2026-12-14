@@ -352,10 +352,6 @@ vi.mock("../../environments/runtime/service", () => ({
   retainThreadDetailSubscription: atriumHarness.retainThreadDetailSubscription,
 }));
 
-// Card status reuses the sidebar's ThreadStatusLabel; its module also hosts
-// git-status row helpers whose transport is irrelevant to this fixture.
-vi.mock("../../lib/gitStatusState", () => ({ useGitStatus: () => ({ data: null }) }));
-
 vi.mock("../stats/useUsageCostSummary", () => ({
   useUsageCostSummary: () => atriumHarness.usage,
 }));

@@ -35,7 +35,6 @@ import {
 } from "~/composerDraftStore";
 import { ensureLocalApi } from "~/localApi";
 import { deriveOrchestrationBatchEffects } from "~/orchestrationEventEffects";
-import { projectQueryKeys } from "~/lib/projectReactQuery";
 import { providerQueryKeys } from "~/lib/providerReactQuery";
 import { fetchSessionState, getPrimaryKnownEnvironment } from "../primary";
 import {
@@ -2443,7 +2442,6 @@ export function startEnvironmentConnectionService(queryClient: QueryClient): () 
       }
       needsProviderInvalidation = false;
       void queryClient.invalidateQueries({ queryKey: providerQueryKeys.all });
-      void queryClient.invalidateQueries({ queryKey: projectQueryKeys.all });
     },
     {
       wait: 100,

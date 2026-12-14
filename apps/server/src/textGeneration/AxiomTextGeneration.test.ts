@@ -71,21 +71,19 @@ it.effect(
         options: [{ id: "thinkingLevel", value: "high" }],
       };
       expect(
-        yield* helpers.generateThreadMetadata({
+        yield* helpers.generateThreadTitle({
           cwd: process.cwd(),
           message: "Fixture task",
           modelSelection,
         }),
-      ).toEqual({ title: "Fixture title", branch: "fixture-branch" });
+      ).toEqual({ title: "Fixture title" });
       expect(
-        yield* helpers.generateCommitMessage({
+        yield* helpers.generateThreadTitle({
           cwd: process.cwd(),
-          branch: "feat/fixture",
-          stagedSummary: "Fixture",
-          stagedPatch: "Fixture diff",
+          message: "Second fixture task",
           modelSelection,
         }),
-      ).toEqual({ subject: "feat(fixture): add example", body: "Fixture body" });
+      ).toEqual({ title: "Fixture title" });
       expect(accounting).toHaveLength(2);
       expect(accounting[0]?.models[0]?.reportedCostMicrousd).toBe("123456");
       expect(accounting[0]?.scopeId).not.toBe(accounting[1]?.scopeId);

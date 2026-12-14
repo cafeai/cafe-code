@@ -945,12 +945,6 @@ it.effect("accepts first-send bootstrap metadata and discards retired computer-u
           worktreePath: null,
           createdAt: "2026-01-01T00:00:00.000Z",
         },
-        prepareWorktree: {
-          projectCwd: "/tmp/workspace",
-          baseBranch: "main",
-          branch: "t3code/example",
-        },
-        runSetupScript: true,
       },
       createdAt: "2026-01-01T00:00:00.000Z",
     });
@@ -959,8 +953,6 @@ it.effect("accepts first-send bootstrap metadata and discards retired computer-u
     assert.strictEqual(thread.projectId, "project-1");
     assert.strictEqual(Object.hasOwn(thread, "computerUseEnabled"), false);
     assert.strictEqual(Object.hasOwn(thread, "computerUseRevision"), false);
-    assert.strictEqual(parsed.bootstrap?.prepareWorktree?.baseBranch, "main");
-    assert.strictEqual(parsed.bootstrap?.runSetupScript, true);
   }),
 );
 

@@ -17,7 +17,6 @@ interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadTitle: string;
   activeProjectName: string | undefined;
-  isGitRepo: boolean;
   openInCwd: string | null;
   keybindings: ResolvedKeybindingsConfig;
   availableEditors: ReadonlyArray<EditorId>;
@@ -43,15 +42,12 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadTitle,
   activeProjectName,
-  isGitRepo,
   openInCwd,
   keybindings,
   availableEditors,
   terminal,
   compact = false,
 }: ChatHeaderProps) {
-  const uiLocale = useUiLocale();
-
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const localShellCapabilities = getLocalShellCapabilities();
   const showOpenInPicker = shouldShowOpenInPicker({
@@ -101,14 +97,6 @@ export const ChatHeader = memo(function ChatHeader({
             className="min-w-0 shrink overflow-hidden font-normal text-muted-foreground max-md:px-1.5 max-md:py-0 max-md:text-2xs"
           >
             <span className="min-w-0 truncate">{activeProjectName}</span>
-          </Badge>
-        )}
-        {activeProjectName && !isGitRepo && (
-          <Badge
-            variant="outline"
-            className="shrink-0 text-2xs text-status-attention-foreground sm:text-2xs"
-          >
-            {uiText("No Git", undefined, undefined, uiLocale)}
           </Badge>
         )}
       </div>

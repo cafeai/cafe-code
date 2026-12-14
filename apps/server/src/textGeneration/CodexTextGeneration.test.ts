@@ -636,12 +636,12 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
         });
         const result = yield* withFakeCodexSpawner(
           {
-            output: encodeJsonText({ title: "Helper title", branch: "helper-branch" }),
+            output: encodeJsonText({ title: "Helper title" }),
             stdout: `${encodeJsonText({ type: "item.completed", item: { text: "private generated text" } })}\n${terminal}\n${terminal}\n`,
             exitCode,
           },
           (generation) =>
-            generation.generateThreadMetadata({
+            generation.generateThreadTitle({
               cwd: process.cwd(),
               message: "Task seed",
               modelSelection: DEFAULT_TEST_MODEL_SELECTION,
@@ -688,53 +688,21 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
     }).pipe(Effect.provide(AuxiliaryUsageLive)),
   );
 
-  it.effect("generates and sanitizes commit messages without branch by default", () =>
-    withFakeCodexCli(
-      {
-        output: JSON.stringify({
-          subject:
-            "  Add important change to the system with too much detail and a trailing period.\nsecondary line",
-          body: "\n- added migration\n- updated tests\n",
-        }),
-        stdinMustNotContain: "branch must be a short semantic git branch fragment",
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateCommitMessage({
-            cwd: process.cwd(),
-            branch: "feature/codex-effect",
-            stagedSummary: "M README.md",
-            stagedPatch: "diff --git a/README.md b/README.md",
-            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
-          });
-
-          expect(generated.subject.length).toBeLessThanOrEqual(72);
-          expect(generated.subject.endsWith(".")).toBe(false);
-          expect(generated.body).toBe("- added migration\n- updated tests");
-          expect(generated.branch).toBeUndefined();
-        }),
-    ),
-  );
-
   it.effect(
     "forwards codex fast mode and non-default reasoning effort into codex exec config",
     () =>
       withFakeCodexSpawner(
         {
           output: JSON.stringify({
-            subject: "Add important change",
-            body: "",
+            title: "Add important change",
           }),
           requireFastServiceTier: true,
           requireReasoningEffort: "xhigh",
-          stdinMustNotContain: "branch must be a short semantic git branch fragment",
         },
         (textGeneration) =>
-          textGeneration.generateCommitMessage({
+          textGeneration.generateThreadTitle({
             cwd: process.cwd(),
-            branch: "feature/codex-effect",
-            stagedSummary: "M README.md",
-            stagedPatch: "diff --git a/README.md b/README.md",
+            message: "Add important change",
             modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.4", [
               { id: "reasoningEffort", value: "xhigh" },
               { id: "fastMode", value: true },
@@ -829,8 +797,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
     withFakeCodexSpawner(
       {
         output: JSON.stringify({
-          subject: "Add important change",
-          body: "",
+          title: "Add important change",
         }),
         requireReasoningEffort: "medium",
         inspectCommand: (command) => {
@@ -838,27 +805,22 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
         },
       },
       (textGeneration) =>
-        textGeneration.generateCommitMessage({
+        textGeneration.generateThreadTitle({
           cwd: process.cwd(),
-          branch: "feature/codex-effect",
-          stagedSummary: "M README.md",
-          stagedPatch: "diff --git a/README.md b/README.md",
+          message: "Add important change",
           modelSelection: DEFAULT_TEST_MODEL_SELECTION,
         }),
     ),
   );
 
-  for (const operation of [
-    "generateThreadTitle",
-    "generateBranchName",
-    "generateThreadMetadata",
-  ] as const) {
-    it.effect(`dispatches Sol 6.1 Medium defaults for ${operation} in one helper request`, () =>
+  it.effect(
+    "dispatches Sol 6.1 Medium defaults for generateThreadTitle in one helper request",
+    () =>
       Effect.gen(function* () {
         let requests = 0;
         yield* withFakeCodexSpawner(
           {
-            output: encodeJsonText({ title: "Helper title", branch: "helper-branch" }),
+            output: encodeJsonText({ title: "Helper title" }),
             requireReasoningEffort: "medium",
             expectedServiceTier: "default",
             inspectCommand: (command) => {
@@ -870,111 +832,15 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
               expect(command.args).toContain("--ephemeral");
             },
           },
-          (generation) => {
-            const result: Effect.Effect<unknown, TextGenerationError> = generation[operation]({
+          (generation) =>
+            generation.generateThreadTitle({
               cwd: process.cwd(),
               message: "Name the supplied task",
               modelSelection: DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
-            });
-            return result;
-          },
+            }),
         );
         expect(requests).toBe(1);
       }),
-    );
-  }
-
-  it.effect("generates commit message with branch when includeBranch is true", () =>
-    withFakeCodexSpawner(
-      {
-        output: JSON.stringify({
-          subject: "Add important change",
-          body: "",
-          branch: "fix/important-system-change",
-        }),
-        stdinMustContain: "branch must be a short semantic git branch fragment",
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateCommitMessage({
-            cwd: process.cwd(),
-            branch: "feature/codex-effect",
-            stagedSummary: "M README.md",
-            stagedPatch: "diff --git a/README.md b/README.md",
-            includeBranch: true,
-            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
-          });
-
-          expect(generated.subject).toBe("Add important change");
-          expect(generated.branch).toBe("feature/fix/important-system-change");
-        }),
-    ),
-  );
-
-  it.effect("generates PR content and trims markdown body", () =>
-    withFakeCodexSpawner(
-      {
-        output: JSON.stringify({
-          title: "  Improve orchestration flow\nwith ignored suffix",
-          body: "\n## Summary\n- improve flow\n\n## Testing\n- yarn test\n\n",
-        }),
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generatePrContent({
-            cwd: process.cwd(),
-            baseBranch: "main",
-            headBranch: "feature/codex-effect",
-            commitSummary: "feat: improve orchestration flow",
-            diffSummary: "2 files changed",
-            diffPatch: "diff --git a/a.ts b/a.ts",
-            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
-          });
-
-          expect(generated.title).toBe("Improve orchestration flow");
-          expect(generated.body.startsWith("## Summary")).toBe(true);
-          expect(generated.body.endsWith("\n\n")).toBe(false);
-        }),
-    ),
-  );
-
-  it.effect("generates branch names and normalizes branch fragments", () =>
-    withFakeCodexSpawner(
-      {
-        output: JSON.stringify({
-          branch: "  Feat/Session  ",
-        }),
-        stdinMustNotContain: "Image attachments supplied to the model",
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateBranchName({
-            cwd: process.cwd(),
-            message: "Please update session handling.",
-            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
-          });
-
-          expect(generated.branch).toBe("feat/session");
-        }),
-    ),
-  );
-
-  it.effect("generates and sanitizes both first-turn labels in one structured response", () =>
-    withFakeCodexSpawner(
-      {
-        output: JSON.stringify({ title: '  "Safer reconnect"  ', branch: "  Feat/Reconnect  " }),
-        stdinMustContain: "Return a JSON object with keys: title, branch.",
-      },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const generated = yield* textGeneration.generateThreadMetadata({
-            cwd: process.cwd(),
-            message: "Improve reconnect reliability",
-            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
-          });
-          expect(generated).toEqual({ title: "Safer reconnect", branch: "feat/reconnect" });
-        }),
-    ),
   );
 
   it.effect("generates thread titles and trims them for sidebar use", () =>
@@ -1042,19 +908,19 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
     withFakeCodexSpawner(
       {
         output: JSON.stringify({
-          branch: "fix/session-timeout",
+          title: "Fix session timeout",
         }),
         stdinMustNotContain: "Attachment metadata:",
       },
       (textGeneration) =>
         Effect.gen(function* () {
-          const generated = yield* textGeneration.generateBranchName({
+          const generated = yield* textGeneration.generateThreadTitle({
             cwd: process.cwd(),
             message: "Fix timeout behavior.",
             modelSelection: DEFAULT_TEST_MODEL_SELECTION,
           });
 
-          expect(generated.branch).toBe("fix/session-timeout");
+          expect(generated.title).toBe("Fix session timeout");
         }),
     ),
   );
@@ -1063,7 +929,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
     withFakeCodexSpawner(
       {
         output: JSON.stringify({
-          branch: "fix/ui-regression",
+          title: "Fix UI regression",
         }),
         requireImage: true,
         stdinMustContain: "Attachment metadata:",
@@ -1078,7 +944,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
           yield* fs.makeDirectory(attachmentsDir, { recursive: true });
           yield* fs.writeFile(attachmentPath, Buffer.from("hello"));
 
-          const generated = yield* textGeneration.generateBranchName({
+          const generated = yield* textGeneration.generateThreadTitle({
             modelSelection: DEFAULT_TEST_MODEL_SELECTION,
             cwd: process.cwd(),
             message: "Fix layout bug from screenshot.",
@@ -1093,7 +959,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
             ],
           });
 
-          expect(generated.branch).toBe("fix/ui-regression");
+          expect(generated.title).toBe("Fix UI regression");
         }),
     ),
   );
@@ -1102,7 +968,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
     withFakeCodexSpawner(
       {
         output: JSON.stringify({
-          branch: "fix/ui-regression",
+          title: "Fix UI regression",
         }),
         requireImage: true,
       },
@@ -1117,7 +983,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
           yield* fs.writeFile(imagePath, Buffer.from("hello"));
 
           const generated = yield* textGeneration
-            .generateBranchName({
+            .generateThreadTitle({
               modelSelection: DEFAULT_TEST_MODEL_SELECTION,
               cwd: process.cwd(),
               message: "Fix layout bug from screenshot.",
@@ -1142,7 +1008,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
               Effect.ensuring(fs.remove(imagePath).pipe(Effect.catch(() => Effect.void))),
             );
 
-          expect(generated.branch).toBe("fix/ui-regression");
+          expect(generated.title).toBe("Fix UI regression");
         }),
     ),
   );
@@ -1151,7 +1017,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
     withFakeCodexSpawner(
       {
         output: JSON.stringify({
-          branch: "fix/ui-regression",
+          title: "Fix UI regression",
         }),
         requireImage: true,
       },
@@ -1165,7 +1031,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
           yield* fs.remove(missingPath).pipe(Effect.catch(() => Effect.void));
 
           const result = yield* textGeneration
-            .generateBranchName({
+            .generateThreadTitle({
               modelSelection: DEFAULT_TEST_MODEL_SELECTION,
               cwd: process.cwd(),
               message: "Fix layout bug from screenshot.",
@@ -1191,18 +1057,18 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
   );
 
   it.effect(
-    "fails with typed TextGenerationError when codex returns wrong branch payload shape",
+    "fails with typed TextGenerationError when codex returns wrong title payload shape",
     () =>
       withFakeCodexSpawner(
         {
           output: JSON.stringify({
-            title: "This is not a branch payload",
+            branch: "This is not a title payload",
           }),
         },
         (textGeneration) =>
           Effect.gen(function* () {
             const result = yield* textGeneration
-              .generateBranchName({
+              .generateThreadTitle({
                 cwd: process.cwd(),
                 message: "Fix websocket reconnect flake",
                 modelSelection: DEFAULT_TEST_MODEL_SELECTION,
@@ -1221,18 +1087,16 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
   it.effect("returns typed TextGenerationError when codex exits non-zero", () =>
     withFakeCodexSpawner(
       {
-        output: JSON.stringify({ subject: "ignored", body: "" }),
+        output: JSON.stringify({ title: "ignored" }),
         exitCode: 1,
         stderr: "codex execution failed",
       },
       (textGeneration) =>
         Effect.gen(function* () {
           const result = yield* textGeneration
-            .generateCommitMessage({
+            .generateThreadTitle({
               cwd: process.cwd(),
-              branch: "feature/codex-error",
-              stagedSummary: "M README.md",
-              stagedPatch: "diff --git a/README.md b/README.md",
+              message: "Trigger codex failure",
               modelSelection: DEFAULT_TEST_MODEL_SELECTION,
             })
             .pipe(Effect.result);

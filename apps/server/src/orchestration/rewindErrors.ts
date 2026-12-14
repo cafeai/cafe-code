@@ -1,9 +1,8 @@
 import * as Schema from "effect/Schema";
 import type { ProjectionRepositoryError } from "../persistence/Errors.ts";
-import type * as VcsContracts from "@cafecode/contracts/vcs";
 
 /**
- * CheckpointUnavailableError - Expected checkpoint does not exist.
+ * CheckpointUnavailableError - Expected conversation rewind boundary does not exist.
  */
 export class CheckpointUnavailableError extends Schema.TaggedErrorClass<CheckpointUnavailableError>()(
   "CheckpointUnavailableError",
@@ -20,7 +19,7 @@ export class CheckpointUnavailableError extends Schema.TaggedErrorClass<Checkpoi
 }
 
 /**
- * CheckpointInvariantError - Inconsistent provider/filesystem/catalog state.
+ * CheckpointInvariantError - Inconsistent provider/catalog state.
  */
 export class CheckpointInvariantError extends Schema.TaggedErrorClass<CheckpointInvariantError>()(
   "CheckpointInvariantError",
@@ -35,9 +34,6 @@ export class CheckpointInvariantError extends Schema.TaggedErrorClass<Checkpoint
   }
 }
 
-export type CheckpointStoreError =
-  | VcsContracts.VcsError
-  | CheckpointInvariantError
-  | CheckpointUnavailableError;
+export type CheckpointStoreError = CheckpointInvariantError | CheckpointUnavailableError;
 
 export type CheckpointServiceError = CheckpointStoreError | ProjectionRepositoryError;

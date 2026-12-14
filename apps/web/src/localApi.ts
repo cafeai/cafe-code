@@ -1,7 +1,6 @@
 import { uiText } from "@cafecode/shared/i18n";
 import type { ContextMenuItem, LocalApi } from "@cafecode/contracts";
 
-import { resetGitStatusStateForTests } from "./lib/gitStatusState";
 import { __resetClientSettingsPersistenceForTests } from "./hooks/clientSettingsState";
 import { __resetDeviceKeybindingsForTests } from "./hooks/deviceKeybindingsState";
 import { __resetDevicePreferencesForTests } from "./hooks/devicePreferencesState";
@@ -308,7 +307,6 @@ export async function __resetLocalApiForTests() {
   __resetDevicePreferencesForTests();
   __resetDeviceKeybindingsForTests();
   await resetEnvironmentServiceForTests();
-  resetGitStatusStateForTests();
   resetSourceControlDiscoveryStateForTests();
   resetRequestLatencyStateForTests();
   resetSavedEnvironmentRegistryStoreForTests();

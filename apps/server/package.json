@@ -70,7 +70,6 @@
     "@napi-rs/canvas": "1.0.8",
     "@opencode-ai/sdk": "^1.17.18",
     "@peculiar/x509": "1.14.3",
-    "@pierre/diffs": "catalog:",
     "acorn": "8.18.0",
     "effect": "catalog:",
     "electron": "43.8.4",

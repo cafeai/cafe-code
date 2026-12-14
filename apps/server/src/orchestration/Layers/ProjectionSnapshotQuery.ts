@@ -392,8 +392,8 @@ const ProjectionThreadIdLookupRowSchema = Schema.Struct({
 });
 const ProjectionThreadCheckpointContextThreadRowSchema = Schema.Struct({
   threadId: ThreadId,
-  projectId: ProjectId,
-  workspaceRoot: Schema.String,
+  projectId: Schema.NullOr(ProjectId),
+  workspaceRoot: Schema.NullOr(Schema.String),
   worktreePath: Schema.NullOr(Schema.String),
   invalidThroughTurnCount: Schema.NullOr(NonNegativeInt),
   associationSequence: Schema.NullOr(NonNegativeInt),
@@ -1679,7 +1679,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               AND request.association_sequence = fence.association_sequence
           ) AS "eligibleTurn"
         FROM projection_threads AS threads
-        INNER JOIN projection_projects AS projects
+        LEFT JOIN projection_projects AS projects
           ON projects.project_id = threads.project_id
         LEFT JOIN thread_checkpoint_workspace_fences AS fence
           ON fence.thread_id = threads.thread_id

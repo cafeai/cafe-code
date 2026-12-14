@@ -3451,6 +3451,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         sessionModelSwitch: "in-session",
         liveSteer: "supported",
         threadGoals: "supported",
+        conversationRollback: "supported",
       },
       startSession,
       sendTurn,

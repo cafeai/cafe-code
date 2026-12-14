@@ -31,11 +31,6 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
 } from "@cafecode/contracts";
 import {
-  isTemporaryWorktreeBranch,
-  LEGACY_WORKTREE_BRANCH_PREFIX,
-  WORKTREE_BRANCH_PREFIX,
-} from "@cafecode/shared/git";
-import {
   providerStartupFailureDetail,
   readProviderStartupFailureCategory,
   type ProviderStartupFailureCategory,
@@ -59,10 +54,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { makeDrainableWorker, type DrainableWorker } from "@cafecode/shared/DrainableWorker";
 
-import {
-  resolveThreadWorkspaceCwd,
-  resolveThreadWorkspaceDirectories,
-} from "../../checkpointing/Utils.ts";
+import { resolveThreadWorkspaceCwd, resolveThreadWorkspaceDirectories } from "../workspaceCwd.ts";
 import { increment, orchestrationEventsProcessedTotal } from "../../observability/Metrics.ts";
 import { ProviderAdapterProcessError, ProviderAdapterRequestError } from "../../provider/Errors.ts";
 import type { ProviderServiceError } from "../../provider/Errors.ts";
@@ -101,8 +93,6 @@ import {
   type ProviderCommandReactorShape,
 } from "../Services/ProviderCommandReactor.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
-import { VcsStatusBroadcaster } from "../../vcs/VcsStatusBroadcaster.ts";
-import { GitWorkflowService } from "../../git/GitWorkflowService.ts";
 import { ServerConfig } from "../../config.ts";
 import { isSqliteLockTimeoutError } from "../../persistence/sqliteLockRetry.ts";
 import { makeStandaloneWorkspaceStore } from "../standaloneWorkspace.ts";
@@ -619,30 +609,6 @@ function stalePendingRequestDetail(
   return `Stale pending ${requestKind} request: ${requestId}. Provider callback state does not survive app restarts or recovered sessions. Restart the turn to continue.`;
 }
 
-function buildGeneratedWorktreeBranchName(raw: string): string {
-  const normalized = raw
-    .trim()
-    .toLowerCase()
-    .replace(/^refs\/heads\//, "")
-    .replace(/['"`]/g, "");
-
-  const withoutPrefix = [WORKTREE_BRANCH_PREFIX, LEGACY_WORKTREE_BRANCH_PREFIX].reduce(
-    (value, prefix) => (value.startsWith(`${prefix}/`) ? value.slice(`${prefix}/`.length) : value),
-    normalized,
-  );
-
-  const branchFragment = withoutPrefix
-    .replace(/[^a-z0-9/_-]+/g, "-")
-    .replace(/\/+/g, "/")
-    .replace(/-+/g, "-")
-    .replace(/^[./_-]+|[./_-]+$/g, "")
-    .slice(0, 64)
-    .replace(/[./_-]+$/g, "");
-
-  const safeFragment = branchFragment.length > 0 ? branchFragment : "update";
-  return `${WORKTREE_BRANCH_PREFIX}/${safeFragment}`;
-}
-
 const make = Effect.gen(function* () {
   const reactorScope = yield* Effect.scope;
   const orchestrationEngine = yield* OrchestrationEngineService;
@@ -735,8 +701,6 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
-  const gitWorkflow = yield* GitWorkflowService;
-  const vcsStatusBroadcaster = yield* VcsStatusBroadcaster;
   const textGeneration = yield* TextGeneration;
   const serverSettingsService = yield* ServerSettingsService;
   const handledTurnStartKeys = yield* Cache.make<string, true>({
@@ -3532,80 +3496,6 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const maybeGenerateAndRenameWorktreeBranchForFirstTurn = Effect.fn(
-    "maybeGenerateAndRenameWorktreeBranchForFirstTurn",
-  )(function* (input: {
-    readonly threadId: ThreadId;
-    readonly branch: string | null;
-    readonly worktreePath: string | null;
-    readonly messageText: string;
-    readonly attachments?: ReadonlyArray<ChatAttachment>;
-    readonly generatedBranch?: string;
-  }) {
-    if (!input.branch || !input.worktreePath) {
-      return;
-    }
-    if (!isTemporaryWorktreeBranch(input.branch)) {
-      return;
-    }
-
-    const oldBranch = input.branch;
-    const cwd = input.worktreePath;
-    const attachments = input.attachments ?? [];
-    yield* Effect.gen(function* () {
-      const generated =
-        input.generatedBranch !== undefined
-          ? { branch: input.generatedBranch }
-          : yield* Effect.gen(function* () {
-              const { textGenerationModelSelection: modelSelection } =
-                yield* serverSettingsService.getSettings;
-              return yield* textGeneration.generateBranchName({
-                cwd,
-                message: input.messageText,
-                ...(attachments.length > 0 ? { attachments } : {}),
-                modelSelection,
-              });
-            });
-
-      // A slow helper must not rename a branch or worktree the user has changed
-      // since submission. This check is independent of title replacement because
-      // either metadata field can legitimately change while generation runs.
-      const thread = yield* resolveThread(input.threadId);
-      if (!thread || thread.branch !== oldBranch || thread.worktreePath !== cwd) return;
-
-      const targetBranch = buildGeneratedWorktreeBranchName(generated.branch);
-      if (targetBranch === oldBranch) return;
-
-      const renamed = yield* gitWorkflow.renameBranch({ cwd, oldBranch, newBranch: targetBranch });
-      const latestThread = yield* resolveThread(input.threadId);
-      if (
-        !latestThread ||
-        latestThread.projectId !== thread.projectId ||
-        latestThread.branch !== oldBranch ||
-        latestThread.worktreePath !== cwd
-      ) {
-        return;
-      }
-      yield* orchestrationEngine.dispatch({
-        type: "thread.meta.update",
-        commandId: serverCommandId("worktree-branch-rename"),
-        threadId: input.threadId,
-        branch: renamed.branch,
-        worktreePath: cwd,
-      });
-      yield* vcsStatusBroadcaster.refreshStatus(cwd).pipe(Effect.ignoreCause({ log: true }));
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("provider command reactor failed to generate or rename worktree branch", {
-          threadId: input.threadId,
-          cwd,
-          oldBranch,
-          cause: Cause.pretty(cause),
-        }),
-      ),
-    );
-  });
-
   const maybeGenerateThreadTitleForFirstTurn = Effect.fn("maybeGenerateThreadTitleForFirstTurn")(
     function* (input: {
       readonly threadId: ThreadId;
@@ -3701,16 +3591,11 @@ const make = Effect.gen(function* () {
       const isFirstUserMessageTurn =
         thread.messages.filter((entry) => entry.role === "user").length === 1;
       if (isFirstUserMessageTurn) {
-        // Title/branch labels are optional presentation. Even resolving their
+        // Title labels are optional presentation. Even resolving their
         // working directory belongs inside the best-effort fiber; it must never
         // block the required session preparation or prevent its failure report.
         yield* Effect.gen(function* () {
-          const shouldGenerateBranch =
-            thread.branch !== null &&
-            thread.worktreePath !== null &&
-            isTemporaryWorktreeBranch(thread.branch);
-          const shouldGenerateTitle = canReplaceThreadTitle(thread.title, event.payload.titleSeed);
-          if (!shouldGenerateBranch && !shouldGenerateTitle) return;
+          if (!canReplaceThreadTitle(thread.title, event.payload.titleSeed)) return;
           const generationCwd =
             thread.projectId === null
               ? yield* resolveStandaloneTurnWorkspace(thread.id)
@@ -3718,72 +3603,15 @@ const make = Effect.gen(function* () {
                   thread,
                   projects: project ? [project] : [],
                 }) ?? process.cwd());
-          const generationInput = {
+          yield* maybeGenerateThreadTitleForFirstTurn({
+            threadId: event.payload.threadId,
+            cwd: generationCwd,
             messageText: message.text,
             ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
             ...(event.payload.titleSeed !== undefined
               ? { titleSeed: event.payload.titleSeed }
               : {}),
-          };
-
-          if (shouldGenerateBranch && shouldGenerateTitle) {
-            // Both labels describe this same first message. One bounded structured
-            // generation avoids paying twice for its prompt, images, and provider
-            // setup context. Applications still catch failures independently, so a
-            // Git failure cannot discard a valid title (or the reverse). Never retry
-            // a failed combined inference as two new paid requests.
-            yield* Effect.gen(function* () {
-              const { textGenerationModelSelection: modelSelection } =
-                yield* serverSettingsService.getSettings;
-              const generated = yield* textGeneration.generateThreadMetadata({
-                cwd: generationCwd,
-                message: message.text,
-                ...(message.attachments?.length ? { attachments: message.attachments } : {}),
-                modelSelection,
-              });
-              yield* Effect.all(
-                [
-                  maybeGenerateAndRenameWorktreeBranchForFirstTurn({
-                    threadId: event.payload.threadId,
-                    branch: thread.branch,
-                    worktreePath: thread.worktreePath,
-                    ...generationInput,
-                    generatedBranch: generated.branch,
-                  }),
-                  maybeGenerateThreadTitleForFirstTurn({
-                    threadId: event.payload.threadId,
-                    cwd: generationCwd,
-                    ...generationInput,
-                    generatedTitle: generated.title,
-                  }),
-                ],
-                { concurrency: "unbounded" },
-              );
-            }).pipe(
-              Effect.catchCause(() =>
-                Effect.logWarning(
-                  "provider command reactor failed to generate first-turn metadata",
-                  {
-                    threadId: event.payload.threadId,
-                  },
-                ),
-              ),
-              Effect.forkScoped,
-            );
-          } else if (shouldGenerateBranch) {
-            yield* maybeGenerateAndRenameWorktreeBranchForFirstTurn({
-              threadId: event.payload.threadId,
-              branch: thread.branch,
-              worktreePath: thread.worktreePath,
-              ...generationInput,
-            }).pipe(Effect.forkScoped);
-          } else if (shouldGenerateTitle) {
-            yield* maybeGenerateThreadTitleForFirstTurn({
-              threadId: event.payload.threadId,
-              cwd: generationCwd,
-              ...generationInput,
-            }).pipe(Effect.forkScoped);
-          }
+          }).pipe(Effect.forkScoped);
         }).pipe(
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)

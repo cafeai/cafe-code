@@ -70,7 +70,6 @@ import {
   EnvironmentId,
   EventId,
   FollowUpQueueItemId,
-  GitCommandError,
   KeybindingRule,
   MessageId,
   ExternalLauncherError,
@@ -151,7 +150,6 @@ import * as NodeHttpServerCompression from "./nodeHttpServerCompression.ts";
 import { resolveAttachmentRelativePath } from "./attachmentPaths.ts";
 import { computeAttachmentContentSha256 } from "./attachmentContentCommitment.ts";
 import { storeFileAttachment } from "./fileAttachmentStore.ts";
-import { GitManager, type GitManagerShape } from "./git/GitManager.ts";
 import { Keybindings, type KeybindingsShape } from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import {
@@ -188,10 +186,6 @@ import { ThreadDetailSubscriptionRegistryLive } from "./orchestration/Layers/Thr
 import { SqlitePersistenceTest } from "./persistence/Sqlite.test.fixture.ts";
 import { PersistenceSqlError } from "./persistence/Errors.ts";
 import {
-  CheckpointStore,
-  type CheckpointStoreShape,
-} from "./checkpointing/Services/CheckpointStore.ts";
-import {
   ProviderRegistry,
   type ProviderRegistryShape,
 } from "./provider/Services/ProviderRegistry.ts";
@@ -217,11 +211,6 @@ import {
 } from "./observability/Services/BrowserTraceCollector.ts";
 import { ProjectFaviconResolverLive } from "./project/Layers/ProjectFaviconResolver.ts";
 import {
-  ProjectSetupScriptRunner,
-  ProjectSetupScriptRunnerError,
-  type ProjectSetupScriptRunnerShape,
-} from "./project/Services/ProjectSetupScriptRunner.ts";
-import {
   RepositoryIdentityResolver,
   type RepositoryIdentityResolverShape,
 } from "./project/Services/RepositoryIdentityResolver.ts";
@@ -232,12 +221,6 @@ import {
 import { WorkspaceEntriesLive } from "./workspace/Layers/WorkspaceEntries.ts";
 import { WorkspaceFileSystemLive } from "./workspace/Layers/WorkspaceFileSystem.ts";
 import { WorkspacePathsLive } from "./workspace/Layers/WorkspacePaths.ts";
-import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
-import * as VcsDriver from "./vcs/VcsDriver.ts";
-import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
-import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
-import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
-import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
 import { ServerSecretStoreLive } from "./auth/Layers/ServerSecretStore.ts";
 import { ServerAuthLive } from "./auth/Layers/ServerAuth.ts";
@@ -560,19 +543,12 @@ const buildAppUnderTest = (options?: {
     serverSettings?: Partial<ServerSettingsShape>;
     clientSettings?: Partial<ServerClientSettingsShape>;
     externalLauncher?: Partial<ExternalLauncher.ExternalLauncherShape>;
-    vcsDriver?: Partial<VcsDriver.VcsDriverShape>;
-    vcsDriverRegistry?: Partial<VcsDriverRegistry.VcsDriverRegistryShape>;
-    gitVcsDriver?: Partial<GitVcsDriver.GitVcsDriverShape>;
-    gitManager?: Partial<GitManagerShape>;
     sourceControlRepositoryService?: Partial<SourceControlRepositoryService.SourceControlRepositoryServiceShape>;
-    vcsStatusBroadcaster?: Partial<VcsStatusBroadcaster.VcsStatusBroadcasterShape>;
-    projectSetupScriptRunner?: Partial<ProjectSetupScriptRunnerShape>;
     orchestrationEngine?: Partial<OrchestrationEngineShape>;
     followUpQueueReactor?: FollowUpQueueReactorShape;
     providerRuntimeIngestion?: Partial<ProviderRuntimeIngestionShape>;
     providerJournalMessageRepair?: Partial<ProviderJournalMessageRepairShape>;
     projectionSnapshotQuery?: Partial<ProjectionSnapshotQueryShape>;
-    checkpointStore?: Partial<CheckpointStoreShape>;
     browserTraceCollector?: Partial<BrowserTraceCollectorShape>;
     serverLifecycleEvents?: Partial<ServerLifecycleEventsShape>;
     serverRuntimeStartup?: Partial<ServerRuntimeStartupShape>;
@@ -642,133 +618,12 @@ const buildAppUnderTest = (options?: {
       );
     }
     const layerConfig = Layer.succeed(ServerConfig, config);
-    const defaultVcsDriver: VcsDriver.VcsDriverShape = {
-      capabilities: {
-        kind: "git",
-        supportsWorktrees: true,
-        supportsBookmarks: false,
-        supportsAtomicSnapshot: false,
-        supportsPushDefaultRemote: true,
-        ignoreClassifier: "native",
-      },
-      execute: () =>
-        Effect.succeed({
-          exitCode: ChildProcessSpawner.ExitCode(0),
-          stdout: "",
-          stderr: "",
-          stdoutTruncated: false,
-          stderrTruncated: false,
-        }),
-      detectRepository: () => Effect.succeed(null),
-      isInsideWorkTree: () => Effect.succeed(false),
-      listWorkspaceFiles: () =>
-        Effect.succeed({
-          paths: [],
-          truncated: false,
-          freshness: {
-            source: "live-local",
-            observedAt: TEST_EPOCH,
-            expiresAt: Option.none(),
-          },
-        }),
-      listRemotes: () =>
-        Effect.succeed({
-          remotes: [],
-          freshness: {
-            source: "live-local",
-            observedAt: TEST_EPOCH,
-            expiresAt: Option.none(),
-          },
-        }),
-      filterIgnoredPaths: (_cwd, relativePaths) => Effect.succeed(relativePaths),
-      initRepository: () => Effect.void,
-      ...options?.layers?.vcsDriver,
-    };
-    const vcsDriverRegistryLayer = Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
-      get: () => Effect.succeed(defaultVcsDriver),
-      detect: (input) =>
-        defaultVcsDriver.detectRepository(input.cwd).pipe(
-          Effect.flatMap((repository) =>
-            repository
-              ? Effect.succeed(repository)
-              : defaultVcsDriver.isInsideWorkTree(input.cwd).pipe(
-                  Effect.map((isInsideWorkTree) =>
-                    isInsideWorkTree
-                      ? {
-                          kind: "git" as const,
-                          rootPath: input.cwd,
-                          metadataPath: null,
-                          freshness: {
-                            source: "live-local" as const,
-                            observedAt: TEST_EPOCH,
-                            expiresAt: Option.none(),
-                          },
-                        }
-                      : null,
-                  ),
-                ),
-          ),
-          Effect.map((repository) =>
-            repository
-              ? ({
-                  kind: repository.kind,
-                  repository,
-                  driver: defaultVcsDriver,
-                } satisfies VcsDriverRegistry.VcsDriverHandle)
-              : null,
-          ),
-        ),
-      resolve: (input) =>
-        Effect.succeed({
-          kind:
-            input.requestedKind === "auto" || !input.requestedKind ? "git" : input.requestedKind,
-          repository: {
-            kind:
-              input.requestedKind === "auto" || !input.requestedKind ? "git" : input.requestedKind,
-            rootPath: input.cwd,
-            metadataPath: null,
-            freshness: {
-              source: "live-local",
-              observedAt: TEST_EPOCH,
-              expiresAt: Option.none(),
-            },
-          },
-          driver: defaultVcsDriver,
-        }),
-      ...options?.layers?.vcsDriverRegistry,
-    });
-    const gitVcsDriverLayer = Layer.mock(GitVcsDriver.GitVcsDriver)({
-      ...options?.layers?.gitVcsDriver,
-    });
-    const gitManagerLayer = Layer.mock(GitManager)({
-      ...options?.layers?.gitManager,
-    });
-    const workspaceEntriesLayer = WorkspaceEntriesLive.pipe(
-      Layer.provide(WorkspacePathsLive),
-      Layer.provideMerge(vcsDriverRegistryLayer),
-    );
     const workspaceAndProjectServicesLayer = Layer.mergeAll(
       WorkspacePathsLive,
-      workspaceEntriesLayer,
-      WorkspaceFileSystemLive.pipe(
-        Layer.provide(WorkspacePathsLive),
-        Layer.provide(workspaceEntriesLayer),
-      ),
+      WorkspaceEntriesLive,
+      WorkspaceFileSystemLive.pipe(Layer.provide(WorkspacePathsLive)),
       ProjectFaviconResolverLive,
     );
-    const gitWorkflowLayer = GitWorkflowService.layer.pipe(
-      Layer.provideMerge(vcsDriverRegistryLayer),
-      Layer.provideMerge(gitVcsDriverLayer),
-      Layer.provideMerge(gitManagerLayer),
-    );
-    const vcsProvisioningLayer = VcsProvisioningService.layer.pipe(
-      Layer.provide(vcsDriverRegistryLayer),
-    );
-    const vcsStatusBroadcasterLayer = options?.layers?.vcsStatusBroadcaster
-      ? Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
-          ...options.layers.vcsStatusBroadcaster,
-        })
-      : VcsStatusBroadcaster.layer.pipe(Layer.provide(gitWorkflowLayer));
 
     const relayListening =
       options?.relayConfig || options?.relayIO
@@ -1009,20 +864,9 @@ const buildAppUnderTest = (options?: {
               }),
           }),
         ),
-        Layer.provide(gitManagerLayer),
-        Layer.provide(gitVcsDriverLayer),
-        Layer.provide(gitWorkflowLayer),
-        Layer.provide(vcsProvisioningLayer),
         Layer.provide(
           Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({
             ...options?.layers?.sourceControlRepositoryService,
-          }),
-        ),
-        Layer.provideMerge(vcsStatusBroadcasterLayer),
-        Layer.provide(
-          Layer.mock(ProjectSetupScriptRunner)({
-            runForThread: () => Effect.succeed({ status: "no-script" as const }),
-            ...options?.layers?.projectSetupScriptRunner,
           }),
         ),
         Layer.provide(
@@ -1133,19 +977,6 @@ const buildAppUnderTest = (options?: {
             getFirstActiveThreadIdByProjectId: () => Effect.succeed(Option.none()),
             getThreadCheckpointContext: () => Effect.succeed(Option.none()),
             ...options?.layers?.projectionSnapshotQuery,
-          }),
-        ),
-      )
-      .pipe(
-        Layer.provide(
-          Layer.mock(CheckpointStore)({
-            isGitRepository: () => Effect.succeed(false),
-            captureCheckpoint: () => Effect.void,
-            hasCheckpointRef: () => Effect.succeed(false),
-            restoreCheckpoint: () => Effect.succeed(false),
-            diffCheckpoints: () => Effect.succeed(""),
-            deleteCheckpointRefs: () => Effect.void,
-            ...options?.layers?.checkpointStore,
           }),
         ),
       )
@@ -6995,10 +6826,9 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const wsUrl = yield* getWsServerUrl("/ws", { authenticated: false });
       const result = yield* Effect.scoped(
         withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.projectsSearchEntries]({
+          client[WS_METHODS.filesystemBrowse]({
+            partialPath: workspaceDir,
             cwd: workspaceDir,
-            query: "needle",
-            limit: 10,
           }),
         ).pipe(Effect.result),
       );
@@ -7264,115 +7094,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
-  it.effect("routes websocket rpc projects.searchEntries", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const workspaceDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ws-project-search-" });
-      yield* fs.writeFileString(
-        path.join(workspaceDir, "needle-file.ts"),
-        "export const needle = 1;",
-      );
-
-      yield* buildAppUnderTest();
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const response = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.projectsSearchEntries]({
-            cwd: workspaceDir,
-            query: "needle",
-            limit: 10,
-          }),
-        ),
-      );
-
-      assert.isAtLeast(response.entries.length, 1);
-      assert.isTrue(response.entries.some((entry) => entry.path === "needle-file.ts"));
-      assert.equal(response.truncated, false);
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("routes websocket rpc projects.searchEntries excludes gitignored files", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const workspaceDir = yield* fs.makeTempDirectoryScoped({
-        prefix: "t3-ws-project-search-gitignored-",
-      });
-      yield* fs.writeFileString(path.join(workspaceDir, ".gitignore"), ".venv/\n");
-      yield* fs.makeDirectory(path.join(workspaceDir, ".venv", "lib"), { recursive: true });
-      yield* fs.writeFileString(
-        path.join(workspaceDir, ".venv", "lib", "ignored-search-target.ts"),
-        "export const ignored = true;",
-      );
-      yield* fs.makeDirectory(path.join(workspaceDir, "src"), { recursive: true });
-      yield* fs.writeFileString(
-        path.join(workspaceDir, "src", "tracked.ts"),
-        "export const ok = 1;",
-      );
-
-      yield* buildAppUnderTest({
-        layers: {
-          vcsDriver: {
-            isInsideWorkTree: () => Effect.succeed(true),
-            listWorkspaceFiles: () =>
-              Effect.succeed({
-                paths: ["src/tracked.ts"],
-                truncated: false,
-                freshness: {
-                  source: "live-local",
-                  observedAt: TEST_EPOCH,
-                  expiresAt: Option.none(),
-                },
-              }),
-            filterIgnoredPaths: (_cwd, relativePaths) =>
-              Effect.succeed(
-                relativePaths.filter((relativePath) => !relativePath.startsWith(".venv/")),
-              ),
-          },
-        },
-      });
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const response = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.projectsSearchEntries]({
-            cwd: workspaceDir,
-            query: "ignored-search-target",
-            limit: 10,
-          }),
-        ),
-      );
-
-      assert.equal(response.entries.length, 0);
-      assert.equal(response.truncated, false);
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("routes websocket rpc projects.searchEntries errors", () =>
-    Effect.gen(function* () {
-      const path = yield* Path.Path;
-      const missingWorkspace = path.resolve("/definitely/not/a/real/workspace/path");
-      yield* buildAppUnderTest();
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const result = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.projectsSearchEntries]({
-            cwd: missingWorkspace,
-            query: "needle",
-            limit: 10,
-          }),
-        ).pipe(Effect.result),
-      );
-
-      assertTrue(result._tag === "Failure");
-      assertTrue(result.failure._tag === "ProjectSearchEntriesError");
-      assertInclude(result.failure.message, `Workspace root does not exist: ${missingWorkspace}`);
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
   it.effect("routes websocket rpc projects.writeFile", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -7580,323 +7301,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       );
 
       assertFailure(result, externalLauncherError);
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("routes websocket rpc git methods", () =>
-    Effect.gen(function* () {
-      yield* buildAppUnderTest({
-        layers: {
-          gitManager: {
-            invalidateLocalStatus: () => Effect.void,
-            invalidateRemoteStatus: () => Effect.void,
-            invalidateStatus: () => Effect.void,
-            localStatus: () =>
-              Effect.succeed({
-                isRepo: true,
-                hasPrimaryRemote: true,
-                isDefaultRef: true,
-                refName: "main",
-                hasWorkingTreeChanges: false,
-                workingTree: { files: [], insertions: 0, deletions: 0 },
-              }),
-            remoteStatus: () =>
-              Effect.succeed({
-                hasUpstream: true,
-                aheadCount: 0,
-                behindCount: 0,
-                pr: null,
-              }),
-            status: () =>
-              Effect.succeed({
-                isRepo: true,
-                hasPrimaryRemote: true,
-                isDefaultRef: true,
-                refName: "main",
-                hasWorkingTreeChanges: false,
-                workingTree: { files: [], insertions: 0, deletions: 0 },
-                hasUpstream: true,
-                aheadCount: 0,
-                behindCount: 0,
-                pr: null,
-              }),
-            resolvePullRequest: () =>
-              Effect.succeed({
-                pullRequest: {
-                  number: 1,
-                  title: "Demo PR",
-                  url: "https://example.com/pr/1",
-                  baseBranch: "main",
-                  headBranch: "feature/demo",
-                  state: "open",
-                },
-              }),
-            preparePullRequestThread: () =>
-              Effect.succeed({
-                pullRequest: {
-                  number: 1,
-                  title: "Demo PR",
-                  url: "https://example.com/pr/1",
-                  baseBranch: "main",
-                  headBranch: "feature/demo",
-                  state: "open",
-                },
-                branch: "feature/demo",
-                worktreePath: null,
-              }),
-          },
-          gitVcsDriver: {
-            pullCurrentBranch: () =>
-              Effect.succeed({
-                status: "pulled",
-                refName: "main",
-                upstreamRef: "origin/main",
-              }),
-            listRefs: () =>
-              Effect.succeed({
-                refs: [
-                  {
-                    name: "main",
-                    current: true,
-                    isDefault: true,
-                    worktreePath: null,
-                  },
-                ],
-                isRepo: true,
-                hasPrimaryRemote: true,
-                nextCursor: null,
-                totalCount: 1,
-              }),
-            createWorktree: () =>
-              Effect.succeed({
-                worktree: { path: "/tmp/wt", refName: "feature/demo" },
-              }),
-            removeWorktree: () => Effect.void,
-            createRef: (input) => Effect.succeed({ refName: input.refName }),
-            switchRef: (input) => Effect.succeed({ refName: input.refName }),
-          },
-          vcsDriver: {
-            isInsideWorkTree: () => Effect.succeed(true),
-          },
-        },
-      });
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-
-      const pull = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.vcsPull]({ cwd: "/tmp/repo" })),
-      );
-      assert.equal(pull.status, "pulled");
-
-      const refreshedStatus = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.vcsRefreshStatus]({ cwd: "/tmp/repo" }),
-        ),
-      );
-      assert.equal(refreshedStatus.isRepo, true);
-
-      const resolvedPr = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.gitResolvePullRequest]({
-            cwd: "/tmp/repo",
-            reference: "1",
-          }),
-        ),
-      );
-      assert.equal(resolvedPr.pullRequest.number, 1);
-
-      const prepared = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.gitPreparePullRequestThread]({
-            cwd: "/tmp/repo",
-            reference: "1",
-            mode: "local",
-          }),
-        ),
-      );
-      assert.equal(prepared.branch, "feature/demo");
-
-      const refs = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.vcsListRefs]({ cwd: "/tmp/repo" })),
-      );
-      assert.equal(refs.refs[0]?.name, "main");
-
-      const worktree = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.vcsCreateWorktree]({
-            cwd: "/tmp/repo",
-            refName: "main",
-            path: null,
-          }),
-        ),
-      );
-      assert.equal(worktree.worktree.refName, "feature/demo");
-
-      yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.vcsRemoveWorktree]({
-            cwd: "/tmp/repo",
-            path: "/tmp/wt",
-          }),
-        ),
-      );
-
-      yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.vcsCreateRef]({
-            cwd: "/tmp/repo",
-            refName: "feature/new",
-          }),
-        ),
-      );
-
-      yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.vcsSwitchRef]({
-            cwd: "/tmp/repo",
-            refName: "main",
-          }),
-        ),
-      );
-
-      yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.vcsInit]({
-            cwd: "/tmp/repo",
-          }),
-        ),
-      );
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("routes websocket rpc git.pull errors", () =>
-    Effect.gen(function* () {
-      const gitError = new GitCommandError({
-        operation: "pull",
-        command: "git pull --ff-only",
-        cwd: "/tmp/repo",
-        detail: "upstream missing",
-      });
-      let invalidationCalls = 0;
-      let statusCalls = 0;
-      yield* buildAppUnderTest({
-        layers: {
-          gitVcsDriver: {
-            pullCurrentBranch: () => Effect.fail(gitError),
-          },
-          gitManager: {
-            invalidateLocalStatus: () =>
-              Effect.sync(() => {
-                invalidationCalls += 1;
-              }),
-            invalidateRemoteStatus: () =>
-              Effect.sync(() => {
-                invalidationCalls += 1;
-              }),
-            invalidateStatus: () =>
-              Effect.sync(() => {
-                invalidationCalls += 1;
-              }),
-            localStatus: () =>
-              Effect.succeed({
-                isRepo: true,
-                hasPrimaryRemote: true,
-                isDefaultRef: true,
-                refName: "main",
-                hasWorkingTreeChanges: true,
-                workingTree: { files: [], insertions: 0, deletions: 0 },
-              }),
-            remoteStatus: () =>
-              Effect.sync(() => {
-                statusCalls += 1;
-                return {
-                  hasUpstream: true,
-                  aheadCount: 0,
-                  behindCount: 0,
-                  pr: null,
-                };
-              }),
-            status: () =>
-              Effect.sync(() => {
-                statusCalls += 1;
-                return {
-                  isRepo: true,
-                  hasPrimaryRemote: true,
-                  isDefaultRef: true,
-                  refName: "main",
-                  hasWorkingTreeChanges: true,
-                  workingTree: { files: [], insertions: 0, deletions: 0 },
-                  hasUpstream: true,
-                  aheadCount: 0,
-                  behindCount: 0,
-                  pr: null,
-                };
-              }),
-          },
-        },
-      });
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const result = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.vcsPull]({ cwd: "/tmp/repo" })).pipe(
-          Effect.result,
-        ),
-      );
-
-      assertFailure(result, gitError);
-      assert.equal(invalidationCalls, 0);
-      assert.equal(statusCalls, 0);
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("completes websocket rpc git.pull before background git status refresh finishes", () =>
-    Effect.gen(function* () {
-      const remoteRefreshGate = yield* Deferred.make<{
-        hasUpstream: boolean;
-        aheadCount: number;
-        behindCount: number;
-        pr: null;
-      }>();
-      yield* buildAppUnderTest({
-        layers: {
-          gitVcsDriver: {
-            pullCurrentBranch: () =>
-              Effect.succeed({
-                status: "pulled" as const,
-                refName: "main",
-                upstreamRef: "origin/main",
-              }),
-          },
-          gitManager: {
-            invalidateLocalStatus: () => Effect.void,
-            invalidateRemoteStatus: () => Effect.void,
-            localStatus: () =>
-              Effect.succeed({
-                isRepo: true,
-                hasPrimaryRemote: true,
-                isDefaultRef: true,
-                refName: "main",
-                hasWorkingTreeChanges: false,
-                workingTree: { files: [], insertions: 0, deletions: 0 },
-              }),
-            remoteStatus: () => Deferred.await(remoteRefreshGate),
-          },
-        },
-      });
-
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const result = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.vcsPull]({ cwd: "/tmp/repo" })),
-      );
-
-      assert.equal(result.status, "pulled");
-      assert.equal(yield* Deferred.isDone(remoteRefreshGate), false);
-      yield* Deferred.succeed(remoteRefreshGate, {
-        hasUpstream: true,
-        aheadCount: 0,
-        behindCount: 0,
-        pr: null,
-      });
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
@@ -8870,208 +8274,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(makeHttpServerTestLayer())),
   );
 
-  it.effect(
-    "prepares the first-send worktree and preserves context settings before turn start",
-    () =>
-      Effect.gen(function* () {
-        const dispatchedCommands: Array<OrchestrationCommand> = [];
-        const refreshStatus = vi.fn((_: string) =>
-          Effect.succeed({
-            isRepo: true,
-            hasPrimaryRemote: true,
-            isDefaultRef: false,
-            refName: "t3code/bootstrap-refName",
-            hasWorkingTreeChanges: false,
-            workingTree: {
-              files: [],
-              insertions: 0,
-              deletions: 0,
-            },
-            hasUpstream: true,
-            aheadCount: 0,
-            behindCount: 0,
-            pr: null,
-          }),
-        );
-        const createWorktree = vi.fn(
-          (_: Parameters<GitVcsDriver.GitVcsDriverShape["createWorktree"]>[0]) =>
-            Effect.succeed({
-              worktree: {
-                refName: "t3code/bootstrap-refName",
-                path: "/tmp/bootstrap-worktree",
-              },
-            }),
-        );
-        const runForThread = vi.fn(
-          (_: Parameters<ProjectSetupScriptRunnerShape["runForThread"]>[0]) =>
-            Effect.succeed({
-              status: "no-script" as const,
-            }),
-        );
-
-        yield* buildAppUnderTest({
-          layers: {
-            gitVcsDriver: {
-              createWorktree,
-            },
-            vcsStatusBroadcaster: {
-              refreshStatus,
-            },
-            orchestrationEngine: {
-              dispatch: (command) =>
-                Effect.sync(() => {
-                  dispatchedCommands.push(command);
-                  return { sequence: dispatchedCommands.length };
-                }),
-              readEvents: () => Stream.empty,
-            },
-            projectSetupScriptRunner: {
-              runForThread,
-            },
-          },
-        });
-
-        const createdAt = "2026-01-01T00:00:00.000Z";
-        const wsUrl = yield* getWsServerUrl("/ws");
-        const response = yield* Effect.scoped(
-          withWsRpcClient(wsUrl, (client) =>
-            client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
-              type: "thread.turn.start",
-              commandId: CommandId.make("cmd-bootstrap-turn-start"),
-              threadId: ThreadId.make("thread-bootstrap"),
-              message: {
-                messageId: MessageId.make("msg-bootstrap"),
-                role: "user",
-                text: "hello",
-                attachments: [],
-              },
-              modelSelection: defaultModelSelection,
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              bootstrap: {
-                createThread: {
-                  projectId: defaultProjectId,
-                  title: "Bootstrap Thread",
-                  codexContextWindowOverride: 500_000,
-                  modelSelection: defaultModelSelection,
-                  runtimeMode: "full-access",
-                  interactionMode: "default",
-                  branch: "main",
-                  worktreePath: null,
-                  createdAt,
-                },
-                prepareWorktree: {
-                  projectCwd: "/tmp/project",
-                  baseBranch: "main",
-                  branch: "t3code/bootstrap-refName",
-                },
-                runSetupScript: true,
-              },
-              createdAt,
-            }),
-          ),
-        );
-
-        assert.equal(response.sequence, 3);
-        assert.deepEqual(
-          dispatchedCommands.map((command) => command.type),
-          ["thread.create", "thread.meta.update", "thread.turn.start"],
-        );
-        assert.deepEqual(createWorktree.mock.calls[0]?.[0], {
-          cwd: "/tmp/project",
-          refName: "main",
-          newRefName: "t3code/bootstrap-refName",
-          path: null,
-        });
-        assert.deepEqual(runForThread.mock.calls[0]?.[0], {
-          threadId: ThreadId.make("thread-bootstrap"),
-          projectId: defaultProjectId,
-          projectCwd: "/tmp/project",
-          worktreePath: "/tmp/bootstrap-worktree",
-        });
-        assert.deepEqual(refreshStatus.mock.calls[0]?.[0], "/tmp/bootstrap-worktree");
-
-        const finalCommand = dispatchedCommands[2];
-        const createdCommand = dispatchedCommands[0];
-        assertTrue(createdCommand?.type === "thread.create");
-        if (createdCommand?.type === "thread.create") {
-          assert.equal(createdCommand.codexContextWindowOverride, 500_000);
-        }
-        assertTrue(finalCommand?.type === "thread.turn.start");
-        if (finalCommand?.type === "thread.turn.start") {
-          assert.equal(finalCommand.bootstrap, undefined);
-        }
-      }).pipe(Effect.scoped, Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  for (const target of ["standalone", "missing"] as const) {
-    it.effect(`rejects ${target} bootstrap worktree/setup before every side effect`, () =>
-      Effect.gen(function* () {
-        const dispatch = vi.fn((_command: OrchestrationCommand) => Effect.succeed({ sequence: 1 }));
-        const createWorktree = vi.fn(
-          (_input: Parameters<GitVcsDriver.GitVcsDriverShape["createWorktree"]>[0]) =>
-            Effect.succeed({ worktree: { refName: "feature", path: "/unused-worktree" } }),
-        );
-        const runForThread = vi.fn(
-          (_input: Parameters<ProjectSetupScriptRunnerShape["runForThread"]>[0]) =>
-            Effect.succeed({ status: "no-script" as const }),
-        );
-        yield* buildAppUnderTest({
-          layers: {
-            orchestrationEngine: { dispatch },
-            gitVcsDriver: { createWorktree },
-            projectSetupScriptRunner: { runForThread },
-          },
-        });
-        const createdAt = "2026-10-03T00:00:00.000Z";
-        const result = yield* Effect.scoped(
-          withWsRpcClient(yield* getWsServerUrl("/ws"), (client) =>
-            client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
-              type: "thread.turn.start",
-              commandId: CommandId.make(`unsafe-bootstrap-${target}`),
-              threadId: ThreadId.make(`unsafe-bootstrap-${target}`),
-              message: {
-                messageId: MessageId.make(`unsafe-bootstrap-message-${target}`),
-                role: "user",
-                text: "Hello",
-                attachments: [],
-              },
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              bootstrap: {
-                ...(target === "standalone"
-                  ? {
-                      createThread: {
-                        projectId: null,
-                        title: "Standalone",
-                        modelSelection: defaultModelSelection,
-                        runtimeMode: "full-access" as const,
-                        interactionMode: "default" as const,
-                        branch: null,
-                        worktreePath: null,
-                        createdAt,
-                      },
-                    }
-                  : {}),
-                prepareWorktree: {
-                  projectCwd: "/arbitrary-unowned-cwd",
-                  baseBranch: "main",
-                  branch: "feature",
-                },
-                runSetupScript: true,
-              },
-              createdAt,
-            }),
-          ),
-        ).pipe(Effect.result);
-        assert.equal(result._tag, "Failure");
-        assert.equal(dispatch.mock.calls.length, 0);
-        assert.equal(createWorktree.mock.calls.length, 0);
-        assert.equal(runForThread.mock.calls.length, 0);
-      }).pipe(Effect.provide(makeHttpServerTestLayer())),
-    );
-  }
-
   for (const association of ["project", "standalone"] as const) {
     for (const attachmentType of ["image", "file"] as const) {
       it.effect(
@@ -9188,174 +8390,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       );
     }
   }
-
-  it.effect("records setup-script failures without aborting bootstrap turn start", () =>
-    Effect.gen(function* () {
-      const dispatchedCommands: Array<OrchestrationCommand> = [];
-      const createWorktree = vi.fn(
-        (_: Parameters<GitVcsDriver.GitVcsDriverShape["createWorktree"]>[0]) =>
-          Effect.succeed({
-            worktree: {
-              refName: "t3code/bootstrap-refName",
-              path: "/tmp/bootstrap-worktree",
-            },
-          }),
-      );
-      const runForThread = vi.fn(
-        (_: Parameters<ProjectSetupScriptRunnerShape["runForThread"]>[0]) =>
-          Effect.fail(new ProjectSetupScriptRunnerError({ message: "setup unavailable" })),
-      );
-
-      yield* buildAppUnderTest({
-        layers: {
-          gitVcsDriver: {
-            createWorktree,
-          },
-          orchestrationEngine: {
-            dispatch: (command) =>
-              Effect.sync(() => {
-                dispatchedCommands.push(command);
-                return { sequence: dispatchedCommands.length };
-              }),
-            readEvents: () => Stream.empty,
-          },
-          projectSetupScriptRunner: {
-            runForThread,
-          },
-        },
-      });
-
-      const createdAt = "2026-01-01T00:00:00.000Z";
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const response = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
-            type: "thread.turn.start",
-            commandId: CommandId.make("cmd-bootstrap-turn-start-setup-failure"),
-            threadId: ThreadId.make("thread-bootstrap-setup-failure"),
-            message: {
-              messageId: MessageId.make("msg-bootstrap-setup-failure"),
-              role: "user",
-              text: "hello",
-              attachments: [],
-            },
-            modelSelection: defaultModelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            bootstrap: {
-              createThread: {
-                projectId: defaultProjectId,
-                title: "Bootstrap Thread",
-                modelSelection: defaultModelSelection,
-                runtimeMode: "full-access",
-                interactionMode: "default",
-                branch: "main",
-                worktreePath: null,
-                createdAt,
-              },
-              prepareWorktree: {
-                projectCwd: "/tmp/project",
-                baseBranch: "main",
-                branch: "t3code/bootstrap-refName",
-              },
-              runSetupScript: true,
-            },
-            createdAt,
-          }),
-        ),
-      );
-
-      assert.equal(response.sequence, 4);
-      assert.deepEqual(
-        dispatchedCommands.map((command) => command.type),
-        ["thread.create", "thread.meta.update", "thread.activity.append", "thread.turn.start"],
-      );
-      const setupFailureActivity = dispatchedCommands.find(
-        (command): command is Extract<OrchestrationCommand, { type: "thread.activity.append" }> =>
-          command.type === "thread.activity.append",
-      );
-      assert.equal(setupFailureActivity?.activity.kind, "setup-script.failed");
-      assert.deepEqual(setupFailureActivity?.activity.payload, {
-        detail: "setup unavailable",
-        worktreePath: "/tmp/bootstrap-worktree",
-      });
-      assertTrue(dispatchedCommands.every((command) => command.type !== "thread.delete"));
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
-
-  it.effect("cleans up created bootstrap threads when worktree creation defects", () =>
-    Effect.gen(function* () {
-      const dispatchedCommands: Array<OrchestrationCommand> = [];
-      const createWorktree = vi.fn(
-        (_: Parameters<GitVcsDriver.GitVcsDriverShape["createWorktree"]>[0]) =>
-          Effect.die(new Error("worktree exploded")),
-      );
-
-      yield* buildAppUnderTest({
-        layers: {
-          gitVcsDriver: {
-            createWorktree,
-          },
-          orchestrationEngine: {
-            dispatch: (command) =>
-              Effect.sync(() => {
-                dispatchedCommands.push(command);
-                return { sequence: dispatchedCommands.length };
-              }),
-            readEvents: () => Stream.empty,
-          },
-        },
-      });
-
-      const createdAt = "2026-01-01T00:00:00.000Z";
-      const wsUrl = yield* getWsServerUrl("/ws");
-      const result = yield* Effect.scoped(
-        withWsRpcClient(wsUrl, (client) =>
-          client[ORCHESTRATION_WS_METHODS.dispatchCommand]({
-            type: "thread.turn.start",
-            commandId: CommandId.make("cmd-bootstrap-turn-start-defect"),
-            threadId: ThreadId.make("thread-bootstrap-defect"),
-            message: {
-              messageId: MessageId.make("msg-bootstrap-defect"),
-              role: "user",
-              text: "hello",
-              attachments: [],
-            },
-            modelSelection: defaultModelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            bootstrap: {
-              createThread: {
-                projectId: defaultProjectId,
-                title: "Bootstrap Thread",
-                modelSelection: defaultModelSelection,
-                runtimeMode: "full-access",
-                interactionMode: "default",
-                branch: "main",
-                worktreePath: null,
-                createdAt,
-              },
-              prepareWorktree: {
-                projectCwd: "/tmp/project",
-                baseBranch: "main",
-                branch: "t3code/bootstrap-refName",
-              },
-              runSetupScript: false,
-            },
-            createdAt,
-          }),
-        ).pipe(Effect.result),
-      );
-
-      assertTrue(result._tag === "Failure");
-      assertTrue(result.failure._tag === "OrchestrationDispatchCommandError");
-      assert.include(result.failure.message, "worktree exploded");
-      assert.deepEqual(
-        dispatchedCommands.map((command) => command.type),
-        ["thread.create", "thread.delete"],
-      );
-    }).pipe(Effect.provide(makeHttpServerTestLayer())),
-  );
 
   it.effect(
     "gates subscribeAuthAccess to live owner sessions, omits owner-bootstrap pairing links, and stops on revocation",
@@ -10242,7 +9276,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                     worktreePath: null,
                     createdAt: testTimestamp,
                   },
-                  runSetupScript: false,
                 },
                 createdAt: testTimestamp,
               });

@@ -534,6 +534,12 @@ const decideFollowUpQueueCommand = Effect.fn("decideFollowUpQueueCommand")(funct
           detail: RETIRED_CHAT_WORKFLOW,
         });
       }
+      if (command.pauseQueue === true && command.resumeQueue === true) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Cannot pause and resume the follow-up queue in the same enqueue command.",
+        });
+      }
       if (command.promptText.trim().length === 0 && command.attachments.length === 0) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
@@ -593,6 +599,7 @@ const decideFollowUpQueueCommand = Effect.fn("decideFollowUpQueueCommand")(funct
         payload: {
           threadId: command.threadId,
           item,
+          ...(command.pauseQueue !== undefined ? { pauseQueue: command.pauseQueue } : {}),
           ...(command.resumeQueue !== undefined ? { resumeQueue: command.resumeQueue } : {}),
         },
       };
@@ -2667,17 +2674,11 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.checkpoint.revert": {
-      const thread = yield* requireThread({
+      yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
       });
-      if (thread.projectId === null) {
-        return yield* new OrchestrationCommandInvariantError({
-          commandType: command.type,
-          detail: "Standalone chats do not have project filesystem checkpoints.",
-        });
-      }
       return {
         ...withEventBase({
           aggregateKind: "thread",

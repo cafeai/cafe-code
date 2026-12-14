@@ -539,37 +539,6 @@ export function GeneralSettingsPanel() {
       </SettingsSection>
       <SettingsSection title={uiText("New chats", undefined, undefined, uiLocale)}>
         <SettingsRow
-          searchId="general.newChats"
-          title={uiText("Start in", undefined, "new chat workspace", uiLocale)}
-          description={uiText("Where new chats run by default.", undefined, undefined, uiLocale)}
-          resetAction={
-            settings.defaultThreadEnvMode !== DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode ? (
-              <SettingResetButton
-                label={uiText("new chats", undefined, undefined, uiLocale)}
-                onClick={() =>
-                  updateSettings({
-                    defaultThreadEnvMode: DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <SegmentedControl
-              aria-label={uiText("Default chat workspace", undefined, undefined, uiLocale)}
-              value={settings.defaultThreadEnvMode}
-              onValueChange={(value) => updateSettings({ defaultThreadEnvMode: value })}
-              options={[
-                { value: "local", label: uiText("Local", undefined, undefined, uiLocale) },
-                {
-                  value: "worktree",
-                  label: uiText("Worktree", undefined, "new chat workspace", uiLocale),
-                },
-              ]}
-            />
-          }
-        />
-        <SettingsRow
           searchId="general.defaultProjectFolder"
           title={uiText("Project folder", undefined, undefined, uiLocale)}
           resetAction={

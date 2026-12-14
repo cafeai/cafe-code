@@ -9,23 +9,12 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import type * as EffectAcpErrors from "effect-acp/errors";
 
 import { ProviderDriverKind, type AxiomSettings, type ModelSelection } from "@cafecode/contracts";
-import { sanitizeBranchFragment, sanitizeFeatureBranchName } from "@cafecode/shared/git";
 import { extractJsonObject } from "@cafecode/shared/schemaJson";
 
 import { TextGenerationError } from "@cafecode/contracts";
 import * as TextGeneration from "./TextGeneration.ts";
-import {
-  buildBranchNamePrompt,
-  buildCommitMessagePrompt,
-  buildPrContentPrompt,
-  buildThreadTitlePrompt,
-  buildThreadMetadataPrompt,
-} from "./TextGenerationPrompts.ts";
-import {
-  sanitizeCommitSubject,
-  sanitizePrTitle,
-  sanitizeThreadTitle,
-} from "./TextGenerationUtils.ts";
+import { buildThreadTitlePrompt } from "./TextGenerationPrompts.ts";
+import { sanitizeThreadTitle } from "./TextGenerationUtils.ts";
 import { AuxiliaryUsage } from "../usageStats/Services/AuxiliaryUsage.ts";
 import { axiomUsageAccounting, axiomUsageTimestamp } from "../provider/axiomUsageAccounting.ts";
 import {
@@ -55,12 +44,7 @@ export const makeAxiomTextGeneration = Effect.fn("makeAxiomTextGeneration")(func
     outputSchemaJson,
     modelSelection,
   }: {
-    operation:
-      | "generateCommitMessage"
-      | "generatePrContent"
-      | "generateBranchName"
-      | "generateThreadTitle"
-      | "generateThreadMetadata";
+    operation: "generateThreadTitle";
     cwd: string;
     prompt: string;
     outputSchemaJson: S;
@@ -220,76 +204,6 @@ export const makeAxiomTextGeneration = Effect.fn("makeAxiomTextGeneration")(func
       Effect.scoped,
     );
 
-  const generateCommitMessage: TextGeneration.TextGeneration["Service"]["generateCommitMessage"] =
-    Effect.fn("AxiomTextGeneration.generateCommitMessage")(function* (input) {
-      const { prompt, outputSchema } = buildCommitMessagePrompt({
-        branch: input.branch,
-        stagedSummary: input.stagedSummary,
-        stagedPatch: input.stagedPatch,
-        includeBranch: input.includeBranch === true,
-      });
-
-      const generated = yield* runAxiomJson({
-        operation: "generateCommitMessage",
-        cwd: input.cwd,
-        prompt,
-        outputSchemaJson: outputSchema,
-        modelSelection: input.modelSelection,
-      });
-
-      return {
-        subject: sanitizeCommitSubject(generated.subject),
-        body: generated.body.trim(),
-        ...("branch" in generated && typeof generated.branch === "string"
-          ? { branch: sanitizeFeatureBranchName(generated.branch) }
-          : {}),
-      };
-    });
-
-  const generatePrContent: TextGeneration.TextGeneration["Service"]["generatePrContent"] =
-    Effect.fn("AxiomTextGeneration.generatePrContent")(function* (input) {
-      const { prompt, outputSchema } = buildPrContentPrompt({
-        baseBranch: input.baseBranch,
-        headBranch: input.headBranch,
-        commitSummary: input.commitSummary,
-        diffSummary: input.diffSummary,
-        diffPatch: input.diffPatch,
-      });
-
-      const generated = yield* runAxiomJson({
-        operation: "generatePrContent",
-        cwd: input.cwd,
-        prompt,
-        outputSchemaJson: outputSchema,
-        modelSelection: input.modelSelection,
-      });
-
-      return {
-        title: sanitizePrTitle(generated.title),
-        body: generated.body.trim(),
-      };
-    });
-
-  const generateBranchName: TextGeneration.TextGeneration["Service"]["generateBranchName"] =
-    Effect.fn("AxiomTextGeneration.generateBranchName")(function* (input) {
-      const { prompt, outputSchema } = buildBranchNamePrompt({
-        message: input.message,
-        attachments: input.attachments,
-      });
-
-      const generated = yield* runAxiomJson({
-        operation: "generateBranchName",
-        cwd: input.cwd,
-        prompt,
-        outputSchemaJson: outputSchema,
-        modelSelection: input.modelSelection,
-      });
-
-      return {
-        branch: sanitizeBranchFragment(generated.branch),
-      };
-    });
-
   const generateThreadTitle: TextGeneration.TextGeneration["Service"]["generateThreadTitle"] =
     Effect.fn("AxiomTextGeneration.generateThreadTitle")(function* (input) {
       const { prompt, outputSchema } = buildThreadTitlePrompt({
@@ -310,27 +224,7 @@ export const makeAxiomTextGeneration = Effect.fn("makeAxiomTextGeneration")(func
       } satisfies TextGeneration.ThreadTitleGenerationResult;
     });
 
-  const generateThreadMetadata: TextGeneration.TextGeneration["Service"]["generateThreadMetadata"] =
-    Effect.fn("AxiomTextGeneration.generateThreadMetadata")(function* (input) {
-      const { prompt, outputSchema } = buildThreadMetadataPrompt(input);
-      const generated = yield* runAxiomJson({
-        operation: "generateThreadMetadata",
-        cwd: input.cwd,
-        prompt,
-        outputSchemaJson: outputSchema,
-        modelSelection: input.modelSelection,
-      });
-      return {
-        title: sanitizeThreadTitle(generated.title),
-        branch: sanitizeBranchFragment(generated.branch),
-      };
-    });
-
   return {
-    generateCommitMessage,
-    generatePrContent,
-    generateBranchName,
     generateThreadTitle,
-    generateThreadMetadata,
   } satisfies TextGeneration.TextGeneration["Service"];
 });

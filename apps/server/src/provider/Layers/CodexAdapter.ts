@@ -8107,6 +8107,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       manualCompaction: "supported",
       threadGoals: "supported",
       sessionFork: "supported",
+      conversationRollback: "supported",
     },
     startSession,
     forkSession,

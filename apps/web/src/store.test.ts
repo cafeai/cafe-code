@@ -35,7 +35,6 @@ import {
   selectThreadByRef,
   selectThreadDetailHydratedByRef,
   selectThreadExistsByRef,
-  setThreadBranch,
   setError,
   selectThreadsAcrossEnvironments,
   syncServerShellSnapshot,
@@ -1057,9 +1056,6 @@ describe("thread selection memoization", () => {
       branch: null,
       worktreePath: null,
     });
-    expect(
-      setThreadBranch(next, scopeThreadRef(localEnvironmentId, thread.id), "new", "/other"),
-    ).toBe(next);
   });
   it("projects provider errors for standalone chats and allows clearing them", () => {
     const thread = makeThread({ projectId: null, branch: null, worktreePath: null });
@@ -1356,46 +1352,6 @@ describe("thread selection memoization", () => {
     // it, so an empty conversation is no longer ambiguous with loading.
     expect(selectThreadDetailHydratedByRef(hydratedState, ref)).toBe(true);
     expect(selectThreadDetailHydratedByRef(hydratedState, null)).toBe(false);
-  });
-});
-
-describe("setThreadBranch", () => {
-  it("updates only the scoped thread environment", () => {
-    const sharedThreadId = ThreadId.make("thread-shared");
-    const localThread = makeThread({
-      id: sharedThreadId,
-      environmentId: localEnvironmentId,
-      branch: "local-branch",
-    });
-    const remoteThread = makeThread({
-      id: sharedThreadId,
-      environmentId: remoteEnvironmentId,
-      branch: "remote-branch",
-    });
-    const state: AppState = {
-      activeEnvironmentId: localEnvironmentId,
-      environmentStateById: {
-        [localEnvironmentId]: environmentStateOf(makeState(localThread), localEnvironmentId),
-        [remoteEnvironmentId]: environmentStateOf(makeState(remoteThread), remoteEnvironmentId),
-      },
-    };
-
-    const next = setThreadBranch(
-      state,
-      scopeThreadRef(remoteEnvironmentId, sharedThreadId),
-      "remote-next",
-      "/tmp/remote-worktree",
-    );
-
-    expect(
-      environmentStateOf(next, localEnvironmentId).threadShellById[sharedThreadId]?.branch,
-    ).toBe("local-branch");
-    expect(
-      environmentStateOf(next, remoteEnvironmentId).threadShellById[sharedThreadId]?.branch,
-    ).toBe("remote-next");
-    expect(
-      environmentStateOf(next, remoteEnvironmentId).threadShellById[sharedThreadId]?.worktreePath,
-    ).toBe("/tmp/remote-worktree");
   });
 });
 

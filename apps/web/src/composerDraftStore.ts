@@ -65,8 +65,6 @@ const matchesAxiomCommand = (prompt: string, command: AxiomCommand) =>
 export const COMPOSER_DRAFT_STORAGE_KEY = "cafe-code:composer-drafts:v1";
 export const LEGACY_COMPOSER_DRAFT_STORAGE_KEY = "cafecode:composer-drafts:v1";
 const COMPOSER_DRAFT_STORAGE_VERSION = 8;
-const DraftThreadEnvModeSchema = Schema.Literals(["local", "worktree"]);
-export type DraftThreadEnvMode = typeof DraftThreadEnvModeSchema.Type;
 
 export const DraftId = Schema.String.pipe(Schema.brand("DraftId"));
 export type DraftId = typeof DraftId.Type;
@@ -210,7 +208,6 @@ const PersistedDraftThreadState = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   branch: Schema.NullOr(Schema.String),
   worktreePath: Schema.NullOr(Schema.String),
-  envMode: DraftThreadEnvModeSchema,
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -296,7 +293,6 @@ export interface DraftSessionState {
   interactionMode: ProviderInteractionMode;
   branch: string | null;
   worktreePath: string | null;
-  envMode: DraftThreadEnvMode;
   promotedTo?: ScopedThreadRef | null;
 }
 
@@ -406,7 +402,6 @@ interface ComposerDraftStoreState {
       branch?: string | null;
       worktreePath?: string | null;
       createdAt?: string;
-      envMode?: DraftThreadEnvMode;
       runtimeMode?: RuntimeMode;
     },
   ) => void;
@@ -419,7 +414,6 @@ interface ComposerDraftStoreState {
       branch?: string | null;
       worktreePath?: string | null;
       createdAt?: string;
-      envMode?: DraftThreadEnvMode;
       runtimeMode?: RuntimeMode;
     },
   ) => void;
@@ -431,7 +425,6 @@ interface ComposerDraftStoreState {
       worktreePath?: string | null;
       projectRef?: ScopedProjectRef;
       createdAt?: string;
-      envMode?: DraftThreadEnvMode;
       runtimeMode?: RuntimeMode;
     },
   ) => void;
@@ -1225,16 +1218,6 @@ function normalizePersistedAttachment(value: unknown): PersistedComposerImageAtt
   };
 }
 
-function normalizeDraftThreadEnvMode(
-  value: unknown,
-  fallbackWorktreePath: string | null,
-): DraftThreadEnvMode {
-  if (value === "local" || value === "worktree") {
-    return value;
-  }
-  return fallbackWorktreePath ? "worktree" : "local";
-}
-
 function projectDraftKey(projectRef: ScopedProjectRef): string {
   return scopedProjectKey(projectRef);
 }
@@ -1373,7 +1356,6 @@ function createDraftThreadState(
     branch?: string | null;
     worktreePath?: string | null;
     createdAt?: string;
-    envMode?: DraftThreadEnvMode;
     runtimeMode?: RuntimeMode;
   },
 ): DraftThreadState {
@@ -1403,13 +1385,6 @@ function createDraftThreadState(
     interactionMode: DEFAULT_INTERACTION_MODE,
     branch: nextBranch,
     worktreePath: nextWorktreePath,
-    envMode:
-      options?.envMode ??
-      (nextWorktreePath
-        ? "worktree"
-        : projectChanged
-          ? "local"
-          : (existingThread?.envMode ?? "local")),
     promotedTo: null,
   };
 }
@@ -1440,7 +1415,6 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     left.interactionMode === right.interactionMode &&
     left.branch === right.branch &&
     left.worktreePath === right.worktreePath &&
-    left.envMode === right.envMode &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -1585,10 +1559,6 @@ function normalizePersistedDraftThreads(
         interactionMode: DEFAULT_INTERACTION_MODE,
         branch: projectId !== null && typeof branch === "string" ? branch : null,
         worktreePath: projectId === null ? null : normalizedWorktreePath,
-        envMode:
-          projectId === null
-            ? "local"
-            : normalizeDraftThreadEnvMode(candidateDraftThread.envMode, normalizedWorktreePath),
         promotedTo,
       };
     }
@@ -1636,7 +1606,6 @@ function normalizePersistedDraftThreads(
           interactionMode: DEFAULT_INTERACTION_MODE,
           branch: null,
           worktreePath: null,
-          envMode: "local",
           promotedTo: null,
         };
       } else if (
@@ -2257,7 +2226,6 @@ function toHydratedDraftThreadState(
     interactionMode: DEFAULT_INTERACTION_MODE,
     branch: persistedDraftThread.branch,
     worktreePath: persistedDraftThread.worktreePath,
-    envMode: persistedDraftThread.envMode,
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
           persistedDraftThread.promotedTo.environmentId as EnvironmentId,
@@ -2363,7 +2331,6 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   interactionMode: DEFAULT_INTERACTION_MODE,
                   branch: null,
                   worktreePath: null,
-                  envMode: "local",
                   promotedTo: null,
                 },
               },
@@ -2492,15 +2459,6 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               interactionMode: DEFAULT_INTERACTION_MODE,
               branch: nextBranch,
               worktreePath: nextWorktreePath,
-              envMode:
-                nextProjectRef.projectId === null
-                  ? "local"
-                  : (options.envMode ??
-                    (nextWorktreePath
-                      ? "worktree"
-                      : projectChanged
-                        ? "local"
-                        : (existing.envMode ?? "local"))),
               promotedTo: existing.promotedTo ?? null,
             };
             const isUnchanged =
@@ -2512,7 +2470,6 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               nextDraftThread.interactionMode === existing.interactionMode &&
               nextDraftThread.branch === existing.branch &&
               nextDraftThread.worktreePath === existing.worktreePath &&
-              nextDraftThread.envMode === existing.envMode &&
               scopedThreadRefsEqual(nextDraftThread.promotedTo, existing.promotedTo);
             if (isUnchanged) {
               return state;

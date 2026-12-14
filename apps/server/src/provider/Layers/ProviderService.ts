@@ -4176,16 +4176,46 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         if (routed.adapter.provider !== "claudeAgent" || !routed.adapter.prepareRollbackThread)
           return yield* rewindRefused();
         if (runtimeRestartsInProgress.has(routed.instanceId)) return yield* rewindRefused();
-        const original = (yield* routed.adapter.listSessions()).find(
+        const liveSession = (yield* routed.adapter.listSessions()).find(
           (session) => session.threadId === input.threadId,
         );
-        if (
-          !original ||
-          original.status !== "ready" ||
-          original.activeTurnId ||
-          !original.subagentRuntimeId
-        )
-          return yield* rewindRefused();
+        const persistedPayload = isRecord(routed.binding.runtimePayload)
+          ? routed.binding.runtimePayload
+          : null;
+        const persistedCwd = readPersistedCwd(routed.binding.runtimePayload);
+        const persistedModel = readPersistedString(routed.binding.runtimePayload, "model");
+        const persistedModelSelection = readPersistedModelSelection(routed.binding.runtimePayload);
+        const isCold = liveSession === undefined;
+        let original: ProviderSession | undefined;
+        if (liveSession !== undefined) {
+          original = liveSession;
+          if (original.status !== "ready" || original.activeTurnId || !original.subagentRuntimeId) {
+            return yield* rewindRefused();
+          }
+        } else if (
+          routed.binding.status === "stopped" &&
+          routed.binding.providerInstanceId === routed.instanceId &&
+          persistedPayload?.activeTurnId == null &&
+          persistedCwd !== undefined &&
+          routed.binding.resumeCursor !== undefined &&
+          routed.binding.resumeCursor !== null
+        ) {
+          const sessionTimestamp = DateTime.formatIso(yield* DateTime.now);
+          original = {
+            provider: routed.binding.provider,
+            providerInstanceId: routed.instanceId,
+            threadId: input.threadId,
+            status: "closed",
+            runtimeMode: routed.binding.runtimeMode ?? "full-access",
+            cwd: persistedCwd,
+            ...(persistedModel ? { model: persistedModel } : {}),
+            ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
+            resumeCursor: routed.binding.resumeCursor,
+            createdAt: sessionTimestamp,
+            updatedAt: sessionTimestamp,
+          };
+        }
+        if (!original) return yield* rewindRefused();
         // Compare-and-set the exact durable owner/control before touching the
         // query. All ordinary writers and all later provider operations are now
         // fenced until the matching transaction finishes or definitively aborts.
@@ -4195,6 +4225,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           .prepareRollbackThread(input.threadId, input.numTurns, {
             firstRemovedTurnId: input.firstRemovedTurnId,
             retainedTurnCount: input.retainedTurnCount,
+            ...(isCold ? { coldSession: original } : {}),
           })
           .pipe(
             Effect.catch((error) =>

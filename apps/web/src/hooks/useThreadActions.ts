@@ -13,7 +13,6 @@ import {
   type ThreadOriginClassification,
 } from "@cafecode/contracts";
 import { isCodexHistoryRecoveryRequiredError } from "@cafecode/shared/codexHistorySafety";
-import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { useCallback, useLayoutEffect, useRef } from "react";
 
@@ -22,7 +21,6 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { useDeskStore } from "../deskStore";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { ensureEnvironmentApi, readEnvironmentApi } from "../environmentApi";
-import { invalidateGitQueries } from "../lib/gitReactQuery";
 import { refreshArchivedThreadsForEnvironment } from "../lib/archivedThreadsState";
 import { refreshDeletedThreadsForEnvironment } from "../lib/deletedThreadsState";
 import { newCommandId, newThreadId } from "../lib/utils";
@@ -34,14 +32,12 @@ import {
 import { readWorkspaceEnvironmentId, useWorkspaceSelection } from "../environments/workspace";
 import { readLocalApi } from "../localApi";
 import {
-  selectProjectByRef,
   selectSidebarThreadSummaryByRef,
   selectThreadByRef,
   selectThreadsForEnvironment,
   useStore,
 } from "../store";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
-import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "../worktreeCleanup";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useSettings } from "./useSettings";
 
@@ -88,7 +84,6 @@ export function useThreadActions() {
   handleNewThreadRef.current = handleNewThread;
   const handleNewStandaloneChatRef = useRef(handleNewStandaloneChat);
   handleNewStandaloneChatRef.current = handleNewStandaloneChat;
-  const queryClient = useQueryClient();
   const uncertainHistoryRecovery = useRef<{
     key: string;
     command: {
@@ -545,9 +540,9 @@ export function useThreadActions() {
         return;
       }
       const { thread, threadRef } = resolved;
-      // Capture before any worktree confirmation or session-stop await. A newer
-      // navigation, including away-and-back to this same URL, must win over this
-      // action's eventual delete ACK. Router locations are immutable snapshots.
+      // Capture before any session-stop await. A newer navigation, including
+      // away-and-back to this same URL, must win over this action's eventual
+      // delete ACK. Router locations are immutable snapshots.
       const originalNavigationOwner = navigationOwner.current;
       const originalLocation = router.state.location;
       const originalRouteThreadRef = getCurrentRouteThreadRef();
@@ -556,13 +551,6 @@ export function useThreadActions() {
         originalRouteThreadRef.environmentId === threadRef.environmentId;
       const state = useStore.getState();
       const threads = selectThreadsForEnvironment(state, threadRef.environmentId);
-      const threadProject =
-        thread.projectId === null
-          ? undefined
-          : selectProjectByRef(state, {
-              environmentId: threadRef.environmentId,
-              projectId: thread.projectId,
-            });
       const deletedIds =
         opts.deletedThreadKeys && opts.deletedThreadKeys.size > 0
           ? new Set<ThreadId>(
@@ -572,35 +560,6 @@ export function useThreadActions() {
               }),
             )
           : undefined;
-      const survivingThreads =
-        deletedIds && deletedIds.size > 0
-          ? threads.filter((entry) => entry.id === threadRef.threadId || !deletedIds.has(entry.id))
-          : threads;
-      const orphanedWorktreePath = getOrphanedWorktreePathForThread(
-        survivingThreads,
-        threadRef.threadId,
-      );
-      const displayWorktreePath = orphanedWorktreePath
-        ? formatWorktreePathForDisplay(orphanedWorktreePath)
-        : null;
-      const canDeleteWorktree = orphanedWorktreePath !== null && threadProject !== undefined;
-      const localApi = readLocalApi();
-      const shouldDeleteWorktree =
-        canDeleteWorktree &&
-        localApi &&
-        (await localApi.dialogs.confirm(
-          [
-            uiText(
-              "This chat is the only one using this worktree:",
-              undefined,
-              undefined,
-              uiLocale,
-            ),
-            displayWorktreePath ?? orphanedWorktreePath,
-            "",
-            uiText("Delete the worktree too?", undefined, undefined, uiLocale),
-          ].join("\n"),
-        ));
 
       if (thread.session && thread.session.status !== "closed") {
         await api.orchestration
@@ -673,62 +632,14 @@ export function useThreadActions() {
           }
         } catch {}
       }
-
-      if (!shouldDeleteWorktree || !orphanedWorktreePath || !threadProject) {
-        return;
-      }
-
-      try {
-        await ensureEnvironmentApi(threadRef.environmentId).vcs.removeWorktree({
-          cwd: threadProject.cwd,
-          path: orphanedWorktreePath,
-          force: true,
-        });
-        await invalidateGitQueries(queryClient, {
-          environmentId: threadRef.environmentId,
-        });
-      } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : uiText("Unknown error removing worktree.", undefined, undefined, uiLocale);
-        console.error("Failed to remove orphaned worktree after thread deletion", {
-          threadId: threadRef.threadId,
-          projectCwd: threadProject.cwd,
-          worktreePath: orphanedWorktreePath,
-          error,
-        });
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: uiText(
-              "Chat deleted, but the worktree couldn't be removed",
-              undefined,
-              undefined,
-              uiLocale,
-            ),
-            description: uiText(
-              "Could not remove {value1}. {message}",
-              {
-                value1: displayWorktreePath ?? orphanedWorktreePath,
-                message: message,
-              },
-              undefined,
-              uiLocale,
-            ),
-          }),
-        );
-      }
     },
     [
       clearComposerDraftForThread,
       clearProjectDraftThreadById,
       getCurrentRouteThreadRef,
       router,
-      queryClient,
       resolveThreadTarget,
       sidebarThreadSortOrder,
-      uiLocale,
     ],
   );
 

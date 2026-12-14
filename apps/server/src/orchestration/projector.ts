@@ -1415,7 +1415,11 @@ export function projectEvent(
             payload.item,
           ].toSorted(compareQueuedFollowUps);
           const paused =
-            payload.resumeQueue === true ? false : (thread.followUpQueuePaused ?? false);
+            payload.pauseQueue === true
+              ? true
+              : payload.resumeQueue === true
+                ? false
+                : (thread.followUpQueuePaused ?? false);
           return {
             ...nextBase,
             threads: updateThreadWithFollowUpState(

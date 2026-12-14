@@ -752,6 +752,7 @@ export const makeAxiomAdapter = Effect.fn("makeAxiomAdapter")(function* <Browser
       manualCompaction: "supported",
       sessionFork: "unsupported",
       threadGoals: "unsupported",
+      conversationRollback: "unsupported",
     },
     manageMcp: (input) =>
       lock(

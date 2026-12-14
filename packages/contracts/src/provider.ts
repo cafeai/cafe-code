@@ -130,6 +130,14 @@ export const ProviderSession = Schema.Struct({
 });
 export type ProviderSession = typeof ProviderSession.Type;
 
+const ROLLBACK_SUPPORTED_PROVIDERS = new Set<string>(["codex", "claudeAgent", "grok", "opencode"]);
+
+export function providerSupportsConversationRollback(
+  provider: ProviderDriverKind | string | null | undefined,
+): boolean {
+  return typeof provider === "string" && ROLLBACK_SUPPORTED_PROVIDERS.has(provider);
+}
+
 /** Internal cross-store rewind transaction identity; never provider-authored. */
 export const ProviderConversationRewindIdentity = Schema.Struct({
   threadId: ThreadId,

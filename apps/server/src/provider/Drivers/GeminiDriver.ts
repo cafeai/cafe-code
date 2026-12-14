@@ -57,11 +57,7 @@ function unsupportedTextGeneration(operation: keyof TextGenerationShape) {
 }
 
 const textGeneration = {
-  generateCommitMessage: unsupportedTextGeneration("generateCommitMessage"),
-  generatePrContent: unsupportedTextGeneration("generatePrContent"),
-  generateBranchName: unsupportedTextGeneration("generateBranchName"),
   generateThreadTitle: unsupportedTextGeneration("generateThreadTitle"),
-  generateThreadMetadata: unsupportedTextGeneration("generateThreadMetadata"),
 } satisfies TextGenerationShape;
 
 interface GeminiProbeOptions {

@@ -147,12 +147,7 @@ export default defineConfig([
       },
     },
     deps: {
-      // The backend needs only patch parsing. Bundling this side-effect-aware
-      // package lets the compiler discard its browser renderers/highlighters.
-      alwaysBundle: (id) =>
-        internalPackagePrefixes.some((prefix) => id.startsWith(prefix)) ||
-        id === "@pierre/diffs" ||
-        id.startsWith("@pierre/diffs/"),
+      alwaysBundle: (id) => internalPackagePrefixes.some((prefix) => id.startsWith(prefix)),
       onlyBundle: false,
     },
     // The server package publishes CLI/runtime entrypoints, not a typed library API.
