@@ -333,6 +333,9 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv> = {
             Effect.provideService(Path.Path, path),
           );
         },
+        // Let the registry run the first ACP handshake once. An eager check
+        // blocks the boot snapshot read, then the registry starts a second one.
+        probePolicy: { initialRefresh: "external" },
         refreshInterval: SNAPSHOT_REFRESH_INTERVAL,
       }).pipe(
         Effect.mapError(

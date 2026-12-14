@@ -269,6 +269,8 @@ export const AxiomDriver: ProviderDriver<AxiomSettings, AxiomDriverEnv> = {
             Effect.scoped,
             Effect.catchCause(() => Effect.succeed(undefined)),
           ),
+        // Only the registry may start the initial CLI account and model probe.
+        probePolicy: { initialRefresh: "external" },
         refreshInterval: Duration.minutes(5),
       }).pipe(
         Effect.mapError(

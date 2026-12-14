@@ -3273,7 +3273,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
       // If the aggregator's `syncLiveSources` breaks — the
       // `codex_personal`-never-probes bug we are guarding against — that
       // snapshot never lands in `getProviders` and the assertions below fail.
-      it.effect("propagates Codex probe failures to the aggregator at boot", () =>
+      it.effect("admits one startup probe per driver and propagates Codex failures", () =>
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
@@ -3360,6 +3360,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsService.layerTest(), T
               codexPersonal?.message,
               "Codex CLI (`codex`) is not installed or not on PATH.",
             );
+
+            // Disabled drivers still run their short-circuit health check. Each
+            // must settle exactly once through the registry, without a second
+            // constructor probe holding up the boot snapshot or spawning a CLI.
+            for (const driver of ["grok", "opencode", "axiom"]) {
+              const account = providers.find((provider) => provider.driver === driver);
+              assert.strictEqual(account?.enabled, false, driver);
+              assert.strictEqual(account?.probeDiagnostics?.attemptCount, 1, driver);
+            }
           }).pipe(Effect.provide(runtimeServices));
         }),
       );
