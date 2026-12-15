@@ -111,6 +111,64 @@ export function scheduleRunIssuePresentation(
 
 /** The transcript and Tasks must describe the same saved recurrence. Labels
  * are presentation only; the backend's named-zone recurrence owns execution. */
+const RUN_LABELS: Record<ScheduledFollowupRun["state"], string> = {
+  get waiting() {
+    return uiText("Waiting for this chat");
+  },
+  get dispatching() {
+    return uiText("Starting");
+  },
+  get running() {
+    return uiText("Running");
+  },
+  get completed() {
+    return uiText("Completed");
+  },
+  get failed() {
+    return uiText("Failed");
+  },
+  get interrupted() {
+    return uiText("Interrupted");
+  },
+  get unknown() {
+    return uiText("Status unconfirmed");
+  },
+  get skipped() {
+    return uiText("Skipped");
+  },
+};
+
+export function runLabel(run: ScheduledFollowupRun): string {
+  // Acceptance is the only outcome this run owns for a live steer. Completion
+  // of the surrounding turn belongs to the original foreground request.
+  if (run.deliveryKind === "steer") {
+    if (run.state === "completed") return uiText("Steer accepted");
+    if (run.state === "dispatching") return uiText("Sending steer");
+    if (run.state === "unknown") return uiText("Delivery unconfirmed");
+  }
+  if (run.state === "waiting") {
+    switch (run.waitingReason) {
+      case "idle":
+        return uiText("Waiting for idle");
+      case "input":
+        return uiText("Waiting for approval or input");
+      case "unavailable":
+        return uiText("Steering unavailable · waiting for idle");
+      case "busy":
+        return uiText("Waiting for a ready turn");
+    }
+  }
+  return run.state === "completed" && run.result === "no-change"
+    ? uiText("No changes")
+    : RUN_LABELS[run.state];
+}
+
+export function scheduleDeliveryLabel(record: ScheduledFollowupRecord): string {
+  return record.deliveryMode === "steer-if-active"
+    ? uiText("Steer active turn")
+    : uiText("Wait for idle");
+}
+
 export function scheduleRecurrenceLabel(record: ScheduledFollowupRecord): string {
   const recurrence = record.recurrence;
   if (recurrence.kind === "once") return uiText("One-time follow-up");

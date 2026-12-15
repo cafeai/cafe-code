@@ -11,7 +11,7 @@ The optional management installer registers tools in a provider's default user c
 
 ## Decision
 
-The actual provider runtime binds a narrow scheduling capability to each Codex, Claude or Grok session's exact Cafe chat and provider instance. A unique per-session stdio MCP definition launches Cafe's existing executable in Node mode with a standalone bridge and private connection-file path. Credentials never appear in arguments, environment variables, saved provider configuration, renderer state, native event logs or the durable daemon command ledger. No global provider configuration or permission allowlist is modified.
+The actual provider runtime binds a narrow scheduling capability to each Codex, Claude, Gemini or Grok session's exact Cafe chat and provider instance. A unique per-session stdio MCP definition launches Cafe's existing executable in Node mode with a standalone bridge and private connection-file path. Credentials never appear in arguments, environment variables, saved provider configuration, renderer state, native event logs or the durable daemon command ledger. No global provider configuration or permission allowlist is modified.
 
 Codex receives complete structured startup `-c` configuration with `required=true`. Claude receives per-query SDK `mcpServers` with `alwaysLoad=true`, without changing `allowedTools` or clearing existing MCP settings. Grok receives ACP stdio configuration alongside its existing management connection. Native resume preserves history while obtaining a fresh capability.
 

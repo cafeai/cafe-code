@@ -1508,7 +1508,20 @@ export type ThreadTurnRuntimeRecovery = typeof ThreadTurnRuntimeRecovery.Type;
  * selected for this run. This is deliberately absent from the client command
  * schema: a renderer cannot turn an ordinary submission into unattended work.
  */
+export const ScheduledSteerTarget = Schema.Struct({
+  provider: ProviderDriverKind,
+  providerInstanceId: ProviderInstanceId,
+  subagentRuntimeId: SubagentRuntimeId,
+  turnId: TurnId,
+  runtimeMode: RuntimeMode,
+  // Only an explicit model override must match the native settings. An
+  // inherited selection means "this turn as it is", never switch accounts.
+  modelOverride: Schema.NullOr(ModelSelection),
+});
+export type ScheduledSteerTarget = typeof ScheduledSteerTarget.Type;
+
 export const ThreadTurnScheduledFollowUp = Schema.Struct({
+  steerTarget: Schema.optional(ScheduledSteerTarget),
   scheduleId: TrimmedNonEmptyString,
   runId: TrimmedNonEmptyString,
   revision: PositiveInt,
@@ -2499,6 +2512,7 @@ export const ThreadTurnInterruptRequestedPayload = Schema.Struct({
 
 export const ThreadTurnSteerRequestedPayload = Schema.Struct({
   threadId: ThreadId,
+  scheduledFollowUp: Schema.optional(ThreadTurnScheduledFollowUp),
   axiomCommand: Schema.optional(AxiomCommand),
   axiomWebEnabled: Schema.optional(Schema.Boolean),
   axiomMcpRevision: Schema.optional(

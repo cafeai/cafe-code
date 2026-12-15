@@ -942,6 +942,8 @@ interface ClaudeSessionContext {
   inFlightSdkMessageCount: number;
   /** Result/terminal lifecycle frames fence priority delivery before async projection. */
   inFlightSdkTurnBoundaryCount: number;
+  /** Only the active primary SDK query can defer this session's timer. */
+  scheduledCompactionPending?: boolean;
   /** Iterator termination is authoritative before asynchronous session retirement. */
   sdkStreamEnded: boolean;
   /** Changes at iterator ingress, before asynchronous normalization. */
@@ -8510,6 +8512,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
         return;
       case "status":
+        if (hasExactPrimaryClaudeParent(message)) {
+          context.scheduledCompactionPending = message.status === "compacting";
+        }
         yield* offerRuntimeEvent(context, {
           ...base,
           type: "session.state.changed",
@@ -8521,6 +8526,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
         return;
       case "compact_boundary":
+        if (hasExactPrimaryClaudeParent(message)) context.scheduledCompactionPending = false;
         yield* offerRuntimeEvent(context, {
           ...base,
           type: "thread.state.changed",
@@ -13506,13 +13512,28 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       );
     });
 
+  const scheduledSteerBlocked = (context: ClaudeSessionContext) =>
+    context.inFlightSdkTurnBoundaryCount > 0 ||
+    context.scheduledCompactionPending === true ||
+    context.pendingApprovals.size > 0 ||
+    context.pendingUserInputs.size > 0 ||
+    context.sdkStreamEnded ||
+    context.queryClosureUncertain ||
+    context.stopped ||
+    !context.turnState;
+  const observedSession = (context: ClaudeSessionContext): ProviderSession => ({
+    ...context.session,
+    ...(context.session.activeTurnId && scheduledSteerBlocked(context)
+      ? { scheduledSteerBlocked: true }
+      : {}),
+  });
   const listSessions: ClaudeAdapterShape["listSessions"] = () =>
-    Effect.sync(() => Array.from(sessions.values(), ({ session }) => ({ ...session })));
+    Effect.sync(() => Array.from(sessions.values(), observedSession));
 
   const getSession: NonNullable<ClaudeAdapterShape["getSession"]> = (threadId) =>
     Effect.sync(() => {
       const context = sessions.get(threadId);
-      return context !== undefined ? Option.some({ ...context.session }) : Option.none();
+      return context !== undefined ? Option.some(observedSession(context)) : Option.none();
     });
 
   const hasSession: ClaudeAdapterShape["hasSession"] = (threadId) =>
@@ -13529,6 +13550,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     const completedTarget = () => {
       const completion = context.completedForeground;
       return input.deliveryPriority === undefined &&
+        input.scheduledTarget === undefined &&
         input.expectedPrioritySession === undefined &&
         input.expectedSubagentPolicySession === undefined &&
         completion?.turnId === input.expectedTurnId &&
@@ -13673,6 +13695,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         sessions.get(input.threadId) !== context ||
         context.stopped ||
         context.queryClosureUncertain ||
+        (input.scheduledTarget !== undefined && scheduledSteerBlocked(context)) ||
         context.sdkStreamEnded ||
         context.session.status !== "running" ||
         context.turnState !== admittedTurnState ||

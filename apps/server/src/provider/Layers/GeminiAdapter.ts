@@ -57,6 +57,7 @@ import {
   toMcpAttachmentProcessError,
 } from "../../mcp/sessionConnection.ts";
 import { globalMcpSelection, makeGlobalMcpSessionBindings } from "../../mcp/remoteMcpProxy.ts";
+import { readSchedulingSessionBroker } from "../../scheduledFollowups/sessionRuntime.ts";
 import { buildCafeInstructions } from "../CafeInstructions.ts";
 import {
   ProviderAdapterProcessError,
@@ -1375,6 +1376,35 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           ),
           (binding) => binding?.dispose ?? Effect.void,
         ).pipe(Effect.provideService(Scope.Scope, scope));
+        // Keep the scheduling capability independent of management credentials.
+        // Failed openings and retired sessions both close this exact scope.
+        const broker = readSchedulingSessionBroker();
+        const schedulingError = (cause: unknown) =>
+          toMcpAttachmentProcessError({
+            provider: PROVIDER,
+            threadId: input.threadId,
+            cause,
+            fallbackDetail: "Could not attach Cafe scheduling tools.",
+          });
+        const schedulingMcp = broker
+          ? yield* Effect.acquireRelease(
+              Effect.tryPromise({
+                try: () =>
+                  broker.bind({
+                    threadId: input.threadId,
+                    providerInstanceId: instanceId,
+                    provider: "gemini",
+                  }),
+                catch: schedulingError,
+              }),
+              (binding) =>
+                Effect.promise(() => binding.dispose()).pipe(
+                  Effect.catchCause(() =>
+                    Effect.logWarning("Gemini scheduling cleanup remains pending."),
+                  ),
+                ),
+            ).pipe(Effect.provideService(Scope.Scope, scope))
+          : undefined;
         const globalMcpBindings = yield* Effect.acquireRelease(
           makeGlobalMcpSessionBindings({
             provider: "gemini",
@@ -1416,6 +1446,7 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
               };
             },
             ...(managementMcp ? { managementMcp } : {}),
+            ...(schedulingMcp ? { schedulingMcp } : {}),
             ...(globalMcpBindings.servers.length > 0
               ? { globalMcpServers: globalMcpBindings.servers }
               : {}),
@@ -1735,6 +1766,12 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         // Transfer and publish together. Failed or interrupted startup still
         // belongs to the opening scope and cannot leak a discoverable owner.
         yield* Effect.gen(function* () {
+          if (schedulingMcp) {
+            yield* Effect.tryPromise({
+              try: () => schedulingMcp.activate(),
+              catch: schedulingError,
+            });
+          }
           owner = ctx;
           sessions.set(input.threadId, ctx);
           transferred = true;
@@ -2026,6 +2063,22 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       detail: "Gemini can take this follow-up after the current response.",
     });
 
+  // Report the same backpressure the ACP writer checks. A second scheduled
+  // prompt must wait while a prior overlapping input is still outstanding.
+  const observedSession = (ctx: SessionOwner): ProviderSession => {
+    const group = ctx.promptGroup;
+    return ctx.session.activeTurnId &&
+      (!group ||
+        !ownsPromptGroup(ctx, group) ||
+        ctx.permissionModeRevoked ||
+        !group.latestQueued ||
+        group.pending !== 1 ||
+        group.submitted >= MAX_GEMINI_FOLLOW_UPS_PER_TURN ||
+        ctx.approvals.size > 0 ||
+        ctx.questions.size > 0)
+      ? { ...ctx.session, scheduledSteerBlocked: true }
+      : ctx.session;
+  };
   const steerTurn: ProviderAdapterShape<ProviderAdapterError>["steerTurn"] = (input) =>
     locked(
       input.threadId,
@@ -2035,6 +2088,8 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
         if (
           !group ||
           group.turnId !== input.expectedTurnId ||
+          (input.scheduledTarget !== undefined &&
+            (ctx.approvals.size > 0 || ctx.questions.size > 0)) ||
           !ownsPromptGroup(ctx, group) ||
           ctx.permissionModeRevoked ||
           !group.latestQueued ||
@@ -2044,6 +2099,8 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
           return yield* deferSteer();
         const prompt = yield* makePrompt(ctx, input, "steerTurn");
         if (
+          (input.scheduledTarget !== undefined &&
+            (ctx.approvals.size > 0 || ctx.questions.size > 0)) ||
           !ownsPromptGroup(ctx, group) ||
           ctx.permissionModeRevoked ||
           !group.latestQueued ||
@@ -2286,12 +2343,11 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
       ),
     reapIdleSession,
     stopAll,
-    listSessions: () =>
-      Effect.sync(() => [...sessions.values()].filter(owns).map((ctx) => ctx.session)),
+    listSessions: () => Effect.sync(() => [...sessions.values()].filter(owns).map(observedSession)),
     getSession: (threadId) =>
       Effect.sync(() => {
         const ctx = sessions.get(threadId);
-        return ctx !== undefined && owns(ctx) ? Option.some(ctx.session) : Option.none();
+        return ctx !== undefined && owns(ctx) ? Option.some(observedSession(ctx)) : Option.none();
       }),
     hasSession: (threadId) =>
       Effect.sync(() => {

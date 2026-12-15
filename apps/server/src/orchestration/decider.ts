@@ -2030,8 +2030,8 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       }
       if (command.scheduledFollowUp !== undefined) {
         const scheduled = command.scheduledFollowUp;
-        // Scheduling is idle-only. It must never inherit ordinary user-submit
-        // recovery that steers a live turn or replaces its provider instance.
+        // Only an explicitly bound scheduled intent can join a running turn.
+        // Never inherit the ordinary manual new-turn fallback or account switch.
         // Validate authority first so a forged/retired occurrence cannot use a
         // busy rejection as permission to queue a new dispatch identity.
         if (
@@ -2065,7 +2065,22 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             detail: "Scheduled follow-up authorization no longer matches this chat.",
           });
         }
-        if (threadHasUnsettledTurnStart(targetThread)) {
+        const target = scheduled.steerTarget;
+        const unsettled = threadHasUnsettledTurnStart(targetThread);
+        if (
+          target
+            ? !unsettled ||
+              targetThread.session?.status !== "running" ||
+              targetThread.session.activeTurnId !== target.turnId ||
+              targetThread.latestTurn?.turnId !== target.turnId ||
+              targetThread.latestTurn.state !== "running" ||
+              targetThread.session.providerName !== target.provider ||
+              targetThread.session.providerInstanceId !== target.providerInstanceId ||
+              targetThread.session.subagentRuntimeId !== target.subagentRuntimeId ||
+              targetThread.session.runtimeMode !== target.runtimeMode ||
+              command.modelSelection?.instanceId !== target.providerInstanceId
+            : unsettled
+        ) {
           return yield* new OrchestrationCommandInvariantError({
             commandType: command.type,
             detail: "Scheduled follow-up is waiting for an idle chat.",
@@ -2221,10 +2236,13 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
                 }
               : {}),
             messageId: command.message.messageId,
+            ...(command.scheduledFollowUp ? { scheduledFollowUp: command.scheduledFollowUp } : {}),
             expectedTurnId: activeTurnId,
             createdAt: command.createdAt,
           },
         };
+        // The scheduler borrows the live owner's settings and never edits them.
+        if (command.scheduledFollowUp) return [userMessageEvent, turnSteerRequestedEvent];
         // A stale-ready submit can become a native steer. Retain its requested
         // policy as pending metadata, but never turn that edit into authority
         // to replace the process that still owns the active root/children.

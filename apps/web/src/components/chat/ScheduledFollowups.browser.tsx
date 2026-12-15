@@ -688,6 +688,11 @@ describe("scheduled follow-ups Tasks UI", () => {
       await page.getByRole("button", { name: "New follow-up" }).click();
       await fillRequired();
       await chooseOption("Repeat", "Weekdays");
+      await expect.element(page.getByRole("radio", { name: /Wait for idle/ })).toBeChecked();
+      await page.getByRole("radio", { name: /Steer active turn/ }).click();
+      await expect.element(page.getByText("Send one steer to this turn")).toBeVisible();
+      await chooseOption("If due while", "Awaiting input");
+      await expect.element(page.getByText("Wait for your response")).toBeVisible();
       await page.getByLabelText("Time in selected timezone").fill("10:30");
       await chooseTimeZone("Asia/Tokyo");
       await expect.element(page.getByLabelText("Upcoming runs")).toBeVisible();
@@ -709,6 +714,7 @@ describe("scheduled follow-ups Tasks UI", () => {
         threadId,
         expectedInstanceId: instanceId,
         name: "Watch the build",
+        deliveryMode: "steer-if-active",
         recurrence: {
           kind: "calendar",
           timeZone: "Asia/Tokyo",
@@ -1018,7 +1024,9 @@ describe("scheduled follow-ups Tasks UI", () => {
   );
 
   it("requires explicit proposal review before enabling an agent-created schedule", async () => {
-    const api = installApi([makeSchedule(1, { state: "pending_confirmation" })]);
+    const api = installApi([
+      makeSchedule(1, { state: "pending_confirmation", deliveryMode: "steer-if-active" }),
+    ]);
     const screen = await render(<ScheduledFollowups context={context} />);
     try {
       await expect.element(page.getByText("Needs your approval", { exact: true })).toBeVisible();
@@ -1034,6 +1042,8 @@ describe("scheduled follow-ups Tasks UI", () => {
         .element(page.getByRole("button", { name: "Run now", exact: true }))
         .not.toBeInTheDocument();
       await page.getByRole("button", { name: "Review & enable" }).click();
+      await expect.element(page.getByRole("radio", { name: /Steer active turn/ })).toBeChecked();
+      await page.getByRole("radio", { name: /Wait for idle/ }).click();
       await expect
         .element(page.getByLabelText("Instructions", { exact: true }))
         .toHaveValue("Check the synthetic build. Report changes only.");
@@ -1055,6 +1065,7 @@ describe("scheduled follow-ups Tasks UI", () => {
         threadId,
         expectedInstanceId: instanceId,
         modelSelection: null,
+        deliveryMode: "idle-only",
       });
       expect(api.setStatus).not.toHaveBeenCalled();
     } finally {

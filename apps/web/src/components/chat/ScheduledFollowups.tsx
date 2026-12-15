@@ -8,7 +8,6 @@ import type {
   ScheduledFollowupHistoryResult,
   ScheduledFollowupId,
   ScheduledFollowupRecord,
-  ScheduledFollowupRun,
   ServerProvider,
   ThreadId,
 } from "@cafecode/contracts";
@@ -21,8 +20,10 @@ import { InfoTip } from "../ui/info-tip";
 import { ScheduledFollowupEditor } from "./ScheduledFollowupEditor";
 import {
   formatScheduleTime,
+  runLabel,
   scheduleAccountLabel,
   scheduleModelLabel,
+  scheduleDeliveryLabel,
   scheduleRecurrenceLabel,
   scheduleRunIssuePresentation,
 } from "./schedulePresentation";
@@ -45,6 +46,7 @@ type ScheduleNotice =
   | "paused"
   | "deleted"
   | "resumed"
+  | "steer-requested"
   | "run-requested";
 
 /** Store only Cafe-owned presentation keys, never translated output or received
@@ -74,6 +76,13 @@ function scheduleNoticeText(notice: ScheduleNotice, locale: UiLocale): string {
       return uiText("Schedule deleted.", undefined, undefined, locale);
     case "resumed":
       return uiText("Schedule resumed.", undefined, undefined, locale);
+    case "steer-requested":
+      return uiText(
+        "Run requested. Cafe will steer the active turn when available.",
+        undefined,
+        undefined,
+        locale,
+      );
     case "run-requested":
       return uiText(
         "Run requested. It will wait if this chat is busy.",
@@ -104,39 +113,6 @@ const STATE_LABELS: Record<ScheduledFollowupRecord["state"], string> = {
     return uiText("Deleted");
   },
 };
-const RUN_LABELS: Record<ScheduledFollowupRun["state"], string> = {
-  get waiting() {
-    return uiText("Waiting for this chat");
-  },
-  get dispatching() {
-    return uiText("Starting");
-  },
-  get running() {
-    return uiText("Running");
-  },
-  get completed() {
-    return uiText("Completed");
-  },
-  get failed() {
-    return uiText("Failed");
-  },
-  get interrupted() {
-    return uiText("Interrupted");
-  },
-  get unknown() {
-    return uiText("Status unconfirmed");
-  },
-  get skipped() {
-    return uiText("Skipped");
-  },
-};
-
-function runLabel(run: ScheduledFollowupRun): string {
-  return run.state === "completed" && run.result === "no-change"
-    ? uiText("No changes")
-    : RUN_LABELS[run.state];
-}
-
 /** One bounded history page is held at a time. Moving backwards remembers only
  * opaque cursors, not hundreds of provider runs or conversation transcripts. */
 function ScheduleHistory(props: {
@@ -158,6 +134,8 @@ function ScheduleHistory(props: {
   const lastRunVersion = JSON.stringify([
     record.lastRun?.id ?? null,
     record.lastRun?.state ?? null,
+    record.lastRun?.waitingReason ?? null,
+    record.lastRun?.deliveryKind ?? null,
     record.lastRun?.completedAt ?? null,
     record.lastRun?.summary ?? null,
     record.lastRun?.errorCode ?? null,
@@ -317,8 +295,18 @@ function ScheduleCard(props: {
         <h4 className="min-w-0 flex-1 break-words text-sm font-medium [overflow-wrap:anywhere]">
           {record.name}
         </h4>
-        <span className="text-2xs font-medium text-muted-foreground">{label}</span>
+        <span className="rounded-md bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+          {label}
+        </span>
       </div>
+      <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-2xs text-muted-foreground">
+        <Clock3Icon aria-hidden="true" className="size-3 shrink-0" />
+        <span>{uiPresentation.scheduleRecurrenceLabel(record)}</span>
+        <span aria-hidden="true">·</span>
+        <span className="font-medium text-foreground">
+          {uiPresentation.scheduleDeliveryLabel(record)}
+        </span>
+      </p>
       {record.nextRunAt && record.state === "active" ? (
         <p className="mt-1 break-words text-xs text-primary">
           <UiMessage
@@ -328,13 +316,12 @@ function ScheduleCard(props: {
         </p>
       ) : null}
       <p className="mt-1 break-words text-2xs text-muted-foreground [overflow-wrap:anywhere]">
-        <UiMessage
-          message={"<slot1></slot1> · Schedule timezone: <slot3></slot3>"}
-          slots={{
-            slot1: uiPresentation.scheduleRecurrenceLabel(record),
-            slot3: record.recurrence.timeZone,
-          }}
-        />
+        {uiText(
+          "Schedule timezone: {timeZone}",
+          { timeZone: record.recurrence.timeZone },
+          undefined,
+          uiLocale,
+        )}
       </p>
       <p className="mt-2 break-words text-2xs text-muted-foreground [overflow-wrap:anywhere]">
         {record.modelSelection
@@ -360,7 +347,7 @@ function ScheduleCard(props: {
           uiLocale,
         )}
       </p>
-      {lastRun ? (
+      {lastRun && !liveRun ? (
         <p className="mt-2 text-2xs text-muted-foreground">
           <UiMessage
             message={"Last run: <slot1></slot1>"}
@@ -732,7 +719,9 @@ export const ScheduledFollowups = memo(function ScheduledFollowups({
                           id: record.id,
                           expectedRevision: record.revision,
                         }),
-                      "run-requested",
+                      record.deliveryMode === "steer-if-active"
+                        ? "steer-requested"
+                        : "run-requested",
                     );
                   }}
                 />
@@ -795,6 +784,7 @@ const UI_PRESENTATION_SOURCES = {
   formatScheduleTime,
   runLabel,
   scheduleModelLabel,
+  scheduleDeliveryLabel,
   scheduleRecurrenceLabel,
   scheduleRunIssuePresentation,
 };

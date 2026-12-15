@@ -189,7 +189,7 @@
   },
   "<slot0></slot0> awaiting approval": {
     "message": "<slot0></slot0> awaiting approval",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:130"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:132"]
   },
   "<slot0></slot0> settings": {
     "message": "<slot0></slot0> settings",
@@ -206,10 +206,6 @@
   "<slot1></slot1> projects": {
     "message": "<slot1></slot1> projects",
     "locations": ["apps/web/src/components/Sidebar.tsx:3152"]
-  },
-  "<slot1></slot1> · Schedule timezone: <slot3></slot3>": {
-    "message": "<slot1></slot1> · Schedule timezone: <slot3></slot3>",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:331"]
   },
   "<slot1></slot1>/<slot3></slot3> reported agents done": {
     "message": "<slot1></slot1>/<slot3></slot3> reported agents done",
@@ -233,11 +229,11 @@
   },
   "<slot1></slot1>Scheduled <slot3></slot3>": {
     "message": "<slot1></slot1>Scheduled <slot3></slot3>",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:599"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:586"]
   },
   "<slot1></slot1>Scheduled follow-ups<slot3></slot3>": {
     "message": "<slot1></slot1>Scheduled follow-ups<slot3></slot3>",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:114"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:116"]
   },
   "<slot1></slot1>Sensitive": {
     "message": "<slot1></slot1>Sensitive",
@@ -322,7 +318,7 @@
   },
   "About follow-up runs": {
     "message": "About follow-up runs",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:876"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:1044"]
   },
   "About global dictation": {
     "message": "About global dictation",
@@ -342,7 +338,7 @@
   },
   "About scheduled follow-ups": {
     "message": "About scheduled follow-ups",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:611"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:598"]
   },
   "About sensitive values": {
     "message": "About sensitive values",
@@ -382,7 +378,7 @@
   },
   "About the follow-up account": {
     "message": "About the follow-up account",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:677"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:1030"]
   },
   "About the provider supervisor": {
     "message": "About the provider supervisor",
@@ -467,13 +463,13 @@
   "Account": {
     "message": "Account",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:347",
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:357",
       "apps/web/src/components/settings/settingsSearchIndex.ts:947"
     ]
   },
   "Account changed; review before enabling": {
     "message": "Account changed; review before enabling",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:290"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:300"]
   },
   "Account default": {
     "message": "Account default",
@@ -517,18 +513,18 @@
   },
   "Account: <slot1></slot1>. This account will execute and pay for these follow-ups.": {
     "message": "Account: <slot1></slot1>. This account will execute and pay for these follow-ups.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:670"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:1023"]
   },
   "Account: {account}": {
     "message": "Account: {account}",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:349",
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:359",
       "apps/web/src/turnConfiguration.ts:310"
     ]
   },
   "Account: {account}{changed, select, yes { · Account changed; review before enabling} other {}}": {
     "message": "Account: {account}{changed, select, yes { · Account changed; review before enabling} other {}}",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:350"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:337"]
   },
   "Accounts": {
     "message": "Accounts",
@@ -922,7 +918,7 @@
   },
   "Allow the agent to finish this schedule when the instructions are satisfied.": {
     "message": "Allow the agent to finish this schedule when the instructions are satisfied.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:861"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:1010"]
   },
   "Allow this one App operation?": {
     "message": "Allow this one App operation?",
@@ -1070,11 +1066,11 @@
   },
   "Any day": {
     "message": "Any day",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:614"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:775"]
   },
   "Any month": {
     "message": "Any month",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:632"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:793"]
   },
   "App": {
     "message": "App",
@@ -1157,7 +1153,7 @@
   },
   "Approve & enable": {
     "message": "Approve & enable",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:905"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:1073"]
   },
   "Approve once": {
     "message": "Approve once",
@@ -1477,7 +1473,10 @@
   },
   "Awaiting input": {
     "message": "Awaiting input",
-    "locations": ["apps/web/src/components/atrium/TaskAtrium.tsx:142"]
+    "locations": [
+      "apps/web/src/components/atrium/TaskAtrium.tsx:142",
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:209"
+    ]
   },
   "Axiom MCP tools": {
     "message": "Axiom MCP tools",
@@ -1526,7 +1525,7 @@
   },
   "Back to schedules": {
     "message": "Back to schedules",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:428"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:586"]
   },
   "Back to work": {
     "message": "Back to work",
@@ -2045,7 +2044,7 @@
       "apps/web/src/components/ThreadSecretsDialog.tsx:683",
       "apps/web/src/components/chat/MessageForkDialog.tsx:94",
       "apps/web/src/components/chat/ProposedPlanCard.tsx:277",
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:895",
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:1063",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:412",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:481",
       "apps/web/src/components/global-dictation/GlobalDictationOverlay.tsx:1020",
@@ -2159,7 +2158,7 @@
   },
   "Changes and errors": {
     "message": "Changes and errors",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:94"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:95"]
   },
   "Chart measure": {
     "message": "Chart measure",
@@ -2294,7 +2293,7 @@
   },
   "Check build results": {
     "message": "Check build results",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:446"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:604"]
   },
   "Check for Updates...": {
     "message": "Check for Updates...",
@@ -2375,12 +2374,12 @@
   },
   "Check the time, timezone, and recurrence fields. Intervals must be at least 5 minutes.": {
     "message": "Check the time, timezone, and recurrence fields. Intervals must be at least 5 minutes.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:330"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:487"]
   },
   "Check this chat and run history, then review and enable the schedule when ready.": {
     "message": "Check this chat and run history, then review and enable the schedule when ready.",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:381",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:368",
       "apps/web/src/components/chat/schedulePresentation.ts:35"
     ]
   },
@@ -2561,7 +2560,7 @@
   },
   "Choose settings for follow-ups": {
     "message": "Choose settings for follow-ups",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:698"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:847"]
   },
   "Choose the permissions to grant": {
     "message": "Choose the permissions to grant",
@@ -2665,7 +2664,7 @@
   },
   "Clear saved end date": {
     "message": "Clear saved end date",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:826"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:975"]
   },
   "Clear saved password": {
     "message": "Clear saved password",
@@ -3100,6 +3099,10 @@
     "message": "Compacted",
     "locations": ["apps/web/src/components/settings/DiagnosticsSettings.tsx:2205"]
   },
+  "Compacting": {
+    "message": "Compacting",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:214"]
+  },
   "Compacting context": {
     "message": "Compacting context",
     "locations": ["apps/web/src/workLogPresentation.ts:395"]
@@ -3189,8 +3192,8 @@
       "apps/web/src/components/Sidebar.logic.ts:186",
       "apps/web/src/components/atrium/TaskAtrium.tsx:146",
       "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:228",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:118",
       "apps/web/src/components/chat/SubagentDetailView.tsx:141",
+      "apps/web/src/components/chat/schedulePresentation.ts:125",
       "apps/web/src/components/chat/taskProgressPresentation.ts:32",
       "apps/web/src/session-logic.ts:1160"
     ]
@@ -4489,7 +4492,7 @@
   },
   "Create follow-up": {
     "message": "Create follow-up",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:908"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:1076"]
   },
   "Create fork": {
     "message": "Create fork",
@@ -4592,7 +4595,7 @@
   },
   "Currently <slot1></slot1>": {
     "message": "Currently <slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:774"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:923"]
   },
   "Cursor": {
     "message": "Cursor",
@@ -4623,8 +4626,8 @@
   "Custom calendar": {
     "message": "Custom calendar",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:83",
-      "apps/web/src/components/chat/schedulePresentation.ts:124"
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:84",
+      "apps/web/src/components/chat/schedulePresentation.ts:182"
     ]
   },
   "Custom endpoint": {
@@ -4677,8 +4680,8 @@
   "Daily": {
     "message": "Daily",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:65",
-      "apps/web/src/components/chat/schedulePresentation.ts:125"
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:66",
+      "apps/web/src/components/chat/schedulePresentation.ts:183"
     ]
   },
   "Daily activity": {
@@ -4731,7 +4734,7 @@
   },
   "Day": {
     "message": "Day",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:532"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:693"]
   },
   "Daybreak is unavailable for this account and model. Turn the saved setting off to continue.": {
     "message": "Daybreak is unavailable for this account and model. Turn the saved setting off to continue.",
@@ -4759,7 +4762,7 @@
   },
   "Days of month (1–31)": {
     "message": "Days of month (1–31)",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:608"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:769"]
   },
   "Debug": {
     "message": "Debug",
@@ -4852,7 +4855,7 @@
       "apps/web/src/components/ProjectScriptsControl.tsx:480",
       "apps/web/src/components/chat/AxiomMcpControl.tsx:237",
       "apps/web/src/components/chat/MessagesTimeline.tsx:2499",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:444",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:431",
       "apps/web/src/components/settings/ChatHistorySettings.tsx:553",
       "apps/web/src/components/settings/ChatHistorySettings.tsx:864"
     ]
@@ -4906,7 +4909,7 @@
   },
   "Delete schedule": {
     "message": "Delete schedule",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:465"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:452"]
   },
   "Delete this chat forever?": {
     "message": "Delete this chat forever?",
@@ -4914,7 +4917,7 @@
   },
   "Delete this schedule? Future runs will stop. An already running turn is not interrupted.": {
     "message": "Delete this schedule? Future runs will stop. An already running turn is not interrupted.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:451"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:438"]
   },
   "Delete {name}": {
     "message": "Delete {name}",
@@ -4923,8 +4926,8 @@
   "Deleted": {
     "message": "Deleted",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:49",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:104"
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:51",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:113"
     ]
   },
   "Deleted {count} {count, plural, one {chat} other {chats}} forever.": {
@@ -4965,6 +4968,10 @@
     "message": "Delivery paused. Your message and attachments are kept.",
     "locations": ["apps/web/src/components/chat/queuedFollowUpFeedback.ts:56"]
   },
+  "Delivery unconfirmed": {
+    "message": "Delivery unconfirmed",
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:147"]
+  },
   "Demote to client": {
     "message": "Demote to client",
     "locations": ["apps/web/src/components/settings/ConnectionsSettings.tsx:1207"]
@@ -4975,7 +4982,7 @@
   },
   "Describe what to check, what should change, and when the task is finished.": {
     "message": "Describe what to check, what should change, and when the task is finished.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:452"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:610"]
   },
   "Description": {
     "message": "Description",
@@ -5030,7 +5037,7 @@
     "message": "Details",
     "locations": [
       "apps/web/src/components/Sidebar.tsx:586",
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:316"
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:326"
     ]
   },
   "Details for {value0}": {
@@ -5474,7 +5481,7 @@
       "apps/web/src/components/chat/AxiomMcpControl.tsx:221",
       "apps/web/src/components/chat/ChatComposer.tsx:778",
       "apps/web/src/components/chat/MessagesTimeline.tsx:2597",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:424",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:411",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:437",
       "apps/web/src/components/settings/AgentsSettings.tsx:435",
       "apps/web/src/components/settings/ConnectorList.tsx:358",
@@ -5495,7 +5502,7 @@
   },
   "Edit follow-up": {
     "message": "Edit follow-up",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:434"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:592"]
   },
   "Edit goal": {
     "message": "Edit goal",
@@ -5575,7 +5582,7 @@
   },
   "Effort": {
     "message": "Effort",
-    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:160"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:218"]
   },
   "Elapsed turn time": {
     "message": "Elapsed turn time",
@@ -5692,7 +5699,7 @@
   },
   "End at": {
     "message": "End at",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:791"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:940"]
   },
   "Ended": {
     "message": "Ended",
@@ -5768,7 +5775,7 @@
   },
   "Enter a name, instructions, valid schedule, and valid run limits before saving.": {
     "message": "Enter a name, instructions, valid schedule, and valid run limits before saving.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:391"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:549"]
   },
   "Enter a new OpenAI API key.": {
     "message": "Enter a new OpenAI API key.",
@@ -5955,7 +5962,7 @@
   },
   "Errors only": {
     "message": "Errors only",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:106"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:107"]
   },
   "Esc": {
     "message": "Esc",
@@ -6009,7 +6016,7 @@
   },
   "Every (minutes)": {
     "message": "Every (minutes)",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:481"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:640"]
   },
   "Every project path gets its own sidebar row.": {
     "message": "Every project path gets its own sidebar row.",
@@ -6017,11 +6024,11 @@
   },
   "Every run": {
     "message": "Every run",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:100"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:101"]
   },
   "Every {minutes, plural, one {# minute} other {# minutes}}": {
     "message": "Every {minutes, plural, one {# minute} other {# minutes}}",
-    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:118"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:176"]
   },
   "Existing session settings": {
     "message": "Existing session settings",
@@ -6193,8 +6200,8 @@
       "apps/web/src/components/Sidebar.logic.ts:188",
       "apps/web/src/components/atrium/TaskAtrium.tsx:148",
       "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:230",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:121",
       "apps/web/src/components/chat/WorkflowTasks.tsx:24",
+      "apps/web/src/components/chat/schedulePresentation.ts:128",
       "apps/web/src/components/desk/DeskSidebar.tsx:800",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1959",
       "apps/web/src/subagent-activity.ts:43"
@@ -6450,7 +6457,7 @@
   "Fast": {
     "message": "Fast",
     "locations": [
-      "apps/web/src/components/chat/schedulePresentation.ts:162",
+      "apps/web/src/components/chat/schedulePresentation.ts:220",
       "apps/web/src/providerOptionPresentation.ts:42",
       "apps/web/src/turnConfiguration.ts:153"
     ]
@@ -6594,8 +6601,8 @@
   "Finished": {
     "message": "Finished",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:46",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:95"
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:48",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:104"
     ]
   },
   "Finished running": {
@@ -6609,7 +6616,7 @@
   },
   "Finished schedules ({value0})": {
     "message": "Finished schedules ({value0})",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:778"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:767"]
   },
   "Finishing": {
     "message": "Finishing",
@@ -6662,7 +6669,7 @@
   },
   "Follow-up created.": {
     "message": "Follow-up created.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:65"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:67"]
   },
   "Follow-up questions": {
     "message": "Follow-up questions",
@@ -6674,7 +6681,7 @@
   },
   "Follow-up saved.": {
     "message": "Follow-up saved.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:63"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:65"]
   },
   "Follow-up scheduled": {
     "message": "Follow-up scheduled",
@@ -6744,13 +6751,13 @@
   "Fri": {
     "message": "Fri",
     "locations": [
-      "apps/web/src/components/chat/schedulePresentation.ts:136",
+      "apps/web/src/components/chat/schedulePresentation.ts:194",
       "apps/web/src/components/stats/ActivityHeatmap.tsx:68"
     ]
   },
   "Friday": {
     "message": "Friday",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:46"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:47"]
   },
   "Full access": {
     "message": "Full access",
@@ -7120,7 +7127,7 @@
   },
   "Hide runs": {
     "message": "Hide runs",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:434"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:421"]
   },
   "Hide until bottom": {
     "message": "Hide until bottom",
@@ -7151,7 +7158,7 @@
   },
   "History could not be loaded.": {
     "message": "History could not be loaded.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:202"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:180"]
   },
   "Hook completed": {
     "message": "Hook completed",
@@ -7218,7 +7225,18 @@
   },
   "Idle": {
     "message": "Idle",
-    "locations": ["apps/web/src/subagent-activity.ts:39"]
+    "locations": [
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:204",
+      "apps/web/src/subagent-activity.ts:39"
+    ]
+  },
+  "If due while": {
+    "message": "If due while",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:254"]
+  },
+  "If the running model or its settings differ, the follow-up waits for idle.": {
+    "message": "If the running model or its settings differ, the follow-up waits for idle.",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:283"]
   },
   "If the sandbox can''t start on this machine, connection checks will fail again.": {
     "message": "If the sandbox can''t start on this machine, connection checks will fail again.",
@@ -7450,7 +7468,7 @@
   },
   "Instructions": {
     "message": "Instructions",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:451"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:609"]
   },
   "Intel build on Apple Silicon": {
     "message": "Intel build on Apple Silicon",
@@ -7486,14 +7504,14 @@
   "Interrupted": {
     "message": "Interrupted",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:124",
+      "apps/web/src/components/chat/schedulePresentation.ts:131",
       "apps/web/src/subagent-activity.ts:656"
     ]
   },
   "Interval": {
     "message": "Interval",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:59",
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:60",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:2406"
     ]
   },
@@ -7607,7 +7625,7 @@
   },
   "Keep schedule": {
     "message": "Keep schedule",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:468"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:455"]
   },
   "Keep separate": {
     "message": "Keep separate",
@@ -7716,15 +7734,15 @@
   },
   "Last known: {status}": {
     "message": "Last known: {status}",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:227"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:237"]
   },
   "Last reported next run: {time}": {
     "message": "Last reported next run: {time}",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:272"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:281"]
   },
   "Last run: <slot1></slot1>": {
     "message": "Last run: <slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:365"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:352"]
   },
   "Last seen": {
     "message": "Last seen",
@@ -7924,11 +7942,11 @@
   },
   "Loading runs…": {
     "message": "Loading runs…",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:210"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:188"]
   },
   "Loading schedules…": {
     "message": "Loading schedules…",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:690"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:677"]
   },
   "Loading secrets…": {
     "message": "Loading secrets…",
@@ -8166,7 +8184,7 @@
   },
   "Maximum runs": {
     "message": "Maximum runs",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:831"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:980"]
   },
   "May": {
     "message": "May",
@@ -8263,6 +8281,10 @@
     "message": "Minimize composer tools",
     "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3948"]
   },
+  "Missed checks are combined into one follow-up. Approvals still apply. Only standalone turns can report changes or finish a schedule.": {
+    "message": "Missed checks are combined into one follow-up. Approvals still apply. Only standalone turns can report changes or finish a schedule.",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:1045"]
+  },
   "Mobile": {
     "message": "Mobile",
     "locations": ["apps/web/src/components/settings/ConnectionsSettings.tsx:1000"]
@@ -8275,8 +8297,8 @@
     "message": "Model",
     "locations": [
       "apps/web/src/components/chat/AxiomSecurityControl.tsx:257",
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:707",
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:332",
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:856",
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:342",
       "apps/web/src/components/settings/UsageCostSection.tsx:1442",
       "apps/web/src/components/settings/UsageCostSection.tsx:1728"
     ]
@@ -8291,7 +8313,7 @@
   },
   "Model and run settings": {
     "message": "Model and run settings",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:664"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:832"]
   },
   "Model at capacity": {
     "message": "Model at capacity",
@@ -8312,7 +8334,7 @@
   "Model settings": {
     "message": "Model settings",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:686",
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:835",
       "apps/web/src/components/chat/TraitsPicker.tsx:597"
     ]
   },
@@ -8345,13 +8367,13 @@
   "Mon": {
     "message": "Mon",
     "locations": [
-      "apps/web/src/components/chat/schedulePresentation.ts:132",
+      "apps/web/src/components/chat/schedulePresentation.ts:190",
       "apps/web/src/components/stats/ActivityHeatmap.tsx:54"
     ]
   },
   "Monday": {
     "message": "Monday",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:42"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:43"]
   },
   "Monthly limit: Unavailable": {
     "message": "Monthly limit: Unavailable",
@@ -8363,7 +8385,7 @@
   },
   "Months (1–12)": {
     "message": "Months (1–12)",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:619"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:780"]
   },
   "More": {
     "message": "More",
@@ -8382,7 +8404,7 @@
   },
   "More follow-ups": {
     "message": "More follow-ups",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:177"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:179"]
   },
   "More information": {
     "message": "More information",
@@ -8464,7 +8486,7 @@
     "message": "Name",
     "locations": [
       "apps/web/src/components/ProjectScriptsControl.tsx:387",
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:438",
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:596",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:555",
       "apps/web/src/components/settings/SavedEnvironmentsSettings.tsx:517"
     ]
@@ -8524,8 +8546,8 @@
   "Needs attention": {
     "message": "Needs attention",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:43",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:98",
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:45",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:107",
       "apps/web/src/components/settings/providerStatus.ts:135"
     ]
   },
@@ -8547,8 +8569,8 @@
   "Needs your approval": {
     "message": "Needs your approval",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:34",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:101"
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:36",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:110"
     ]
   },
   "Negate group": {
@@ -8650,8 +8672,8 @@
   "New follow-up": {
     "message": "New follow-up",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:435",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:639"
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:593",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:626"
     ]
   },
   "New group from tabs to the right": {
@@ -8696,7 +8718,7 @@
   },
   "Newer runs": {
     "message": "Newer runs",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:259"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:237"]
   },
   "Newer {branch} commit available": {
     "message": "Newer {branch} commit available",
@@ -8735,11 +8757,11 @@
   },
   "Next runs · local time · <slot1></slot1>": {
     "message": "Next runs · local time · <slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:643"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:805"]
   },
   "Next schedules": {
     "message": "Next schedules",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:761"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:750"]
   },
   "Next server": {
     "message": "Next server",
@@ -8755,11 +8777,11 @@
   },
   "Next: <slot1></slot1>": {
     "message": "Next: <slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:324"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:312"]
   },
   "Next: {time}": {
     "message": "Next: {time}",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:280"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:289"]
   },
   "No": {
     "message": "No",
@@ -8805,7 +8827,7 @@
   },
   "No changes": {
     "message": "No changes",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:136"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:162"]
   },
   "No chat selected": {
     "message": "No chat selected",
@@ -8860,7 +8882,7 @@
   },
   "No finished schedules.": {
     "message": "No finished schedules.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:697"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:684"]
   },
   "No folder to copy": {
     "message": "No folder to copy",
@@ -8896,7 +8918,7 @@
   "No limit": {
     "message": "No limit",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:849",
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:998",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:374",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:398"
     ]
@@ -9002,7 +9024,7 @@
   },
   "No runs yet.": {
     "message": "No runs yet.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:248"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:226"]
   },
   "No runtime layers found.": {
     "message": "No runtime layers found.",
@@ -9234,7 +9256,7 @@
   "Notifications": {
     "message": "Notifications",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:780",
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:929",
       "apps/web/src/components/settings/NotificationsSettingsPanel.tsx:534",
       "apps/web/src/components/settings/SettingsSidebarNav.tsx:136",
       "apps/web/src/components/settings/settingsSearchIndex.ts:488"
@@ -9349,7 +9371,7 @@
   },
   "Older runs": {
     "message": "Older runs",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:272"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:250"]
   },
   "On": {
     "message": "On",
@@ -9372,7 +9394,7 @@
   },
   "Once": {
     "message": "Once",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:53"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:54"]
   },
   "One or more attachments for this queued follow-up are no longer available.": {
     "message": "One or more attachments for this queued follow-up are no longer available.",
@@ -9380,7 +9402,7 @@
   },
   "One-time follow-up": {
     "message": "One-time follow-up",
-    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:116"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:174"]
   },
   "Online": {
     "message": "Online",
@@ -9708,7 +9730,7 @@
   },
   "Optional. Each started run may use paid tokens.": {
     "message": "Optional. Each started run may use paid tokens.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:832"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:981"]
   },
   "Optional. Providers run in the provider daemon, which is the default.": {
     "message": "Optional. Providers run in the provider daemon, which is the default.",
@@ -9816,7 +9838,7 @@
   },
   "Page <slot1></slot1>": {
     "message": "Page <slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:262"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:240"]
   },
   "Page {page} of {total}": {
     "message": "Page {page} of {total}",
@@ -9993,7 +10015,7 @@
   "Pause": {
     "message": "Pause",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:408",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:395",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:445"
     ]
   },
@@ -10009,8 +10031,8 @@
     "message": "Paused",
     "locations": [
       "apps/web/src/components/chat/ChatComposer.tsx:664",
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:40",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:92",
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:42",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:101",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:59"
     ]
   },
@@ -10286,7 +10308,7 @@
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:200",
       "apps/web/src/components/chat/ProviderTasks.tsx:217",
       "apps/web/src/components/chat/ProviderTasks.tsx:300",
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:161"
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:163"
     ]
   },
   "Previous details page": {
@@ -10303,7 +10325,7 @@
   },
   "Previous schedules": {
     "message": "Previous schedules",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:750"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:739"]
   },
   "Previous server": {
     "message": "Previous server",
@@ -10506,7 +10528,7 @@
   },
   "Proposed by an agent — review before enabling.": {
     "message": "Proposed by an agent — review before enabling.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:373"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:360"]
   },
   "Proposed plan": {
     "message": "Proposed plan",
@@ -10560,7 +10582,7 @@
   "Provider default": {
     "message": "Provider default",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:757",
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:906",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:713",
       "apps/web/src/components/settings/providerSettingsPresentation.ts:84",
       "apps/web/src/subagentConcurrency.ts:140",
@@ -11093,7 +11115,7 @@
   },
   "Refresh schedules": {
     "message": "Refresh schedules",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:664"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:651"]
   },
   "Refresh trace diagnostics": {
     "message": "Refresh trace diagnostics",
@@ -11456,7 +11478,7 @@
   },
   "Repeat": {
     "message": "Repeat",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:470"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:629"]
   },
   "Replace": {
     "message": "Replace",
@@ -11759,7 +11781,7 @@
     "message": "Resume",
     "locations": [
       "apps/web/src/components/chat/ChatComposer.tsx:678",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:417",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:404",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:455"
     ]
   },
@@ -11819,7 +11841,7 @@
   },
   "Retry history": {
     "message": "Retry history",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:204"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:182"]
   },
   "Retry now": {
     "message": "Retry now",
@@ -11858,7 +11880,7 @@
   },
   "Review & enable": {
     "message": "Review & enable",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:423"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:410"]
   },
   "Review certificate": {
     "message": "Review certificate",
@@ -11870,7 +11892,7 @@
   },
   "Review its run history before enabling it again.": {
     "message": "Review its run history before enabling it again.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:247"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:255"]
   },
   "Review plugin": {
     "message": "Review plugin",
@@ -11882,11 +11904,11 @@
   },
   "Review schedule": {
     "message": "Review schedule",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:306"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:316"]
   },
   "Review schedule: {value0}": {
     "message": "Review schedule: {value0}",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:297"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:307"]
   },
   "Review scheduled follow-up": {
     "message": "Review scheduled follow-up",
@@ -11894,7 +11916,7 @@
   },
   "Review the saved end date in Model and run settings: enter a new date or explicitly clear it.": {
     "message": "Review the saved end date in Model and run settings: enter a new date or explicitly clear it.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:251"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:408"]
   },
   "Review this queued follow-up before sending.": {
     "message": "Review this queued follow-up before sending.",
@@ -11966,15 +11988,15 @@
   },
   "Run at": {
     "message": "Run at",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:498"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:659"]
   },
   "Run history": {
     "message": "Run history",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:435"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:422"]
   },
   "Run history for {value0}": {
     "message": "Run history for {value0}",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:198"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:176"]
   },
   "Run in background": {
     "message": "Run in background",
@@ -11982,7 +12004,7 @@
   },
   "Run now": {
     "message": "Run now",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:398"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:385"]
   },
   "Run on": {
     "message": "Run on",
@@ -12000,9 +12022,13 @@
     "message": "Run provider skill",
     "locations": ["apps/web/src/components/chat/ChatComposer.tsx:2176"]
   },
+  "Run requested. Cafe will steer the active turn when available.": {
+    "message": "Run requested. Cafe will steer the active turn when available.",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:80"]
+  },
   "Run requested. It will wait if this chat is busy.": {
     "message": "Run requested. It will wait if this chat is busy.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:78"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:87"]
   },
   "Run {value0}": {
     "message": "Run {value0}",
@@ -12012,7 +12038,7 @@
     "message": "Running",
     "locations": [
       "apps/web/src/components/atrium/TaskAtrium.tsx:1413",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:115",
+      "apps/web/src/components/chat/schedulePresentation.ts:122",
       "apps/web/src/components/desk/DeskSidebar.tsx:799"
     ]
   },
@@ -12041,11 +12067,7 @@
   },
   "Runs in this chat while its Cafe server is online.<slot1></slot1>": {
     "message": "Runs in this chat while its Cafe server is online.<slot1></slot1>",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:872"]
-  },
-  "Runs only while the server is awake. Busy chats wait; missed checks are combined, not replayed in a flood. Existing approval requirements remain in effect.": {
-    "message": "Runs only while the server is awake. Busy chats wait; missed checks are combined, not replayed in a flood. Existing approval requirements remain in effect.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:877"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:1040"]
   },
   "Runtime": {
     "message": "Runtime",
@@ -12103,11 +12125,11 @@
   },
   "Sat": {
     "message": "Sat",
-    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:137"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:195"]
   },
   "Saturday": {
     "message": "Saturday",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:47"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:48"]
   },
   "Save": {
     "message": "Save",
@@ -12144,7 +12166,7 @@
     "message": "Save changes",
     "locations": [
       "apps/web/src/components/ProjectScriptsControl.tsx:494",
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:907"
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:1075"
     ]
   },
   "Save current PNG": {
@@ -12216,7 +12238,7 @@
   },
   "Saved across restarts. Runs while this chat’s Cafe server is online and awake. Existing account permissions apply.": {
     "message": "Saved across restarts. Runs while this chat’s Cafe server is online and awake. Existing account permissions apply.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:612"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:599"]
   },
   "Saved connections could not be read. Open a new pairing link from Cafe on your computer.": {
     "message": "Saved connections could not be read. Open a new pairing link from Cafe on your computer.",
@@ -12311,7 +12333,7 @@
     "locations": [
       "apps/web/src/components/chat/CodexContextWindowControl.tsx:182",
       "apps/web/src/components/chat/ProposedPlanCard.tsx:285",
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:903",
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:1071",
       "apps/web/src/hooks/useRenameChat.tsx:116"
     ]
   },
@@ -12345,58 +12367,61 @@
   },
   "Schedule a check-in or a repeating task for this chat.": {
     "message": "Schedule a check-in or a repeating task for this chat.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:625"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:612"]
   },
   "Schedule deleted.": {
     "message": "Schedule deleted.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:74"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:76"]
   },
   "Schedule paused. An already running turn is not interrupted.": {
     "message": "Schedule paused. An already running turn is not interrupted.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:67"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:69"]
   },
   "Schedule resumed.": {
     "message": "Schedule resumed.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:76"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:78"]
   },
   "Schedule timezone": {
     "message": "Schedule timezone",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:364"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:374"]
   },
   "Schedule timezone: {timeZone}": {
     "message": "Schedule timezone: {timeZone}",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:367"]
+    "locations": [
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:377",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:319"
+    ]
   },
   "Scheduled": {
     "message": "Scheduled",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:37",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:89"
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:39",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:98"
     ]
   },
   "Scheduled follow-up editor": {
     "message": "Scheduled follow-up editor",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:404"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:562"]
   },
   "Scheduled follow-up notice: {value0}": {
     "message": "Scheduled follow-up notice: {value0}",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:214"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:222"]
   },
   "Scheduled follow-up notices": {
     "message": "Scheduled follow-up notices",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:107"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:109"]
   },
   "Scheduled follow-up pages": {
     "message": "Scheduled follow-up pages",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:152"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:154"]
   },
   "Scheduled follow-up: {value0}": {
     "message": "Scheduled follow-up: {value0}",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:309"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:287"]
   },
   "Scheduled follow-ups": {
     "message": "Scheduled follow-ups",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:587"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:574"]
   },
   "Scheduled follow-ups are unavailable on this backend.": {
     "message": "Scheduled follow-ups are unavailable on this backend.",
@@ -12408,11 +12433,11 @@
   },
   "Scheduling never changes accounts or expands permissions; an account change requires reviewing and enabling the schedule again.": {
     "message": "Scheduling never changes accounts or expands permissions; an account change requires reviewing and enabling the schedule again.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:678"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:1031"]
   },
   "Scheduling uses this timezone. Your computer''s local timezone is {timeZone}.": {
     "message": "Scheduling uses this timezone. Your computer''s local timezone is {timeZone}.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:548"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:709"]
   },
   "Script actions": {
     "message": "Script actions",
@@ -12576,7 +12601,7 @@
   },
   "Selected calendar conditions must all match. Invalid dates are skipped.": {
     "message": "Selected calendar conditions must all match. Invalid dates are skipped.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:620"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:781"]
   },
   "Selected provider is unavailable or disabled.": {
     "message": "Selected provider is unavailable or disabled.",
@@ -12625,12 +12650,20 @@
     "message": "Send answer",
     "locations": ["apps/web/src/components/chat/ComposerAsyncQuestionsPanel.tsx:518"]
   },
+  "Send instructions into the current turn while it works.": {
+    "message": "Send instructions into the current turn while it works.",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:186"]
+  },
   "Send message": {
     "message": "Send message",
     "locations": [
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:240",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:270"
     ]
+  },
+  "Send one steer to this turn": {
+    "message": "Send one steer to this turn",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:199"]
   },
   "Send test notification": {
     "message": "Send test notification",
@@ -12646,6 +12679,10 @@
       "apps/web/src/components/chat/ChatComposer.tsx:463",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:269"
     ]
+  },
+  "Sending steer": {
+    "message": "Sending steer",
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:146"]
   },
   "Sending your message. Waiting for Codex to confirm receipt.": {
     "message": "Sending your message. Waiting for Codex to confirm receipt.",
@@ -12898,7 +12935,7 @@
   },
   "Show current schedules": {
     "message": "Show current schedules",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:777"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:766"]
   },
   "Show details": {
     "message": "Show details",
@@ -13252,7 +13289,7 @@
     "locations": [
       "apps/web/src/components/Sidebar.tsx:577",
       "apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx:366",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:130"
+      "apps/web/src/components/chat/schedulePresentation.ts:137"
     ]
   },
   "Skipped via MCP.": {
@@ -13442,6 +13479,14 @@
     "message": "Start a new session to refresh its tools. Your current chat keeps running.",
     "locations": ["apps/web/src/components/settings/ConnectorList.tsx:426"]
   },
+  "Start a new turn": {
+    "message": "Start a new turn",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:205"]
+  },
+  "Start a new turn after the current one ends.": {
+    "message": "Start a new turn after the current one ends.",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:176"]
+  },
   "Start an Axiom conversation to manage its MCP tools.": {
     "message": "Start an Axiom conversation to manage its MCP tools.",
     "locations": ["apps/web/src/components/chat/AxiomMcpControl.tsx:174"]
@@ -13468,7 +13513,7 @@
   },
   "Starting": {
     "message": "Starting",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:112"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:119"]
   },
   "Starting {value0}...": {
     "message": "Starting {value0}...",
@@ -13501,7 +13546,7 @@
   },
   "Status unconfirmed": {
     "message": "Status unconfirmed",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:127"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:134"]
   },
   "Status unknown": {
     "message": "Status unknown",
@@ -13513,7 +13558,17 @@
   },
   "Steer accepted": {
     "message": "Steer accepted",
-    "locations": ["apps/web/src/workLogPresentation.ts:424"]
+    "locations": [
+      "apps/web/src/components/chat/schedulePresentation.ts:145",
+      "apps/web/src/workLogPresentation.ts:424"
+    ]
+  },
+  "Steer active turn": {
+    "message": "Steer active turn",
+    "locations": [
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:185",
+      "apps/web/src/components/chat/schedulePresentation.ts:168"
+    ]
   },
   "Steer delivery attempted": {
     "message": "Steer delivery attempted",
@@ -13530,6 +13585,18 @@
   "Steering": {
     "message": "Steering",
     "locations": ["apps/web/src/components/chat/ChatComposer.tsx:497"]
+  },
+  "Steering unavailable": {
+    "message": "Steering unavailable",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:219"]
+  },
+  "Steering unavailable · waiting for idle": {
+    "message": "Steering unavailable · waiting for idle",
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:156"]
+  },
+  "Steers use the running turn’s settings. If steering is unavailable, the follow-up waits for idle.": {
+    "message": "Steers use the running turn’s settings. If steering is unavailable, the follow-up waits for idle.",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:289"]
   },
   "Step {value0} / {value1}": {
     "message": "Step {value0} / {value1}",
@@ -13776,15 +13843,15 @@
   },
   "Sun": {
     "message": "Sun",
-    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:131"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:189"]
   },
   "Sunday": {
     "message": "Sunday",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:41"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:42"]
   },
   "Sunday is 0. Comma-separated; blank means every day.": {
     "message": "Sunday is 0. Comma-separated; blank means every day.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:592"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:753"]
   },
   "Supervised": {
     "message": "Supervised",
@@ -14077,7 +14144,7 @@
   },
   "The change was not confirmed. Refresh and review the saved schedule before trying again; no automatic retry was sent.": {
     "message": "The change was not confirmed. Refresh and review the saved schedule before trying again; no automatic retry was sent.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:508"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:495"]
   },
   "The chat changed before the message could be resent.": {
     "message": "The chat changed before the message could be resent.",
@@ -14381,7 +14448,7 @@
   },
   "The saved end limit cannot be shown in its scheduling timezone. Saved limit:<slot1></slot1><slot3></slot3>": {
     "message": "The saved end limit cannot be shown in its scheduling timezone. Saved limit:<slot1></slot1><slot3></slot3>",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:810"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:959"]
   },
   "The saved provider account or selected model was unavailable. This run was not submitted.": {
     "message": "The saved provider account or selected model was unavailable. This run was not submitted.",
@@ -14567,7 +14634,7 @@
   },
   "There are no future runs. Check the date and calendar settings.": {
     "message": "There are no future runs. Check the date and calendar settings.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:319"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:476"]
   },
   "There is no eligible usage window to reset. No reset was spent.": {
     "message": "There is no eligible usage window to reset. No reset was spent.",
@@ -14824,6 +14891,10 @@
     "message": "This provider does not accept one of the attached image formats. Use PNG, JPEG, or WebP and try again.",
     "locations": ["packages/shared/src/providerStartupFailure.ts:82"]
   },
+  "This provider hasn’t confirmed steering support. Follow-ups wait for idle until it does.": {
+    "message": "This provider hasn’t confirmed steering support. Follow-ups wait for idle until it does.",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:276"]
+  },
   "This provider session": {
     "message": "This provider session",
     "locations": ["apps/web/src/components/chat/ComposerInteractionCard.tsx:23"]
@@ -14926,7 +14997,7 @@
   },
   "This schedule is no longer available. No changes were made.": {
     "message": "This schedule is no longer available. No changes were made.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:56"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:58"]
   },
   "This server does not support Cafe Secrets. Update the server to use them.": {
     "message": "This server does not support Cafe Secrets. Update the server to use them.",
@@ -14942,7 +15013,7 @@
   },
   "This server is disconnected. Schedule controls return when it reconnects.": {
     "message": "This server is disconnected. Schedule controls return when it reconnects.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:670"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:657"]
   },
   "This server refused the request. Sign in again as an owner.": {
     "message": "This server refused the request. Sign in again as an owner.",
@@ -15010,11 +15081,11 @@
   },
   "Thu": {
     "message": "Thu",
-    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:135"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:193"]
   },
   "Thursday": {
     "message": "Thursday",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:45"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:46"]
   },
   "Time": {
     "message": "Time",
@@ -15040,11 +15111,11 @@
   },
   "Time in selected timezone": {
     "message": "Time in selected timezone",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:518"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:679"]
   },
   "Time in {timeZone}. The preview below uses your local time.": {
     "message": "Time in {timeZone}. The preview below uses your local time.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:499"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:660"]
   },
   "Time not recorded": {
     "message": "Time not recorded",
@@ -15061,9 +15132,9 @@
   "Time unavailable": {
     "message": "Time unavailable",
     "locations": [
-      "apps/web/src/components/chat/schedulePresentation.ts:177",
-      "apps/web/src/components/chat/schedulePresentation.ts:187",
-      "apps/web/src/components/chat/schedulePresentation.ts:191"
+      "apps/web/src/components/chat/schedulePresentation.ts:235",
+      "apps/web/src/components/chat/schedulePresentation.ts:245",
+      "apps/web/src/components/chat/schedulePresentation.ts:249"
     ]
   },
   "Timed out waiting for authenticated session after bootstrap.": {
@@ -15076,7 +15147,7 @@
   },
   "Timezone": {
     "message": "Timezone",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:547"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:708"]
   },
   "Timing not recorded.": {
     "message": "Timing not recorded.",
@@ -15282,11 +15353,11 @@
   },
   "Tue": {
     "message": "Tue",
-    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:133"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:191"]
   },
   "Tuesday": {
     "message": "Tuesday",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:43"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:44"]
   },
   "Turn accepted · {settings}": {
     "message": "Turn accepted · {settings}",
@@ -15517,7 +15588,7 @@
   },
   "Unavailable timezone": {
     "message": "Unavailable timezone",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:566"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:727"]
   },
   "Uncached input": {
     "message": "Uncached input",
@@ -15650,7 +15721,7 @@
   },
   "Upcoming runs": {
     "message": "Upcoming runs",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:640"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:801"]
   },
   "Update": {
     "message": "Update",
@@ -15992,7 +16063,7 @@
   },
   "Use comma-separated numbers from {minimum} to {maximum}.": {
     "message": "Use comma-separated numbers from {minimum} to {maximum}.",
-    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:254"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:312"]
   },
   "Use existing native sign-in and history, including any custom home you specify.": {
     "message": "Use existing native sign-in and history, including any custom home you specify.",
@@ -16012,7 +16083,7 @@
   },
   "Use numbers from {minimum} to {maximum}.": {
     "message": "Use numbers from {minimum} to {maximum}.",
-    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:259"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:317"]
   },
   "Use protected checks": {
     "message": "Use protected checks",
@@ -16030,7 +16101,7 @@
   },
   "Use this chat’s settings": {
     "message": "Use this chat’s settings",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:694"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:843"]
   },
   "Use variables with !, &&, ||, and parentheses.": {
     "message": "Use variables with !, &&, ||, and parentheses.",
@@ -16101,8 +16172,8 @@
   "Uses chat settings · {value0}": {
     "message": "Uses chat settings · {value0}",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:336",
-      "apps/web/src/components/chat/ScheduledFollowups.tsx:342"
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:346",
+      "apps/web/src/components/chat/ScheduledFollowups.tsx:329"
     ]
   },
   "Uses more battery.": {
@@ -16301,6 +16372,13 @@
     "message": "Wait for Cafe to reconcile this run. Check this chat for existing work; do not repeat an unconfirmed run.",
     "locations": ["apps/web/src/components/chat/schedulePresentation.ts:50"]
   },
+  "Wait for idle": {
+    "message": "Wait for idle",
+    "locations": [
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:175",
+      "apps/web/src/components/chat/schedulePresentation.ts:169"
+    ]
+  },
   "Wait for the current submission before adding more files.": {
     "message": "Wait for the current submission before adding more files.",
     "locations": ["apps/web/src/components/chat/ChatComposer.tsx:3514"]
@@ -16308,6 +16386,22 @@
   "Wait for the current turn to finish before compacting.": {
     "message": "Wait for the current turn to finish before compacting.",
     "locations": ["apps/web/src/components/ChatView.tsx:6967"]
+  },
+  "Wait for your response": {
+    "message": "Wait for your response",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:210"]
+  },
+  "Wait until idle": {
+    "message": "Wait until idle",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:220"]
+  },
+  "Wait, then check again": {
+    "message": "Wait, then check again",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:215"]
+  },
+  "Wait, then start a new turn": {
+    "message": "Wait, then start a new turn",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:200"]
   },
   "Waiting": {
     "message": "Waiting",
@@ -16337,6 +16431,10 @@
     "message": "Waiting for a network connection.",
     "locations": ["apps/web/src/components/InitialBackendBootstrapSurface.tsx:60"]
   },
+  "Waiting for a ready turn": {
+    "message": "Waiting for a ready turn",
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:158"]
+  },
   "Waiting for a tool…": {
     "message": "Waiting for a tool…",
     "locations": ["apps/web/src/components/chat/chatActivity.ts:95"]
@@ -16344,6 +16442,10 @@
   "Waiting for approval": {
     "message": "Waiting for approval",
     "locations": ["apps/web/src/components/chat/chatActivity.ts:71"]
+  },
+  "Waiting for approval or input": {
+    "message": "Waiting for approval or input",
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:154"]
   },
   "Waiting for callback...": {
     "message": "Waiting for callback...",
@@ -16355,6 +16457,10 @@
       "apps/web/src/components/chat/ChatComposer.tsx:487",
       "apps/web/src/components/chat/ChatComposer.tsx:579"
     ]
+  },
+  "Waiting for idle": {
+    "message": "Waiting for idle",
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:152"]
   },
   "Waiting for local work.": {
     "message": "Waiting for local work.",
@@ -16397,7 +16503,7 @@
   },
   "Waiting for this chat": {
     "message": "Waiting for this chat",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:109"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:116"]
   },
   "Waiting for usage from this chat.": {
     "message": "Waiting for usage from this chat.",
@@ -16450,29 +16556,29 @@
   "Wed": {
     "message": "Wed",
     "locations": [
-      "apps/web/src/components/chat/schedulePresentation.ts:134",
+      "apps/web/src/components/chat/schedulePresentation.ts:192",
       "apps/web/src/components/stats/ActivityHeatmap.tsx:61"
     ]
   },
   "Wednesday": {
     "message": "Wednesday",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:44"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:45"]
   },
   "Weekdays": {
     "message": "Weekdays",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:71",
-      "apps/web/src/components/chat/schedulePresentation.ts:126"
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:72",
+      "apps/web/src/components/chat/schedulePresentation.ts:184"
     ]
   },
   "Weekdays (0–6)": {
     "message": "Weekdays (0–6)",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:591"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:752"]
   },
   "Weekly": {
     "message": "Weekly",
     "locations": [
-      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:77",
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:78",
       "apps/web/src/lib/claudeSessionQuota.ts:216",
       "apps/web/src/lib/claudeSessionQuota.ts:222",
       "apps/web/src/lib/claudeSessionQuota.ts:224"
@@ -16496,6 +16602,10 @@
       "apps/web/src/components/settings/KeybindingsSettings.tsx:1469",
       "apps/web/src/components/settings/KeybindingsSettings.tsx:697"
     ]
+  },
+  "When a turn is active": {
+    "message": "When a turn is active",
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:226"]
   },
   "When custom instructions apply": {
     "message": "When custom instructions apply",
@@ -16522,7 +16632,7 @@
   },
   "Won’t run until you approve.": {
     "message": "Won’t run until you approve.",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:240"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:248"]
   },
   "Work": {
     "message": "Work",
@@ -16575,6 +16685,7 @@
       "apps/web/src/components/CommandPalette.tsx:1619",
       "apps/web/src/components/Sidebar.logic.ts:180",
       "apps/web/src/components/atrium/TaskAtrium.tsx:136",
+      "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:197",
       "apps/web/src/components/chat/WorkflowTasks.tsx:18",
       "apps/web/src/subagent-activity.ts:37",
       "apps/web/src/subagent-activity.ts:656"
@@ -17180,11 +17291,11 @@
   },
   "off": {
     "message": "off",
-    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:166"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:224"]
   },
   "on": {
     "message": "on",
-    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:166"]
+    "locations": ["apps/web/src/components/chat/schedulePresentation.ts:224"]
   },
   "one needs you.": {
     "message": "one needs you.",
@@ -18125,7 +18236,7 @@
   "{label}: {value}": {
     "message": "{label}: {value}",
     "locations": [
-      "apps/web/src/components/chat/schedulePresentation.ts:164",
+      "apps/web/src/components/chat/schedulePresentation.ts:222",
       "apps/web/src/lib/codexRateLimits.ts:175",
       "apps/web/src/lib/codexRateLimits.ts:355",
       "apps/web/src/lib/codexRateLimits.ts:479"
@@ -18189,7 +18300,7 @@
   },
   "{page} / {pages} · {count, plural, one {{count} follow-up} other {{count} follow-ups}}": {
     "message": "{page} / {pages} · {count, plural, one {{count} follow-up} other {{count} follow-ups}}",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:164"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:166"]
   },
   "{path} +{count} more": {
     "message": "{path} +{count} more",
@@ -18302,7 +18413,7 @@
   },
   "{recurrence} · Planned: {time}": {
     "message": "{recurrence} · Planned: {time}",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:258"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupNotices.tsx:267"]
   },
   "{role, select, owner {Owner link} other {Client link}}": {
     "message": "{role, select, owner {Owner link} other {Client link}}",
@@ -18598,7 +18709,7 @@
   },
   "{value0} (computer local time)": {
     "message": "{value0} (computer local time)",
-    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:575"]
+    "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:736"]
   },
   "{value0} Code": {
     "message": "{value0} Code",

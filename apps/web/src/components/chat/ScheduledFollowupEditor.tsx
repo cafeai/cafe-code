@@ -10,11 +10,12 @@ import {
   SCHEDULED_FOLLOWUP_MAX_RUNS,
   SCHEDULED_FOLLOWUP_MIN_INTERVAL_MINUTES,
   type ModelSelection,
+  type ScheduledFollowupDeliveryMode,
   type ScheduledFollowupRecord,
 } from "@cafecode/contracts";
 import { nextScheduleOccurrences } from "@cafecode/shared/scheduledFollowups";
 import * as Schema from "effect/Schema";
-import { ArrowLeftIcon, ChevronRightIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, ChevronRightIcon, Clock3Icon } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 import { Button } from "../ui/button";
@@ -125,7 +126,11 @@ function EditorSelect<Value extends string>(props: {
         if (match && !match.disabled) props.onChange(match.value);
       }}
     >
-      <SelectTrigger id={props.id} size="sm" className="w-full min-w-0">
+      <SelectTrigger
+        id={props.id}
+        size="sm"
+        className="w-full min-w-0 ps-3 pe-9 [&_[data-slot=select-icon]]:pointer-events-none [&_[data-slot=select-icon]]:absolute [&_[data-slot=select-icon]]:end-2.5 [&_[data-slot=select-icon]]:top-1/2 [&_[data-slot=select-icon]]:-translate-y-1/2 [&_[data-slot=select-icon]_svg]:size-4"
+      >
         <SelectValue>{selected?.label ?? props.value}</SelectValue>
       </SelectTrigger>
       <SelectPopup alignItemWithTrigger={false}>
@@ -141,6 +146,155 @@ function EditorSelect<Value extends string>(props: {
         ))}
       </SelectPopup>
     </Select>
+  );
+}
+
+/** The situation picker is a local walkthrough. Changing it never changes the
+ * schedule or reads provider state. The radio group is the only saved choice. */
+function DeliveryChoices({
+  mode,
+  onChange,
+  override,
+  supported,
+}: {
+  mode: ScheduledFollowupDeliveryMode;
+  onChange: (mode: ScheduledFollowupDeliveryMode) => void;
+  override: boolean;
+  supported: boolean;
+}) {
+  const locale = useUiLocale();
+  const group = useId();
+  const previewId = useId();
+  const [situation, setSituation] = useState<
+    "working" | "idle" | "input" | "compact" | "unavailable"
+  >("working");
+  const steering = mode === "steer-if-active";
+  const choices = [
+    {
+      value: "idle-only",
+      title: uiText("Wait for idle", undefined, undefined, locale),
+      description: uiText(
+        "Start a new turn after the current one ends.",
+        undefined,
+        undefined,
+        locale,
+      ),
+    },
+    {
+      value: "steer-if-active",
+      title: uiText("Steer active turn", undefined, undefined, locale),
+      description: uiText(
+        "Send instructions into the current turn while it works.",
+        undefined,
+        undefined,
+        locale,
+      ),
+    },
+  ] as const;
+  const situations = [
+    {
+      value: "working",
+      label: uiText("Working", undefined, undefined, locale),
+      result: steering
+        ? uiText("Send one steer to this turn", undefined, undefined, locale)
+        : uiText("Wait, then start a new turn", undefined, undefined, locale),
+    },
+    {
+      value: "idle",
+      label: uiText("Idle", undefined, undefined, locale),
+      result: uiText("Start a new turn", undefined, undefined, locale),
+    },
+    {
+      value: "input",
+      label: uiText("Awaiting input", undefined, undefined, locale),
+      result: uiText("Wait for your response", undefined, undefined, locale),
+    },
+    {
+      value: "compact",
+      label: uiText("Compacting", undefined, undefined, locale),
+      result: uiText("Wait, then check again", undefined, undefined, locale),
+    },
+    {
+      value: "unavailable",
+      label: uiText("Steering unavailable", undefined, undefined, locale),
+      result: uiText("Wait until idle", undefined, undefined, locale),
+    },
+  ] as const;
+  return (
+    <fieldset className="min-w-0 space-y-2">
+      <legend className="mb-1.5 text-xs font-medium">
+        {uiText("When a turn is active", undefined, undefined, locale)}
+      </legend>
+      <div className="grid gap-1.5 [grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))]">
+        {choices.map((choice) => (
+          <label
+            key={choice.value}
+            className="flex min-w-0 cursor-pointer items-start gap-2.5 rounded-lg border border-border-subtle p-2.5 transition-colors hover:bg-muted/60 has-checked:border-primary/60 has-checked:bg-primary/5 has-focus-visible:ring-2 has-focus-visible:ring-ring"
+          >
+            <input
+              type="radio"
+              className="mt-0.5 size-3.5 shrink-0 accent-primary"
+              name={group}
+              value={choice.value}
+              checked={mode === choice.value}
+              onChange={() => onChange(choice.value)}
+            />
+            <span className="min-w-0">
+              <span className="block text-xs font-medium">{choice.title}</span>
+              <span className="mt-0.5 block text-2xs leading-relaxed text-muted-foreground">
+                {choice.description}
+              </span>
+            </span>
+          </label>
+        ))}
+      </div>
+      <div className="rounded-lg bg-muted/50 p-2.5 text-2xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor={previewId} className="text-muted-foreground">
+            {uiText("If due while", undefined, undefined, locale)}
+          </label>
+          <div className="min-w-0 flex-[1_1_8rem]">
+            <EditorSelect
+              id={previewId}
+              value={situation}
+              options={situations}
+              onChange={setSituation}
+            />
+          </div>
+        </div>
+        <output
+          htmlFor={previewId}
+          className="mt-2 flex items-center gap-1.5 font-medium text-primary"
+        >
+          <ArrowRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          {situations.find((option) => option.value === situation)?.result}
+        </output>
+      </div>
+      {steering ? (
+        <p className="text-2xs leading-relaxed text-muted-foreground">
+          {!supported
+            ? uiText(
+                "This provider hasn’t confirmed steering support. Follow-ups wait for idle until it does.",
+                undefined,
+                undefined,
+                locale,
+              )
+            : override
+              ? uiText(
+                  "If the running model or its settings differ, the follow-up waits for idle.",
+                  undefined,
+                  undefined,
+                  locale,
+                )
+              : uiText(
+                  "Steers use the running turn’s settings. If steering is unavailable, the follow-up waits for idle.",
+                  undefined,
+                  undefined,
+                  locale,
+                )}
+        </p>
+      ) : null}
+    </fieldset>
   );
 }
 
@@ -183,6 +337,9 @@ export function ScheduledFollowupEditor(props: {
   const [openedAt] = useState(() => new Date().toISOString());
   const [name, setName] = useState(record?.name ?? "");
   const [prompt, setPrompt] = useState(record?.prompt ?? "");
+  const [deliveryMode, setDeliveryMode] = useState<ScheduledFollowupDeliveryMode>(
+    record?.deliveryMode ?? "idle-only",
+  );
   const recurrence = record?.recurrence;
   const [repeat, setRepeat] = useState<RepeatPreset>(() => recurrencePreset(recurrence));
   const [timeZone, setTimeZone] = useState(recurrence?.timeZone ?? browserScheduleTimeZone());
@@ -369,6 +526,7 @@ export function ScheduledFollowupEditor(props: {
       const draft = decodeDraft({
         name: name.trim(),
         prompt,
+        deliveryMode,
         recurrence: calendar.value,
         modelSelection: override
           ? { ...selection, instanceId: context.modelSelection.instanceId }
@@ -467,33 +625,36 @@ export function ScheduledFollowupEditor(props: {
           />
         )}
       </Field>
-      <Field label={uiText("Repeat", undefined, undefined, uiLocale)}>
-        {(id) => (
-          <EditorSelect
-            id={id}
-            value={repeat}
-            options={uiPresentation.REPEAT_OPTIONS}
-            onChange={setRepeat}
-          />
-        )}
-      </Field>
-      {repeat === "interval" ? (
-        <Field label={uiText("Every (minutes)", undefined, undefined, uiLocale)}>
+      <div className={repeat === "interval" ? "grid grid-cols-2 items-end gap-2" : "min-w-0"}>
+        <Field label={uiText("Repeat", undefined, undefined, uiLocale)}>
           {(id) => (
-            <Input
+            <EditorSelect
               id={id}
-              nativeInput
-              type="number"
-              min={SCHEDULED_FOLLOWUP_MIN_INTERVAL_MINUTES}
-              max={525600}
-              step={1}
-              value={minutes}
-              onChange={(event) => setMinutes(event.target.value)}
-              required
+              value={repeat}
+              options={uiPresentation.REPEAT_OPTIONS}
+              onChange={setRepeat}
             />
           )}
         </Field>
-      ) : repeat === "once" ? (
+        {repeat === "interval" ? (
+          <Field label={uiText("Every (minutes)", undefined, undefined, uiLocale)}>
+            {(id) => (
+              <Input
+                id={id}
+                nativeInput
+                type="number"
+                min={SCHEDULED_FOLLOWUP_MIN_INTERVAL_MINUTES}
+                max={525600}
+                step={1}
+                value={minutes}
+                onChange={(event) => setMinutes(event.target.value)}
+                required
+              />
+            )}
+          </Field>
+        ) : null}
+      </div>
+      {repeat === "once" ? (
         <Field
           label={uiText("Run at", undefined, undefined, uiLocale)}
           help={uiText(
@@ -514,7 +675,7 @@ export function ScheduledFollowupEditor(props: {
             />
           )}
         </Field>
-      ) : (
+      ) : repeat !== "interval" ? (
         <Field label={uiText("Time in selected timezone", undefined, undefined, uiLocale)}>
           {(id) => (
             <Input
@@ -527,7 +688,7 @@ export function ScheduledFollowupEditor(props: {
             />
           )}
         </Field>
-      )}
+      ) : null}
       {repeat === "weekly" ? (
         <Field label={uiText("Day", undefined, undefined, uiLocale)}>
           {(id) => (
@@ -639,7 +800,8 @@ export function ScheduledFollowupEditor(props: {
         className="rounded-lg bg-muted p-3 text-xs"
         aria-label={uiText("Upcoming runs", undefined, undefined, uiLocale)}
       >
-        <p className="mb-1 font-medium">
+        <p className="mb-1 flex items-center gap-1.5 font-medium">
+          <Clock3Icon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
           <UiMessage
             message={"Next runs · local time · <slot1></slot1>"}
             slots={{ slot1: localTimeZone }}
@@ -648,13 +810,19 @@ export function ScheduledFollowupEditor(props: {
         {calendar.error ? (
           <p className="text-muted-foreground">{calendar.error}</p>
         ) : (
-          <ol className="space-y-1 text-muted-foreground tabular-nums">
+          <ol className="space-y-1 text-muted-foreground tabular-nums [&>li:first-child]:font-medium [&>li:first-child]:text-foreground">
             {calendar.occurrences.map((instant) => (
               <li key={instant}>{formatScheduleTime(instant)}</li>
             ))}
           </ol>
         )}
       </div>
+      <DeliveryChoices
+        mode={deliveryMode}
+        onChange={setDeliveryMode}
+        override={override}
+        supported={context.provider?.runtimeCapabilities?.liveSteer === "supported"}
+      />
       <details className="group/run-settings rounded-lg border border-border-subtle p-3">
         <summary className="focus-ring flex cursor-pointer list-none items-center gap-1.5 rounded-sm text-xs font-medium [&::-webkit-details-marker]:hidden">
           <ChevronRightIcon
@@ -664,25 +832,6 @@ export function ScheduledFollowupEditor(props: {
           {uiText("Model and run settings", undefined, undefined, uiLocale)}
         </summary>
         <div className="mt-3 min-w-0 animate-enter-rise space-y-3">
-          {/* Billing disclosure stays visible; scope details live in the tip. */}
-          <p className="break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
-            <span>
-              <UiMessage
-                message={
-                  "Account: <slot1></slot1>. This account will execute and pay for these follow-ups."
-                }
-                slots={{ slot1: scheduleAccountLabel(context.modelSelection, context.provider) }}
-              />
-            </span>{" "}
-            <InfoTip label={uiText("About the follow-up account", undefined, undefined, uiLocale)}>
-              {uiText(
-                "Scheduling never changes accounts or expands permissions; an account change requires reviewing and enabling the schedule again.",
-                undefined,
-                undefined,
-                uiLocale,
-              )}
-            </InfoTip>
-          </p>
           <Field label={uiText("Model settings", undefined, undefined, uiLocale)}>
             {(id) => (
               <EditorSelect
@@ -868,6 +1017,25 @@ export function ScheduledFollowupEditor(props: {
           </label>
         </div>
       </details>
+      {/* Billing disclosure stays visible; scope details live in the tip. */}
+      <p className="break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
+        <span>
+          <UiMessage
+            message={
+              "Account: <slot1></slot1>. This account will execute and pay for these follow-ups."
+            }
+            slots={{ slot1: scheduleAccountLabel(context.modelSelection, context.provider) }}
+          />
+        </span>{" "}
+        <InfoTip label={uiText("About the follow-up account", undefined, undefined, uiLocale)}>
+          {uiText(
+            "Scheduling never changes accounts or expands permissions; an account change requires reviewing and enabling the schedule again.",
+            undefined,
+            undefined,
+            uiLocale,
+          )}
+        </InfoTip>
+      </p>
       <p className="flex items-center gap-1 text-2xs text-muted-foreground">
         <UiMessage
           message={"Runs in this chat while its Cafe server is online.<slot1></slot1>"}
@@ -875,7 +1043,7 @@ export function ScheduledFollowupEditor(props: {
             slot1: (
               <InfoTip label={uiText("About follow-up runs", undefined, undefined, uiLocale)}>
                 {uiText(
-                  "Runs only while the server is awake. Busy chats wait; missed checks are combined, not replayed in a flood. Existing approval requirements remain in effect.",
+                  "Missed checks are combined into one follow-up. Approvals still apply. Only standalone turns can report changes or finish a schedule.",
                   undefined,
                   undefined,
                   uiLocale,

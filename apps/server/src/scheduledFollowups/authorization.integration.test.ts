@@ -28,6 +28,7 @@ import { OrchestrationEventStoreLive } from "../persistence/Layers/Orchestration
 import { SqlitePersistenceTest } from "../persistence/Sqlite.test.fixture.ts";
 import { RepositoryIdentityResolverLive } from "../project/Layers/RepositoryIdentityResolver.ts";
 import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
+import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ScheduledFollowups, ScheduledFollowupsLive } from "./service.ts";
 
 const CREATED = "2026-10-08T00:00:00.000Z";
@@ -81,6 +82,9 @@ async function harness() {
   );
   const runtime = ManagedRuntime.make(
     ScheduledFollowupsLive.pipe(
+      Layer.provide(
+        Layer.mock(ProviderService)({ getSession: () => Effect.succeed(Option.none()) }),
+      ),
       Layer.provide(Layer.mock(FollowUpQueueReactor)({ requestEvaluation: () => Effect.void })),
       Layer.provideMerge(orchestration),
       Layer.provideMerge(

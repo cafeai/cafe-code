@@ -53,6 +53,26 @@ const fixture = Effect.gen(function* () {
 });
 
 it.layer(TestSqliteClient.layerMemory())("private scheduling session capabilities", (it) => {
+  it.effect("scopes Gemini scheduling proposals to the activated account and session", () =>
+    Effect.gen(function* () {
+      const { runtime, sql } = yield* fixture;
+      const providerInstanceId = ProviderInstanceId.make("gemini_people");
+      const binding = yield* Effect.promise(() =>
+        runtime.bind({ ...identity, provider: "gemini", providerInstanceId }),
+      );
+      const { token } = yield* readToken(binding);
+      yield* Effect.promise(binding.activate);
+      const authority = yield* Effect.promise(() => runtime.authorize(token));
+      assert.equal(authority.providerInstanceId, providerInstanceId);
+      yield* sql.withTransaction(requireSchedulingSessionAuthority(sql, authority));
+      yield* Effect.promise(binding.dispose);
+      assert.equal(
+        (yield* Effect.exit(sql.withTransaction(requireSchedulingSessionAuthority(sql, authority))))
+          ._tag,
+        "Failure",
+      );
+    }),
+  );
   it.effect(
     "admits a pending catalog but binds activated tools to exact chat/account/generation",
     () =>

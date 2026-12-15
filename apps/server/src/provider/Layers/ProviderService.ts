@@ -104,6 +104,7 @@ import {
   type ProviderRuntimeOwnerEvidence,
 } from "../providerRuntimeOwnerEvidence.ts";
 import { getCodexRootTurnCompletion } from "../codexRootTurnCompletion.ts";
+import { matchesScheduledSteer } from "../../scheduledFollowups/steering.ts";
 import { projectProviderEventForOperationalLog } from "../providerUserInputLogProjection.ts";
 import { matchesSubagentPolicySession } from "../subagentPolicyContinuation.ts";
 import { isPersistedBindingContinuationMismatch } from "../providerContinuation.ts";
@@ -3016,9 +3017,35 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         // A bound priority targets an existing live query. Recovery would
         // create a different incarnation before discovering the mismatch.
         allowRecovery:
-          input.deliveryPriority === undefined && input.expectedSubagentPolicySession === undefined,
+          input.scheduledTarget === undefined &&
+          input.inputOrigin !== "scheduled" &&
+          input.deliveryPriority === undefined &&
+          input.expectedSubagentPolicySession === undefined,
       });
       metricProvider = routed.adapter.provider;
+      if (input.scheduledTarget !== undefined || input.inputOrigin === "scheduled") {
+        const target = input.scheduledTarget;
+        const live = routed.adapter.getSession
+          ? Option.getOrUndefined(yield* routed.adapter.getSession(input.threadId))
+          : (yield* routed.adapter.listSessions()).find(
+              (session) => session.threadId === input.threadId,
+            );
+        if (
+          !target ||
+          input.inputOrigin !== "scheduled" ||
+          input.deliveryPriority !== undefined ||
+          input.expectedPrioritySession !== undefined ||
+          input.expectedTurnId !== target.turnId ||
+          !routed.isActive ||
+          routed.instanceId !== target.providerInstanceId ||
+          !matchesScheduledSteer(live, input.threadId, target)
+        ) {
+          return yield* toValidationError(
+            "ProviderService.steerTurn",
+            "The scheduled turn is no longer available.",
+          );
+        }
+      }
       if (
         (input.axiomWebEnabled === true || input.axiomMcpRevision !== undefined) &&
         routed.adapter.provider !== "axiom"

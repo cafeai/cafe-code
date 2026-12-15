@@ -21,6 +21,7 @@ import {
   type ScheduledFollowupSummaryResult,
   SCHEDULED_FOLLOWUP_SUMMARY_MAX_THREADS,
   type OrchestrationThreadShell,
+  type ScheduledSteerTarget,
   type ThreadId,
   type TurnId,
   ThreadTurnStartCommand,
@@ -48,6 +49,8 @@ import { FollowUpQueueReactor } from "../orchestration/Services/FollowUpQueueRea
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
+import { ProviderService } from "../provider/Services/ProviderService.ts";
+import { canSteerScheduledTurn } from "./steering.ts";
 import {
   requireSchedulingSessionAuthority,
   type SchedulingSessionAuthority,
@@ -100,6 +103,8 @@ interface ScheduleRow {
   run_count: number;
 }
 interface RunRow {
+  delivery_kind: "turn" | "steer";
+  waiting_reason: NonNullable<ScheduledFollowupRun["waitingReason"]> | null;
   id: string;
   schedule_id: string;
   revision: number;
@@ -155,6 +160,10 @@ const decodeRun = (row: RunRow) =>
       scheduleId: row.schedule_id,
       revision: row.revision,
       dueAt: row.due_at,
+      deliveryKind: row.delivery_kind,
+      ...(row.state === "waiting" && row.waiting_reason
+        ? { waitingReason: row.waiting_reason }
+        : {}),
       state: row.state,
       commandId: row.command_id,
       messageId: row.message_id,
@@ -181,6 +190,7 @@ export const makeScheduledFollowups = Effect.gen(function* () {
   const queue = yield* FollowUpQueueReactor;
   const projections = yield* ProjectionSnapshotQuery;
   const providers = yield* ProviderRegistry;
+  const providerService = yield* ProviderService;
   const mutex = yield* Semaphore.make(1);
 
   /** The transport proves session possession; this writer-locked guard proves
@@ -584,15 +594,29 @@ export const makeScheduledFollowups = Effect.gen(function* () {
         yield* attention(row, run, timestamp, "settings-changed");
         return;
       }
-      // A cheap shell gate avoids filling the durable rejection ledger during a
-      // 16-hour turn. The serialized engine remains the actual race-proof gate.
-      if (
-        thread.session?.activeTurnId ||
-        ["starting", "running"].includes(thread.session?.status ?? "") ||
-        thread.hasPendingApprovals ||
-        thread.hasPendingUserInput
-      )
-        return;
+      // A read-only snapshot can postpone a run, never authorize it. In
+      // particular an active badge or a child task isn't a steerable root.
+      const wait = (reason: NonNullable<ScheduledFollowupRun["waitingReason"]>) =>
+        run.waiting_reason === reason
+          ? Effect.void
+          : sql`UPDATE scheduled_followup_runs
+          SET waiting_reason = ${reason} WHERE id = ${run.id} AND state = 'waiting' AND attempt_at IS NULL`.pipe(
+              Effect.asVoid,
+            );
+      const session = thread.session;
+      if (thread.hasPendingApprovals || thread.hasPendingUserInput) return yield* wait("input");
+      const active =
+        session?.activeTurnId || session?.status === "starting" || session?.status === "running";
+      if (active && draft.deliveryMode !== "steer-if-active") return yield* wait("idle");
+      // Coalesce missed intervals even if this occurrence spent hours waiting.
+      // An admitted, immutable command is never rebuilt for a different target.
+      if (row.next_run_at !== null && row.next_run_at <= timestamp) {
+        const upcoming = yield* nextAt(draft, timestamp);
+        yield* sql`UPDATE scheduled_followups SET next_run_at = ${upcoming}
+          WHERE id = ${row.id} AND revision = ${row.revision} AND state = 'active'
+            AND next_run_at = ${row.next_run_at}
+            AND EXISTS (SELECT 1 FROM scheduled_followup_runs WHERE id = ${run.id} AND state = 'waiting')`;
+      }
       const providerResult = yield* Effect.exit(validateProvider(thread, draft));
       if (
         Exit.isFailure(providerResult) ||
@@ -606,7 +630,37 @@ export const makeScheduledFollowups = Effect.gen(function* () {
         yield* attention(row, run, timestamp, "provider-unavailable");
         return;
       }
-      const text = `Scheduled follow-up: ${draft.name}\nRun ID: ${run.id}\nSchedule ID: ${row.id}\nCurrent time: ${timestamp}\n\n${draft.prompt}\n\nThis is an owner-approved scheduled run in this chat. Do not create another schedule. Append this exact final HTML comment format after your answer, replacing result and summary appropriately: <!-- cafe-scheduled-followup: {"runId":"${run.id}","result":"no-change","summary":"A short result","finish":false} -->. Use result "changed" for meaningful updates, otherwise "no-change". ${draft.allowAutoFinish ? "Set finish to true only if the requested goal is fully met." : "Keep finish false; automatic finish was not authorized."}`;
+      let steerTarget: ScheduledSteerTarget | undefined;
+      if (active) {
+        if (providerResult.value.runtimeCapabilities?.liveSteer !== "supported")
+          return yield* wait("unavailable");
+        if (
+          session?.status !== "running" ||
+          !session.activeTurnId ||
+          !session.subagentRuntimeId ||
+          session.providerInstanceId !== row.authorized_instance_id ||
+          session.providerName !== providerResult.value.driver ||
+          session.runtimeMode !== thread.runtimeMode ||
+          thread.latestTurn?.turnId !== session.activeTurnId ||
+          thread.latestTurn.state !== "running"
+        )
+          return yield* wait("busy");
+        steerTarget = {
+          provider: providerResult.value.driver,
+          providerInstanceId: session.providerInstanceId,
+          subagentRuntimeId: session.subagentRuntimeId,
+          turnId: session.activeTurnId,
+          runtimeMode: session.runtimeMode,
+          modelOverride: draft.modelSelection,
+        };
+        if (!(yield* canSteerScheduledTurn(providerService, thread.id, steerTarget)))
+          return yield* wait("busy");
+      }
+      // A steer is a reminder inside someone else's turn. Never ask its final
+      // reply to report a scheduled result or to finish this schedule.
+      const text = steerTarget
+        ? `Scheduled follow-up: ${draft.name}\n\n${draft.prompt}`
+        : `Scheduled follow-up: ${draft.name}\nRun ID: ${run.id}\nSchedule ID: ${row.id}\nCurrent time: ${timestamp}\n\n${draft.prompt}\n\nThis is an owner-approved scheduled run in this chat. Do not create another schedule. Append this exact final HTML comment format after your answer, replacing result and summary appropriately: <!-- cafe-scheduled-followup: {"runId":"${run.id}","result":"no-change","summary":"A short result","finish":false} -->. Use result "changed" for meaningful updates, otherwise "no-change". ${draft.allowAutoFinish ? "Set finish to true only if the requested goal is fully met." : "Keep finish false; automatic finish was not authorized."}`;
       const command = {
         type: "thread.turn.start",
         commandId: CommandId.make(run.command_id),
@@ -624,6 +678,7 @@ export const makeScheduledFollowups = Effect.gen(function* () {
         interactionMode: thread.interactionMode,
         createdAt: timestamp,
         scheduledFollowUp: {
+          ...(steerTarget ? { steerTarget } : {}),
           scheduleId: row.id,
           runId: run.id,
           revision: row.revision,
@@ -668,7 +723,8 @@ export const makeScheduledFollowups = Effect.gen(function* () {
 
   const readOutcome = (run: RunRow) =>
     Effect.gen(function* () {
-      if (run.attempt_at === null) return { turn: undefined, report: null };
+      if (run.attempt_at === null || run.delivery_kind === "steer")
+        return { turn: undefined, report: null };
       // Before the native ACK, only the exact pending message can identify
       // this occurrence. After binding a native turn, never switch to another
       // turn or overwrite a conflicting message. Older ACKs (and native
@@ -839,7 +895,7 @@ export const makeScheduledFollowups = Effect.gen(function* () {
           RunRow & { policy: string }
         >`SELECT r.*,json_extract(s.definition_json,'$.notificationPolicy') AS policy
       FROM scheduled_followup_runs r JOIN scheduled_followups s ON s.id = r.schedule_id
-      WHERE r.thread_id = ${threadId} AND (r.turn_id = ${turnId} OR r.message_id = (
+      WHERE r.thread_id = ${threadId} AND r.delivery_kind = 'turn' AND (r.turn_id = ${turnId} OR r.message_id = (
         SELECT pending_message_id FROM projection_turns WHERE thread_id = ${threadId} AND turn_id = ${turnId} LIMIT 1)) LIMIT 1`;
         let [row] = yield* lookup;
         let attempts = 0;
@@ -848,7 +904,7 @@ export const makeScheduledFollowups = Effect.gen(function* () {
           // only when this chat actually owns unfinished scheduled work; an
           // ordinary human turn does not pay this synchronization delay.
           const [pending] = yield* sql<{ id: string }>`SELECT id FROM scheduled_followup_runs
-            WHERE thread_id = ${threadId} AND state IN ('dispatching','running','unknown') LIMIT 1`;
+            WHERE thread_id = ${threadId} AND delivery_kind = 'turn' AND state IN ('dispatching','running','unknown') LIMIT 1`;
           while (pending && !row && attempts < 20) {
             attempts++;
             yield* Effect.sleep("100 millis");

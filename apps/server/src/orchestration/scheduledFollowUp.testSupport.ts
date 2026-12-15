@@ -4,6 +4,7 @@ import {
   MessageId,
   type ModelSelection,
   type RuntimeMode,
+  type ScheduledSteerTarget,
   type ThreadId,
   type ThreadTurnStartCommand,
 } from "@cafecode/contracts";
@@ -19,6 +20,7 @@ export const seedScheduledFollowUp = (
     readonly threadId: ThreadId;
     readonly modelSelection: ModelSelection;
     readonly overrideModelSelection?: ModelSelection;
+    readonly steerTarget?: ScheduledSteerTarget;
     readonly runtimeMode?: RuntimeMode;
     readonly createdAt?: string;
   },
@@ -29,6 +31,8 @@ export const seedScheduledFollowUp = (
     const runId = crypto.randomUUID();
     const modelSelection = input.overrideModelSelection ?? input.modelSelection;
     const runtimeMode = input.runtimeMode ?? "full-access";
+    const prompt = "Check the synthetic build result once.";
+    const name = "Synthetic build check";
     const command: typeof ThreadTurnStartCommand.Type = {
       type: "thread.turn.start",
       commandId: CommandId.make(`server:scheduled:${runId}`),
@@ -36,13 +40,14 @@ export const seedScheduledFollowUp = (
       message: {
         messageId: MessageId.make(`scheduled:${runId}`),
         role: "user",
-        text: "Check the synthetic build result once.",
+        text: input.steerTarget ? `Scheduled follow-up: ${name}\n\n${prompt}` : prompt,
         attachments: [],
       },
       modelSelection,
       runtimeMode,
       interactionMode: "default",
       scheduledFollowUp: {
+        ...(input.steerTarget ? { steerTarget: input.steerTarget } : {}),
         scheduleId,
         runId,
         revision: 1,
@@ -53,8 +58,9 @@ export const seedScheduledFollowUp = (
       createdAt: now,
     };
     const definition = {
-      name: "Synthetic build check",
-      prompt: command.message.text,
+      name,
+      prompt,
+      ...(input.steerTarget ? { deliveryMode: "steer-if-active" } : {}),
       recurrence: { kind: "interval", anchorAt: now, everyMinutes: 5, timeZone: "UTC" },
       modelSelection: input.overrideModelSelection ?? null,
       notificationPolicy: "changes-and-errors",
@@ -74,5 +80,8 @@ export const seedScheduledFollowUp = (
       VALUES (${runId}, ${scheduleId}, 1, ${input.threadId}, ${now}, 'waiting',
         ${command.commandId}, ${command.message.messageId}, NULL, NULL,
         ${encodeJsonString(modelSelection)}, ${now}, NULL, NULL, NULL, NULL, NULL, NULL)`;
+    if (input.steerTarget) {
+      yield* sql`UPDATE scheduled_followup_runs SET command_json = ${encodeJsonString(command)} WHERE id = ${runId}`;
+    }
     return command;
   });

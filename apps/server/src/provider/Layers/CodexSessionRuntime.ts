@@ -10060,6 +10060,21 @@ export const makeCodexSessionRuntime = (
           // accidentally inherit it through an ordinary session spread.
           return {
             ...guardedSession,
+            ...(session.activeTurnId &&
+            (guardedSession !== session ||
+              (yield* Ref.get(manualCompactionPendingRef)) ||
+              (nativeThreadId &&
+                findCodexActiveContextCompactionForTurn(
+                  yield* Ref.get(activeContextCompactionsRef),
+                  session.activeTurnId,
+                  nativeThreadId,
+                )) ||
+              (yield* Ref.get(pendingApprovalsRef)).size > 0 ||
+              (yield* Ref.get(pendingUserInputsRef)).size > 0 ||
+              (yield* Ref.get(pendingInteractionsRef)).size > 0 ||
+              (yield* Ref.get(nativeTurnStartPendingRef)))
+              ? { scheduledSteerBlocked: true }
+              : {}),
             ...(completion !== undefined ? { codexRootTurnCompletion: completion } : {}),
             ...(failure !== undefined ? { codexRootTurnFailure: failure } : {}),
           };

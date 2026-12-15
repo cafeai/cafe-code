@@ -1,4 +1,4 @@
-# Decision: durable, idle-only scheduled follow-ups
+# Decision: durable scheduled follow-ups
 
 Status: Accepted; implemented with isolated regression coverage
 Internal MCP connectivity is partially superseded by [automatic session-scoped scheduling tools](session-scoped-scheduling-tools.md). Durable scheduling and owner-approval decisions below remain authoritative.
@@ -8,6 +8,12 @@ Decision authority: user-approved same-chat scheduling for Codex, Claude, and Gr
 ## Context
 
 Scheduling belongs in Cafe's Tasks panel but must continue independently of renderer connections. Provider-native automation APIs differ; blindly injecting a prompt into an active chat can steer existing work, repeat paid requests after a crash, or inherit expanded permissions. Cafe's existing MCP credential authenticates an owner but does not attest the current chat or an explicit human scheduling request.
+
+## Delivery update
+
+The owner can opt into steering for each schedule. Omitted delivery mode preserves idle-only behavior. Migration 122 stores the actual delivery kind and any waiting reason independently of the editable schedule. The scheduling MCP can propose either choice for Codex, Claude, Grok and Gemini. Only the owner can enable it.
+
+A scheduled steer requires the exact approved revision, saved command, foreground turn, provider instance, native generation and runtime mode. Check the live root before admission and again before the immutable attempt, then guard the adapter under the provider lock. Do not revive a session or fall back to a new turn after admission. The scheduled occurrence owns recovery exclusively. Its exact acceptance closes the occurrence without claiming the surrounding turn’s reply, notification policy or finish report. An unknown acknowledgement stops future dispatch pending review.
 
 ## Decision
 
@@ -44,7 +50,7 @@ Provider-specific native schedulers would create incompatible ownership and dupl
 
 ### Gemini schedules
 
-The Tasks editor can create a schedule for a Gemini chat in the current Full access workflow. Save, resume, and due dispatch qualify the exact configured account and model through the provider catalog. Gemini's ordinary provider preparation resolves the native interaction mode after identifying that account. The scheduler binds its pre-submission check to the saved chat interaction observed at admission, alongside the existing account, permission, revision, and attempt checks. The session-scoped scheduling MCP is still used by Codex, Claude, and Grok.
+The Tasks editor can create a schedule for a Gemini chat in the current Full access workflow. Save, resume, and due dispatch qualify the exact configured account and model through the provider catalog. Gemini's ordinary provider preparation resolves the native interaction mode after identifying that account. The scheduler binds its pre-submission check to the saved chat interaction observed at admission, alongside the existing account, permission, revision, and attempt checks. Gemini also receives the session-scoped scheduling MCP when the updated runtime opens a session.
 
 ### Optional provider availability consistency
 

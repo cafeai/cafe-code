@@ -10,8 +10,10 @@ import { Button } from "../ui/button";
 import type { ScheduledFollowupsContext } from "./ScheduledFollowups";
 import {
   formatScheduleTime,
+  runLabel,
   scheduleAccountLabel,
   scheduleModelLabel,
+  scheduleDeliveryLabel,
   scheduleRecurrenceLabel,
   scheduleRunIssuePresentation,
 } from "./schedulePresentation";
@@ -207,6 +209,12 @@ function ScheduledFollowupNoticeCard({
   const detailsId = useId();
   const pending = record.state === "pending_confirmation";
   const issue = uiPresentation.scheduleRunIssuePresentation(record.lastRun);
+  const status =
+    record.state === "active" &&
+    record.lastRun &&
+    ["waiting", "dispatching", "running"].includes(record.lastRun.state)
+      ? uiPresentation.runLabel(record.lastRun)
+      : uiPresentation.STATE_LABELS[record.state];
   const selection = record.modelSelection ?? context.modelSelection;
   const accountMatches = record.authorizedInstanceId === context.modelSelection.instanceId;
   return (
@@ -222,17 +230,17 @@ function ScheduledFollowupNoticeCard({
         pending ? "border-primary/30 bg-primary/5" : "border-border-subtle bg-card",
       )}
     >
-      <p className={cn("text-xs font-medium", pending ? "text-primary" : "text-muted-foreground")}>
-        {lastKnown
-          ? uiText(
-              "Last known: {status}",
-              { status: uiPresentation.STATE_LABELS[record.state] },
-              undefined,
-              uiLocale,
-            )
-          : uiPresentation.STATE_LABELS[record.state]}
-      </p>
-      <h4 className="mt-1 break-words text-sm font-medium [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <p
+          className={cn("text-xs font-medium", pending ? "text-primary" : "text-muted-foreground")}
+        >
+          {lastKnown ? uiText("Last known: {status}", { status }, undefined, uiLocale) : status}
+        </p>
+        <span className="rounded-md bg-muted px-2 py-0.5 text-2xs font-medium text-foreground">
+          {uiPresentation.scheduleDeliveryLabel(record)}
+        </span>
+      </div>
+      <h4 className="mt-1.5 break-words text-sm font-medium [overflow-wrap:anywhere]">
         {record.name}
       </h4>
       {pending ? (
@@ -253,38 +261,40 @@ function ScheduledFollowupNoticeCard({
           </p>
         </div>
       ) : null}
-      <p className="mt-2 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
-        {record.recurrence.kind === "once"
-          ? uiText(
-              "{recurrence} · Planned: {time}",
-              {
-                recurrence: uiPresentation.scheduleRecurrenceLabel(record),
-                time: uiPresentation.formatScheduleTime(record.recurrence.at),
-              },
-              undefined,
-              uiLocale,
-            )
-          : uiPresentation.scheduleRecurrenceLabel(record)}
-      </p>
-      {record.state === "active" && record.nextRunAt ? (
-        <p className="mt-1 break-words text-xs text-primary [overflow-wrap:anywhere]">
-          {lastKnown
+      <div className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <p className="break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          {record.recurrence.kind === "once"
             ? uiText(
-                "Last reported next run: {time}",
+                "{recurrence} · Planned: {time}",
                 {
-                  time: uiPresentation.formatScheduleTime(record.nextRunAt),
+                  recurrence: uiPresentation.scheduleRecurrenceLabel(record),
+                  time: uiPresentation.formatScheduleTime(record.recurrence.at),
                 },
                 undefined,
                 uiLocale,
               )
-            : uiText(
-                "Next: {time}",
-                { time: uiPresentation.formatScheduleTime(record.nextRunAt) },
-                undefined,
-                uiLocale,
-              )}
+            : uiPresentation.scheduleRecurrenceLabel(record)}
         </p>
-      ) : null}
+        {record.state === "active" && record.nextRunAt ? (
+          <p className="break-words text-xs text-primary tabular-nums [overflow-wrap:anywhere]">
+            {lastKnown
+              ? uiText(
+                  "Last reported next run: {time}",
+                  {
+                    time: uiPresentation.formatScheduleTime(record.nextRunAt),
+                  },
+                  undefined,
+                  uiLocale,
+                )
+              : uiText(
+                  "Next: {time}",
+                  { time: uiPresentation.formatScheduleTime(record.nextRunAt) },
+                  undefined,
+                  uiLocale,
+                )}
+          </p>
+        ) : null}
+      </div>
       {!accountMatches ? (
         <p className="mt-1 text-xs text-status-attention-foreground">
           {uiText("Account changed; review before enabling", undefined, undefined, uiLocale)}
@@ -381,8 +391,10 @@ function ScheduledFollowupNoticeCard({
 // Finite source-owned labels/helpers only; no received or user data.
 const UI_PRESENTATION_SOURCES = {
   STATE_LABELS,
+  runLabel,
   formatScheduleTime,
   scheduleModelLabel,
+  scheduleDeliveryLabel,
   scheduleRecurrenceLabel,
   scheduleRunIssuePresentation,
 };

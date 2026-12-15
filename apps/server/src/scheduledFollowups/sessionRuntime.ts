@@ -65,7 +65,7 @@ export interface SchedulingSessionBinding {
 export interface SchedulingSessionBindInput {
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;
-  readonly provider: "codex" | "claudeAgent" | "grok";
+  readonly provider: "codex" | "claudeAgent" | "grok" | "gemini";
 }
 export interface SchedulingSessionBroker {
   readonly bind: (input: SchedulingSessionBindInput) => Promise<SchedulingSessionBinding>;
@@ -116,7 +116,7 @@ export function requireSchedulingSessionAuthority(
 interface RuntimeBinding {
   readonly authority: SchedulingSessionAuthority;
   readonly previousGeneration: string | null;
-  readonly provider: "codex" | "claudeAgent" | "grok";
+  readonly provider: SchedulingSessionBindInput["provider"];
   readonly files: SessionMcpConnectionFile;
   active: boolean;
   revoked: boolean;
@@ -228,15 +228,14 @@ export const makeSchedulingSessionRuntime = (options: {
     const bind = (input: SchedulingSessionBindInput) =>
       serialized(
         Effect.gen(function* () {
-          const provider =
-            input.provider === "codex"
-              ? "codex"
-              : input.provider === "claudeAgent"
-                ? "claudeAgent"
-                : input.provider === "grok"
-                  ? "grok"
-                  : undefined;
-          if (!provider) return yield* denied();
+          const provider = input.provider;
+          if (
+            provider !== "codex" &&
+            provider !== "claudeAgent" &&
+            provider !== "grok" &&
+            provider !== "gemini"
+          )
+            return yield* denied();
           if (!Number.isInteger(options.mcpPort) || options.mcpPort < 1 || options.mcpPort > 65535)
             return yield* denied();
           const previous = yield* sql.withTransaction(

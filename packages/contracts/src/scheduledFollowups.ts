@@ -137,7 +137,13 @@ export const ScheduledFollowupNotificationPolicy = Schema.Literals([
 ]);
 export type ScheduledFollowupNotificationPolicy = typeof ScheduledFollowupNotificationPolicy.Type;
 
+// Missing on older definitions and clients. Only the explicit opt-in permits
+// the scheduler to address an already running provider turn.
+export const ScheduledFollowupDeliveryMode = Schema.Literals(["idle-only", "steer-if-active"]);
+export type ScheduledFollowupDeliveryMode = typeof ScheduledFollowupDeliveryMode.Type;
+
 const draftFields = {
+  deliveryMode: Schema.optionalKey(ScheduledFollowupDeliveryMode),
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(SCHEDULED_FOLLOWUP_MAX_NAME_CHARS)),
   // Preserve the original instruction bytes, including surrounding whitespace;
   // only an all-whitespace prompt is invalid. Never treat this as a command.
@@ -179,6 +185,10 @@ export const ScheduledFollowupRunState = Schema.Literals([
 export type ScheduledFollowupRunState = typeof ScheduledFollowupRunState.Type;
 
 export const ScheduledFollowupRun = Schema.Struct({
+  // A completed steer records transport acceptance, never completion of the
+  // unrelated work that owns the enclosing turn.
+  deliveryKind: Schema.optionalKey(Schema.Literals(["turn", "steer"])),
+  waitingReason: Schema.optionalKey(Schema.Literals(["idle", "input", "unavailable", "busy"])),
   id: ScheduledFollowupRunId,
   scheduleId: ScheduledFollowupId,
   revision,

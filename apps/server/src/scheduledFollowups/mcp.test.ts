@@ -82,6 +82,7 @@ describe("scheduled follow-up MCP authority", () => {
         {
           ...input,
           modelSelection: null,
+          deliveryMode: "idle-only",
           notificationPolicy: "changes-and-errors",
           endAt: null,
           maxRuns: null,
@@ -152,6 +153,23 @@ const authority: SchedulingSessionAuthority = {
 };
 const { threadId: _ownerThreadId, ...sessionInput } = input;
 describe("automatic session scheduling MCP", () => {
+  it("permits a steering proposal but cannot grant activation or invent a delivery mode", async () =>
+    withClient(async (client, service) => {
+      const propose = (deliveryMode: string) =>
+        client.callTool({
+          name: "request_scheduled_followup",
+          arguments: { ...sessionInput, deliveryMode },
+        });
+      expect((await propose("interrupt")).isError).toBe(true);
+      expect((await propose("steer-if-active")).isError).not.toBe(true);
+      expect(service.save).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ deliveryMode: "steer-if-active", threadId: authority.threadId }),
+        "agent",
+        authority,
+      );
+      expect(service.setStatus).not.toHaveBeenCalled();
+      expect(service.runNow).not.toHaveBeenCalled();
+    }, authority));
   it("requires no chat/account arguments and binds all three tools to exact session authority", async () =>
     withClient(async (client, service) => {
       const tools = (await client.listTools()).tools;

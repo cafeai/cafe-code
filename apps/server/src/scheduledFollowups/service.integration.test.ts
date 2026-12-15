@@ -11,6 +11,8 @@ import {
   MessageId,
   ProviderDriverKind,
   ProviderInstanceId,
+  SubagentRuntimeId,
+  type ProviderSession,
   ThreadId,
   TurnId,
   type ScheduledFollowupDraft,
@@ -43,6 +45,7 @@ import { OrchestrationEngineService } from "../orchestration/Services/Orchestrat
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { RepositoryIdentityResolverLive } from "../project/Layers/RepositoryIdentityResolver.ts";
 import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
+import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeScheduledFollowups, ScheduledFollowups, ScheduledFollowupsLive } from "./service.ts";
 import { verifyScheduledFollowUpDispatch } from "./authorization.ts";
 import type { SchedulingSessionAuthority } from "./sessionRuntime.ts";
@@ -92,9 +95,8 @@ const draft: ScheduledFollowupDraft = {
 
 /**
  * Real migrated SQLite, command admission, receipts, projections and scheduler.
- * The only provider dependency is a cached synthetic registry. There is no
- * ProviderCommandReactor, ProviderService, process spawn or provider credential
- * access: tests author exact native lifecycle observations where needed.
+ * Provider inventory is synthetic. The fixture cannot launch a provider,
+ * submit a message to one or read account credentials.
  */
 async function harness(persistence?: { readonly dbPath: string; readonly baseDir: string }) {
   let milliseconds = Date.parse(INITIAL);
@@ -135,8 +137,16 @@ async function harness(persistence?: { readonly dbPath: string; readonly baseDir
     Layer.provideMerge(NodeServices.layer),
   );
   const queueEvaluations: ThreadId[] = [];
+  let live: ProviderSession | undefined;
   const runtime = ManagedRuntime.make(
     ScheduledFollowupsLive.pipe(
+      Layer.provideMerge(
+        Layer.mock(ProviderService)({
+          isSessionDraining: () => false,
+          getSession: (id) =>
+            Effect.sync(() => (live?.threadId === id ? Option.some(live) : Option.none())),
+        }),
+      ),
       Layer.provideMerge(
         Layer.mock(FollowUpQueueReactor)({
           requestEvaluation: (threadId) =>
@@ -189,6 +199,7 @@ async function harness(persistence?: { readonly dbPath: string; readonly baseDir
     turnId: TurnId | null,
     status: "running" | "ready" | "error" = "running",
     driver = "codex",
+    runtime?: SubagentRuntimeId,
   ) => {
     await run(
       engine.dispatch({
@@ -200,6 +211,7 @@ async function harness(persistence?: { readonly dbPath: string; readonly baseDir
           status,
           providerName: ProviderDriverKind.make(driver),
           providerInstanceId: ProviderInstanceId.make(driver),
+          ...(runtime ? { subagentRuntimeId: runtime } : {}),
           runtimeMode: "full-access",
           activeTurnId: turnId,
           lastError: status === "error" ? "Synthetic failure" : null,
@@ -271,6 +283,9 @@ async function harness(persistence?: { readonly dbPath: string; readonly baseDir
     },
     setProviders: (value: ServerProvider[]) => {
       providers = value;
+    },
+    setLive: (value: ProviderSession) => {
+      live = value;
     },
     anotherService: (dispatch?: typeof engine.dispatch) =>
       runtime.runPromise(
@@ -556,6 +571,93 @@ async function waitForBarrier(promise: Promise<void>) {
 }
 
 describe("scheduled follow-up real-SQL service", () => {
+  it.each(["codex", "gemini", "claudeAgent", "grok"])(
+    "admits one opted-in %s steer only for the original ready root, with no manual recovery",
+    async (driver) => {
+      const h = await harness();
+      const threadId = await h.createThread(`scheduled-steer-${driver}`, driver);
+      const root = TurnId.make("foreground");
+      const generation = SubagentRuntimeId.make("052bdf44-773d-4587-97ec-7bdd90e05ef5");
+      await h.session(threadId, root, "running", driver, generation);
+      const schedule = await h.run(
+        h.service.save({ ...draft, threadId, deliveryMode: "steer-if-active" }),
+      );
+      h.setTime(FIVE_MINUTES);
+      await h.run(h.service.tick);
+      const [waiting] = (await h.history(schedule)).runs;
+      expect(waiting).toMatchObject({
+        state: "waiting",
+        waitingReason: "unavailable",
+        intentSequence: null,
+      });
+      h.setProviders([
+        {
+          ...provider(driver),
+          runtimeCapabilities: { liveSteer: "supported", threadGoals: "unsupported" },
+        },
+      ]);
+      const native: ProviderSession = {
+        threadId,
+        provider: ProviderDriverKind.make(driver),
+        providerInstanceId: ProviderInstanceId.make(driver),
+        subagentRuntimeId: generation,
+        status: "running",
+        runtimeMode: "full-access",
+        activeTurnId: root,
+        createdAt: INITIAL,
+        updatedAt: INITIAL,
+      };
+      // Compaction and a same-account replacement both retain the one due
+      // occurrence without consuming a delivery attempt.
+      for (const blocked of [
+        { ...native, scheduledSteerBlocked: true },
+        {
+          ...native,
+          subagentRuntimeId: SubagentRuntimeId.make("ef7072a8-f194-4083-85e3-6b618524f93a"),
+        },
+      ]) {
+        h.setLive(blocked);
+        await h.run(h.service.tick);
+        expect((await h.history(schedule)).runs[0]).toMatchObject({
+          id: waiting!.id,
+          waitingReason: "busy",
+          intentSequence: null,
+        });
+      }
+      h.setLive(native);
+      h.setTime("2026-10-04T00:22:00.000Z");
+      await h.run(h.service.tick);
+      const [occurrence] = (await h.history(schedule)).runs;
+      expect(occurrence).toMatchObject({
+        id: waiting!.id,
+        state: "dispatching",
+        deliveryKind: "steer",
+      });
+      expect((await h.read(threadId)).schedules[0]?.nextRunAt).toBe("2026-10-04T00:25:00.000Z");
+      const [event] = await h.run(
+        h.engine.readEvents(occurrence!.intentSequence! - 1, 1).pipe(Stream.runCollect),
+      );
+      if (event?.type !== "thread.turn-steer-requested")
+        throw new Error("Expected a scheduled steer");
+      expect(event.payload).toMatchObject({
+        expectedTurnId: root,
+        scheduledFollowUp: { steerTarget: { turnId: root, subagentRuntimeId: generation } },
+      });
+      expect(
+        await h.run(
+          h.sql`SELECT sequence FROM orchestration_unsettled_codex_steer_intents WHERE sequence = ${event.sequence}`,
+        ),
+      ).toHaveLength(0);
+      const attempt = verifyScheduledFollowUpDispatch(event).pipe(
+        Effect.provideService(SqlClient.SqlClient, h.sql),
+      );
+      expect(await h.run(attempt)).toBe(true);
+      expect(await h.run(attempt)).toBe(false);
+      expect((await h.read(threadId)).schedules[0]?.runCount).toBe(1);
+      expect((await h.shell(threadId)).session?.activeTurnId).toBe(root);
+    },
+  );
+
   it.each(
     (["codex", "claudeAgent", "grok"] as const).flatMap((driver) =>
       (["omitted", "available", "unavailable"] as const).map((availability) => ({

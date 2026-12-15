@@ -24,6 +24,7 @@ import {
   ProviderSandboxMode,
   ProviderUserInputAnswers,
   RuntimeMode,
+  ScheduledSteerTarget,
   ThreadForkMessageCutoff,
 } from "./orchestration.ts";
 import { ProviderInstanceId, ProviderDriverKind } from "./providerInstance.ts";
@@ -111,6 +112,9 @@ export const ProviderSession = Schema.Struct({
     Schema.Struct({ resume: Schema.String.check(Schema.isUUID()) }),
   ),
   activeTurnId: Schema.optional(TurnId),
+  // Volatile native backpressure (for example, compaction). It can only
+  // postpone a reminder, never authorize delivery.
+  scheduledSteerBlocked: Schema.optional(Schema.Boolean),
   // Fresh Codex runtime evidence, not a durable or renderer-authored override.
   // Aggregate child work can keep activeTurnId running after its native root
   // has completed. Older daemons omit this proof and retain conservative routing.
@@ -460,6 +464,8 @@ export type ProviderFailedRootRecoveryPreparation =
 
 export const ProviderSteerTurnInput = Schema.Struct({
   threadId: ThreadId,
+  scheduledTarget: Schema.optional(ScheduledSteerTarget),
+  inputOrigin: Schema.optional(Schema.Literal("scheduled")),
   // Retained through dispatch so an explicit command is rejected, never
   // downgraded to ordinary steering text by schema stripping.
   axiomCommand: Schema.optional(AxiomCommand),

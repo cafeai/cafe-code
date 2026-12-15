@@ -2915,7 +2915,11 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           Effect.gen(function* () {
             const ctx = yield* requireSession(input.threadId);
             const activeTurnId = ctx.activeTurnId ?? ctx.session.activeTurnId;
-            if (activeTurnId === undefined || ctx.promptsInFlight <= 0) {
+            if (
+              activeTurnId === undefined ||
+              ctx.promptsInFlight <= 0 ||
+              (input.scheduledTarget !== undefined && scheduledSteerBlocked(ctx))
+            ) {
               return yield* new ProviderAdapterValidationError({
                 provider: PROVIDER,
                 operation: "steerTurn",
@@ -3450,13 +3454,21 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         return true;
       });
 
+    const scheduledSteerBlocked = (ctx: GrokSessionContext) =>
+      ctx.pendingApprovals.size > 0 || ctx.pendingUserInputs.size > 0 || ctx.promptsInFlight <= 0;
+    const observedSession = (ctx: GrokSessionContext): ProviderSession => ({
+      ...ctx.session,
+      ...(ctx.session.activeTurnId && scheduledSteerBlocked(ctx)
+        ? { scheduledSteerBlocked: true }
+        : {}),
+    });
     const listSessions: GrokAdapterShape["listSessions"] = () =>
-      Effect.sync(() => Array.from(sessions.values(), (c) => ({ ...c.session })));
+      Effect.sync(() => Array.from(sessions.values(), observedSession));
 
     const getSession: NonNullable<GrokAdapterShape["getSession"]> = (threadId) =>
       Effect.sync(() => {
         const c = sessions.get(threadId);
-        return c !== undefined && !c.stopped ? Option.some(c.session) : Option.none();
+        return c !== undefined && !c.stopped ? Option.some(observedSession(c)) : Option.none();
       });
 
     const hasSession: GrokAdapterShape["hasSession"] = (threadId) =>

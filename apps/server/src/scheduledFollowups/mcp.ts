@@ -35,6 +35,12 @@ const recurrence = z.discriminatedUnion("kind", [
     })
     .strict(),
 ]);
+const deliveryMode = z
+  .enum(["idle-only", "steer-if-active"])
+  .default("idle-only")
+  .describe(
+    "When working, wait for idle (default) or steer the current turn if supported. Both start a new turn when idle. The owner reviews this choice before enabling.",
+  );
 const result = (value: unknown) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }],
 });
@@ -69,6 +75,7 @@ export function registerSessionSchedulingTools(
           name: z.string().min(1).max(120),
           prompt: z.string().min(1).max(16000),
           recurrence,
+          deliveryMode,
           notificationPolicy: z
             .enum(["changes-and-errors", "all-runs", "errors-only"])
             .default("changes-and-errors"),
@@ -152,6 +159,7 @@ export function registerScheduledFollowupTools(
         name: z.string().min(1).max(120),
         prompt: z.string().min(1).max(16000),
         recurrence,
+        deliveryMode,
         notificationPolicy: z
           .enum(["changes-and-errors", "all-runs", "errors-only"])
           .default("changes-and-errors"),

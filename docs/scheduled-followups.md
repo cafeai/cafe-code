@@ -2,7 +2,7 @@
 
 Scheduled follow-ups run instructions in an existing Cafe chat using **Codex, Claude, Grok, or Gemini**. Open **Tasks → Scheduled → New follow-up**. The Tasks button is available even before the chat has a plan or subagents. Chats without a project are supported too. Gemini schedules use the current Full access workflow and the chat's configured Gemini account.
 
-In Codex, Claude, or Grok, you can also ask the model to propose a follow-up. Cafe automatically connects the scheduling tools to those sessions, including separate account profiles. Review the proposal and paying account in Tasks, then choose **Approve & enable**. Use the Tasks editor to set up a Gemini schedule.
+Ask Codex, Claude, Grok or Gemini to propose a follow-up in this chat. Review the delivery mode and paying account in Tasks, then choose **Approve & enable**.
 
 Saved follow-ups also appear as cards at the bottom of the conversation, even when Tasks is closed. Proposals are shown first with **Needs your approval** and **Won’t run until you approve**. Choose **Review schedule** to open the same review form used by Tasks, already filled with the saved instructions and timing. Opening a card does not approve, enable or run anything. You must still review the paying account and choose **Approve & enable** yourself.
 
@@ -20,6 +20,17 @@ Optional limits include an end date, maximum number of attempted runs, and permi
 
 Cards show the next run, recurrence/timezone, profile/model, and latest outcome. **Edit**, **Pause**, **Resume**, **Run now**, and **Delete** are explicit actions. **Delete** opens a confirmation: choose **Keep schedule** to cancel, or **Delete schedule** to stop future runs and remove the schedule from the list. Deletion does not interrupt an already accepted turn. The history view uses bounded pages rather than rendering every old run. Old completed results remain available while the schedule exists.
 
+## When a turn is active
+
+Both modes start a new turn when the chat is idle. Pick a mode for each follow-up, including proposals from agents. Use **If due while** to preview different situations without changing the schedule.
+
+- **Wait for idle** starts a new turn after the current one ends. This is the default for both new and existing schedules.
+- **Steer active turn** sends one set of instructions to the current turn. The schedule keeps its cadence during a long foreground turn. If the provider cannot steer, or an explicit model override differs from the running settings, Cafe waits for idle. A steer never changes accounts, permissions or model settings.
+
+Both modes wait for outstanding approvals and questions. Cafe checks again after compaction. Missed intervals count as one follow-up. An earlier unresolved scheduled delivery still takes precedence.
+
+**Steer accepted** means the provider accepted the instructions. It does not guarantee the model acted on them. The original turn keeps its normal notifications. Only a separate scheduled turn can report changes or finish the schedule automatically. **Delivery unconfirmed** requires review and never triggers an automatic resend.
+
 ## Busy chats, closing Cafe, and restart
 
 **Waiting for this chat** is not a failed provider run. It means the occurrence has not been submitted because Cafe still has active or pending work, approvals/input, or an unresolved earlier scheduled submission for that chat. Definitive terminal evidence for the exact latest native turn clears a retained running-session barrier only when it is at least as recent as the session publication; startup, newer work and missing evidence remain blocked. After a failed run, review its run history and resume the schedule before requesting a fresh run. Cafe never automatically replays a submission whose acceptance is unknown.
@@ -28,7 +39,7 @@ Schedules and run history live in Cafe's database, not the browser or window. Cl
 
 Execution requires the owning backend to be running and the computer awake. On macOS, closing the Cafe window normally leaves that backend running. Explicitly quitting/stopping the backend or sleeping/shutting down the computer stops new execution until it is available again. This feature does not install an OS service or wake the computer. A saved remote environment runs schedules on its own backend, not on the viewer's computer.
 
-If a chat is already working or awaiting approval/input, a follow-up waits. It never steers or interrupts an existing turn. Waiting past an end date does not authorize a late run. **Stop**, archive, and delete actions revoke future scheduled execution as part of the same durable control operation; reopening the chat does not silently resume paused schedules.
+Waiting past an end date does not authorize a late run. **Stop**, archive, and delete actions revoke future scheduled execution as part of the same durable control operation; reopening the chat does not silently resume paused schedules.
 
 Failed schedule cards show a short reason and recovery guidance; run history retains the reason for each affected occurrence. An unavailable account or model can stop a run before submission; check the saved account/model in Settings and review the schedule before enabling it again. A normal live provider snapshot may omit its optional availability field; Cafe follows the shared contract and does not treat that omission as unavailability. Explicitly unavailable, disabled, missing or uninstalled providers remain blocked. For a one-time follow-up whose date has passed, choose a new future **Run at** date in the review form before enabling it. Updating Cafe does not automatically replay an existing failed occurrence.
 
@@ -38,7 +49,7 @@ After a crash or missing provider acknowledgement, Cafe reconciles the exact rec
 
 Choose notifications for every run, changes and errors, or errors only. Cafe reads a bounded structured result from the exact scheduled turn's final assistant message. A malformed/missing result cannot be treated as proof of “no changes.” Errors and uncertain completion are not concealed by quiet mode. If you steer a scheduled turn yourself, it is treated as user-directed work for notification purposes. Metadata is hidden from rendered Markdown but the original provider message is retained unchanged.
 
-Agents using Cafe's MCP can **propose**, list, and pause follow-ups. A proposal is not active until you choose **Approve & enable** in Tasks. Changes proposed by an agent also need renewed approval. Internal connections are limited to the exact chat and account; switching accounts invalidates the old connection and requires reviewing existing schedules, even if you switch back before the next run. Normal session restart/resume connects the new account. Optional external management MCP uses its existing owner credentials and is not needed internally. Neither connection can enable/resume, run immediately, or submit another run's result using a public ID.
+The MCP tool `request_scheduled_followup` accepts `deliveryMode` with the values `idle-only` (default) and `steer-if-active`. Agents using Cafe's MCP can **propose**, list, and pause follow-ups. A proposal is not active until you choose **Approve & enable** in Tasks. Changes proposed by an agent also need renewed approval. Internal connections are limited to the exact chat and account; switching accounts invalidates the old connection and requires reviewing existing schedules, even if you switch back before the next run. Normal session restart/resume connects the new account. Optional external management MCP uses its existing owner credentials and is not needed internally. Neither connection can enable/resume, run immediately, or submit another run's result using a public ID.
 
 After updating Cafe, already-running old sessions may need normal rebuilt-runtime adoption and restart/resume to receive these tools. Cafe does not interrupt work to install them. Native provider tool-approval policies still apply; their permissions are never silently weakened.
 

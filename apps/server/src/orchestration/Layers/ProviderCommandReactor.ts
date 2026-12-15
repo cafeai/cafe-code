@@ -133,6 +133,7 @@ import {
   isScheduledFollowUpAuthorized,
   verifyScheduledFollowUpDispatch,
 } from "../../scheduledFollowups/authorization.ts";
+import { canSteerScheduledTurn } from "../../scheduledFollowups/steering.ts";
 import {
   buildCodexSteerAcceptedActivityCommand,
   buildCodexSteerDeliveredActivityCommand,
@@ -4822,6 +4823,12 @@ const make = Effect.gen(function* () {
   const processTurnSteerRequested = Effect.fn("processTurnSteerRequested")(function* (
     event: Extract<ProviderIntentEvent, { type: "thread.turn-steer-requested" }>,
   ) {
+    // Timer input must cross the schedule's durable pre-I/O boundary. In
+    // particular, it has no manual retry or start-on-missing-turn authority.
+    if (event.payload.scheduledFollowUp) {
+      yield* processScheduledFollowUpStart(event);
+      return;
+    }
     const thread = yield* resolveThread(event.payload.threadId);
     if (!thread) {
       return;
@@ -7670,7 +7677,10 @@ const make = Effect.gen(function* () {
   });
 
   const processScheduledFollowUpStart = Effect.fn("processScheduledFollowUpStart")(function* (
-    event: Extract<ProviderIntentEvent, { type: "thread.turn-start-requested" }>,
+    event: Extract<
+      ProviderIntentEvent,
+      { type: "thread.turn-start-requested" | "thread.turn-steer-requested" }
+    >,
   ) {
     const scheduled = event.payload.scheduledFollowUp;
     if (scheduled === undefined) return;
@@ -7702,6 +7712,21 @@ const make = Effect.gen(function* () {
             }
           }),
         );
+        // A reminder doesn't own the foreground turn. Never interrupt it or
+        // mark its session failed if delivery of the reminder is uncertain.
+        if (event.type === "thread.turn-steer-requested") {
+          yield* appendProviderDiagnosticActivity({
+            threadId,
+            kind: "provider.schedule.steer.unconfirmed",
+            summary:
+              state === "unknown" ? "Scheduled delivery unconfirmed" : "Scheduled steer skipped",
+            detail,
+            turnId: event.payload.expectedTurnId,
+            createdAt: now,
+            tone: state === "skipped" ? "info" : "error",
+          }).pipe(Effect.ignore);
+          return;
+        }
         // Reuse the exact-intent/lifecycle compare-and-set used by ordinary
         // startup failures. Stop or newer user input always wins over cleanup.
         yield* setThreadSessionErrorOnTurnStartFailure({
@@ -7748,6 +7773,78 @@ const make = Effect.gen(function* () {
         "failed",
         "preparation-failed",
         "Scheduled follow-up could not prepare its saved input.",
+      );
+      return;
+    }
+
+    if (event.type === "thread.turn-steer-requested") {
+      const target = scheduled.steerTarget;
+      if (
+        !target ||
+        target.turnId !== event.payload.expectedTurnId ||
+        !(yield* canSteerScheduledTurn(providerService, threadId, target)) ||
+        !(yield* verifyScheduledFollowUpDispatch(event).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+        ))
+      ) {
+        yield* settle(
+          "skipped",
+          "admission-revoked",
+          "The active turn or schedule changed before delivery.",
+        );
+        return;
+      }
+      // Only the single winner may call the provider. Keep Stop responsive
+      // while the adapter waits for its ACK. On shutdown the attempt remains
+      // spent and recovery will mark it unconfirmed without resending.
+      yield* Effect.gen(function* () {
+        const accepted = yield* providerService
+          .steerTurn({
+            threadId,
+            expectedTurnId: target.turnId,
+            input: message.text,
+            messageId: message.id,
+            intentSequence: event.sequence,
+            inputOrigin: "scheduled",
+            scheduledTarget: target,
+          })
+          .pipe(Effect.matchCause({ onFailure: () => undefined, onSuccess: (value) => value }));
+        if (accepted?.threadId !== threadId || accepted.turnId !== target.turnId) {
+          yield* settle(
+            "unknown",
+            "acceptance-unknown",
+            "Scheduled steer acceptance could not be confirmed. It was not resent.",
+          );
+          return;
+        }
+        // A steer completes at acceptance. The root reply and notifications
+        // belong to the original turn. Never parse it as the schedule's report.
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const updated = yield* sql<{ id: string }>`
+          UPDATE scheduled_followup_runs
+          SET state = 'completed', turn_id = ${target.turnId}, started_at = attempt_at,
+            completed_at = ${now}, error_code = NULL
+          WHERE id = ${scheduled.runId} AND thread_id = ${threadId}
+            AND schedule_id = ${scheduled.scheduleId} AND revision = ${scheduled.revision}
+            AND intent_sequence = ${event.sequence} AND message_id = ${message.id}
+            AND command_id = ${event.commandId} AND delivery_kind = 'steer'
+            AND attempt_at IS NOT NULL AND state IN ('dispatching', 'unknown') RETURNING id`;
+        if (updated.length !== 1) return;
+        // A presentation receipt also wakes the ordinary follow-up queue if
+        // the root completed while the acknowledgement was in flight.
+        yield* appendProviderDiagnosticActivity({
+          threadId,
+          kind: "provider.schedule.steer.accepted",
+          summary: "Scheduled steer accepted",
+          detail: "The provider accepted this follow-up for the active turn.",
+          turnId: target.turnId,
+          createdAt: now,
+        });
+      }).pipe(
+        Effect.catchCause(() =>
+          Effect.logWarning("Scheduled steer settlement could not be recorded."),
+        ),
+        Effect.forkIn(reactorScope),
       );
       return;
     }
@@ -8127,6 +8224,7 @@ const make = Effect.gen(function* () {
         Option.isNone(persistedIntent) ||
         persistedIntent.value.sequence !== candidate.sequence ||
         persistedIntent.value.type !== "thread.turn-steer-requested" ||
+        persistedIntent.value.payload.scheduledFollowUp !== undefined ||
         persistedIntent.value.payload.threadId !== candidate.threadId ||
         persistedIntent.value.payload.messageId !== candidate.messageId ||
         persistedIntent.value.payload.expectedTurnId !== candidate.expectedTurnId ||
@@ -8184,7 +8282,8 @@ const make = Effect.gen(function* () {
         if (
           Option.isNone(persisted) ||
           persisted.value.sequence !== row.intent_sequence ||
-          persisted.value.type !== "thread.turn-start-requested" ||
+          (persisted.value.type !== "thread.turn-start-requested" &&
+            persisted.value.type !== "thread.turn-steer-requested") ||
           persisted.value.payload.threadId !== row.thread_id ||
           persisted.value.payload.messageId !== row.message_id ||
           persisted.value.payload.scheduledFollowUp?.runId !== row.id ||

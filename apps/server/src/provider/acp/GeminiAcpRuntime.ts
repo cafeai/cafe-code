@@ -11,6 +11,7 @@ import { isAbsolute, join } from "node:path";
 import { createHash } from "node:crypto";
 
 import type { ManagementMcpBinding } from "../../mcp/sessionConnection.ts";
+import type { SchedulingSessionBinding } from "../../scheduledFollowups/sessionRuntime.ts";
 import type { GlobalMcpSessionServerBinding } from "../../mcp/remoteMcpProxy.ts";
 import type * as EffectAcpSchema from "effect-acp/schema";
 import { expandHomePath } from "../../pathExpansion.ts";
@@ -178,6 +179,7 @@ type GeminiRuntimeOptions = Omit<
   readonly environment: NodeJS.ProcessEnv;
   readonly childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly managementMcp?: ManagementMcpBinding;
+  readonly schedulingMcp?: Pick<SchedulingSessionBinding, "name" | "launch">;
   readonly globalMcpServers?: ReadonlyArray<GlobalMcpSessionServerBinding> | undefined;
 };
 
@@ -214,6 +216,7 @@ export function makeGeminiAcpRuntime({
   environment,
   childProcessSpawner,
   managementMcp,
+  schedulingMcp,
   globalMcpServers,
   ...options
 }: GeminiRuntimeOptions) {
@@ -221,22 +224,24 @@ export function makeGeminiAcpRuntime({
     ...options,
     // Session setup receives only the bridge's structured launch. Credentials
     // stay in its private connection file, outside ACP frames and profile config.
-    ...(managementMcp || (globalMcpServers && globalMcpServers.length > 0)
+    ...(managementMcp || schedulingMcp || (globalMcpServers && globalMcpServers.length > 0)
       ? {
           mcpServers: (initializeResult) => [
-            ...(managementMcp
-              ? [
-                  {
-                    name: managementMcp.name,
-                    command: managementMcp.launch.command,
-                    args: [...managementMcp.launch.args],
-                    env: Object.entries(managementMcp.launch.env).map(([name, value]) => ({
-                      name,
-                      value,
-                    })),
-                  } satisfies EffectAcpSchema.McpServer,
-                ]
-              : []),
+            ...[managementMcp, schedulingMcp].flatMap((binding) =>
+              binding
+                ? [
+                    {
+                      name: binding.name,
+                      command: binding.launch.command,
+                      args: [...binding.launch.args],
+                      env: Object.entries(binding.launch.env).map(([name, value]) => ({
+                        name,
+                        value,
+                      })),
+                    } satisfies EffectAcpSchema.McpServer,
+                  ]
+                : [],
+            ),
             ...(globalMcpServers ? toAcpGlobalMcpServers(globalMcpServers, initializeResult) : []),
           ],
         }

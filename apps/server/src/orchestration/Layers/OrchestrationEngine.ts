@@ -1316,7 +1316,8 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                 );
                 yield* projectionPipeline.projectEvent(savedEvent);
                 if (
-                  savedEvent.type === "thread.turn-start-requested" &&
+                  (savedEvent.type === "thread.turn-start-requested" ||
+                    savedEvent.type === "thread.turn-steer-requested") &&
                   savedEvent.payload.scheduledFollowUp !== undefined
                 ) {
                   yield* markScheduledFollowUpAdmitted(savedEvent).pipe(

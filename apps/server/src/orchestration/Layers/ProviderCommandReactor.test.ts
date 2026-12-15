@@ -1082,6 +1082,7 @@ describe("ProviderCommandReactor", () => {
       turnId: TurnId,
       updatedAt: string,
       threadId = ThreadId.make("thread-1"),
+      runtimeId?: SubagentRuntimeId,
     ): Promise<void> => {
       await Effect.runPromise(
         engine.dispatch({
@@ -1089,6 +1090,7 @@ describe("ProviderCommandReactor", () => {
           commandId: CommandId.make(`cmd-running-codex-${crypto.randomUUID()}`),
           threadId,
           session: {
+            ...(runtimeId ? { subagentRuntimeId: runtimeId } : {}),
             threadId,
             status: "running",
             providerName: "codex",
@@ -1102,6 +1104,7 @@ describe("ProviderCommandReactor", () => {
         }),
       );
       const session: ProviderSession = {
+        ...(runtimeId ? { subagentRuntimeId: runtimeId } : {}),
         provider: ProviderDriverKind.make("codex"),
         providerInstanceId: ProviderInstanceId.make("codex"),
         status: "running",
@@ -1264,6 +1267,53 @@ describe("ProviderCommandReactor", () => {
       return row;
     }
 
+    it.each(["accepted", "lost-ack"] as const)(
+      "settles an opted-in active reminder once (%s) without replacing the root",
+      async (outcome) => {
+        const harness = await createHarness();
+        const turnId = asTurnId("turn-1");
+        const subagentRuntimeId = SubagentRuntimeId.make("480c8285-cfee-4050-b611-fb7aceb82f91");
+        await harness.setRunningCodexTurn(
+          turnId,
+          "2026-10-04T09:58:00.000Z",
+          threadId,
+          subagentRuntimeId,
+        );
+        const steerTarget = {
+          turnId,
+          subagentRuntimeId,
+          provider: ProviderDriverKind.make("codex"),
+          providerInstanceId: selection.instanceId,
+          runtimeMode: "full-access" as const,
+          modelOverride: null,
+        };
+        const command = await Effect.runPromise(
+          seedScheduledFollowUp(harness.sql, { threadId, modelSelection: selection, steerTarget }),
+        );
+        if (outcome === "lost-ack")
+          harness.steerTurn.mockImplementationOnce(() => Effect.die("Synthetic lost reply"));
+        await Effect.runPromise(harness.engine.dispatch(command));
+        const id = command.scheduledFollowUp!.runId;
+        await waitFor(
+          async () =>
+            (await readRun(harness, id))?.state ===
+            (outcome === "accepted" ? "completed" : "unknown"),
+        );
+        await Effect.runPromise(harness.engine.dispatch(command));
+        await harness.drain();
+        expect(harness.steerTurn).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            scheduledTarget: steerTarget,
+            inputOrigin: "scheduled",
+            expectedTurnId: turnId,
+            input: command.message.text,
+          }),
+        );
+        expect(harness.sendTurn).not.toHaveBeenCalled();
+        expect(harness.stopSession).not.toHaveBeenCalled();
+        expect(harness.interruptTurn).not.toHaveBeenCalled();
+      },
+    );
     it.each(["codex", "claudeAgent", "grok", "gemini"] as const)(
       "submits an authorized %s occurrence once without live-steer fallback",
       async (provider) => {

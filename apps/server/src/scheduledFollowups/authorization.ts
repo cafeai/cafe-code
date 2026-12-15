@@ -1,6 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 
-import type { OrchestrationEvent, OrchestrationCommand } from "@cafecode/contracts";
+import {
+  ScheduledFollowupDraft,
+  ThreadTurnStartCommand,
+  type ScheduledSteerTarget,
+  type OrchestrationEvent,
+  type OrchestrationCommand,
+} from "@cafecode/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -8,10 +14,28 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 
-type StartEvent = Extract<OrchestrationEvent, { type: "thread.turn-start-requested" }>;
+type StartEvent = Extract<
+  OrchestrationEvent,
+  { type: "thread.turn-start-requested" | "thread.turn-steer-requested" }
+>;
 type StartCommand = Extract<OrchestrationCommand, { type: "thread.turn.start" }>;
 const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
 const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
+const decodeCommand = Schema.decodeUnknownSync(Schema.fromJsonString(ThreadTurnStartCommand));
+const decodeDraft = Schema.decodeUnknownSync(Schema.fromJsonString(ScheduledFollowupDraft));
+
+// Reuse this exact predicate at admission and at the one-shot attempt boundary.
+// A still-running child or an old runtime with the same account cannot stand
+// in for the root that was selected when the timer became due.
+const liveTarget = (sql: SqlClient.SqlClient, threadId: string, target: ScheduledSteerTarget) =>
+  sql`EXISTS (SELECT 1 FROM projection_thread_sessions session
+    JOIN projection_threads thread ON thread.thread_id = session.thread_id
+    JOIN projection_turns root ON root.thread_id = thread.thread_id AND root.turn_id = thread.latest_turn_id
+    WHERE thread.thread_id = ${threadId} AND root.turn_id = ${target.turnId}
+      AND root.state = 'running' AND root.completed_at IS NULL
+      AND session.status = 'running' AND session.active_turn_id = root.turn_id
+      AND session.provider_name = ${target.provider} AND session.provider_instance_id = ${target.providerInstanceId}
+      AND session.runtime_mode = ${target.runtimeMode} AND session.subagent_runtime_id = ${target.subagentRuntimeId})`;
 
 /**
  * Called INSIDE the engine's event/receipt transaction, before decision. The
@@ -25,7 +49,11 @@ export const verifyScheduledFollowUpAdmission = (command: StartCommand) =>
     const guard = command.scheduledFollowUp;
     if (!guard) return false;
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ id: string }>`UPDATE scheduled_followup_runs SET state = 'dispatching'
+    const target = guard.steerTarget;
+    const rows = yield* sql<{
+      id: string;
+    }>`UPDATE scheduled_followup_runs SET state = 'dispatching',
+      waiting_reason = NULL, delivery_kind = ${target ? "steer" : "turn"}
       WHERE id = ${guard.runId} AND schedule_id = ${guard.scheduleId}
         AND revision = ${guard.revision} AND thread_id = ${command.threadId}
         AND command_id = ${command.commandId} AND message_id = ${command.message.messageId}
@@ -56,6 +84,30 @@ export const verifyScheduledFollowUpAdmission = (command: StartCommand) =>
       // Malformed persisted settings are not permission to substitute defaults.
     }
     if (!settingsMatch) return false;
+    if (target) {
+      // Only an owner-approved revision may join a live turn. Bind the
+      // instruction, model constraint and runtime to the timer's saved command
+      // even when another caller knows the occurrence and message IDs.
+      const [saved] = yield* sql<{ definition_json: string; command_json: string | null }>`
+        SELECT s.definition_json, r.command_json FROM scheduled_followup_runs r
+        JOIN scheduled_followups s ON s.id = r.schedule_id WHERE r.id = ${guard.runId}`;
+      if (!saved?.command_json) return false;
+      try {
+        const draft = decodeDraft(saved.definition_json);
+        if (
+          draft.deliveryMode !== "steer-if-active" ||
+          !isDeepStrictEqual(decodeCommand(saved.command_json), command) ||
+          !isDeepStrictEqual(draft.modelSelection, target.modelOverride) ||
+          target.providerInstanceId !== command.modelSelection?.instanceId ||
+          target.runtimeMode !== command.runtimeMode ||
+          command.message.text !== `Scheduled follow-up: ${draft.name}\n\n${draft.prompt}` ||
+          command.message.attachments.length !== 0
+        )
+          return false;
+      } catch {
+        return false;
+      }
+    }
     // The engine's command read model is process-local. This authoritative
     // writer-locked read also fences an independently connected backend which
     // admitted interactive work or a different schedule after that snapshot.
@@ -73,8 +125,10 @@ export const verifyScheduledFollowUpAdmission = (command: StartCommand) =>
       EXISTS (SELECT 1 FROM scheduled_followup_runs other
         WHERE other.thread_id = ${command.threadId} AND other.id <> ${guard.runId}
           AND other.state IN ('dispatching','running','unknown'))
+      OR NOT ${target ? liveTarget(sql, command.threadId, target) : sql`1`}
       OR EXISTS (SELECT 1 FROM projection_thread_sessions session
         WHERE session.thread_id = ${command.threadId}
+          AND ${target ? 0 : 1} = 1
           AND (session.active_turn_id IS NOT NULL OR session.status IN ('starting','running'))
           AND NOT (session.status = 'running' AND EXISTS (
             SELECT 1 FROM projection_threads thread
@@ -97,7 +151,7 @@ export const verifyScheduledFollowUpAdmission = (command: StartCommand) =>
         JOIN projection_turns turn ON turn.thread_id = thread.thread_id
           AND turn.turn_id = thread.latest_turn_id
         LEFT JOIN projection_thread_sessions session ON session.thread_id = thread.thread_id
-        WHERE thread.thread_id = ${command.threadId} AND turn.state IN ('pending','running')
+        WHERE thread.thread_id = ${command.threadId} AND ${target ? 0 : 1} = 1 AND turn.state IN ('pending','running')
           AND turn.completed_at IS NULL
           AND (session.status IS NULL OR session.status NOT IN ('stopped','interrupted','error')))
     ) AS busy`;
@@ -119,10 +173,19 @@ export const markScheduledFollowUpAdmitted = (event: StartEvent) =>
     // Preserve omission as the original undefined SQL binding. When present,
     // the unknown JSON codec retains ordinary JSON bytes and does not normalize
     // the persisted selection into a different authorization shape.
-    const modelJson =
-      event.payload.modelSelection === undefined
-        ? undefined
-        : encodeJson(event.payload.modelSelection);
+    const selection =
+      event.type === "thread.turn-start-requested"
+        ? event.payload.modelSelection
+        : (guard.steerTarget?.modelOverride ?? guard.expectedModelSelection);
+    const modelJson = selection === undefined ? undefined : encodeJson(selection);
+    if (event.type === "thread.turn-steer-requested") {
+      // The generic event trigger indexes manual steers for crash recovery.
+      // Transfer this one to the schedule ledger before committing the event.
+      // It must never be recovered a second time through the manual path.
+      yield* sql`DELETE FROM orchestration_unsettled_codex_steer_intents
+        WHERE sequence = ${event.sequence} AND thread_id = ${event.payload.threadId}
+          AND message_id = ${event.payload.messageId}`;
+    }
     yield* sql`UPDATE scheduled_followup_runs SET intent_sequence = ${event.sequence},
       model_json = ${modelJson}
       WHERE id = ${guard.runId} AND schedule_id = ${guard.scheduleId}
@@ -139,6 +202,21 @@ export const isScheduledFollowUpAuthorized = (event: StartEvent) =>
   Effect.gen(function* () {
     const guard = event.payload.scheduledFollowUp;
     if (!guard) return false;
+    const target = guard.steerTarget;
+    if (
+      event.type === "thread.turn-steer-requested"
+        ? !target || event.payload.expectedTurnId !== target.turnId
+        : target !== undefined
+    )
+      return false;
+    const instanceId =
+      event.type === "thread.turn-start-requested"
+        ? event.payload.modelSelection?.instanceId
+        : target?.providerInstanceId;
+    const runtimeMode =
+      event.type === "thread.turn-start-requested"
+        ? event.payload.runtimeMode
+        : guard.expectedRuntimeMode;
     const sql = yield* SqlClient.SqlClient;
     const now = DateTime.formatIso(yield* DateTime.now);
     const [row] = yield* sql<{ allowed: number }>`SELECT EXISTS (
@@ -160,10 +238,17 @@ export const isScheduledFollowUpAuthorized = (event: StartEvent) =>
         AND NOT EXISTS (SELECT 1 FROM projection_pending_approvals approval
           WHERE approval.thread_id = r.thread_id AND approval.status = 'pending')
         AND s.authorized_instance_id = json_extract(t.model_selection_json,'$.instanceId')
-        AND s.authorized_instance_id = ${event.payload.modelSelection?.instanceId ?? ""}
-        AND t.runtime_mode = s.permission_ceiling AND t.runtime_mode = ${event.payload.runtimeMode}
+        AND s.authorized_instance_id = ${instanceId ?? ""}
+        AND t.runtime_mode = s.permission_ceiling AND t.runtime_mode = ${runtimeMode}
+        AND r.delivery_kind = ${target ? "steer" : "turn"}
+        AND ${
+          target
+            ? sql`json_extract(s.definition_json,'$.deliveryMode') = 'steer-if-active'
+          AND ${liveTarget(sql, event.payload.threadId, target)}`
+            : sql`1`
+        }
         AND t.interaction_mode = ${guard.expectedInteractionMode}
-        AND e.event_type = 'thread.turn-start-requested' AND e.actor_kind = 'server'
+        AND e.event_type = ${event.type} AND e.actor_kind = 'server'
         AND e.stream_id = r.thread_id AND json_extract(e.payload_json,'$.scheduledFollowUp.runId') = r.id
         AND json_extract(e.payload_json,'$.scheduledFollowUp.scheduleId') = s.id
         AND json_extract(e.payload_json,'$.scheduledFollowUp.revision') = r.revision
