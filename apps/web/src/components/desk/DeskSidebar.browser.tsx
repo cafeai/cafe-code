@@ -421,6 +421,67 @@ describe("Desk sidebar", () => {
     }
   });
 
+  it("folds a pane without navigating and keeps the count, nested activity and keyboard disclosure live", async (context) => {
+    const fixture = createDeskActionFixture(context);
+    const wave = ThreadGroupId.make("fold-wave");
+    const owner = summary("Coordinator", { ownedGroups: [{ id: wave, title: "Wave", createdAt }] });
+    const worker = summary("Child without a tab", { groupId: wave, hasPendingApprovals: true });
+    const sibling = summary("Other pane");
+    const { dispatch } = useDeskStore.getState();
+    dispatch({ type: "open", target: targetFor(owner) });
+    dispatch({ type: "open", target: targetFor(sibling) });
+    dispatch({
+      type: "split",
+      tabKey: deskTabKey(targetFor(sibling)),
+      targetGroupId: "g1",
+      edge: "right",
+    });
+    const active = useDeskStore.getState().desk.activeGroupId;
+    const { screen, onNavigate } = await fixture.mount([owner, worker, sibling]);
+    const main = screen.getByRole("region", { name: "Main tab group" });
+    const ownerRow = main.getByRole("button", { name: owner.title, exact: true });
+    const nested = main.getByRole("button", { name: "Wave 1 chat" });
+    const collapse = main.getByRole("button", { name: "Collapse Main", exact: true });
+    const expand = main.getByRole("button", { name: "Expand Main", exact: true });
+    try {
+      await fixture.input(() => nested.click());
+      await fixture.input(() => collapse.click());
+      await expect.element(expand).toHaveAttribute("aria-expanded", "false");
+      await expect.element(ownerRow).not.toBeInTheDocument();
+      await expect.element(nested).not.toBeInTheDocument();
+      await expect
+        .element(screen.getByRole("button", { name: sibling.title, exact: true }))
+        .toBeVisible();
+      expect(useDeskStore.getState().desk.activeGroupId).toBe(active);
+      expect(onNavigate).not.toHaveBeenCalled();
+      expect(main.element().querySelector("[data-desk-group-count]")?.textContent).toBe("1");
+      await expect.element(main.getByText("Pending Approval", { exact: true })).toBeInTheDocument();
+
+      // The catalog tree stays the same while current shell state changes.
+      // Hidden members have no row subscription to update this indicator.
+      fixture.setThreads([
+        owner,
+        { ...worker, hasPendingApprovals: false, session: { ...readySession, status: "running" } },
+        sibling,
+      ]);
+      await expect.element(main.getByText("Working", { exact: true })).toBeInTheDocument();
+      await expect
+        .element(main.getByText("Pending Approval", { exact: true }))
+        .not.toBeInTheDocument();
+      expand.element().focus();
+      await fixture.input(() => userEvent.keyboard("{Enter}"));
+      await expect.element(collapse).toHaveAttribute("aria-expanded", "true");
+      await expect.element(ownerRow).toBeVisible();
+      await expect.element(nested).toHaveAttribute("aria-expanded", "true");
+      await expect
+        .element(main.getByRole("button", { name: worker.title, exact: true }))
+        .toBeVisible();
+      expect(onNavigate).not.toHaveBeenCalled();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   it("filters across panes and collapsed groups, then opens the exact match without clearing hidden tabs", async (context) => {
     const fixture = createDeskActionFixture(context);
     const wave = ThreadGroupId.make("wave");
@@ -458,6 +519,9 @@ describe("Desk sidebar", () => {
       targetGroupId: "g1",
       edge: "right",
     });
+    // A top-level fold lasts through a filter, even when the user selects
+    // a matching tab in the folded pane.
+    dispatch({ type: "toggleSidebarGroup", groupId: "g1" });
     const initial = useDeskStore.getState().desk;
     const { screen, onNavigate } = await fixture.mount(threads);
     const choose = async (name: RegExp) => {
@@ -504,6 +568,9 @@ describe("Desk sidebar", () => {
       await expect
         .element(screen.getByRole("button", { name: owner.title, exact: true }))
         .toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Expand Main", exact: true }))
+        .toHaveAttribute("aria-expanded", "false");
       expect(useDeskStore.getState().desk.groups.g1?.tabs).toContain(
         deskTabKey(targetFor(running)),
       );

@@ -43,6 +43,87 @@ function resizableStore() {
 }
 
 describe("Desk store", () => {
+  it("persists local sidebar folds per environment without changing tabs, focus, editors or the synced layout", () => {
+    const { store, storage } = resizableStore();
+    const { dispatch, showDraftEditor } = store.getState();
+    const draftId = DraftId.make("folded-editor");
+    showDraftEditor(draftId);
+    const before = store.getState().desk;
+    const sibling = before.activeGroupId;
+    expect(sibling).not.toBe("g1");
+    const structuralChange = vi.fn();
+    const unsubscribe = subscribeDeskStructuralChanges(structuralChange);
+    try {
+      dispatch({ type: "toggleSidebarGroup", groupId: "g1" });
+      const folded = store.getState().desk;
+      expect(folded.groups.g1?.sidebarCollapsed).toBe(true);
+      expect(folded.groups[sibling]).toBe(before.groups[sibling]);
+      expect(folded.groups.g1?.tabs).toBe(before.groups.g1?.tabs);
+      expect(folded.activeGroupId).toBe(sibling);
+      expect(store.getState().activeDraftId).toBe(draftId);
+      expect(toWorkspaceDeskState(folded, 1)).toEqual(toWorkspaceDeskState(before, 1));
+      dispatch({ type: "toggleSidebarGroup", groupId: "unknown" });
+      expect(store.getState().desk).toBe(folded);
+      expect(structuralChange).not.toHaveBeenCalled();
+
+      const fresh = createDeskStore(() => storage);
+      fresh.getState().bindEnvironment(otherEnvironment);
+      expect(fresh.getState().desk.groups.g1?.sidebarCollapsed).toBeUndefined();
+      fresh.getState().bindEnvironment(environmentId);
+      expect(fresh.getState().desk).toEqual(folded);
+
+      // The server owns the name, but its revision cannot reopen this device's list.
+      const remote = toWorkspaceDeskState(before, 2);
+      fresh.getState().applyServerDesk(environmentId, {
+        ...remote,
+        groups: { ...remote.groups, g1: { ...remote.groups.g1!, name: "Remote rename" } },
+      });
+      expect(fresh.getState().desk.groups.g1).toMatchObject({
+        name: "Remote rename",
+        sidebarCollapsed: true,
+      });
+      fresh.getState().dispatch({ type: "toggleSidebarGroup", groupId: "g1" });
+      fresh.getState().bindEnvironment(null);
+      fresh.getState().bindEnvironment(environmentId);
+      expect(fresh.getState().desk.groups.g1?.sidebarCollapsed).toBeUndefined();
+      expect(structuralChange).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("opens old and malformed disclosure preferences expanded and starts new splits expanded", () => {
+    const { store, storage } = resizableStore();
+    const original = store.getState().desk;
+    const group = original.groups.g1!;
+    // Unknown optional presentation data must not drop an otherwise valid layout.
+    storage.setItem(
+      deskStorageKey(environmentId),
+      JSON.stringify({
+        version: 1,
+        desk: {
+          ...original,
+          groups: { ...original.groups, g1: { ...group, sidebarCollapsed: "true" } },
+        },
+      }),
+    );
+    const fresh = createDeskStore(() => storage);
+    fresh.getState().bindEnvironment(environmentId);
+    expect(fresh.getState().desk).toEqual(original);
+    const { dispatch } = fresh.getState();
+    dispatch({ type: "toggleSidebarGroup", groupId: "g1" });
+    const next = {
+      kind: "server",
+      threadRef: { environmentId, threadId: ThreadId.make("new-tab") },
+    } as const;
+    dispatch({ type: "open", groupId: "g1", target: next });
+    dispatch({ type: "split", targetGroupId: "g1", tabKey: deskTabKey(next), edge: "bottom" });
+    const split = fresh.getState().desk;
+    expect(split.groups.g1?.sidebarCollapsed).toBe(true);
+    expect(split.activeGroupId).not.toBe(original.activeGroupId);
+    expect(split.groups[split.activeGroupId]?.sidebarCollapsed).toBeUndefined();
+  });
+
   it("keeps nothing open in single view, including a promoted first-send editor", () => {
     const storage = createMemoryStorage();
     const store = createDeskStore(() => storage);

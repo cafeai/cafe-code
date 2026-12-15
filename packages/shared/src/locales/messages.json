@@ -554,7 +554,7 @@
   },
   "Activate group {value0}": {
     "message": "Activate group {value0}",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:582"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:666"]
   },
   "Active": {
     "message": "Active",
@@ -868,7 +868,7 @@
   },
   "All Desk chats": {
     "message": "All Desk chats",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:676"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:797"]
   },
   "All supported providers": {
     "message": "All supported providers",
@@ -2220,7 +2220,7 @@
     "message": "Chat title",
     "locations": [
       "apps/web/src/components/Sidebar.tsx:691",
-      "apps/web/src/components/desk/DeskSidebar.tsx:345"
+      "apps/web/src/components/desk/DeskSidebar.tsx:359"
     ]
   },
   "Chat title can''t be empty": {
@@ -2643,13 +2643,13 @@
     "locations": [
       "apps/web/src/components/chat/ChatComposer.tsx:688",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:433",
-      "apps/web/src/components/desk/DeskSidebar.tsx:839",
+      "apps/web/src/components/desk/DeskSidebar.tsx:960",
       "apps/web/src/components/settings/ProviderInstanceCard.tsx:315"
     ]
   },
   "Clear Desk filter": {
     "message": "Clear Desk filter",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:823"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:944"]
   },
   "Clear Task Atrium errors": {
     "message": "Clear Task Atrium errors",
@@ -2661,7 +2661,7 @@
   },
   "Clear desk": {
     "message": "Clear desk",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:835"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:956"]
   },
   "Clear saved end date": {
     "message": "Clear saved end date",
@@ -2769,7 +2769,7 @@
       "apps/web/src/components/CommandPalette.tsx:1806",
       "apps/web/src/components/Sidebar.tsx:614",
       "apps/web/src/components/chat/CodexContextWindowControl.tsx:479",
-      "apps/web/src/components/desk/DeskSidebar.tsx:255",
+      "apps/web/src/components/desk/DeskSidebar.tsx:269",
       "apps/web/src/components/settings/CodexDeviceLoginDialog.tsx:277",
       "apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:478",
       "apps/web/src/components/settings/GlobalMcpSettings.tsx:2170",
@@ -2809,7 +2809,7 @@
   },
   "Close idle chats": {
     "message": "Close idle chats",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:844"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:965"]
   },
   "Close image preview": {
     "message": "Close image preview",
@@ -2829,21 +2829,21 @@
   "Close tab": {
     "message": "Close tab",
     "locations": [
-      "apps/web/src/components/desk/DeskSidebar.tsx:224",
+      "apps/web/src/components/desk/DeskSidebar.tsx:238",
       "apps/web/src/components/desk/DeskWorkspace.tsx:1105"
     ]
   },
   "Close tab (chat keeps running)": {
     "message": "Close tab (chat keeps running)",
     "locations": [
-      "apps/web/src/components/desk/DeskSidebar.tsx:458",
+      "apps/web/src/components/desk/DeskSidebar.tsx:472",
       "apps/web/src/components/desk/DeskWorkspace.tsx:484"
     ]
   },
   "Close tab {value0}": {
     "message": "Close tab {value0}",
     "locations": [
-      "apps/web/src/components/desk/DeskSidebar.tsx:444",
+      "apps/web/src/components/desk/DeskSidebar.tsx:458",
       "apps/web/src/components/desk/DeskWorkspace.tsx:476"
     ]
   },
@@ -2978,6 +2978,7 @@
   "Collapse {value0}": {
     "message": "Collapse {value0}",
     "locations": [
+      "apps/web/src/components/desk/DeskSidebar.tsx:558",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1164",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:412"
     ]
@@ -4178,7 +4179,7 @@
   },
   "Could not rename this chat. Check the connection and press Enter to retry.": {
     "message": "Could not rename this chat. Check the connection and press Enter to retry.",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:200"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:214"]
   },
   "Could not repair chat": {
     "message": "Could not repair chat",
@@ -4996,7 +4997,7 @@
   },
   "Desk open chats": {
     "message": "Desk open chats",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:731"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:852"]
   },
   "Desktop": {
     "message": "Desktop",
@@ -6073,6 +6074,7 @@
   "Expand {value0}": {
     "message": "Expand {value0}",
     "locations": [
+      "apps/web/src/components/desk/DeskSidebar.tsx:557",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1165",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:413"
     ]
@@ -6193,7 +6195,7 @@
       "apps/web/src/components/chat/ProviderOperationWorkEntry.tsx:230",
       "apps/web/src/components/chat/ScheduledFollowups.tsx:121",
       "apps/web/src/components/chat/WorkflowTasks.tsx:24",
-      "apps/web/src/components/desk/DeskSidebar.tsx:679",
+      "apps/web/src/components/desk/DeskSidebar.tsx:800",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1959",
       "apps/web/src/subagent-activity.ts:43"
     ]
@@ -6548,11 +6550,11 @@
   },
   "Filter": {
     "message": "Filter",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:778"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:899"]
   },
   "Filter Desk chats by status": {
     "message": "Filter Desk chats by status",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:774"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:895"]
   },
   "Filter by provider": {
     "message": "Filter by provider",
@@ -6993,7 +6995,7 @@
   "Group name": {
     "message": "Group name",
     "locations": [
-      "apps/web/src/components/desk/DeskSidebar.tsx:558",
+      "apps/web/src/components/desk/DeskSidebar.tsx:623",
       "apps/web/src/components/desk/DeskWorkspace.tsx:1615"
     ]
   },
@@ -8540,7 +8542,7 @@
   },
   "Needs you": {
     "message": "Needs you",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:677"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:798"]
   },
   "Needs your approval": {
     "message": "Needs your approval",
@@ -8616,7 +8618,7 @@
   },
   "New chat in active tab group": {
     "message": "New chat in active tab group",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:757"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:878"]
   },
   "New chat in {value0}": {
     "message": "New chat in {value0}",
@@ -8905,7 +8907,7 @@
   },
   "No matching chats": {
     "message": "No matching chats",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:851"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:972"]
   },
   "No matching command.": {
     "message": "No matching command.",
@@ -8936,7 +8938,7 @@
   },
   "No open chats": {
     "message": "No open chats",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:1037"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:1165"]
   },
   "No orchestrator data.": {
     "message": "No orchestrator data.",
@@ -9461,8 +9463,8 @@
   "Open chats": {
     "message": "Open chats",
     "locations": [
-      "apps/web/src/components/desk/DeskSidebar.tsx:742",
-      "apps/web/src/components/desk/DeskSidebar.tsx:751"
+      "apps/web/src/components/desk/DeskSidebar.tsx:863",
+      "apps/web/src/components/desk/DeskSidebar.tsx:872"
     ]
   },
   "Open diagnostics": {
@@ -11362,15 +11364,15 @@
       "apps/web/src/components/Sidebar.tsx:1293",
       "apps/web/src/components/Sidebar.tsx:852",
       "apps/web/src/components/Sidebar.tsx:860",
-      "apps/web/src/components/desk/DeskSidebar.tsx:262",
-      "apps/web/src/components/desk/DeskSidebar.tsx:273"
+      "apps/web/src/components/desk/DeskSidebar.tsx:276",
+      "apps/web/src/components/desk/DeskSidebar.tsx:287"
     ]
   },
   "Rename (F2)": {
     "message": "Rename (F2)",
     "locations": [
       "apps/web/src/components/Sidebar.tsx:954",
-      "apps/web/src/components/desk/DeskSidebar.tsx:434"
+      "apps/web/src/components/desk/DeskSidebar.tsx:448"
     ]
   },
   "Rename chat": {
@@ -11383,7 +11385,7 @@
   "Rename chat…": {
     "message": "Rename chat…",
     "locations": [
-      "apps/web/src/components/desk/DeskSidebar.tsx:220",
+      "apps/web/src/components/desk/DeskSidebar.tsx:234",
       "apps/web/src/components/desk/DeskWorkspace.tsx:1101"
     ]
   },
@@ -11393,11 +11395,11 @@
   },
   "Rename group (F2)": {
     "message": "Rename group (F2)",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:623"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:725"]
   },
   "Rename group {value0}": {
     "message": "Rename group {value0}",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:609"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:711"]
   },
   "Rename group…": {
     "message": "Rename group…",
@@ -11418,7 +11420,7 @@
     "message": "Rename {value0}",
     "locations": [
       "apps/web/src/components/Sidebar.tsx:955",
-      "apps/web/src/components/desk/DeskSidebar.tsx:420"
+      "apps/web/src/components/desk/DeskSidebar.tsx:434"
     ]
   },
   "Rendering diagram": {
@@ -12011,7 +12013,7 @@
     "locations": [
       "apps/web/src/components/atrium/TaskAtrium.tsx:1413",
       "apps/web/src/components/chat/ScheduledFollowups.tsx:115",
-      "apps/web/src/components/desk/DeskSidebar.tsx:678"
+      "apps/web/src/components/desk/DeskSidebar.tsx:799"
     ]
   },
   "Running build: {hash}": {
@@ -17799,6 +17801,7 @@
     "message": "{count, plural, one {# chat} other {# chats}}",
     "locations": [
       "apps/web/src/components/atrium/TaskAtrium.tsx:405",
+      "apps/web/src/components/desk/DeskSidebar.tsx:690",
       "apps/web/src/components/sidebar/SidebarThreadGroups.tsx:110"
     ]
   },
@@ -18694,7 +18697,7 @@
   },
   "{value0} tab group": {
     "message": "{value0} tab group",
-    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:988"]
+    "locations": ["apps/web/src/components/desk/DeskSidebar.tsx:1103"]
   },
   "{value0} tabs": {
     "message": "{value0} tabs",

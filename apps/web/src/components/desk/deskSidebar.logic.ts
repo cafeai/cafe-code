@@ -1,8 +1,8 @@
 import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
-import { MAX_THREAD_GROUP_DEPTH, type ThreadId } from "@cafecode/contracts";
+import { MAX_THREAD_GROUP_DEPTH, type ScopedThreadRef, type ThreadId } from "@cafecode/contracts";
 
 import type { DraftSessionState } from "../../composerDraftStore";
-import { deskGroupIds, type DeskGroup, type DeskState } from "../../deskModel";
+import type { DeskGroup, DeskState } from "../../deskModel";
 import { hasActiveThreadWork } from "../../lib/threadWork";
 import { selectSidebarThreadSummaryByRef, type AppState } from "../../store";
 import type { ThreadRouteTarget } from "../../threadRoutes";
@@ -52,6 +52,7 @@ export function buildDeskSidebarEntries(
   drafts: DraftSessions,
   index: SidebarThreadGroupIndex,
 ): {
+  readonly group: DeskGroup;
   readonly roots: readonly DeskSidebarEntry[];
   readonly tabsByThreadKey: ReadonlyMap<string, DeskSidebarTab>;
   readonly activeThreadKey: string | null;
@@ -92,12 +93,14 @@ export function buildDeskSidebarEntries(
       group = parent;
     }
   }
-  return { roots, tabsByThreadKey, activeThreadKey };
+  return { group: pane, roots, tabsByThreadKey, activeThreadKey };
 }
 
 export type DeskStatusFilter = "all" | "attention" | "running" | "failed";
 
-type DeskMatch = {
+/** Exactly one pane owns a status, even when two trees expose the same chat. */
+export type DeskStatusCandidate = {
+  readonly threadRef: ScopedThreadRef;
   readonly groupId: string;
   readonly threadKey: string;
   readonly target: ThreadRouteTarget;
@@ -132,34 +135,25 @@ function deskStatus(thread: SidebarThreadSummary): Exclude<DeskStatusFilter, "al
  * under the first pane that exposes them. No detail subscriptions or changes
  * to expansion, tabs, read state, or provider work are involved.
  */
-export function buildDeskStatusMatches(
-  desk: DeskState,
+export function buildDeskStatusCandidates(
+  environmentId: DeskState["environmentId"],
+  panes: readonly ReturnType<typeof buildDeskSidebarEntries>[],
   drafts: DraftSessions,
   index: SidebarThreadGroupIndex,
-  shells: Readonly<Record<ThreadId, SidebarThreadSummary>>,
-) {
-  const matches: Record<Exclude<DeskStatusFilter, "all">, DeskMatch[]> = {
-    attention: [],
-    running: [],
-    failed: [],
-  };
+): DeskStatusCandidate[] {
+  const candidates: DeskStatusCandidate[] = [];
   const visited = new Set<string>();
   const collect = (groupId: string, target: ThreadRouteTarget, tabKey?: string) => {
     const ref = target.kind === "server" ? target.threadRef : drafts[target.draftId]?.promotedTo;
-    if (!ref || ref.environmentId !== desk.environmentId) return;
+    if (!ref || ref.environmentId !== environmentId) return;
     const threadKey = scopedThreadKey(ref);
     if (visited.has(threadKey)) return;
     visited.add(threadKey);
-    const thread = shells[ref.threadId];
-    if (!thread || thread.id !== ref.threadId || thread.environmentId !== ref.environmentId) return;
-    const status = deskStatus(thread);
-    if (status) matches[status].push({ groupId, target, threadKey, ...(tabKey ? { tabKey } : {}) });
+    candidates.push({ groupId, target, threadRef: ref, threadKey, ...(tabKey ? { tabKey } : {}) });
   };
   const anchoredGroups = new Map<SidebarThreadGroupNode, string>();
-  for (const groupId of deskGroupIds(desk.layout)) {
-    const pane = desk.groups[groupId];
-    if (!pane) continue;
-    const { roots, tabsByThreadKey } = buildDeskSidebarEntries(pane, desk.targets, drafts, index);
+  for (const { group, roots, tabsByThreadKey } of panes) {
+    const groupId = group.id;
     for (const tab of tabsByThreadKey.values()) collect(groupId, tab.target, tab.tabKey);
     for (const root of roots) {
       const groups =
@@ -180,6 +174,28 @@ export function buildDeskStatusMatches(
         threadRef: scopeThreadRef(member.environmentId, member.id),
       });
     }
+  }
+  return candidates;
+}
+
+// Structural membership is independent of live status. A shell change can
+// update indicators or a filter without traversing the catalog tree again.
+export function buildDeskStatusMatches(
+  candidates: readonly DeskStatusCandidate[],
+  shells: Readonly<Record<ThreadId, SidebarThreadSummary>>,
+) {
+  const matches: Record<Exclude<DeskStatusFilter, "all">, DeskStatusCandidate[]> = {
+    attention: [],
+    running: [],
+    failed: [],
+  };
+  for (const candidate of candidates) {
+    const ref = candidate.threadRef;
+    const thread = shells[ref.threadId];
+    if (!thread || thread.id !== ref.threadId || thread.environmentId !== ref.environmentId)
+      continue;
+    const status = deskStatus(thread);
+    if (status) matches[status].push(candidate);
   }
   return matches;
 }

@@ -2,13 +2,20 @@ import { useUiLocale } from "~/i18n";
 import { scopedThreadKey, scopeThreadRef } from "@cafecode/client-runtime";
 import { uiFormatNumber, uiText } from "@cafecode/shared/i18n";
 import type { EnvironmentId, ScopedThreadRef } from "@cafecode/contracts";
-import { ListFilterIcon, PanelsTopLeftIcon, PencilIcon, XIcon } from "lucide-react";
+import {
+  ChevronRightIcon,
+  ListFilterIcon,
+  PanelsTopLeftIcon,
+  PencilIcon,
+  XIcon,
+} from "lucide-react";
 import {
   Fragment,
   memo,
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -34,7 +41,12 @@ import { selectEnvironmentState, selectSidebarThreadSummaryByRef, useStore } fro
 import type { ThreadRouteTarget } from "../../threadRoutes";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { useUiStateStore } from "../../uiStateStore";
-import { resolveThreadRowClassName, resolveThreadStatusPill } from "../Sidebar.logic";
+import {
+  resolveProjectStatusIndicator,
+  resolveThreadRowClassName,
+  resolveThreadStatusPill,
+} from "../Sidebar.logic";
+import { useScheduledFollowupPresence } from "../chat/scheduledFollowupPresence";
 import { ThreadStatusLabel } from "../ThreadStatusLabel";
 import { SidebarNewChatButton } from "../sidebar/SidebarNewChatButton";
 import {
@@ -61,7 +73,9 @@ import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
 import { useLongPress } from "../../hooks/useTouchGestures";
 import {
   buildDeskSidebarEntries,
+  buildDeskStatusCandidates,
   buildDeskStatusMatches,
+  type DeskStatusCandidate,
   hasDeskTargetWork,
   type DeskStatusFilter,
 } from "./deskSidebar.logic";
@@ -471,26 +485,77 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
   );
 });
 
+/**
+ * Only a folded pane needs a rollup. Its rows are unmounted, so use the same
+ * shell, local read markers and shared schedule presence as the rows. A new
+ * status updates just this indicator and never opens a chat or marks it read.
+ */
+function CollapsedDeskGroupStatus({
+  environmentId,
+  groupId,
+  candidates,
+}: {
+  environmentId: EnvironmentId;
+  groupId: string;
+  candidates: readonly DeskStatusCandidate[];
+}) {
+  const members = useMemo(
+    () => candidates.filter((entry) => entry.groupId === groupId),
+    [candidates, groupId],
+  );
+  const shells = useStore(
+    (state) => selectEnvironmentState(state, environmentId).sidebarThreadSummaryById,
+  );
+  const visits = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const scheduled = useScheduledFollowupPresence(environmentId);
+  const status = useMemo(
+    () =>
+      resolveProjectStatusIndicator(
+        members.map(({ threadRef, threadKey }) => {
+          const thread = shells[threadRef.threadId];
+          if (!thread || thread.id !== threadRef.threadId || thread.environmentId !== environmentId)
+            return null;
+          return resolveThreadStatusPill({
+            thread: {
+              ...thread,
+              lastVisitedAt: visits[threadKey],
+              scheduledFollowUpAt: scheduled[thread.id],
+            },
+          });
+        }),
+      ),
+    [environmentId, members, shells, visits, scheduled],
+  );
+  return status ? <ThreadStatusLabel status={status} /> : null;
+}
+
 /** Group names are local layout metadata. Keep editing separate from the
  * activation button so renaming an inactive group never switches its chat. */
 const DeskSidebarGroupHeading = memo(function DeskSidebarGroupHeading({
   group,
   environmentId,
-  count,
+  candidates,
   selected,
+  onToggle,
   onActivate,
   onRename,
 }: {
   group: DeskGroup;
   environmentId: EnvironmentId | null;
-  count: number;
+  candidates: readonly DeskStatusCandidate[];
   selected: boolean;
+  onToggle: () => void;
   onActivate: () => void;
   onRename: (name: string) => void;
 }) {
   const uiLocale = useUiLocale();
 
   const name = group.name;
+  const collapsed = group.tabs.length > 0 && group.sidebarCollapsed === true;
+  const summaryId = useId();
+  const disclosureLabel = collapsed
+    ? uiText("Expand {value0}", { value0: name }, undefined, uiLocale)
+    : uiText("Collapse {value0}", { value0: name }, undefined, uiLocale);
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const editRef = useRef<{
@@ -550,7 +615,7 @@ const DeskSidebarGroupHeading = memo(function DeskSidebarGroupHeading({
   };
 
   return (
-    <div data-desk-group-heading className="group/desk-group relative">
+    <div data-desk-group-heading className="group/desk-group relative flex min-w-0 items-center">
       {editing ? (
         <div className="flex h-7 w-full items-center px-2 pr-9">
           <input
@@ -576,12 +641,31 @@ const DeskSidebarGroupHeading = memo(function DeskSidebarGroupHeading({
         </div>
       ) : (
         <>
+          {/* Keep disclosure separate from activation. An empty Desk has
+              nothing to fold, so its first tab stop remains the group name. */}
+          {group.tabs.length > 0 ? (
+            <button
+              type="button"
+              aria-label={disclosureLabel}
+              title={disclosureLabel}
+              aria-expanded={!collapsed}
+              aria-describedby={summaryId}
+              onClick={onToggle}
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground transition-colors duration-(--duration-fast) hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring max-md:size-8"
+            >
+              <ChevronRightIcon
+                aria-hidden="true"
+                className={`size-3.5 transition-transform duration-(--duration-fast) motion-reduce:transition-none ${collapsed ? "" : "rotate-90"}`}
+              />
+            </button>
+          ) : null}
           <button
             ref={buttonRef}
             type="button"
+            aria-describedby={summaryId}
             aria-label={uiText("Activate group {value0}", { value0: name }, undefined, uiLocale)}
             aria-pressed={selected}
-            className="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-xs font-medium text-muted-foreground transition-colors duration-(--duration-fast) group-hover/desk-group:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring aria-pressed:text-foreground"
+            className={`flex h-7 min-w-0 flex-1 items-center gap-2 rounded-lg pl-1 text-left text-xs font-medium text-muted-foreground transition-colors duration-(--duration-fast) group-hover/desk-group:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring aria-pressed:text-foreground ${collapsed ? "pr-9 max-md:pr-11" : "pr-2"}`}
             onClick={onActivate}
             onKeyDown={(event) => {
               if (event.key === "F2") {
@@ -594,11 +678,29 @@ const DeskSidebarGroupHeading = memo(function DeskSidebarGroupHeading({
             <span data-desk-group-name className="min-w-0 flex-1 truncate">
               {name}
             </span>
-            <span
-              data-desk-group-count
-              className="pointer-events-none min-w-5 shrink-0 text-right text-2xs font-normal tabular-nums text-subtle-foreground transition-opacity duration-(--duration-fast) group-hover/desk-group:opacity-0 group-has-focus-visible/desk-group:opacity-0 [@media(hover:none)_and_(pointer:coarse)]:opacity-0"
-            >
-              {count}
+            <span id={summaryId} className="inline-flex shrink-0 items-center gap-1.5">
+              {collapsed && environmentId !== null ? (
+                <CollapsedDeskGroupStatus
+                  environmentId={environmentId}
+                  groupId={group.id}
+                  candidates={candidates}
+                />
+              ) : null}
+              <span className="sr-only">
+                {uiText(
+                  "{count, plural, one {# chat} other {# chats}}",
+                  { count: group.tabs.length },
+                  undefined,
+                  uiLocale,
+                )}
+              </span>
+              <span
+                aria-hidden="true"
+                data-desk-group-count
+                className={`pointer-events-none min-w-5 shrink-0 text-right text-2xs font-normal tabular-nums text-subtle-foreground transition-opacity duration-(--duration-fast) ${collapsed ? "" : "group-hover/desk-group:opacity-0 group-has-focus-visible/desk-group:opacity-0 [@media(hover:none)_and_(pointer:coarse)]:opacity-0"}`}
+              >
+                {uiFormatNumber(group.tabs.length, undefined, uiLocale)}
+              </span>
             </span>
           </button>
           <Tooltip>
@@ -651,8 +753,17 @@ export function DeskSidebar({
   const { index: threadGroupIndex } = useContext(SidebarThreadGroupContext);
   const expandedGroupKeys = useUiStateStore((state) => state.expandedThreadGroupKeys);
   const setThreadGroupExpanded = useUiStateStore((state) => state.setThreadGroupExpanded);
-  const paneIds = deskGroupIds(desk.layout);
-  const tabKeys = paneIds.flatMap((id) => desk.groups[id]?.tabs ?? []);
+  const panes = useMemo(
+    () =>
+      deskGroupIds(desk.layout).flatMap((id) => {
+        const group = desk.groups[id];
+        return group
+          ? [buildDeskSidebarEntries(group, desk.targets, drafts, threadGroupIndex)]
+          : [];
+      }),
+    [desk.groups, desk.layout, desk.targets, drafts, threadGroupIndex],
+  );
+  const tabKeys = useMemo(() => panes.flatMap(({ group }) => group.tabs), [panes]);
   // Keep the filter transient and local to the current environment. Scan
   // only while the user is choosing or using a filter. The normal sidebar
   // should not rerender on every shell update in a large workspace.
@@ -667,9 +778,19 @@ export function DeskSidebar({
       ? selectEnvironmentState(state, desk.environmentId).sidebarThreadSummaryById
       : null,
   );
+  // A filter temporarily exposes matches even in a collapsed pane. Keep
+  // discovery shared with the badges, independent of the saved disclosure.
+  const needCandidates = shells !== null || panes.some(({ group }) => group.sidebarCollapsed);
+  const candidates = useMemo(
+    () =>
+      needCandidates
+        ? buildDeskStatusCandidates(desk.environmentId, panes, drafts, threadGroupIndex)
+        : [],
+    [needCandidates, desk.environmentId, panes, drafts, threadGroupIndex],
+  );
   const matches = useMemo(
-    () => shells && buildDeskStatusMatches(desk, drafts, threadGroupIndex, shells),
-    [desk, drafts, threadGroupIndex, shells],
+    () => shells && buildDeskStatusMatches(candidates, shells),
+    [candidates, shells],
   );
   const filtered = filter === "all" ? null : (matches?.[filter] ?? []);
   const filterLabels = {
@@ -851,17 +972,11 @@ export function DeskSidebar({
           {uiText("No matching chats", undefined, undefined, uiLocale)}
         </p>
       ) : null}
-      {paneIds.map((groupId) => {
+      {panes.map(({ group, roots, tabsByThreadKey, activeThreadKey }) => {
+        const groupId = group.id;
         const paneMatches = filtered?.filter((match) => match.groupId === groupId);
         if (paneMatches?.length === 0) return null;
-        const group = desk.groups[groupId];
-        if (!group) return null;
-        const { roots, tabsByThreadKey, activeThreadKey } = buildDeskSidebarEntries(
-          group,
-          desk.targets,
-          drafts,
-          threadGroupIndex,
-        );
+        const collapsed = !paneMatches && group.tabs.length > 0 && group.sidebarCollapsed === true;
         const activeGroupKeys = sidebarGroupKeysContaining(threadGroupIndex, activeThreadKey);
         const openMember = (target: ThreadRouteTarget, preview: boolean) => {
           // A closed row is a catalog link. Check that its captured pane and
@@ -1001,7 +1116,18 @@ export function DeskSidebar({
               <DeskSidebarGroupHeading
                 group={group}
                 environmentId={desk.environmentId}
-                count={group.tabs.length}
+                candidates={candidates}
+                onToggle={() => {
+                  // An old heading must not toggle a different server's group
+                  // with the same local ID after a namespace switch.
+                  const current = useDeskStore.getState().desk;
+                  if (
+                    current.environmentId !== desk.environmentId ||
+                    current.groups[groupId] !== group
+                  )
+                    return;
+                  dispatch({ type: "toggleSidebarGroup", groupId });
+                }}
                 selected={desk.activeGroupId === groupId}
                 onActivate={() => {
                   dispatch({ type: "activateGroup", groupId });
@@ -1016,23 +1142,25 @@ export function DeskSidebar({
                 }}
               />
             )}
-            <SidebarMenuSub
-              ref={
-                (paneMatches?.length ?? roots.length) <= SIDEBAR_LIST_ANIMATION_MAX_ITEMS
-                  ? attachSidebarListAnimation
-                  : undefined
-              }
-              className="mx-1 my-0 w-full translate-x-0 gap-0.5 overflow-hidden px-1.5 py-0"
-            >
-              {paneMatches
-                ? paneMatches.map((entry) => renderChat(entry, 0, false))
-                : roots.map((entry) =>
-                    entry.kind === "group"
-                      ? renderGroup(entry.node, 0, false)
-                      : renderChat(entry, 0, false),
-                  )}
-            </SidebarMenuSub>
-            {group.tabs.length === 0 ? (
+            {!collapsed ? (
+              <SidebarMenuSub
+                ref={
+                  (paneMatches?.length ?? roots.length) <= SIDEBAR_LIST_ANIMATION_MAX_ITEMS
+                    ? attachSidebarListAnimation
+                    : undefined
+                }
+                className="mx-1 my-0 w-full translate-x-0 gap-0.5 overflow-hidden px-1.5 py-0"
+              >
+                {paneMatches
+                  ? paneMatches.map((entry) => renderChat(entry, 0, false))
+                  : roots.map((entry) =>
+                      entry.kind === "group"
+                        ? renderGroup(entry.node, 0, false)
+                        : renderChat(entry, 0, false),
+                    )}
+              </SidebarMenuSub>
+            ) : null}
+            {!collapsed && group.tabs.length === 0 ? (
               <p className="px-3 py-1 text-xs text-subtle-foreground">
                 {uiText("No open chats", undefined, undefined, uiLocale)}
               </p>

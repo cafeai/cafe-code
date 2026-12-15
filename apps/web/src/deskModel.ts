@@ -22,6 +22,9 @@ export interface DeskGroup {
   /** Null inherits the pre-Desk global preference until this group is pinned
    * or unpinned explicitly. Never copy one pane's new preference to a sibling. */
   readonly sessionRailDocked: boolean | null;
+  /** Local disclosure only. Absent on older layouts and on every new pane.
+   * Never use this to change tab selection, focus or provider ownership. */
+  readonly sidebarCollapsed?: true;
 }
 
 export type DeskLayout =
@@ -96,6 +99,7 @@ export type DeskAction =
   | { readonly type: "resize"; readonly splitId: string; readonly ratio: number }
   | { readonly type: "focus"; readonly groupId: string | null }
   | { readonly type: "sidebarMode"; readonly mode: "desk" | "projects" }
+  | { readonly type: "toggleSidebarGroup"; readonly groupId: string }
   | { readonly type: "sessionRail"; readonly groupId: string; readonly docked: boolean }
   | {
       readonly type: "promoteDraft";
@@ -713,6 +717,16 @@ export function reduceDesk(state: DeskState, action: DeskAction): DeskState {
       return action.mode === state.sidebarMode || !["desk", "projects"].includes(action.mode)
         ? state
         : { ...state, sidebarMode: action.mode };
+    case "toggleSidebarGroup": {
+      const group = ownGroup(state, action.groupId);
+      if (!group) return state;
+      // Keep the canonical expanded form identical to existing version 1
+      // records. Removing a group also discards its preference automatically.
+      const next = { ...group };
+      if (next.sidebarCollapsed) delete next.sidebarCollapsed;
+      else next.sidebarCollapsed = true;
+      return { ...state, groups: { ...state.groups, [group.id]: next } };
+    }
     case "sessionRail": {
       const group = ownGroup(state, action.groupId);
       return !group ||
@@ -898,6 +912,8 @@ export function hydrateDesk(raw: string | null, environmentId: EnvironmentId): D
         name,
         tabs,
         activeTabKey: input.activeTabKey as string | null,
+        // An unknown preference must never hide a pane or discard its tabs.
+        ...(input.sidebarCollapsed === true ? { sidebarCollapsed: true } : {}),
         sessionRailDocked:
           typeof input.sessionRailDocked === "boolean" ? input.sessionRailDocked : null,
       };
@@ -1041,7 +1057,7 @@ function fromWorkspaceDeskLayout(layout: WorkspaceDeskLayout): DeskLayout {
  * Extracts the server-synced structural slice of Desk (groups, ordered server
  * thread tabs, split layout, nextId) while keeping device-local viewport state
  * (`activeGroupId`, `activeTabKey`, `focusedGroupId`, `previewTabKey`, `draft:`
- * tabs, `sessionRailDocked`, `sidebarMode`, `closed`) strictly local.
+ * tabs, `sessionRailDocked`, `sidebarCollapsed`, `sidebarMode`, `closed`) strictly local.
  */
 export function toWorkspaceDeskState(desk: DeskState, revision: number): WorkspaceDeskState {
   const previews = Object.values(desk.groups).flatMap((group) =>
@@ -1169,6 +1185,7 @@ export function mergeWorkspaceDeskState(local: DeskState, remote: WorkspaceDeskS
           ? localGroup.activeTabKey
           : (tabs[0] ?? null),
       sessionRailDocked: localGroup?.sessionRailDocked ?? null,
+      ...(localGroup?.sidebarCollapsed ? { sidebarCollapsed: true } : {}),
     };
   }
 
