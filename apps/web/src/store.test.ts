@@ -1,3 +1,4 @@
+import { createMessageWindow, windowMessageById } from "./messageWindow";
 import { scopeThreadRef } from "@cafecode/client-runtime";
 import {
   CheckpointRef,
@@ -106,7 +107,7 @@ describe("thread organization updates", () => {
       });
       expect(after.threadSessionById).toBe(before.threadSessionById);
       expect(after.threadTurnStateById).toBe(before.threadTurnStateById);
-      expect(after.messageByThreadId).toBe(before.messageByThreadId);
+      expect(after.messageWindowByThreadId).toBe(before.messageWindowByThreadId);
       expect(after.activityByThreadId).toBe(before.activityByThreadId);
       expect(after.threadShellById).toBe(before.threadShellById);
     }
@@ -351,14 +352,7 @@ function makeState(thread: Thread): AppState {
           : {}),
       },
     },
-    messageIdsByThreadId: {
-      [thread.id]: thread.messages.map((message) => message.id),
-    },
-    messageByThreadId: {
-      [thread.id]: Object.fromEntries(
-        thread.messages.map((message) => [message.id, message] as const),
-      ) as EnvironmentState["messageByThreadId"][ThreadId],
-    },
+    messageWindowByThreadId: { [thread.id]: createMessageWindow(thread.messages) },
     activityIdsByThreadId: {
       [thread.id]: thread.activities.map((activity) => activity.id),
     },
@@ -403,8 +397,7 @@ function makeEmptyState(overrides: Partial<AppState & EnvironmentState> = {}): A
     threadShellById: {},
     threadSessionById: {},
     threadTurnStateById: {},
-    messageIdsByThreadId: {},
-    messageByThreadId: {},
+    messageWindowByThreadId: {},
     activityIdsByThreadId: {},
     activityByThreadId: {},
     proposedPlanIdsByThreadId: {},
@@ -1351,7 +1344,7 @@ describe("thread selection memoization", () => {
         ...hydratedState.environmentStateById,
         [thread.environmentId]: {
           ...hydratedEnvironment,
-          messageIdsByThreadId: {},
+          messageWindowByThreadId: {},
         },
       },
     };
@@ -1365,6 +1358,81 @@ describe("thread selection memoization", () => {
 });
 
 describe("incremental orchestration updates", () => {
+  it("projects tool bursts like single events across retention, repeats, controls and late terminal clocks", () => {
+    const turnId = TurnId.make("burst-turn");
+    const stamp = "2026-02-27T00:00:00.000Z";
+    const activity = (n: number) => ({
+      id: EventId.make("burst-" + n),
+      turnId,
+      tone: "tool" as const,
+      kind: "tool.completed",
+      summary: "ran",
+      sequence: n,
+      createdAt: stamp,
+      payload: null,
+    });
+    const thread = makeThread({
+      latestTurn: {
+        turnId,
+        state: "completed",
+        requestedAt: stamp,
+        startedAt: stamp,
+        completedAt: stamp,
+        assistantMessageId: null,
+      },
+      activities: [
+        {
+          ...activity(1),
+          kind: "approval.requested",
+          tone: "info",
+          payload: { requestId: "waiting" },
+        },
+        makeTurnConfigurationActivity({ id: "config", turnId, sequence: 2 }),
+        ...Array.from({ length: 498 }, (_, i) => activity(3 + i)),
+      ],
+    });
+    const initial = makeState(thread);
+    const append = (sequence: number, row: Thread["activities"][number]) =>
+      makeEvent(
+        "thread.activity-appended",
+        { threadId: thread.id, activity: row },
+        { sequence, occurredAt: row.createdAt },
+      );
+    const batch = [
+      append(501, {
+        ...activity(501),
+        kind: "tool.started",
+        createdAt: "2026-02-27T00:00:10.000Z",
+      }),
+      append(502, { ...activity(502), kind: "tool.updated", sequence: 1 }),
+      append(503, activity(503)),
+      append(504, { ...activity(502), summary: "changed" }),
+      append(505, {
+        ...activity(505),
+        kind: "user-input.requested",
+        payload: { requestId: "second" },
+      }),
+      append(506, activity(506)),
+      append(507, activity(507)),
+      append(508, { ...activity(500), summary: "replaced" }),
+      append(509, activity(509)),
+      append(510, activity(510)),
+    ];
+    const control = batch.reduce(
+      (state, event) => applyOrchestrationEvent(state, event, localEnvironmentId),
+      initial,
+    );
+    const next = applyOrchestrationEvents(initial, batch, localEnvironmentId);
+    expect(threadsOf(next)).toEqual(threadsOf(control));
+    const retained = threadsOf(next)[0]!;
+    expect(retained.activities.map((a) => a.id)).toContain("burst-1");
+    expect(retained.activities.map((a) => a.id)).toContain("config");
+    expect(retained.latestTurn?.completedAt).toBe("2026-02-27T00:00:10.000Z");
+    expect(retained.activities.filter((a) => a.id === "burst-502")).toMatchObject([
+      { sequence: 504, summary: "changed" },
+    ]);
+  });
+
   it("preserves only the failed-root clock for canonical native retry warnings", () => {
     const at = "2026-02-27T00:00:02.000Z";
     const turnId = TurnId.make("native-retry-clock-root");
@@ -2001,13 +2069,9 @@ describe("incremental orchestration updates", () => {
           latestTurn: thread2.latestTurn,
         },
       },
-      messageIdsByThreadId: {
-        ...baseEnvironmentState.messageIdsByThreadId,
-        [thread2.id]: [],
-      },
-      messageByThreadId: {
-        ...baseEnvironmentState.messageByThreadId,
-        [thread2.id]: {},
+      messageWindowByThreadId: {
+        ...baseEnvironmentState.messageWindowByThreadId,
+        [thread2.id]: createMessageWindow(thread2.messages),
       },
       activityIdsByThreadId: {
         ...baseEnvironmentState.activityIdsByThreadId,
@@ -2060,11 +2124,11 @@ describe("incremental orchestration updates", () => {
     expect(threadsOf(next)[0]?.latestTurn?.state).toBe("running");
     const nextEnvironmentState = next.environmentStateById[localEnvironmentId];
     const previousEnvironmentState = state.environmentStateById[localEnvironmentId];
-    expect(nextEnvironmentState?.messageIdsByThreadId[thread1.id]).toBe(
-      previousEnvironmentState?.messageIdsByThreadId[thread1.id],
+    expect(nextEnvironmentState?.messageWindowByThreadId[thread1.id]?.positions).toBe(
+      previousEnvironmentState?.messageWindowByThreadId[thread1.id]?.positions,
     );
-    expect(nextEnvironmentState?.messageByThreadId[thread1.id]).not.toBe(
-      previousEnvironmentState?.messageByThreadId[thread1.id],
+    expect(nextEnvironmentState?.messageWindowByThreadId[thread1.id]).not.toBe(
+      previousEnvironmentState?.messageWindowByThreadId[thread1.id],
     );
     expect(nextEnvironmentState?.threadShellById[thread2.id]).toBe(
       previousEnvironmentState?.threadShellById[thread2.id],
@@ -2072,11 +2136,11 @@ describe("incremental orchestration updates", () => {
     expect(nextEnvironmentState?.threadSessionById[thread2.id]).toBe(
       previousEnvironmentState?.threadSessionById[thread2.id],
     );
-    expect(nextEnvironmentState?.messageIdsByThreadId[thread2.id]).toBe(
-      previousEnvironmentState?.messageIdsByThreadId[thread2.id],
+    expect(nextEnvironmentState?.messageWindowByThreadId[thread2.id]?.positions).toBe(
+      previousEnvironmentState?.messageWindowByThreadId[thread2.id]?.positions,
     );
-    expect(nextEnvironmentState?.messageByThreadId[thread2.id]).toBe(
-      previousEnvironmentState?.messageByThreadId[thread2.id],
+    expect(nextEnvironmentState?.messageWindowByThreadId[thread2.id]).toBe(
+      previousEnvironmentState?.messageWindowByThreadId[thread2.id],
     );
   });
 
@@ -4166,14 +4230,15 @@ describe("incremental orchestration updates", () => {
     };
     expect(selectThreadDetailHydratedByRef(hydratedState, ref)).toBe(true);
     expect(
-      hydratedState.environmentStateById[localEnvironmentId]?.messageIdsByThreadId[thread.id],
+      hydratedState.environmentStateById[localEnvironmentId]?.messageWindowByThreadId[
+        thread.id
+      ]?.base.map((message) => message.id),
     ).toEqual([MessageId.make("msg-evict-1")]);
 
     const evictedState = evictServerThreadDetail(hydratedState, thread.id, localEnvironmentId);
     const envState = evictedState.environmentStateById[localEnvironmentId]!;
     expect(selectThreadDetailHydratedByRef(evictedState, ref)).toBe(false);
-    expect(envState.messageIdsByThreadId[thread.id]).toBeUndefined();
-    expect(envState.messageByThreadId[thread.id]).toBeUndefined();
+    expect(envState.messageWindowByThreadId[thread.id]).toBeUndefined();
     expect(envState.activityIdsByThreadId[thread.id]).toBeUndefined();
     expect(envState.activityByThreadId[thread.id]).toBeUndefined();
     expect(envState.proposedPlanIdsByThreadId[thread.id]).toBeUndefined();
@@ -4221,8 +4286,10 @@ describe("incremental orchestration updates", () => {
       initialShellMap,
     );
     expect(
-      afterDelta.environmentStateById[localEnvironmentId]?.messageByThreadId[thread.id]?.[messageId]
-        ?.text,
+      windowMessageById(
+        afterDelta.environmentStateById[localEnvironmentId]?.messageWindowByThreadId[thread.id],
+        messageId,
+      )?.text,
     ).toBe("Streaming chunk");
 
     const afterComplete = applyOrchestrationEvent(

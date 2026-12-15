@@ -1269,6 +1269,8 @@ export function deriveFailedUserMessageIds(input: {
 export function deriveHistoricalWorkLogSummaries(input: {
   messages: ReadonlyArray<ChatMessage>;
   activities: ReadonlyArray<OrchestrationThreadActivity>;
+  /** Main-chat work derived from these exact activities and latest turn. */
+  currentTurnEntries?: ReadonlyArray<WorkLogEntry>;
   latestTurnId?: TurnId | null | undefined;
   runtimeSession?: DeriveSubagentActivityOptions["runtimeSession"];
 }): ReadonlyMap<TurnId, HistoricalWorkLogSummary> {
@@ -1280,17 +1282,26 @@ export function deriveHistoricalWorkLogSummaries(input: {
       historicalTurnIds.add(turnId);
     }
   }
+  let currentOnly = latestTurnId !== null;
   for (const activity of input.activities) {
-    if (activity.turnId !== null && activity.turnId !== latestTurnId) {
-      historicalTurnIds.add(activity.turnId);
+    if (activity.turnId !== latestTurnId) {
+      currentOnly = false;
+      if (activity.turnId !== null) historicalTurnIds.add(activity.turnId);
     }
   }
 
   const entriesByTurnId = new Map<TurnId, WorkLogEntry[]>();
   const knownHistoricalTurnIds = latestTurnId === null ? new Set<TurnId>() : historicalTurnIds;
-  const workLogEntries = deriveWorkLogEntries(input.activities, undefined, {
-    terminalTurnIds: knownHistoricalTurnIds,
-  });
+  // In a long turn the ordinary tail often belongs entirely to that turn.
+  // In that case the main-chat fold has the same input: neither unscoped
+  // compaction nor startup failures are possible. Any mixed window (including
+  // one retained older receipt) requires its own complete historical fold.
+  const workLogEntries =
+    currentOnly && input.currentTurnEntries
+      ? input.currentTurnEntries
+      : deriveWorkLogEntries(input.activities, undefined, {
+          terminalTurnIds: knownHistoricalTurnIds,
+        });
   for (const entry of workLogEntries) {
     if (
       entry.turnId === null ||
@@ -1396,7 +1407,14 @@ export function deriveHistoricalWorkLogSummaries(input: {
         // An empty current window stays the same through arbitrarily many
         // context-only updates. Losing its first ordinary operation, however,
         // is new evidence that an earlier command might now be available.
-        presenceRevision: deriveWorkLogEntries(ordinaryTail, latestTurnId)[0]?.id ?? "empty",
+        // Reuse only an identical ordered tail. A retained older exception
+        // cannot become the gap witness, even on the same turn.
+        presenceRevision:
+          (currentOnly &&
+          ordinaryTail.length === input.activities.length &&
+          ordinaryTail.every((row, index) => row === input.activities[index])
+            ? workLogEntries
+            : deriveWorkLogEntries(ordinaryTail, latestTurnId))[0]?.id ?? "empty",
       });
     }
   }

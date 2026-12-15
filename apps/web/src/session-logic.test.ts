@@ -891,6 +891,34 @@ describe("findSidebarProposedPlan", () => {
 });
 
 describe("deriveHistoricalWorkLogSummaries", () => {
+  it("reuses current work only for a single turn and keeps retained exceptions outside the gap witness", () => {
+    const latestTurnId = TurnId.make("latest");
+    const tail = Array.from({ length: 500 }, (_, index) =>
+      makeActivity({
+        id: "tool-" + index,
+        sequence: index + 2,
+        kind: "tool.completed",
+        turnId: latestTurnId,
+        payload: {
+          itemType: "command_execution",
+          itemId: "command-" + index,
+          data: { toolCallId: "call-" + index },
+        },
+      }),
+    );
+    const historical = makeActivity({ id: "history", sequence: 1, turnId: "earlier" });
+    const retained = { ...historical, turnId: latestTurnId };
+    for (const activities of [tail, [historical, ...tail], [retained, ...tail]]) {
+      const input = { messages: [], activities, latestTurnId };
+      const actual = deriveHistoricalWorkLogSummaries({
+        ...input,
+        currentTurnEntries: deriveWorkLogEntries(activities, latestTurnId),
+      });
+      expect(actual).toEqual(deriveHistoricalWorkLogSummaries(input));
+      expect(actual.get(latestTurnId)?.presenceRevision).toBe("tool-0");
+    }
+  });
+
   it.each([
     [
       "Claude",

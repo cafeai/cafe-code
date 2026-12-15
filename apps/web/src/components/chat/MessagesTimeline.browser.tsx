@@ -2116,6 +2116,35 @@ function buildAssistantTimelineEntry(input?: {
   };
 }
 
+it("paints live bytes in the existing timeline row and accepts a corrected final message", async (context) => {
+  const fixture = createPublicSummaryFixture(context);
+  await fixture.run(async () => {
+    const props = buildProps();
+    const entry = buildAssistantTimelineEntry({ text: "First part", streaming: true });
+    const entries = [{ ...entry, id: entry.message.id }];
+    const screen = await fixture.render(<MessagesTimeline {...props} timelineEntries={entries} />);
+    const live = { ...entry.message, text: "First part and more" };
+    await fixture.own(() =>
+      screen.rerender(
+        <MessagesTimeline {...props} timelineEntries={entries} streamingMessage={live} />,
+      ),
+    );
+    await fixture.own(async () => {
+      await expect.element(page.getByText("First part and more")).toBeInTheDocument();
+    });
+    const final = buildAssistantTimelineEntry({ text: "Corrected final reply" });
+    await fixture.own(() =>
+      screen.rerender(
+        <MessagesTimeline {...props} timelineEntries={[{ ...final, id: final.message.id }]} />,
+      ),
+    );
+    await fixture.own(async () => {
+      await expect.element(page.getByText("Corrected final reply")).toBeInTheDocument();
+    });
+    expect(document.body.textContent).not.toContain(live.text);
+  });
+});
+
 it.each([80, 100, 130] as const)(
   "keeps short messages compact and hover actions clear of adjacent rows at %i percent",
   async (scale) => {

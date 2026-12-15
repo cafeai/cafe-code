@@ -1,7 +1,7 @@
-import type { MessageId, OrchestrationQueuedFollowUp, ThreadId, TurnId } from "@cafecode/contracts";
+import type { OrchestrationQueuedFollowUp, ThreadId, TurnId } from "@cafecode/contracts";
+import { windowMessages } from "./messageWindow";
 import type { EnvironmentState } from "./store";
 import type {
-  ChatMessage,
   ProposedPlan,
   Thread,
   ThreadSession,
@@ -10,11 +10,10 @@ import type {
   TurnDiffSummary,
 } from "./types";
 
-const EMPTY_MESSAGES: ChatMessage[] = [];
+const EMPTY_MESSAGES: Thread["messages"] = [];
 const EMPTY_ACTIVITIES: Thread["activities"] = [];
 const EMPTY_PROPOSED_PLANS: ProposedPlan[] = [];
 const EMPTY_TURN_DIFF_SUMMARIES: TurnDiffSummary[] = [];
-const EMPTY_MESSAGE_MAP: Record<MessageId, ChatMessage> = {};
 const EMPTY_ACTIVITY_MAP: Record<string, Thread["activities"][number]> = {};
 const EMPTY_PROPOSED_PLAN_MAP: Record<string, ProposedPlan> = {};
 const EMPTY_TURN_DIFF_MAP: Record<TurnId, TurnDiffSummary> = {};
@@ -64,11 +63,8 @@ function collectByIds<TKey extends string, TValue>(
 }
 
 function selectThreadMessages(state: EnvironmentState, threadId: ThreadId): Thread["messages"] {
-  return collectByIds(
-    state.messageIdsByThreadId[threadId],
-    state.messageByThreadId[threadId] ?? EMPTY_MESSAGE_MAP,
-    EMPTY_MESSAGES,
-  );
+  const window = state.messageWindowByThreadId[threadId];
+  return window ? windowMessages(window) : EMPTY_MESSAGES;
 }
 
 function selectThreadActivities(state: EnvironmentState, threadId: ThreadId): Thread["activities"] {

@@ -102,7 +102,7 @@ describe("shell snapshot project membership", () => {
           ).map((thread) => thread.id),
         ).toEqual([threads[0]!.id, threads[1]!.id]);
         expect(selectSidebarThreadsAcrossEnvironments(state)).toHaveLength(8);
-        expect(environment.messageIdsByThreadId).toEqual({});
+        expect(environment.messageWindowByThreadId).toEqual({});
         expect(selectEnvironmentState(state, otherEnvironmentId)).toBe(otherEnvironment);
       }
     },
@@ -143,7 +143,9 @@ describe("shell snapshot project membership", () => {
         scopeProjectRef(localEnvironmentId, firstProjectId),
       ).map((row) => row.id),
     ).toEqual([thread.id]);
-    expect(environment.messageByThreadId[thread.id]).toBe(before.messageByThreadId[thread.id]);
+    expect(environment.messageWindowByThreadId[thread.id]).toBe(
+      before.messageWindowByThreadId[thread.id],
+    );
     expect(environment.threadShellById[thread.id]?.subagentLimits).toEqual({ codex: 6 });
     expect(environment.subagentPolicySequenceByThreadId?.[thread.id]).toBe(5);
   });

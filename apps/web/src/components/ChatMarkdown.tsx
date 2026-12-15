@@ -49,6 +49,7 @@ import { cn, isMacPlatform, isWindowsPlatform } from "../lib/utils";
 import { normalizeChatMarkdownMath } from "../lib/chatMarkdownMath";
 import { getChatCodeHighlighter } from "../lib/chatCodeHighlighter";
 import { normalizeAroundMermaidFences } from "../lib/chatMarkdownMermaid";
+import { layoutStreamingMarkdown } from "../lib/streamingMarkdown";
 import { remarkChatMath } from "../lib/remarkChatMath";
 import { remarkMermaid } from "../lib/remarkMermaid";
 import { normalizeCodexCitationMarkers } from "../lib/codexCitations";
@@ -894,6 +895,37 @@ function areMarkdownFileLinkPropsEqual(
   );
 }
 
+// Stable piece identities preserve the mounted Markdown subtree as a burst
+// crosses a block boundary. Context still delivers theme, file and image
+// changes, including the final transition out of streaming mode.
+const MarkdownPiece = memo(function MarkdownPiece({
+  text,
+  cwd,
+  markdownUrlTransform,
+}: {
+  text: string;
+  cwd: string | undefined;
+  markdownUrlTransform: (href: string, key: string) => string;
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[
+        [remarkGfm, { singleTilde: false }],
+        remarkChatMath,
+        remarkMermaid,
+        [remarkNativeFileDestinations, { cwd }],
+      ]}
+      rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false, trust: false }]]}
+      components={MARKDOWN_COMPONENTS}
+      urlTransform={markdownUrlTransform}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
+
+const NO_PARENT_SUFFIXES: ReadonlyMap<string, string> = new Map();
+
 function ChatMarkdown({
   imageContext,
   text,
@@ -941,7 +973,7 @@ function ChatMarkdown({
   }, [additionalWorkspaceRoots, cwd, normalizedText]);
   const fileLinkParentSuffixByPath = useMemo(() => {
     const filePaths = [...markdownFileLinkMetaByHref.values()].map((meta) => meta.filePath);
-    return buildFileLinkParentSuffixByPath(filePaths);
+    return filePaths.length ? buildFileLinkParentSuffixByPath(filePaths) : NO_PARENT_SUFFIXES;
   }, [markdownFileLinkMetaByHref]);
   const renderingContext = useMemo(
     () => ({
@@ -967,11 +999,24 @@ function ChatMarkdown({
       fileLinkParentSuffixByPath,
     ],
   );
+  // Adjust this component's own derived state before committing children.
+  // An abandoned render must not move the split points of the visible reply.
+  const [layout, setLayout] = useState(() =>
+    layoutStreamingMarkdown(normalizedText, isStreaming, null),
+  );
+  if (layout.source !== normalizedText) {
+    setLayout(layoutStreamingMarkdown(normalizedText, isStreaming, layout));
+  }
+  const hasImageContext = Boolean(imageContext);
   const markdownUrlTransform = useCallback(
     (href: string, key: string) => {
       // Image paths are transported by the authenticated chat-image service;
       // they must never become direct browser filesystem requests.
-      if (key === "src" && imageContext && (href.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(href)))
+      if (
+        key === "src" &&
+        hasImageContext &&
+        (href.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(href))
+      )
         return href;
       // Native paths deliberately pass through the same recognition policy
       // before becoming actionable. Restoration occurs in the parsed AST;
@@ -981,25 +1026,22 @@ function ChatMarkdown({
         (resolveMarkdownFileLinkTarget(href, cwd) ? href : defaultUrlTransform(href))
       );
     },
-    [cwd, imageContext],
+    [cwd, hasImageContext],
   );
 
   return (
     <div className="chat-markdown w-full min-w-0 text-sm leading-relaxed text-chat-foreground">
       <MarkdownRenderingContext.Provider value={renderingContext}>
-        <ReactMarkdown
-          remarkPlugins={[
-            [remarkGfm, { singleTilde: false }],
-            remarkChatMath,
-            remarkMermaid,
-            [remarkNativeFileDestinations, { cwd }],
-          ]}
-          rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false, trust: false }]]}
-          components={MARKDOWN_COMPONENTS}
-          urlTransform={markdownUrlTransform}
-        >
-          {normalizedText}
-        </ReactMarkdown>
+        {layout.pieces.map((piece) => (
+          <React.Fragment key={piece.start}>
+            {piece.start > 0 ? "\n" : null}
+            <MarkdownPiece
+              text={piece.text}
+              cwd={cwd}
+              markdownUrlTransform={markdownUrlTransform}
+            />
+          </React.Fragment>
+        ))}
       </MarkdownRenderingContext.Provider>
     </div>
   );

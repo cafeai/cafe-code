@@ -85,6 +85,32 @@ export type MessagesTimelineRow =
     }
   | { kind: "working"; id: string; createdAt: string | null };
 
+/** Replace the live row only after the work slots have been positioned.
+ * Never patch a joined Markdown row, another turn, or a settled response.
+ * All previous list snapshots must stay valid for the virtualizer.
+ */
+export function withStreamingMessage(
+  rows: MessagesTimelineRow[],
+  indices: ReadonlyMap<string, number>,
+  message: ChatMessage | null | undefined,
+): MessagesTimelineRow[] {
+  if (!message?.streaming || message.role !== "assistant") return rows;
+  const index = indices.get(message.id);
+  if (index === undefined) return rows;
+  const row = rows[index];
+  if (
+    row?.kind !== "message" ||
+    row.message === message ||
+    row.displayMarkdown !== undefined ||
+    !row.message.streaming ||
+    row.message.role !== message.role ||
+    row.message.id !== message.id ||
+    row.message.turnId !== message.turnId
+  )
+    return rows;
+  return rows.with(index, { ...row, message });
+}
+
 export interface StableMessagesTimelineRowsState {
   byId: Map<string, MessagesTimelineRow>;
   result: MessagesTimelineRow[];

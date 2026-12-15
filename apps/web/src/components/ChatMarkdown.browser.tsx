@@ -163,10 +163,13 @@ function renderTableViewerFixture(text = TABLE_VIEWER_MARKDOWN) {
 // before the shared cleanup below removes DOM or restores global fixtures.
 let emojiFixtureCleanup: (() => Promise<void>) | undefined;
 let codeBlockFixtureCleanup: (() => Promise<void>) | undefined;
+let streamFixtureCleanup: (() => Promise<void>) | undefined;
 let tableWrapFixtureCleanup: (() => Promise<void>) | undefined;
 
 describe("ChatMarkdown", () => {
   afterEach(async () => {
+    await streamFixtureCleanup?.();
+    streamFixtureCleanup = undefined;
     if (emojiFixtureCleanup) await emojiFixtureCleanup();
     if (codeBlockFixtureCleanup) await codeBlockFixtureCleanup();
     codeBlockFixtureCleanup = undefined;
@@ -181,6 +184,27 @@ describe("ChatMarkdown", () => {
     localStorage.clear();
     Reflect.deleteProperty(window, "desktopBridge");
     document.body.innerHTML = "";
+  });
+
+  it("retains rendered math while appending prose and resolves a late reference in the original paragraph", async (context) => {
+    const fixture = createScopedBrowserRender(context);
+    streamFixtureCleanup = fixture.cleanup;
+    const prefix = "See [appendix][target]. $x^2$ " + "A long paragraph. ".repeat(20);
+    const renderReply = (tail: string) => (
+      <ChatMarkdown cwd="/repo" text={prefix + "\n\n" + tail} isStreaming />
+    );
+    const screen = await fixture.render(renderReply("Next"));
+    const formula = document.querySelector(".katex");
+    expect(formula).not.toBeNull();
+    await fixture.run(() => screen.rerender(renderReply("Next **section**")));
+    expect(document.querySelector(".katex")).toBe(formula);
+    expect(document.querySelector(".chat-markdown strong")?.textContent).toBe("section");
+    await fixture.run(() =>
+      screen.rerender(renderReply("Next **section**\n\n[target]: https://example.org/")),
+    );
+    expect(
+      document.querySelector('.chat-markdown a[href="https://example.org/"]')?.textContent,
+    ).toBe("appendix");
   });
 
   it("paints the emoji fallback in color and keeps code digits monospace", async ({

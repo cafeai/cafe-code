@@ -1,3 +1,4 @@
+import { createMessageWindow } from "../messageWindow";
 import { scopeThreadRef } from "@cafecode/client-runtime";
 import {
   EnvironmentId,
@@ -1828,14 +1829,8 @@ function setStoreThreads(threads: ReadonlyArray<ReturnType<typeof makeThread>>) 
         },
       ]),
     ),
-    messageIdsByThreadId: Object.fromEntries(
-      threads.map((thread) => [thread.id, thread.messages.map((message) => message.id)]),
-    ),
-    messageByThreadId: Object.fromEntries(
-      threads.map((thread) => [
-        thread.id,
-        Object.fromEntries(thread.messages.map((message) => [message.id, message])),
-      ]),
+    messageWindowByThreadId: Object.fromEntries(
+      threads.map((thread) => [thread.id, createMessageWindow(thread.messages)]),
     ),
     activityIdsByThreadId: Object.fromEntries(
       threads.map((thread) => [thread.id, thread.activities.map((activity) => activity.id)]),

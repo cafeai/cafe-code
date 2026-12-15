@@ -88,6 +88,7 @@ import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Skeleton } from "../ui/skeleton";
 import { CornerSparkles, VisualLayers } from "../../renderPlugins/useRenderSlot";
+import { advanceTyping, shouldAnimateAppend, TYPING_BURST_MS } from "./assistantTyping";
 import { useDelayedFlag } from "../../hooks/useDelayedFlag";
 import { buildExpandedImagePreview, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ProposedPlanCard } from "./ProposedPlanCard";
@@ -98,6 +99,7 @@ import { useRelayImageResource } from "../../environments/relay/media";
 import { copyTextToClipboard } from "../../lib/copyToClipboard";
 import {
   computeStableMessagesTimelineRows,
+  withStreamingMessage,
   MAX_VISIBLE_WORK_LOG_ENTRIES,
   deriveHistoricalWorkLogDisplayState,
   deriveMessagesTimelineRows,
@@ -363,6 +365,7 @@ interface MessagesTimelineProps {
   activeTurnStartedAt: string | null;
   listRef: React.RefObject<LegendListRef | null>;
   timelineEntries: ReturnType<typeof deriveTimelineEntries>;
+  streamingMessage?: ChatMessage | null | undefined;
   historicalWorkLogSummariesByTurnId?: Parameters<
     typeof deriveMessagesTimelineRows
   >[0]["historicalWorkLogSummariesByTurnId"];
@@ -444,6 +447,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   activeTurnStartedAt,
   listRef,
   timelineEntries,
+  streamingMessage,
   historicalWorkLogSummariesByTurnId,
   historyRevision,
   completionDividerAfterEntryId,
@@ -565,9 +569,13 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     environmentId: activeThreadEnvironmentId,
     threadId: activeThreadId,
     rangeSupport,
-    windowTurn: historicalWorkLogSummariesByTurnId
-      ? [...historicalWorkLogSummariesByTurnId.values()].find((summary) => summary.before)?.turnId
-      : undefined,
+    windowTurn: useMemo(() => {
+      if (!historicalWorkLogSummariesByTurnId) return undefined;
+      for (const summary of historicalWorkLogSummariesByTurnId.values()) {
+        if (summary.before) return summary.turnId;
+      }
+      return undefined;
+    }, [historicalWorkLogSummariesByTurnId]),
   });
   const rows = useStableRows(positionedRows);
   // One stable, deliberately mutable tracker per mounted timeline (the
@@ -766,6 +774,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     () => new Map(rows.map((row, index) => [row.id, index])),
     [rows],
   );
+  const displayedRows = useMemo(
+    () => withStreamingMessage(rows, historyRowIndices, streamingMessage),
+    [rows, historyRowIndices, streamingMessage],
+  );
   useLayoutEffect(() => {
     currentVisualizationAdmissionScope.current = willRenderTimelineList
       ? visualizationAdmissionScope
@@ -902,37 +914,48 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const scrollbarPointerActiveRef = useRef(false);
   const scrollbarReviewIntentReportedRef = useRef(false);
   const scrollbarPointerReleaseFrameRef = useRef<number | null>(null);
+  // Selection copy consults the committed live value without recreating a
+  // callback per historical message for every chunk.
   const assistantMarkdownCopyTextByMessageId = useMemo(() => {
     // Only parse the selected message on copy. A new stream delta must not
     // reparse directives and Markdown in the entire conversation.
-    const values = new Map<string, () => string>();
+    const values = new Map<string, (live: ChatMessage | null | undefined) => string>();
     for (const row of rows) {
       if (row.kind !== "message" || row.message.role !== "assistant") {
         continue;
       }
-      values.set(row.message.id, () =>
-        prepareChatMessageMarkdownCopyText(row.displayMarkdown ?? row.message.text ?? "", {
-          provider: activeProvider,
-          cwd: markdownCwd,
-          streaming: row.message.streaming,
-        }),
+      values.set(row.message.id, (live) =>
+        prepareChatMessageMarkdownCopyText(
+          row.displayMarkdown ??
+            (live?.id === row.message.id && live.turnId === row.message.turnId
+              ? live.text
+              : row.message.text),
+          {
+            provider: activeProvider,
+            cwd: markdownCwd,
+            streaming: row.message.streaming,
+          },
+        ),
       );
     }
     return values;
   }, [activeProvider, markdownCwd, rows]);
   const markdownSelectionCopyStateRef = useRef<{
     format: ChatCopyFormat;
-    assistantMarkdownCopyTextByMessageId: Map<string, () => string>;
+    assistantMarkdownCopyTextByMessageId: typeof assistantMarkdownCopyTextByMessageId;
+    live: ChatMessage | null | undefined;
   }>({
     format: chatCopyFormat,
+    live: streamingMessage,
     assistantMarkdownCopyTextByMessageId,
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     markdownSelectionCopyStateRef.current = {
       format: chatCopyFormat,
+      live: streamingMessage,
       assistantMarkdownCopyTextByMessageId,
     };
-  }, [assistantMarkdownCopyTextByMessageId, chatCopyFormat]);
+  }, [assistantMarkdownCopyTextByMessageId, chatCopyFormat, streamingMessage]);
   const emitScrollDebugEvent = useCallback(
     (
       reason: string,
@@ -972,8 +995,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   );
   useEffect(() => {
     const handleDocumentCopy = (event: ClipboardEvent) => {
-      const { format, assistantMarkdownCopyTextByMessageId: copyTextByMessageId } =
-        markdownSelectionCopyStateRef.current;
+      const {
+        format,
+        live,
+        assistantMarkdownCopyTextByMessageId: copyTextByMessageId,
+      } = markdownSelectionCopyStateRef.current;
       if (!shouldUseMarkdownSelectionCopy(format) || event.defaultPrevented) {
         return;
       }
@@ -995,7 +1021,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
 
       const messageId = copyRegion.dataset.chatCopyMessageId;
-      const markdownText = messageId ? copyTextByMessageId.get(messageId)?.() : null;
+      const markdownText = messageId ? copyTextByMessageId.get(messageId)?.(live) : null;
       if (!markdownText) {
         return;
       }
@@ -1560,7 +1586,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     const frameId = window.requestAnimationFrame(() => {
       const state = listRef.current?.getState?.();
       if (state) {
-        if (Date.now() <= stickToEndDeadlineMsRef.current) {
+        if (!displayedRows.length || Date.now() <= stickToEndDeadlineMsRef.current) {
           onIsAtEndChange(true);
           onCurrentMessageOffscreenBelowChange?.(false);
           return;
@@ -1578,7 +1604,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     return () => {
       window.cancelAnimationFrame(frameId);
     };
-  }, [listRef, onIsAtEndChange, onCurrentMessageOffscreenBelowChange, rows]);
+  }, [listRef, onIsAtEndChange, onCurrentMessageOffscreenBelowChange, displayedRows]);
 
   const handledStickToEndRevisionRef = useRef(stickToEndRevision);
   useEffect(() => {
@@ -1652,21 +1678,21 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   ]);
 
   useEffect(() => {
-    if (rows.length === 0 || Date.now() > stickToEndDeadlineMsRef.current) {
+    if (displayedRows.length === 0 || Date.now() > stickToEndDeadlineMsRef.current) {
       return;
     }
 
     let cancelled = false;
     const frameId = window.requestAnimationFrame(() => {
       if (!cancelled && Date.now() <= stickToEndDeadlineMsRef.current) {
-        forceScrollToEnd(rows.length, "submit-stick-row-update");
+        forceScrollToEnd(displayedRows.length, "submit-stick-row-update");
       }
     });
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(frameId);
     };
-  }, [forceScrollToEnd, rows, rows.length]);
+  }, [forceScrollToEnd, displayedRows]);
 
   const sharedState = useMemo<TimelineRowSharedState>(
     () => ({
@@ -1836,7 +1862,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
             >
               <LegendList<MessagesTimelineRow>
                 ref={listRef}
-                data={rows}
+                data={displayedRows}
                 keyExtractor={keyExtractor}
                 renderItem={renderItem}
                 estimatedItemSize={90}
@@ -2004,9 +2030,6 @@ function findAssistantMarkdownCopyRegion(range: Range): HTMLElement | null {
 type TimelineWorkEntry = Extract<MessagesTimelineRow, { kind: "work" }>["groupedEntries"][number];
 type TimelineRow = MessagesTimelineRow;
 
-const SYNTHETIC_ASSISTANT_STREAM_MIN_JUMP_CHARS = 80;
-const SYNTHETIC_ASSISTANT_STREAM_FRAME_MS = 24;
-const SYNTHETIC_ASSISTANT_STREAM_MAX_FRAMES = 36;
 type AssistantMessageContextMenuAction = "copy-link" | "copy-message" | "fork";
 type UserMessageContextMenuAction = "copy-message" | "revert" | "fork";
 
@@ -2839,86 +2862,76 @@ function ForkMessageButton({ messageId }: { messageId: MessageId }) {
 }
 
 function useSmoothedAssistantText(messageId: MessageId, sourceText: string) {
-  const [displayedText, setDisplayedText] = useState(sourceText);
-  const [isAnimating, setIsAnimating] = useState(false);
-  const displayedTextRef = useRef(sourceText);
-  const targetTextRef = useRef(sourceText);
-  const previousMessageIdRef = useRef<MessageId>(messageId);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [display, setDisplay] = useState({ messageId, text: sourceText });
+  const target = useRef({ messageId, text: sourceText });
+  const frame = useRef<number | null>(null);
+  const shown = useRef(sourceText);
 
-  const stopTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
+  useLayoutEffect(() => {
+    const previous = target.current;
+    target.current = { messageId, text: sourceText };
+    const publish = (text: string) => {
+      shown.current = text;
+      setDisplay({ messageId, text });
+    };
+    const stop = () => {
+      if (frame.current !== null) cancelAnimationFrame(frame.current);
+      frame.current = null;
+    };
 
-  useEffect(() => {
-    return () => stopTimer();
-  }, [stopTimer]);
+    const sameWriter = previous.messageId === messageId;
+    // Test the whole prefix only for a real burst or a retargeted animation.
+    // Tiny appends should not compare the full reply on every token.
+    const animating = frame.current !== null;
+    if (sameWriter && animating && sourceText.startsWith(previous.text)) return;
+    if (sameWriter && !animating && sourceText === shown.current) return;
 
-  useEffect(() => {
-    if (previousMessageIdRef.current !== messageId) {
-      previousMessageIdRef.current = messageId;
-      stopTimer();
-      targetTextRef.current = sourceText;
-      displayedTextRef.current = sourceText;
-      setDisplayedText(sourceText);
-      setIsAnimating(false);
+    if (
+      !sameWriter ||
+      animating ||
+      !shouldAnimateAppend(shown.current, sourceText) ||
+      document.hidden ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      stop();
+      publish(sourceText);
       return;
     }
 
-    if (sourceText === targetTextRef.current) {
-      return;
-    }
-
-    targetTextRef.current = sourceText;
-    const currentText = displayedTextRef.current;
-    const appendedCharCount = sourceText.length - currentText.length;
-    const canSmoothAppend =
-      currentText.length > 0 &&
-      appendedCharCount >= SYNTHETIC_ASSISTANT_STREAM_MIN_JUMP_CHARS &&
-      sourceText.startsWith(currentText);
-
-    if (!canSmoothAppend) {
-      stopTimer();
-      displayedTextRef.current = sourceText;
-      setDisplayedText(sourceText);
-      setIsAnimating(false);
-      return;
-    }
-
-    setIsAnimating(true);
-    if (timerRef.current !== null) {
-      return;
-    }
-
-    timerRef.current = setInterval(() => {
-      const target = targetTextRef.current;
-      const current = displayedTextRef.current;
-      if (!target.startsWith(current)) {
-        displayedTextRef.current = target;
-        setDisplayedText(target);
-        setIsAnimating(false);
-        stopTimer();
-        return;
+    // A new chunk only retargets the current animation. Never reset its
+    // deadline or accumulate timers when the provider outruns the display.
+    let lastPaint = performance.now();
+    const deadline = lastPaint + TYPING_BURST_MS;
+    const paint = (now: number) => {
+      if (now - lastPaint >= 24 || now >= deadline) {
+        const text = advanceTyping(
+          target.current.text,
+          shown.current.length,
+          now - lastPaint,
+          deadline - lastPaint,
+        );
+        lastPaint = now;
+        publish(text);
+        if (text === target.current.text) {
+          frame.current = null;
+          return;
+        }
       }
+      frame.current = requestAnimationFrame(paint);
+    };
+    frame.current = requestAnimationFrame(paint);
+  }, [messageId, sourceText]);
 
-      const remaining = target.length - current.length;
-      if (remaining <= 0) {
-        setIsAnimating(false);
-        stopTimer();
-        return;
-      }
+  useLayoutEffect(
+    () => () => {
+      if (frame.current !== null) cancelAnimationFrame(frame.current);
+      frame.current = null;
+    },
+    [],
+  );
 
-      const step = Math.max(1, Math.ceil(remaining / SYNTHETIC_ASSISTANT_STREAM_MAX_FRAMES));
-      const nextText = target.slice(0, current.length + step);
-      displayedTextRef.current = nextText;
-      setDisplayedText(nextText);
-    }, SYNTHETIC_ASSISTANT_STREAM_FRAME_MS);
-  }, [messageId, sourceText, stopTimer]);
-
-  return { displayedText, isAnimating };
+  const displayedText = display.messageId === messageId ? display.text : sourceText;
+  return { displayedText, isAnimating: displayedText !== sourceText };
 }
 
 function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {

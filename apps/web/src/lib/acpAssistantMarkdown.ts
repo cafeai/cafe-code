@@ -18,6 +18,21 @@ const MAX_TOOL_ENTRIES_BETWEEN_FRAGMENTS = 64;
 const MAX_MARKDOWN_REPAIR_FRAGMENTS = 4;
 const ACP_SEGMENT_ID =
   /^(assistant:assistant:[^\r\n]{1,1024}:runtime:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}:segment:)(0|[1-9][0-9]{0,14})$/u;
+/**
+ * An append can change row membership only if there is a consecutive ACP
+ * fragment to join across a tool seam. A single Gemini segment is as cheap
+ * as a normal assistant message. The full parser still decides every join.
+ */
+export function hasAcpMarkdownNeighbor(
+  id: string,
+  positions: ReadonlyMap<string, number>,
+): boolean {
+  const match = ACP_SEGMENT_ID.exec(id);
+  if (!match) return false;
+  const index = Number(match[2]);
+  return positions.has(match[1]! + (index - 1)) || positions.has(match[1]! + (index + 1));
+}
+
 const INLINE_DELIMITED_TYPES = new Set([
   "delete",
   "emphasis",

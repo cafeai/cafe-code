@@ -68,15 +68,14 @@ function capturePresenceRevision(
 }
 
 function useStableTurnIds(turnIds: ReadonlyArray<TurnId>): ReadonlyArray<TurnId> {
-  const stableRef = useRef<ReadonlyArray<TurnId>>([]);
-  const previous = stableRef.current;
+  const [stable, setStable] = useState(turnIds);
   if (
-    previous.length !== turnIds.length ||
-    previous.some((turnId, index) => turnId !== turnIds[index])
-  ) {
-    stableRef.current = turnIds;
-  }
-  return stableRef.current;
+    stable === turnIds ||
+    (stable.length === turnIds.length && stable.every((turnId, index) => turnId === turnIds[index]))
+  )
+    return stable;
+  setStable(turnIds);
+  return turnIds;
 }
 
 export function useHistoricalWorkLogPresence(input: {
@@ -125,9 +124,13 @@ export function useHistoricalWorkLogPresence(input: {
     [input.historyRevision, input.summaries],
   );
   const snapshotPositiveIds = useStableTurnIds(
-    [...(input.summaries?.values() ?? [])]
-      .filter((summary) => summary.snapshotEntryCount > 0 || summary.previewEntries.length > 0)
-      .map((summary) => summary.turnId),
+    useMemo(
+      () =>
+        [...(input.summaries?.values() ?? [])]
+          .filter((summary) => summary.snapshotEntryCount > 0 || summary.previewEntries.length > 0)
+          .map((summary) => summary.turnId),
+      [input.summaries],
+    ),
   );
   useEffect(() => {
     if (snapshotPositiveIds.length === 0 || metadataRef.current.scopeKey !== scopeKey) return;
@@ -195,8 +198,9 @@ export function useHistoricalWorkLogPresence(input: {
   );
   // A witness may change while the same candidate id is in flight. Its old
   // negative must be cancelled and retried, not stranded behind stable ids.
-  const candidateRevision = JSON.stringify(
-    presenceCandidates.map((turnId) => [turnId, revisionForTurn(turnId)]),
+  const candidateRevision = useMemo(
+    () => JSON.stringify(presenceCandidates.map((turnId) => [turnId, revisionForTurn(turnId)])),
+    [presenceCandidates, revisionForTurn],
   );
 
   useEffect(() => {

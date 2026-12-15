@@ -70,6 +70,7 @@ import {
   type TouchEvent as ReactTouchEvent,
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { hasAcpMarkdownNeighbor } from "../lib/acpAssistantMarkdown";
 import { supportsStandaloneChats } from "../lib/standaloneChats";
 import { readWorkspaceEnvironmentDescriptor } from "../environments/workspace";
 import {
@@ -3071,8 +3072,26 @@ export default function ChatView(props: ChatViewProps) {
       }
     };
   }, [attachmentPreviewHandoffByMessageId, clearAttachmentPreviewHandoff, serverMessages]);
+  // Only an existing assistant's text can differ from this layout. Historical
+  // work, turn membership, failed user rows and slot boundaries do not depend
+  // on those bytes. Keep the canonical thread for every non-layout consumer.
+  const timelineWindow = useStore((state) =>
+    routeKind === "server"
+      ? state.environmentStateById[environmentId]?.messageWindowByThreadId[threadId]
+      : undefined,
+  );
+  const layoutMessages = timelineWindow?.base ?? serverMessages;
+  // Hidden mounted panes do not need interim Markdown paints. Their complete
+  // text stays in the store and is immediately available on reveal. Control
+  // events, terminal replacements and all send/steer receipts stay live.
+  const liveMessage = pane.visible ? timelineWindow?.live : null;
+  const reflowAcp = Boolean(
+    liveMessage &&
+    timelineWindow &&
+    hasAcpMarkdownNeighbor(liveMessage.id, timelineWindow.positions),
+  );
   const timelineMessages = useMemo(() => {
-    const messages = serverMessages ?? [];
+    const messages = layoutMessages ?? [];
     const serverMessagesWithPreviewHandoff =
       Object.keys(attachmentPreviewHandoffByMessageId).length === 0
         ? messages
@@ -3139,7 +3158,7 @@ export default function ChatView(props: ChatViewProps) {
     }
     return [...serverMessagesWithPreviewHandoff, ...pendingMessages];
   }, [
-    serverMessages,
+    layoutMessages,
     attachmentPreviewHandoffByMessageId,
     optimisticUserMessages,
     optimisticOwner,
@@ -3155,6 +3174,7 @@ export default function ChatView(props: ChatViewProps) {
       uiPresentation.deriveHistoricalWorkLogSummaries({
         messages: timelineMessages,
         activities: threadActivities,
+        currentTurnEntries: workLogEntries,
         latestTurnId: activeLatestTurn?.turnId ?? null,
         runtimeSession: subagentRuntimeSession,
       }),
@@ -3162,6 +3182,7 @@ export default function ChatView(props: ChatViewProps) {
       activeLatestTurn?.turnId,
       threadActivities,
       timelineMessages,
+      workLogEntries,
       subagentRuntimeSession,
       uiPresentation,
     ],
@@ -3178,10 +3199,20 @@ export default function ChatView(props: ChatViewProps) {
     pane.visible && pendingApprovals.length === 0 && pendingUserInputs.length === 0,
     pane.active,
   );
+  // Consecutive ACP segments can become one Markdown block as text
+  // arrives. Reconsider their placement without folding old tool logs.
+  const acpMessage = reflowAcp ? liveMessage : null;
+  const positions = timelineWindow?.positions;
+  const entryMessages = useMemo(() => {
+    const index = acpMessage && positions?.get(acpMessage.id);
+    return acpMessage && index != null
+      ? timelineMessages.with(index, acpMessage)
+      : timelineMessages;
+  }, [timelineMessages, acpMessage, positions]);
   const timelineEntries = useMemo(
     () =>
       deriveTimelineEntries(
-        timelineMessages,
+        entryMessages,
         activeThread?.proposedPlans ?? [],
         [...workLogEntries, ...subagentEntries],
         visualizations.entries,
@@ -3189,7 +3220,7 @@ export default function ChatView(props: ChatViewProps) {
       ),
     [
       activeThread?.proposedPlans,
-      timelineMessages,
+      entryMessages,
       workLogEntries,
       subagentEntries,
       visualizations.entries,
@@ -3214,7 +3245,7 @@ export default function ChatView(props: ChatViewProps) {
   }, [turnDiffSummaries]);
   const revertTurnCountByUserMessageId = useMemo(() => {
     const byUserMessageId = new Map<MessageId, number>();
-    if (!activeThread || !canRevertThreadProvider) return byUserMessageId;
+    if (!activeThreadId || !canRevertThreadProvider) return byUserMessageId;
     for (let index = 0; index < timelineEntries.length; index += 1) {
       const entry = timelineEntries[index];
       if (!entry || entry.kind !== "message" || entry.message.role !== "user") {
@@ -3253,7 +3284,7 @@ export default function ChatView(props: ChatViewProps) {
 
     return byUserMessageId;
   }, [
-    activeThread,
+    activeThreadId,
     canRevertThreadProvider,
     inferredCheckpointTurnCountByTurnId,
     timelineEntries,
@@ -10925,6 +10956,7 @@ export default function ChatView(props: ChatViewProps) {
               activeTurnStartedAt={activeWorkStartedAt}
               listRef={legendListRef}
               timelineEntries={timelineEntries}
+              streamingMessage={reflowAcp ? null : liveMessage}
               historicalWorkLogSummariesByTurnId={historicalWorkLogSummariesByTurnId}
               historyRevision={activeLatestTurn?.turnId ?? ""}
               completionDividerAfterEntryId={completionDividerAfterEntryId}

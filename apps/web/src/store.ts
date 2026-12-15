@@ -53,6 +53,14 @@ import {
 } from "./types";
 import { resolveEnvironmentHttpUrl } from "./environments/runtime";
 import { sanitizeThreadErrorMessage } from "./rpc/transportError";
+import {
+  createMessageWindow,
+  MAX_THREAD_MESSAGES,
+  replaceWindowMessage,
+  upsertWindowMessage,
+  windowMessageById,
+  type MessageWindow,
+} from "./messageWindow";
 import { getThreadFromEnvironmentState } from "./threadDerivation";
 import { readTurnConfiguration } from "./turnConfiguration";
 import { readWorkflowTaskPresentation } from "./workflowTaskActivity";
@@ -103,8 +111,7 @@ export interface EnvironmentState {
   // (writeThreadState / syncServerThreadDetail).  The shell stream never
   // touches these.
   // ---------------------------------------------------------------------------
-  messageIdsByThreadId: Record<ThreadId, MessageId[]>;
-  messageByThreadId: Record<ThreadId, Record<MessageId, ChatMessage>>;
+  messageWindowByThreadId: Record<ThreadId, MessageWindow>;
   activityIdsByThreadId: Record<ThreadId, string[]>;
   activityByThreadId: Record<ThreadId, Record<string, OrchestrationThreadActivity>>;
   /** Detail-only display omission; absence on a legacy snapshot stays unknown. */
@@ -150,8 +157,7 @@ const initialEnvironmentState: EnvironmentState = {
   codexPostTurnPolicySequenceByThreadId: {},
   threadSessionById: {},
   threadTurnStateById: {},
-  messageIdsByThreadId: {},
-  messageByThreadId: {},
+  messageWindowByThreadId: {},
   activityIdsByThreadId: {},
   activityByThreadId: {},
   pendingRequestRetentionTruncatedByThreadId: {},
@@ -168,11 +174,9 @@ const initialState: AppState = {
   environmentStateById: {},
 };
 
-const MAX_THREAD_MESSAGES = 2_000;
 const MAX_THREAD_CHECKPOINTS = 500;
 const MAX_THREAD_PROPOSED_PLANS = 200;
 const MAX_THREAD_ACTIVITIES = THREAD_DETAIL_ACTIVITY_WINDOW_LIMIT;
-const EMPTY_MESSAGE_IDS: MessageId[] = [];
 const EMPTY_THREAD_IDS: ThreadId[] = [];
 
 function arraysEqual<T>(left: readonly T[], right: readonly T[]): boolean {
@@ -754,18 +758,6 @@ function removeId<T extends string>(ids: readonly T[], id: T): T[] {
   return ids.filter((value) => value !== id);
 }
 
-function buildMessageSlice(thread: Thread): {
-  ids: MessageId[];
-  byId: Record<MessageId, ChatMessage>;
-} {
-  return {
-    ids: thread.messages.map((message) => message.id),
-    byId: Object.fromEntries(
-      thread.messages.map((message) => [message.id, message] as const),
-    ) as Record<MessageId, ChatMessage>,
-  };
-}
-
 function buildActivitySlice(thread: Thread): {
   ids: string[];
   byId: Record<string, OrchestrationThreadActivity>;
@@ -1021,16 +1013,11 @@ function writeThreadState(
   }
 
   if (previousThread?.messages !== nextThread.messages) {
-    const nextMessageSlice = buildMessageSlice(nextThread);
     nextState = {
       ...nextState,
-      messageIdsByThreadId: {
-        ...nextState.messageIdsByThreadId,
-        [nextThread.id]: nextMessageSlice.ids,
-      },
-      messageByThreadId: {
-        ...nextState.messageByThreadId,
-        [nextThread.id]: nextMessageSlice.byId,
+      messageWindowByThreadId: {
+        ...nextState.messageWindowByThreadId,
+        [nextThread.id]: createMessageWindow(nextThread.messages),
       },
     };
   }
@@ -1282,8 +1269,8 @@ function removeThreadState(state: EnvironmentState, threadId: ThreadId): Environ
     state.codexPostTurnPolicySequenceByThreadId ?? {};
   const { [threadId]: _removedSession, ...threadSessionById } = state.threadSessionById;
   const { [threadId]: _removedTurnState, ...threadTurnStateById } = state.threadTurnStateById;
-  const { [threadId]: _removedMessageIds, ...messageIdsByThreadId } = state.messageIdsByThreadId;
-  const { [threadId]: _removedMessages, ...messageByThreadId } = state.messageByThreadId;
+  const { [threadId]: _removedMessages, ...messageWindowByThreadId } =
+    state.messageWindowByThreadId;
   const { [threadId]: _removedActivityIds, ...activityIdsByThreadId } = state.activityIdsByThreadId;
   const { [threadId]: _removedActivities, ...activityByThreadId } = state.activityByThreadId;
   const {
@@ -1315,8 +1302,7 @@ function removeThreadState(state: EnvironmentState, threadId: ThreadId): Environ
     codexPostTurnPolicySequenceByThreadId,
     threadSessionById,
     threadTurnStateById,
-    messageIdsByThreadId,
-    messageByThreadId,
+    messageWindowByThreadId,
     activityIdsByThreadId,
     activityByThreadId,
     pendingRequestRetentionTruncatedByThreadId,
@@ -1861,77 +1847,16 @@ function updateThreadState(
   );
 }
 
-function mergeThreadMessage(previous: ChatMessage, incoming: ChatMessage): ChatMessage {
-  const next: ChatMessage = {
-    ...previous,
-    text: incoming.streaming
-      ? `${previous.text}${incoming.text}`
-      : incoming.text.length > 0
-        ? incoming.text
-        : previous.text,
-    streaming: incoming.streaming,
-    ...(incoming.turnId !== undefined ? { turnId: incoming.turnId } : {}),
-    ...(incoming.attachments !== undefined ? { attachments: incoming.attachments } : {}),
-  };
-
-  if (incoming.streaming) {
-    if (previous.completedAt !== undefined) {
-      next.completedAt = previous.completedAt;
-    } else {
-      delete next.completedAt;
-    }
-    return next;
-  }
-
-  if (incoming.completedAt !== undefined) {
-    next.completedAt = incoming.completedAt;
-  }
-  return next;
-}
-
 function upsertThreadMessageSlice(
   state: EnvironmentState,
   threadId: ThreadId,
   message: ChatMessage,
 ): EnvironmentState {
-  const previousById: Record<MessageId, ChatMessage> = state.messageByThreadId[threadId] ?? {};
-  const previousIds = state.messageIdsByThreadId[threadId] ?? EMPTY_MESSAGE_IDS;
-  const previousMessage = previousById[message.id];
-  const nextMessage = previousMessage ? mergeThreadMessage(previousMessage, message) : message;
-
-  if (previousMessage === nextMessage) {
-    return state;
-  }
-
-  const nextById: Record<MessageId, ChatMessage> = {
-    ...previousById,
-    [message.id]: nextMessage,
-  };
-  let nextIds = previousIds;
-
-  if (!previousMessage) {
-    nextIds = [...previousIds, message.id];
-    const overflowCount = Math.max(0, nextIds.length - MAX_THREAD_MESSAGES);
-    if (overflowCount > 0) {
-      for (const removedId of nextIds.slice(0, overflowCount)) {
-        delete nextById[removedId];
-      }
-      nextIds = nextIds.slice(overflowCount);
-    }
-  }
-
   return {
     ...state,
-    messageIdsByThreadId:
-      nextIds === previousIds
-        ? state.messageIdsByThreadId
-        : {
-            ...state.messageIdsByThreadId,
-            [threadId]: nextIds,
-          },
-    messageByThreadId: {
-      ...state.messageByThreadId,
-      [threadId]: nextById,
+    messageWindowByThreadId: {
+      ...state.messageWindowByThreadId,
+      [threadId]: upsertWindowMessage(state.messageWindowByThreadId[threadId], message),
     },
   };
 }
@@ -2100,11 +2025,9 @@ function applyThreadMessageAssistantRepairAppliedEvent(
   state: EnvironmentState,
   event: Extract<OrchestrationEvent, { type: "thread.message.assistant-repair-applied" }>,
 ): EnvironmentState {
-  const previousById = state.messageByThreadId[event.payload.threadId] ?? {};
-  const previousMessage = previousById[event.payload.messageId];
-  if (!previousMessage || previousMessage.role !== "assistant") {
-    return state;
-  }
+  const window = state.messageWindowByThreadId[event.payload.threadId];
+  const previousMessage = windowMessageById(window, event.payload.messageId);
+  if (!window || previousMessage?.role !== "assistant") return state;
 
   const nextMessage: ChatMessage = {
     ...previousMessage,
@@ -2116,12 +2039,9 @@ function applyThreadMessageAssistantRepairAppliedEvent(
 
   const nextState: EnvironmentState = {
     ...state,
-    messageByThreadId: {
-      ...state.messageByThreadId,
-      [event.payload.threadId]: {
-        ...previousById,
-        [event.payload.messageId]: nextMessage,
-      },
+    messageWindowByThreadId: {
+      ...state.messageWindowByThreadId,
+      [event.payload.threadId]: replaceWindowMessage(window, nextMessage),
     },
   };
 
@@ -2219,8 +2139,7 @@ function syncEnvironmentShellSnapshot(
       state.sidebarThreadSummaryById,
       newerOmittedIds,
     ),
-    messageIdsByThreadId: retainThreadScopedRecord(state.messageIdsByThreadId, nextThreadIds),
-    messageByThreadId: retainThreadScopedRecord(state.messageByThreadId, nextThreadIds),
+    messageWindowByThreadId: retainThreadScopedRecord(state.messageWindowByThreadId, nextThreadIds),
     activityIdsByThreadId: retainThreadScopedRecord(state.activityIdsByThreadId, nextThreadIds),
     activityByThreadId: retainThreadScopedRecord(state.activityByThreadId, nextThreadIds),
     pendingRequestRetentionTruncatedByThreadId: retainThreadScopedRecord(
@@ -2313,7 +2232,7 @@ export function syncServerThreadDetail(
  * Releases detail-only slices for an idle thread once its detail subscription
  * is disposed, while keeping the shell, sidebar summary, session, and turn
  * state intact so navigation, badges, and unread indicators continue working.
- * Removing `messageIdsByThreadId[threadId]` resets `selectThreadDetailHydratedByRef`
+ * Removing `messageWindowByThreadId[threadId]` resets `selectThreadDetailHydratedByRef`
  * to `false` so reopening the thread hydrates cleanly from a fresh snapshot.
  */
 export function evictServerThreadDetail(
@@ -2327,8 +2246,7 @@ export function evictServerThreadDetail(
   }
 
   const hasDetail =
-    Object.hasOwn(environmentState.messageIdsByThreadId, threadId) ||
-    Object.hasOwn(environmentState.messageByThreadId, threadId) ||
+    Object.hasOwn(environmentState.messageWindowByThreadId, threadId) ||
     Object.hasOwn(environmentState.activityIdsByThreadId, threadId) ||
     Object.hasOwn(environmentState.activityByThreadId, threadId) ||
     (environmentState.pendingRequestRetentionTruncatedByThreadId !== undefined &&
@@ -2344,9 +2262,8 @@ export function evictServerThreadDetail(
     return state;
   }
 
-  const { [threadId]: _removedMessageIds, ...messageIdsByThreadId } =
-    environmentState.messageIdsByThreadId;
-  const { [threadId]: _removedMessages, ...messageByThreadId } = environmentState.messageByThreadId;
+  const { [threadId]: _removedMessages, ...messageWindowByThreadId } =
+    environmentState.messageWindowByThreadId;
   const { [threadId]: _removedActivityIds, ...activityIdsByThreadId } =
     environmentState.activityIdsByThreadId;
   const { [threadId]: _removedActivities, ...activityByThreadId } =
@@ -2378,8 +2295,7 @@ export function evictServerThreadDetail(
 
   return commitEnvironmentState(state, environmentId, {
     ...environmentState,
-    messageIdsByThreadId,
-    messageByThreadId,
+    messageWindowByThreadId,
     activityIdsByThreadId,
     activityByThreadId,
     ...(pendingRequestRetentionTruncatedByThreadId !== undefined
@@ -2390,6 +2306,71 @@ export function evictServerThreadDetail(
     proposedPlanByThreadId,
     turnDiffIdsByThreadId,
     turnDiffSummaryByThreadId,
+  });
+}
+
+type ActivityAppend = Extract<OrchestrationEvent, { type: "thread.activity-appended" }>;
+
+function isToolAppend(event: OrchestrationEvent): event is ActivityAppend {
+  if (event.type !== "thread.activity-appended") return false;
+  const { kind } = event.payload.activity;
+  return kind === "tool.started" || kind === "tool.updated" || kind === "tool.completed";
+}
+
+/** A batch is either a single event of any kind or a consecutive run of
+ * distinct, new, ordered tool rows. Adding only ordinary tail rows can only
+ * shrink the retained ordinary prefix. No request, receipt, task or policy
+ * can change owner inside such a run. Replacements and controls must observe
+ * the exact intermediate eviction boundary, so always split before them. */
+function appendThreadActivities(
+  state: EnvironmentState,
+  events: readonly ActivityAppend[],
+): EnvironmentState {
+  const last = events[events.length - 1]!;
+  return updateThreadState(state, last.payload.threadId, (thread) => {
+    const activities = thread.activities.slice();
+    let latestTurn = thread.latestTurn;
+    for (const event of events) {
+      // The outer sequence is durable across provider restarts. The retention
+      // pass keys by id (last occurrence wins) before sorting by this order.
+      activities.push({ ...event.payload.activity, sequence: event.sequence });
+      latestTurn =
+        // Accepted settings are presentation metadata, not a model execution
+        // edge. Their late durable append must not inflate generation time,
+        // completion labels or terminal lifecycle state after a fast turn.
+        event.payload.activity.turnId !== null &&
+        latestTurn?.turnId === event.payload.activity.turnId &&
+        latestTurnStateIsTerminal(latestTurn.state) &&
+        !isTerminalClockBookkeeping(event, latestTurn.state)
+          ? buildLatestTurn({
+              previous: latestTurn,
+              turnId: latestTurn.turnId,
+              state: latestTurn.state,
+              requestedAt: latestTurn.requestedAt,
+              startedAt: latestTurn.startedAt,
+              completedAt: maxIso(latestTurn.completedAt, event.payload.activity.createdAt),
+              assistantMessageId: latestTurn.assistantMessageId,
+              sourceProposedPlan: thread.pendingSourceProposedPlan,
+            })
+          : latestTurn;
+    }
+    const retained = retainThreadActivityWindow(
+      activities,
+      latestTurn?.turnId ?? last.payload.activity.turnId,
+      thread.session,
+    );
+    return {
+      ...thread,
+      activities: retained.activities,
+      // Once a snapshot/earlier live update omitted requests, the retained
+      // subset cannot prove that the omitted callbacks settled. Only a
+      // fresh authoritative detail snapshot may clear that display flag.
+      pendingRequestRetentionTruncated: retained.pendingRequestRetentionTruncated
+        ? true
+        : thread.pendingRequestRetentionTruncated,
+      latestTurn,
+      updatedAt: last.occurredAt,
+    };
   });
 }
 
@@ -3108,59 +3089,7 @@ function applyEnvironmentOrchestrationEvent(
       });
 
     case "thread.activity-appended":
-      return updateThreadState(state, event.payload.threadId, (thread) => {
-        // The enclosing orchestration event is the canonical durable order for
-        // every append. A nested activity sequence can be absent or belong to
-        // a provider/session-local namespace which resets after resume. Always
-        // project the aggregate sequence so equal-millisecond lifecycle edges
-        // cannot fall back to opaque ids or disagree after reconnect.
-        const appendedActivity: OrchestrationThreadActivity = {
-          ...event.payload.activity,
-          sequence: event.sequence,
-        };
-        const retained = retainThreadActivityWindow(
-          [
-            ...thread.activities.filter((activity) => activity.id !== appendedActivity.id),
-            appendedActivity,
-          ],
-          thread.latestTurn?.turnId ?? appendedActivity.turnId,
-          thread.session,
-        );
-        const latestTurn =
-          // Accepted settings are presentation metadata, not a model execution
-          // edge. Their late durable append must not inflate generation time,
-          // completion labels or terminal lifecycle state after a fast turn.
-          event.payload.activity.turnId !== null &&
-          thread.latestTurn?.turnId === event.payload.activity.turnId &&
-          latestTurnStateIsTerminal(thread.latestTurn.state) &&
-          !isTerminalClockBookkeeping(event, thread.latestTurn.state)
-            ? buildLatestTurn({
-                previous: thread.latestTurn,
-                turnId: thread.latestTurn.turnId,
-                state: thread.latestTurn.state,
-                requestedAt: thread.latestTurn.requestedAt,
-                startedAt: thread.latestTurn.startedAt,
-                completedAt: maxIso(
-                  thread.latestTurn.completedAt,
-                  event.payload.activity.createdAt,
-                ),
-                assistantMessageId: thread.latestTurn.assistantMessageId,
-                sourceProposedPlan: thread.pendingSourceProposedPlan,
-              })
-            : thread.latestTurn;
-        return {
-          ...thread,
-          activities: retained.activities,
-          // Once a snapshot/earlier live update omitted requests, the retained
-          // subset cannot prove that the omitted callbacks settled. Only a
-          // fresh authoritative detail snapshot may clear that display flag.
-          pendingRequestRetentionTruncated: retained.pendingRequestRetentionTruncated
-            ? true
-            : thread.pendingRequestRetentionTruncated,
-          latestTurn,
-          updatedAt: event.occurredAt,
-        };
-      });
+      return appendThreadActivities(state, [event]);
 
     case "thread.follow-up-enqueued":
       return updateThreadState(state, event.payload.threadId, (thread) => {
@@ -3438,10 +3367,46 @@ export function applyOrchestrationEvents(
     return state;
   }
   const currentEnvironmentState = getStoredEnvironmentState(state, environmentId);
-  const nextEnvironmentState = events.reduce(
-    (nextState, event) => applyEnvironmentOrchestrationEvent(nextState, event, environmentId),
-    currentEnvironmentState,
-  );
+  let nextEnvironmentState = currentEnvironmentState;
+  for (let index = 0; index < events.length; index++) {
+    const first = events[index]!;
+    if (isToolAppend(first) && index + 1 < events.length && isToolAppend(events[index + 1]!)) {
+      const { threadId, activity } = first.payload;
+      const existing = nextEnvironmentState.activityByThreadId[threadId];
+      const seen = new Set<string>();
+      const burst: ActivityAppend[] = [];
+      // Bound transient storage even for a large reconnect backlog. A repeated
+      // id can replace an exception retained outside the ordinary tail.
+      for (
+        let cursor = index;
+        cursor < events.length && burst.length < MAX_THREAD_ACTIVITIES;
+        cursor++
+      ) {
+        const next = events[cursor]!;
+        if (
+          !isToolAppend(next) ||
+          next.payload.threadId !== threadId ||
+          next.payload.activity.turnId !== activity.turnId ||
+          (cursor > index && next.sequence <= events[cursor - 1]!.sequence)
+        )
+          break;
+        const id = next.payload.activity.id;
+        if (seen.has(id) || (existing && Object.hasOwn(existing, id))) break;
+        seen.add(id);
+        burst.push(next);
+      }
+      if (burst.length > 1) {
+        nextEnvironmentState = appendThreadActivities(nextEnvironmentState, burst);
+        index += burst.length - 1;
+        continue;
+      }
+    }
+    nextEnvironmentState = applyEnvironmentOrchestrationEvent(
+      nextEnvironmentState,
+      first,
+      environmentId,
+    );
+  }
   return commitEnvironmentState(state, environmentId, nextEnvironmentState);
 }
 
@@ -3640,7 +3605,7 @@ export function selectSnoozedUserInputRequestIds(
  * Reports whether the per-thread detail stream has materialized its first
  * complete snapshot for this thread.
  *
- * The shell stream deliberately never writes `messageIdsByThreadId`, while
+ * The shell stream deliberately never writes `messageWindowByThreadId`, while
  * `writeThreadState` always materializes that entry for a detail snapshot,
  * including a conclusively empty one. Checking property ownership therefore
  * distinguishes "history is still loading" from "this thread has no
@@ -3655,7 +3620,7 @@ export function selectThreadDetailHydratedByRef(
   }
 
   const environmentState = selectEnvironmentState(state, ref.environmentId);
-  return Object.hasOwn(environmentState.messageIdsByThreadId, ref.threadId);
+  return Object.hasOwn(environmentState.messageWindowByThreadId, ref.threadId);
 }
 
 export function selectSidebarThreadSummaryByRef(

@@ -1,3 +1,4 @@
+import { hasAcpMarkdownNeighbor } from "../../lib/acpAssistantMarkdown";
 import { describe, expect, it } from "vitest";
 import {
   EventId,
@@ -14,6 +15,7 @@ import {
 } from "../../session-logic";
 import {
   computeStableMessagesTimelineRows,
+  withStreamingMessage,
   computeMessageDurationStart,
   deriveHistoricalWorkLogDisplayState,
   deriveMessagesTimelineRows,
@@ -59,6 +61,23 @@ describe("saved ACP Markdown fragments", () => {
       revertTurnCountByUserMessageId: new Map(),
       ...options,
     });
+
+  it("patches only the active assistant while preserving the positioned work and original snapshot", () => {
+    const current = { ...assistant(2, "so"), streaming: true };
+    const messages = [assistant(1, "done"), current];
+    const rows = deriveRows(messages, [tool(1)]);
+    const indices = new Map(rows.map((row, index) => [row.id, index]));
+    const live = { ...current, text: "so far" };
+    const next = withStreamingMessage(rows, indices, live);
+    expect(next).toEqual(deriveRows([messages[0]!, live], [tool(1)]));
+    expect(next[0]).toBe(rows[0]);
+    expect(next[1]).toBe(rows[1]);
+    expect(rows.at(-1)).toMatchObject({ message: { text: "so" } });
+    expect(withStreamingMessage(rows, indices, { ...live, turnId: null })).toBe(rows);
+    expect(withStreamingMessage(rows, indices, { ...live, streaming: false })).toBe(rows);
+    expect(hasAcpMarkdownNeighbor(current.id, indices)).toBe(true);
+    expect(hasAcpMarkdownNeighbor(current.id, new Map([[current.id, 0]]))).toBe(false);
+  });
 
   it("repairs a link across multiple tool boundaries while preserving the canonical fork target and completion", () => {
     const fragments = [

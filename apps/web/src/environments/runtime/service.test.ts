@@ -143,6 +143,46 @@ describe("coalesceOrchestrationUiEvents", () => {
   const turnId = TurnId.make("turn-1");
   const messageId = MessageId.make("assistant-1");
 
+  const delta = (n: number, chat = threadId, turn = turnId, streaming = true) =>
+    makeThreadMessageEvent(n, {
+      threadId: chat,
+      messageId,
+      role: "assistant",
+      text: String(n),
+      turnId: turn,
+      streaming,
+      createdAt: "2026-05-27T00:00:01.000Z",
+      updatedAt: "2026-05-27T00:00:02.000Z",
+    });
+
+  it("collapses interleaved appends per chat in last-sequence order without touching source events", () => {
+    const other = ThreadId.make("background");
+    const input = [delta(1), delta(2, other), delta(3), delta(4, other), delta(5)];
+    const result = selectThreadMessageEvents(coalesceOrchestrationUiEvents(input));
+    expect(result.map((e) => [e.sequence, e.payload.threadId, e.payload.text])).toEqual([
+      [4, other, "24"],
+      [5, threadId, "135"],
+    ]);
+    expect(input.map((e) => e.payload.text)).toEqual(["1", "2", "3", "4", "5"]);
+  });
+
+  it("splits on completion, ownership changes, nonmonotone clocks and non-assistant input", () => {
+    const other = ThreadId.make("elsewhere");
+    const user = delta(6);
+    const input = [
+      delta(1),
+      delta(2, other, turnId, false),
+      delta(3),
+      delta(4, threadId, TurnId.make("other-turn")),
+      delta(5),
+      { ...user, payload: { ...user.payload, role: "user" as const } },
+      delta(7),
+      delta(6),
+      { ...delta(8), payload: { ...delta(8).payload, updatedAt: "2026-05-27T00:00:01.000Z" } },
+    ];
+    expect(coalesceOrchestrationUiEvents(input)).toEqual(input);
+  });
+
   it("coalesces adjacent streaming deltas for the same message", () => {
     const coalesced = coalesceOrchestrationUiEvents([
       makeThreadMessageEvent(1, {

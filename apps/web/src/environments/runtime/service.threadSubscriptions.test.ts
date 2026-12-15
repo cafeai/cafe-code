@@ -1,3 +1,4 @@
+import { windowMessageById } from "../../messageWindow";
 import { QueryClient } from "@tanstack/react-query";
 import {
   EnvironmentId,
@@ -569,7 +570,7 @@ describe("retainThreadDetailSubscription", () => {
       }),
     });
     expect(
-      useStore.getState().environmentStateById[environmentId]?.messageIdsByThreadId[threadId],
+      useStore.getState().environmentStateById[environmentId]?.messageWindowByThreadId[threadId],
     ).toBe(undefined);
 
     for (const chunk of chunks.slice(1)) {
@@ -577,9 +578,12 @@ describe("retainThreadDetailSubscription", () => {
     }
     await vi.waitFor(() => {
       expect(
-        useStore.getState().environmentStateById[environmentId]?.messageByThreadId[threadId]?.[
-          messageId
-        ]?.text,
+        windowMessageById(
+          useStore.getState().environmentStateById[environmentId]?.messageWindowByThreadId[
+            threadId
+          ],
+          messageId,
+        )?.text,
       ).toBe(largeText);
     });
     await vi.runOnlyPendingTimersAsync();
@@ -587,9 +591,10 @@ describe("retainThreadDetailSubscription", () => {
       useStore.getState().environmentStateById[environmentId]?.threadSessionById[threadId]?.status,
     ).toBe("ready");
     expect(
-      useStore.getState().environmentStateById[environmentId]?.messageByThreadId[threadId]?.[
-        messageId
-      ]?.text,
+      windowMessageById(
+        useStore.getState().environmentStateById[environmentId]?.messageWindowByThreadId[threadId],
+        messageId,
+      )?.text,
     ).toBe(largeText);
 
     release();
@@ -1077,9 +1082,10 @@ describe("retainThreadDetailSubscription", () => {
     });
     expect(selectThreadDetailHydratedByRef(useStore.getState(), ref)).toBe(true);
     expect(
-      useStore.getState().environmentStateById[environmentId]?.messageByThreadId[threadId]?.[
-        messageId
-      ]?.text,
+      windowMessageById(
+        useStore.getState().environmentStateById[environmentId]?.messageWindowByThreadId[threadId],
+        messageId,
+      )?.text,
     ).toBe("Retained history");
 
     releaseSecond();
@@ -1208,9 +1214,10 @@ describe("retainThreadDetailSubscription", () => {
     });
     expect(selectThreadDetailHydratedByRef(useStore.getState(), victimRef)).toBe(true);
     expect(
-      useStore.getState().environmentStateById[environmentId]?.messageByThreadId[victimId]?.[
-        messageId
-      ]?.text,
+      windowMessageById(
+        useStore.getState().environmentStateById[environmentId]?.messageWindowByThreadId[victimId],
+        messageId,
+      )?.text,
     ).toBe("Rehydrated at same sequence");
 
     releaseVictimReopen();
