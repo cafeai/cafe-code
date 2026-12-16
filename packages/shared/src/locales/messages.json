@@ -594,9 +594,13 @@
       "apps/web/src/components/settings/settingsSearchIndex.ts:826"
     ]
   },
+  "Activity totals": {
+    "message": "Activity totals",
+    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:104"]
+  },
   "Activity · last 90 days": {
     "message": "Activity · last 90 days",
-    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:73"]
+    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:85"]
   },
   "Actor": {
     "message": "Actor",
@@ -873,6 +877,10 @@
   "All three commits match the checkout.": {
     "message": "All three commits match the checkout.",
     "locations": ["apps/web/src/components/sidebar/SidebarDevBadge.tsx:80"]
+  },
+  "All time": {
+    "message": "All time",
+    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:81"]
   },
   "All work ": {
     "message": "All work ",
@@ -4686,7 +4694,7 @@
   },
   "Daily activity": {
     "message": "Daily activity",
-    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:74"]
+    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:86"]
   },
   "Daily cost": {
     "message": "Daily cost",
@@ -5468,7 +5476,7 @@
   },
   "Each line is scaled to its own peak.": {
     "message": "Each line is scaled to its own peak.",
-    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:221"]
+    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:283"]
   },
   "Earlier work<slot1></slot1>": {
     "message": "Earlier work<slot1></slot1>",
@@ -7759,6 +7767,10 @@
       "apps/web/src/components/Sidebar.tsx:297"
     ]
   },
+  "Last {days} days": {
+    "message": "Last {days} days",
+    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:82"]
+  },
   "Later": {
     "message": "Later",
     "locations": ["apps/web/src/components/chat/ClaudeDeliveryPriorityPicker.tsx:38"]
@@ -8255,7 +8267,7 @@
   },
   "Messages sent": {
     "message": "Messages sent",
-    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:62"]
+    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:66"]
   },
   "Meta": {
     "message": "Meta",
@@ -9795,7 +9807,7 @@
   },
   "Output tokens": {
     "message": "Output tokens",
-    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:64"]
+    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:68"]
   },
   "Output truncated to the retained preview.": {
     "message": "Output truncated to the retained preview.",
@@ -14146,6 +14158,10 @@
     "message": "The change was not confirmed. Refresh and review the saved schedule before trying again; no automatic retry was sent.",
     "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:495"]
   },
+  "The chart shows the last 90 days. Each line is scaled to its own peak.": {
+    "message": "The chart shows the last 90 days. Each line is scaled to its own peak.",
+    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:277"]
+  },
   "The chat changed before the message could be resent.": {
     "message": "The chat changed before the message could be resent.",
     "locations": ["apps/web/src/components/ChatView.tsx:7329"]
@@ -15105,7 +15121,7 @@
   "Time generating": {
     "message": "Time generating",
     "locations": [
-      "apps/web/src/components/atrium/AtriumActivity.tsx:63",
+      "apps/web/src/components/atrium/AtriumActivity.tsx:67",
       "apps/web/src/components/settings/UsageStatsPanel.tsx:234"
     ]
   },
@@ -15162,7 +15178,7 @@
   },
   "Today": {
     "message": "Today",
-    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:217"]
+    "locations": ["apps/web/src/components/atrium/AtriumActivity.tsx:272"]
   },
   "Toggle Developer Tools": {
     "message": "Toggle Developer Tools",

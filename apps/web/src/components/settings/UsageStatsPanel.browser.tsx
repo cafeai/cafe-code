@@ -15,7 +15,7 @@ import {
 import { rollUpCost } from "@cafecode/shared/modelPricing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 
 import { applyInterfaceScalePercent } from "../../interfaceScale";
 import {
@@ -23,7 +23,7 @@ import {
   resetUsageStatsDetailResourceForTests,
 } from "../stats/usageStatsDetailResource";
 import { UsageCostContent } from "./UsageCostSection";
-import { UsageStatsPanel } from "./UsageStatsPanel";
+import { UsageDashboard, UsageStatsPanel } from "./UsageStatsPanel";
 import {
   formatCompactTokenCount,
   formatFullTokenCount,
@@ -1025,6 +1025,39 @@ describe("UsageStatsPanel", () => {
     expect(detailPollCallbacks.size).toBe(0);
     expect(usageHarness.registryListeners.size).toBe(0);
     expect(usageHarness.snapshotListeners.size).toBe(0);
+  });
+
+  it("keeps Atrium's selected totals visible while inspecting individual days", async () => {
+    // The fixture spans each date boundary and includes lifetime usage that
+    // cannot be recovered by summing the chart's most recent ninety days.
+    mounted = await render(<UsageDashboard atrium initial={createRangeUsageDetail()} />);
+    const expectTotals = (label: keyof typeof rangeExpectations) => {
+      const expected = rangeExpectations[label];
+      const caption = requiredElement("[data-atrium-activity] figcaption");
+      expect(Array.from(caption.querySelectorAll("dd"), (item) => item.textContent)).toEqual([
+        expected.chats,
+        expected.time,
+        expected.output.toLocaleString("en-US"),
+      ]);
+    };
+    expectTotals("30 days");
+    for (const label of ["7 days", "30 days", "90 days", "All"] as const) {
+      await page.getByRole("button", { name: label, exact: true }).click();
+      expectTotals(label);
+    }
+
+    const chart = requiredElement("[data-atrium-activity]");
+    const cursor = chart.querySelector<HTMLInputElement>('input[type="range"]')!;
+    expect(cursor.max).toBe("89");
+    cursor.focus();
+    await userEvent.keyboard("{ArrowLeft}");
+    await vi.waitFor(() => expect(cursor.getAttribute("aria-valuetext")).toContain("2026-07-20"));
+    expect(chart.querySelector("time")?.dateTime).toBe("2026-07-20");
+    expect(chart.textContent).toContain("50,000");
+    expectTotals("All");
+    await page.elementLocator(chart).getByRole("button", { name: "Today" }).click();
+    await vi.waitFor(() => expect(cursor.getAttribute("aria-valuetext")).toContain("2026-07-21"));
+    expectTotals("All");
   });
 
   it("selects per-model generating time for 7/30/90/All independently of token attribution", async () => {

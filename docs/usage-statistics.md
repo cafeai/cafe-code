@@ -1,10 +1,10 @@
 # Usage statistics
 
-Last updated 2026-12-14 (JST).
+Last updated 2026-12-16 (JST).
 
 Settings → Usage has one date-range selector for its reporting statistics. The default is 30 days. Selecting 7 days, 30 days, 90 days or All updates generated tokens, messages sent, generating time, estimated USD cost, provider/model breakdowns, token composition, cache savings, cost quality and usage charts together. Activity always shows all recorded daily history, independently of this selector. Cost/Tokens changes the graph's measurement without changing the selected period. Atrium and Settings use the same dashboard and date ranges. Atrium's ambient counters remain lifetime totals.
 
-In Atrium, select **Usage** to jump directly to the report. **Back to work** returns to the task overview. The daily explorer shows messages sent, time generating and output tokens for the day under the cursor. Drag, hover or use the arrow keys to compare days. **Today** follows the server calendar again. Each line is scaled to its own peak. With **All** selected the explorer shows the most recent 90 days while the report and calendar retain all available history.
+In Atrium, select **Usage** to jump directly to the report. **Back to work** returns to the task overview. **Activity totals** shows messages sent, time generating and output tokens for the selected period, including today. Drag, hover or use the arrow keys to inspect one day on the chart while the period totals stay visible. **Today** follows the server calendar again. Each line is scaled to its own peak. With **All** selected, the totals cover all recorded usage and the chart plots the most recent 90 days.
 
 The provider filter above the report controls the work cards and running count. Cache and output on the overview cover all accounts and all recorded time. In the report, **Cost** shows the priced daily subtotal in USD. **Partial** flags incomplete coverage and **Unpriced** means the recorded tokens lack a usable price. **Tokens** shows the selected range total. On the all-time chart, dates keep their calendar spacing even across gaps in the ledger. Hovering a single recorded day reveals the value for that date.
 

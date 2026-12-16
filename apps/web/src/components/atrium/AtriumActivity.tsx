@@ -1,6 +1,6 @@
 import type { UsageStatsGetResult } from "@cafecode/contracts";
 import { uiText } from "@cafecode/shared/i18n";
-import { memo, useId, useMemo, useState } from "react";
+import { memo, useId, useMemo, useRef, useState } from "react";
 import { useUiLocale, useUiPresentation } from "~/i18n";
 import { formatGeneratingTime, formatFullTokenCount } from "../settings/usageStatsPresentation";
 import { selectUsageRange, type UsageRangeKey } from "../stats/usageRange";
@@ -22,7 +22,9 @@ export const AtriumActivity = memo(function AtriumActivity({
   const locale = useUiLocale();
   const format = useUiPresentation(presentation);
   const id = useId();
+  const cursor = useRef<HTMLInputElement>(null);
   const [day, setDay] = useState<string | null>(null);
+  const [inspecting, setInspecting] = useState(false);
   const series = useMemo(() => {
     // The all-time ledger may be sparse or contain years of data. Keep the
     // explorer bounded and its calendar dense; the dashboard below remains all-time.
@@ -48,13 +50,15 @@ export const AtriumActivity = memo(function AtriumActivity({
         const line = heights
           .map((height, i) => `${i === 0 ? "M" : "L"}${x(i, days.length)} ${height}`)
           .join(" ");
-        return { base, heights, values, line, max };
+        return { base, heights, line };
       },
     );
     return { days, profiles };
   }, [usage, range]);
   const { days, profiles } = series;
-  if (days.length === 0 || !profiles.some((p) => p.max > 0)) return null;
+  // A quiet window still has meaningful totals. Even a flat 90-day chart
+  // can accompany a nonzero lifetime total from older or unitemized activity.
+  if (days.length === 0) return null;
   const focus = days.findIndex((row) => row.day === day);
   const index = focus === -1 ? days.length - 1 : focus;
   const selected = days[index]!;
@@ -63,11 +67,19 @@ export const AtriumActivity = memo(function AtriumActivity({
     uiText("Time generating", undefined, undefined, locale),
     uiText("Output tokens", undefined, undefined, locale),
   ];
-  const values = [
-    format.formatFullTokenCount(selected.userMessages),
-    format.formatGeneratingTime(selected.generatingMs),
-    format.formatFullTokenCount(selected.outputTokens),
+  const formatValues = (row: UsageStatsGetResult["totals"]) => [
+    format.formatFullTokenCount(row.userMessages),
+    format.formatGeneratingTime(row.generatingMs),
+    format.formatFullTokenCount(row.outputTokens),
   ];
+  // UsageDashboard already applied the selected server-calendar range, including
+  // today's live observation exactly once. Only the chart cursor is day-specific.
+  const totals = formatValues(usage.totals);
+  const daily = formatValues(selected);
+  const period =
+    range === "all"
+      ? uiText("All time", undefined, undefined, locale)
+      : uiText("Last {days} days", { days: Number(range) }, undefined, locale);
   const title =
     range === "all"
       ? uiText("Activity · last 90 days", undefined, undefined, locale)
@@ -88,13 +100,12 @@ export const AtriumActivity = memo(function AtriumActivity({
       <div className="grid min-w-0 gap-2 p-4 @min-[40rem]/atlas:grid-cols-[minmax(10rem,0.35fr)_minmax(0,1fr)] @min-[40rem]/atlas:gap-6 @min-[40rem]/atlas:p-5">
         <figcaption className="flex min-w-0 flex-col justify-center gap-3">
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 @min-[40rem]/atlas:items-start @min-[40rem]/atlas:flex-col">
-            <span className="label-overline">{title}</span>
-            <time
-              className="text-sm font-semibold tracking-tight tabular-nums @min-[40rem]/atlas:text-lg"
-              dateTime={selected.day}
-            >
-              {selected.day}
-            </time>
+            <span className="label-overline">
+              {uiText("Activity totals", undefined, undefined, locale)}
+            </span>
+            <span className="text-sm font-semibold tracking-tight tabular-nums @min-[40rem]/atlas:text-lg">
+              {period}
+            </span>
           </div>
           <dl className="grid grid-cols-3 gap-2 @min-[40rem]/atlas:grid-cols-1">
             {labels.map((label, i) => (
@@ -107,7 +118,7 @@ export const AtriumActivity = memo(function AtriumActivity({
                   {label}
                 </dt>
                 <dd className="mt-0.5 text-sm font-medium tracking-tight tabular-nums [overflow-wrap:anywhere] @min-[40rem]/atlas:pl-3">
-                  {values[i]}
+                  {totals[i]}
                 </dd>
               </div>
             ))}
@@ -177,16 +188,41 @@ export const AtriumActivity = memo(function AtriumActivity({
                   />
                 </g>
               ))}
-              <path
-                d={`M${x(index, days.length)} 6 V194`}
-                stroke="currentColor"
-                strokeOpacity=".4"
-                vectorEffect="non-scaling-stroke"
-              />
+              {inspecting && (
+                <path
+                  d={`M${x(index, days.length)} 6 V194`}
+                  stroke="currentColor"
+                  strokeOpacity=".4"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
             </svg>
+            {/* Keep the daily readout away from the cursor without moving the
+                axes. The slider announces the same values to screen readers. */}
+            {inspecting && (
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute top-1/2 max-w-full -translate-y-1/2 rounded-lg border border-border-subtle bg-popover/95 px-3 py-2 text-2xs text-popover-foreground shadow-md tabular-nums ${index < days.length / 2 ? "right-0" : "left-0"}`}
+              >
+                <time className="font-semibold" dateTime={selected.day}>
+                  {selected.day}
+                </time>
+                {labels.map((label, i) => (
+                  <div key={label} className="mt-1 flex items-center gap-1.5">
+                    <span
+                      className="size-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: colors[i] }}
+                    />
+                    <span className="text-muted-foreground">{label}</span>
+                    <span className="ml-auto pl-2 font-medium">{daily[i]}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             {/* A real slider provides focus, touch and keyboard scrubbing. Select by
-     server day so midnight cannot silently move a pinned inspection. */}
+                server day so midnight cannot silently move a pinned inspection. */}
             <input
+              ref={cursor}
               type="range"
               min={0}
               max={days.length - 1}
@@ -194,14 +230,30 @@ export const AtriumActivity = memo(function AtriumActivity({
               aria-label={title}
               aria-valuetext={[
                 selected.day,
-                ...labels.map((label, i) => label + " " + values[i]),
+                ...labels.map((label, i) => label + " " + daily[i]),
               ].join(", ")}
-              onChange={(e) => setDay(days[e.currentTarget.valueAsNumber]?.day ?? null)}
+              onFocus={() => setInspecting(true)}
+              onBlur={() => setInspecting(false)}
+              onPointerDown={() => setInspecting(true)}
+              onPointerLeave={(e) => {
+                if (e.pointerType === "mouse") setInspecting(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && inspecting) {
+                  e.stopPropagation();
+                  setInspecting(false);
+                }
+              }}
+              onChange={(e) => {
+                setInspecting(true);
+                setDay(days[e.currentTarget.valueAsNumber]?.day ?? null);
+              }}
               onPointerMove={(e) => {
                 if (e.pointerType !== "mouse") return;
                 const rect = e.currentTarget.getBoundingClientRect();
                 if (rect.width <= 0) return;
                 const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                setInspecting(true);
                 setDay(days[Math.round(ratio * (days.length - 1))]!.day);
               }}
               className="absolute inset-y-0 left-[3%] h-full w-[94%] cursor-crosshair opacity-0"
@@ -212,13 +264,23 @@ export const AtriumActivity = memo(function AtriumActivity({
             <button
               className="focus-ring rounded px-1 hover:text-foreground"
               type="button"
-              onClick={() => setDay(null)}
+              onClick={() => {
+                setDay(null);
+                cursor.current?.focus({ preventScroll: true });
+              }}
             >
               {uiText("Today", undefined, undefined, locale)}
             </button>
           </div>
           <p className="text-center text-2xs text-muted-foreground">
-            {uiText("Each line is scaled to its own peak.", undefined, undefined, locale)}
+            {range === "all"
+              ? uiText(
+                  "The chart shows the last 90 days. Each line is scaled to its own peak.",
+                  undefined,
+                  undefined,
+                  locale,
+                )
+              : uiText("Each line is scaled to its own peak.", undefined, undefined, locale)}
           </p>
         </div>
       </div>
